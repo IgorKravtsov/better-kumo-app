@@ -25,13 +25,25 @@ struct AppState {
     relay: Arc<Relay>,
     secret: Arc<String>,
     config: Arc<crate::Config>,
+    codes: Arc<std::sync::Mutex<CachedCodes>>,
 }
 
+type CachedCodes = Option<(
+    Vec<crate::network::PairAddress>,
+    Vec<crate::pair_page::PairCode>,
+)>;
+
 pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
-    let secret = config.secret.clone();
+    let state = AppState {
+        secret: Arc::new(config.secret.clone()),
+        relay,
+        config: Arc::new(config),
+        codes: Arc::default(),
+    };
     Router::new()
         .route(routes::PAIR, get(pair_page))
         .route("/settings", get(settings_page))
+        .route("/settings/ui.css", get(ui_css))
         .route(
             "/settings/meetings",
             get(meetings_settings).put(put_meetings_settings),
@@ -57,6 +69,7 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
         .route("/settings/report/log", get(report_log))
         .route(routes::DIAGNOSTICS, get(diagnostics))
         .route("/settings/mcp", get(mcp_setup))
+        .route("/settings/pair", get(pair_codes).post(open_pairing))
         .route("/settings/ai-note", get(ai_note).put(put_ai_note))
         .route(
             "/settings/auto-update",
@@ -74,6 +87,7 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
         .route(routes::NTFY, put(set_ntfy))
         .route(routes::NOTIFICATIONS, put(set_notifications))
         .route(routes::VIEWING, put(set_viewing))
+        .route(routes::PHONE_ACTIVITY, post(phone_activity))
         .route(routes::DEVICE, put(put_device).delete(delete_device))
         .route(routes::TEST, post(test))
         .route(routes::DESKTOP, get(desktop_state))
@@ -94,11 +108,28 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
             routes::NEARBY_CHAT,
             get(desktop_nearby_chat).post(desktop_send_nearby),
         )
-        .with_state(AppState {
-            relay,
-            secret: Arc::new(secret),
-            config: Arc::new(config),
-        })
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            note_paired_phone,
+        ))
+        .with_state(state)
+}
+
+async fn note_paired_phone(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    // Compared until the first phone of this run, and while one is needed to leave loopback.
+    let from_phone = (s.relay.waiting_for_phone() || !s.relay.phone_seen())
+        && !peer.ip().to_canonical().is_loopback()
+        && authorized(request.headers(), &s.secret).is_ok();
+    let response = next.run(request).await;
+    if from_phone {
+        s.relay.phone_reached(peer.ip(), &s.secret);
+    }
+    response
 }
 
 type LocalResult<T> = Result<T, (StatusCode, String)>;
@@ -110,7 +141,7 @@ fn local_page(peer: &std::net::SocketAddr, headers: &HeaderMap, page: &str) -> L
         .unwrap_or_default();
     let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
     let local_host = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
-    if !peer.ip().is_loopback() || !local_host {
+    if !peer.ip().to_canonical().is_loopback() || !local_host {
         return Err((
             StatusCode::FORBIDDEN,
             format!("open this page on the computer itself: http://127.0.0.1:<port>{page}"),
@@ -119,13 +150,28 @@ fn local_page(peer: &std::net::SocketAddr, headers: &HeaderMap, page: &str) -> L
     Ok(())
 }
 
+/// Browsers send port 80 without `:80`.
+fn same_page_origin(origin: &str, port: u16) -> bool {
+    let bare = |host: &str| port == 80 && origin == format!("http://{host}");
+    ["127.0.0.1", "localhost"]
+        .iter()
+        .any(|host| origin == format!("http://{host}:{port}") || bare(host))
+}
+
+/// Another website must not show these pages in a frame and steer a click on them.
+const NO_FRAMES: [(axum::http::header::HeaderName, &str); 2] = [
+    (
+        axum::http::header::CONTENT_SECURITY_POLICY,
+        "frame-ancestors 'none'",
+    ),
+    (axum::http::header::X_FRAME_OPTIONS, "DENY"),
+];
+
 fn local_call(peer: &std::net::SocketAddr, headers: &HeaderMap, port: u16) -> LocalResult<()> {
     local_page(peer, headers, "/settings")?;
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     let from_page = header("x-better-kumo") == Some("settings");
-    let origin_ok = header("origin").is_none_or(|origin| {
-        origin == format!("http://127.0.0.1:{port}") || origin == format!("http://localhost:{port}")
-    });
+    let origin_ok = header("origin").is_none_or(|origin| same_page_origin(origin, port));
     if !from_page || !origin_ok {
         return Err((
             StatusCode::FORBIDDEN,
@@ -139,17 +185,111 @@ async fn pair_page(
     State(s): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
-) -> LocalResult<axum::response::Html<String>> {
+) -> LocalResult<(
+    [(axum::http::header::HeaderName, &'static str); 2],
+    axum::response::Html<String>,
+)> {
     local_page(&peer, &headers, "/pair")?;
-    Ok(axum::response::Html(crate::pair_page::render(&s.config)))
+    // Opening it takes the Relay onto the network, so another website must not do it by sending
+    // the browser here; the tray app and a typed address send `none`.
+    let fetch_site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    if fetch_site.is_some_and(|site| !matches!(site, "none" | "same-origin")) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "open the pairing page from Better Kumo's menu".into(),
+        ));
+    }
+    s.relay.open_for_pairing(&s.config).await;
+    let addresses = s.relay.pair_addresses(s.config.port());
+    Ok((
+        NO_FRAMES,
+        axum::response::Html(crate::pair_page::render_for(&s.config, &addresses)),
+    ))
+}
+
+type PairReply = (
+    [(axum::http::header::HeaderName, &'static str); 1],
+    Json<serde_json::Value>,
+);
+
+/// The codes hold the secret, so no cache may keep them. Their QR images are rendered again only
+/// when the addresses change, since Settings polls this.
+fn pair_reply(s: &AppState) -> PairReply {
+    let port = s.config.port();
+    let addresses = s.relay.pair_addresses(port);
+    let codes = {
+        let mut cached = s
+            .codes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*cached {
+            Some((shown, codes)) if *shown == addresses => codes.clone(),
+            _ => {
+                let codes = crate::pair_page::codes_for(&s.config, &addresses);
+                *cached = Some((addresses, codes.clone()));
+                codes
+            }
+        }
+    };
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "codes": codes,
+            // Addresses a phone could use; with none of them in `codes`, the Relay could not listen there.
+            "addresses": crate::network::pair_addresses(port).len(),
+            "phone_seen": s.relay.phone_seen(),
+            "phones": s.relay.status().phones,
+        })),
+    )
+}
+
+async fn pair_codes(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<PairReply> {
+    local_call(&peer, &headers, s.config.port())?;
+    Ok(pair_reply(&s))
+}
+
+/// Taking the Relay onto the network is a POST the page sends only on the user's request: a
+/// navigation from another website can neither send it nor its custom header.
+async fn open_pairing(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<PairReply> {
+    local_call(&peer, &headers, s.config.port())?;
+    s.relay.open_for_pairing(&s.config).await;
+    Ok(pair_reply(&s))
+}
+
+async fn ui_css(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<(
+    [(axum::http::header::HeaderName, &'static str); 1],
+    &'static str,
+)> {
+    local_page(&peer, &headers, "/settings")?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        crate::UI_CSS,
+    ))
 }
 
 async fn settings_page(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
-) -> LocalResult<axum::response::Html<&'static str>> {
+) -> LocalResult<(
+    [(axum::http::header::HeaderName, &'static str); 2],
+    axum::response::Html<&'static str>,
+)> {
     local_page(&peer, &headers, "/settings")?;
-    Ok(axum::response::Html(include_str!("settings.html")))
+    Ok((
+        NO_FRAMES,
+        axum::response::Html(include_str!("settings.html")),
+    ))
 }
 
 #[derive(serde::Serialize)]
@@ -708,17 +848,19 @@ fn parse<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
 }
 
 fn authorized(headers: &HeaderMap, secret: &str) -> Result<(), ApiError> {
+    // `Config::load` refuses a blank secret; this also guards configs built any other way.
+    if !crate::config::has_secret(secret) {
+        return Err(ApiError(RelayError::Unauthorized));
+    }
     let given = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or_default();
-    let matches = given.len() == secret.len()
-        && given
-            .bytes()
-            .zip(secret.bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            == 0;
+    let matches = bool::from(subtle::ConstantTimeEq::ct_eq(
+        given.as_bytes(),
+        secret.as_bytes(),
+    ));
     if matches {
         Ok(())
     } else {
@@ -745,6 +887,7 @@ async fn status_body(relay: &Relay) -> Json<RelayStatus> {
         version: Some(env!("CARGO_PKG_VERSION").into()),
         agents: Some(relay.agents_enabled()),
         idle_seconds: crate::idle::idle_seconds(),
+        phone_idle_seconds: relay.phone_idle_seconds(),
     })
 }
 
@@ -815,6 +958,12 @@ async fn set_viewing(
     authorized(&headers, &s.secret)?;
     let request: ViewingRequest = parse(&body)?;
     s.relay.set_viewing(request.channel_url);
+    Ok(Json(OkReply::OK))
+}
+
+async fn phone_activity(State(s): State<AppState>, headers: HeaderMap) -> ApiResult<OkReply> {
+    authorized(&headers, &s.secret)?;
+    s.relay.note_phone_activity();
     Ok(Json(OkReply::OK))
 }
 
@@ -1034,7 +1183,9 @@ async fn desktop_call(State(s): State<AppState>, headers: HeaderMap) -> ApiResul
 
 async fn desktop_handoff(State(s): State<AppState>, headers: HeaderMap) -> ApiResult<Handoff> {
     let d = desktop(&s, &headers)?;
-    d.handoff().await.map(Json).map_err(fail)
+    let handoff = d.handoff().await.map_err(fail)?;
+    s.relay.note_phone_activity();
+    Ok(Json(handoff))
 }
 
 async fn desktop_lease(
@@ -1046,6 +1197,7 @@ async fn desktop_lease(
     let request: LeaseRequest = parse(&body)?;
     d.renew(&request.lease_id)
         .map_err(|_| ApiError(RelayError::StaleLease))?;
+    s.relay.note_phone_activity();
     Ok(Json(OkReply::OK))
 }
 
@@ -1056,6 +1208,8 @@ async fn desktop_reclaim(
 ) -> ApiResult<OkReply> {
     let d = desktop(&s, &headers)?;
     let request: LeaseRequest = parse(&body)?;
+    // Before the reclaim: the phone ended its call even if giving it back to the desktop then fails.
+    s.relay.note_phone_activity();
     d.reclaim(&request.lease_id).await.map_err(fail)?;
     Ok(Json(OkReply::OK))
 }
@@ -1094,4 +1248,52 @@ async fn desktop_send_nearby(
     let request: NearbyChatRequest = parse(&body)?;
     d.send_nearby(request.text()?).await.map_err(fail)?;
     Ok(Json(OkReply::OK))
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn port_80_origins_come_without_the_port() {
+        assert!(super::same_page_origin("http://127.0.0.1", 80));
+        assert!(super::same_page_origin("http://127.0.0.1:80", 80));
+        assert!(super::same_page_origin("http://localhost:8787", 8787));
+        assert!(!super::same_page_origin("http://127.0.0.1", 8787));
+        assert!(!super::same_page_origin(
+            "http://127.0.0.1.evil.example",
+            80
+        ));
+    }
+
+    use super::*;
+
+    fn bearer(token: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Some(token) = token {
+            headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        }
+        headers
+    }
+
+    #[test]
+    fn a_blank_secret_never_authorizes() {
+        for secret in ["", " ", "\t"] {
+            for token in [None, Some(""), Some(secret), Some("anything")] {
+                assert!(
+                    authorized(&bearer(token), secret).is_err(),
+                    "{secret:?} {token:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_exact_secret_authorizes() {
+        let secret = "secret-0123456789abcdef";
+        assert!(authorized(&bearer(Some(secret)), secret).is_ok());
+        assert!(authorized(&bearer(None), secret).is_err());
+        assert!(authorized(&bearer(Some("")), secret).is_err());
+        assert!(authorized(&bearer(Some("secret-0123456789abcdeF")), secret).is_err());
+        assert!(authorized(&bearer(Some("secret-0123456789abcde")), secret).is_err());
+    }
 }

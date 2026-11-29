@@ -64,6 +64,41 @@ Native code renders, and owns the things that only the OS or a vendor SDK can do
   until `limit` messages are confirmed by the server. `ChatStore::search_messages` searches the cache (case-insensitive,
   Unicode).
 
+## Better Kumo windows (kumo-desktop)
+
+- Two windows, the **Setup guide** and **Settings**, are tao windows with the system WebView through wry
+  (`windows.rs`; WKWebView, WebView2, WebKitGTK 4.1). wry is pinned to 0.57, the last release on the GTK 0.18
+  bindings tao 0.37 uses. On macOS the app switches to a regular (Dock) app while a window is open, so the window can
+  take focus, and back to a menu-bar app when the last one closes. WebView data lives in
+  `kumowatch-relay/webview` (`%LOCALAPPDATA%` on Windows, where the default next to the program is not writable).
+- The guide (`guide.html`) is built into the app, so it works before the Relay runs; Settings is the Relay's
+  `/settings` page. Both use the Relay's `ui.css` (`kumo_relay::UI_CSS`, also served at `/settings/ui.css`).
+- The app owns every decision: each second while a window is open it builds `view::DesktopView` (pure
+  `DesktopView::build` over `view::Inputs`, gathered by `Gatherer`, which reads the pairing codes and the agents'
+  MCP setup at most every 4 s) and sends it with `window.betterKumo.update(json)` when it changed. Pages send back
+  `actions::Action` JSON over the WebView's IPC; Settings gets the state without the pairing codes, which hold the
+  secret and which it reads from its own route. "Kumospace connected" needs the attached page to show an office
+  (`Relay::desktop_in_office`, checked off the event loop), not just any Kumospace page. Pairing codes and listeners use
+    the config the running Relay started with (`Relay::config`), not relay.toml as it is now. Actions: `ready`, `set`
+  with a fixed `Setting`, `open` with a fixed `Link`, `restart_kumospace` (one at a time, `kumospace::restarting`),
+  `install_meetings`, `show_pairing`, `open_settings`, `finish`, `drag`, `zoom`, …; anything else is ignored.
+  Settings uses the bridge only for what the Relay does not own (Kumospace state, start at login, keep Kumospace
+  open); the rest of the page talks to the Relay's local `/settings/*` routes as in a browser, where General shows
+  only Updates. Settings opens only when the Relay listens on loopback or the wildcard (it is served at
+  `127.0.0.1`), and in the browser if the WebView cannot start (WebView2 missing on an older Windows 10).
+- Only the app's pages load in its windows (`windows::may_navigate`): Settings may load only `/settings` (with a
+  hash or query), and the guide only its initial built-in document, until it reports `ready`. IPC from the Settings
+  window is accepted only from that page. `window.open` is refused, and only the project's docs on GitHub may open in
+  the browser.
+- The guide opens by itself until it is done (`settings::guide_at_start`): its first run writes
+  `setup_guide_done: false` to `better-kumo.json`, so the `relay.toml` that run creates is not taken for an older
+  setup; a computer that has a `relay.toml` but no such key was set up before the guide existed and is marked done.
+  Finishing or closing the guide marks it done only once Kumospace is connected, checked by the app. Its phone step sends `show_pairing` after **Show the pairing
+  codes** (again every 5 s while it shows, so a network joined meanwhile gets a code), which calls `Relay::open_for_pairing`. Settings → Phones reads
+  `GET /settings/pair` (no-store) and opens listeners with `POST /settings/pair`: by itself in the app window, which
+  only the menu opens, and only on a click in a browser tab, which another website could have opened; a phone counts as paired once it reached
+  the Relay with the secret (`Relay::phone_seen`) or registered for pushes.
+
 ## kumo-mcp
 
 - One process per agent session, started by the agent over stdio. Logs go to stderr; stdout is the protocol.
@@ -263,6 +298,22 @@ Relay knows only webhooks, the Earshot and the call; what a receiver makes of th
   platform can't tell (Linux) and absent from older Relays; a reader must never take either as 0. It stays out of
   `DesktopState` and webhook deliveries, since it changes every second; a program that needs it (for example to tell
   whether someone is at the computer) polls `GET /v1/status`. The field is additive, so `RELAY_API` stays.
+- **Phone activity.** `GET /v1/status` also carries `phone_idle_seconds`: whole seconds since a paired phone app was
+  last in use, computed on every request against the wall clock (`Instant` stops while the computer sleeps). "In use"
+  means the Better Kumo app is in the foreground on any screen, or a call is handed off to a phone (0 while the lease
+  is held, even with the app in the background). Other clients share the Bearer secret (a Home Assistant integration,
+  kumo-mcp, the watcher), so ordinary requests never count. What counts is the explicit `POST /v1/phone/activity` `{}`
+  and the phone-only call lease requests (handoff, lease renewal, reclaim), so the end of a call on the phone is its
+  last use. kumo-ffi sends the report from `KumoApp.set_foreground`: at once (or as soon as the phone is paired) and
+  every 30 s while the app is in the foreground, with up to three retries 5 s apart after a network error. Any action in
+  the app happens in the foreground, so it needs no report of its own. Nothing is sent on leaving the foreground or in
+  the background, since iOS may suspend the app mid-request and finish it on a later background wake; so the value can
+  run up to about 30 s ahead of the moment the phone was put away, and a process started in the background never
+  reports. The apps already report their lifecycle (`MainActivity` start/stop on Android; the scene phase, including
+  the initial one, on iOS, where `.inactive` such as Control Center keeps counting), so the logic lives once in
+  kumo-ffi. It is `null` until a phone reports after the Relay starts (always with older phone apps), and absent from
+  older Relays; a reader must not take either as 0. Like `idle_seconds` it stays out of `DesktopState` and webhook
+  deliveries; poll `GET /v1/status`. Additive, so `RELAY_API` stays.
 - **Status.** `POST /v1/desktop/status` `{availability, message?}`: an omitted `message` keeps the current one, `""`
   clears it. `setUserStatus` always sets both, so the Relay reads the message from the Desktop state just before
   sending; a program that only changes availability no longer resends a stale copy (only an edit landing between that
@@ -317,3 +368,19 @@ foreground, and an unvirtualized list. The rewrite inverts those:
 - The Firebase web API key and the Sendbird app id are public client identifiers shipped inside the official app.
 - Tokens (Firebase refresh token, Sendbird session token) never leave the device and are stored only via the
   platform secure-storage trait.
+- Every Relay `/v1/*` route needs `Authorization: Bearer <secret>` from `relay.toml`, compared in constant time
+  (`subtle`; only the length can leak). `Config::load` and `serve` refuse an empty or blank secret, so the relay does
+  not start with one, and `authorized()` also rejects every request when the expected secret is blank. Config errors carry only
+  the line and column, never the file's text, because they reach the logs. `/pair` and `/settings` take no secret;
+  they answer only to loopback peers addressed to `127.0.0.1`, `localhost` or `[::1]`.
+- A relay that Better Kumo set up stays off the network until a phone pairs (`relay.toml`
+  `local_until_paired = true`, written only when Better Kumo creates the file): a wildcard `listen` (`0.0.0.0`, `::`)
+  is bound on `127.0.0.1` (`Config::bind_address`). Opening `/pair` adds a listener on each Wi-Fi / Tailscale
+  address `pair_addresses` offers (`access.rs`; new addresses are added the next time it opens). Those listeners
+  stay until the Relay stops, whether or not a phone pairs: opening the page, not pairing, is what exposes the
+  Relay, and every route on them except the loopback-only pages still needs the secret. The first request
+  with the secret from another device (not loopback, not one of this computer's own addresses; `note_paired_phone`, a router middleware) clears the flag in `relay.toml`,
+  (`Relay::update_config`, the one writer of `relay.toml` at runtime; it is retried on the next such request if the
+  save fails), and the next start binds `listen` as written. Until that restart the Relay answers only on the
+  addresses `/pair` opened. Files without the key (older installs, `kumo-relay init`) and a
+  `listen` the user set to a specific address are bound as written.

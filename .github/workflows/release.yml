@@ -29,10 +29,19 @@ jobs:
         with:
           workspaces: core
       - name: Build
+        shell: bash # pipefail: a failed build stops the loop instead of reaching mv with no zip
         run: |
-          export KUMO_VERSION="${VERSION#v}" KUMO_UNIVERSAL=1
-          scripts/build-desktop-macos.sh
-          mv dist/Better-Kumo-macOS-*.zip "dist/Better-Kumo-macOS-${KUMO_VERSION}.zip"
+          export KUMO_VERSION="${VERSION#v}"
+          mkdir -p out
+          # One download per processor; the universal zip keeps the old name for versions before the
+          # split, which update to it and then fetch their own build.
+          for arch in arm64 x64 universal; do
+            zip="$(KUMO_ARCH=$arch scripts/build-desktop-macos.sh | sed -n 's/^Zip: //p')"
+            name=$([ "$arch" = universal ] && echo "Better-Kumo-macOS-${KUMO_VERSION}.zip" || echo "Better-Kumo-macOS-${arch}-${KUMO_VERSION}.zip")
+            mv "$zip" "out/$name"
+          done
+          mv out/* dist/
+          ls -la dist/*.zip
       - uses: actions/upload-artifact@v7
         with:
           name: macos
@@ -71,7 +80,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: System libraries
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libwebkit2gtk-4.1-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -83,7 +92,8 @@ jobs:
           mkdir -p "dist/better-kumo-${v}"
           cp core/target/release/better-kumo "dist/better-kumo-${v}/better-kumo"
           cp core/target/release/kumo-mcp "dist/better-kumo-${v}/kumo-mcp"
-          tar -C dist -czf "dist/Better-Kumo-Linux-x64-${v}.tar.gz" "better-kumo-${v}"
+          # "-webkit": versions before WebKitGTK download the old name and so never install this one unchecked.
+          tar -C dist -czf "dist/Better-Kumo-Linux-x64-${v}-webkit.tar.gz" "better-kumo-${v}"
       - name: Debian package
         run: |
           v="${VERSION#v}"
@@ -99,7 +109,7 @@ jobs:
           Version: ${v}
           Architecture: amd64
           Maintainer: Igor Kravtsov <86327720+IgorKravtsov@users.noreply.github.com>
-          Depends: libgtk-3-0, libayatana-appindicator3-1, libxdo3
+          Depends: libgtk-3-0, libayatana-appindicator3-1, libxdo3, libwebkit2gtk-4.1-0
           Section: net
           Priority: optional
           Homepage: https://github.com/IgorKravtsov/better-kumo-app
@@ -110,6 +120,15 @@ jobs:
           sed -i 's/^          //' "$root/DEBIAN/control"
           dpkg-deb --build --root-owner-group "$root" "dist/better-kumo_${v}_amd64.deb"
           dpkg-deb --info "dist/better-kumo_${v}_amd64.deb"
+      - name: The package installs and its program loads on a clean system
+        run: |
+          # The package path goes in as data, never as part of the script.
+          docker run --rm -e "DEB=/dist/better-kumo_${VERSION#v}_amd64.deb" -v "$PWD/dist:/dist:ro" ubuntu:22.04 bash -c '
+            set -e
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$DEB" > /dev/null
+            out=$(ldd -r /usr/bin/better-kumo 2>&1) || { echo "$out"; exit 1; }
+            if echo "$out" | grep -E "not found|undefined symbol"; then exit 1; fi'
       - uses: actions/upload-artifact@v7
         with:
           name: linux
@@ -260,7 +279,7 @@ jobs:
           key="$(mktemp)"
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
           # Only the files the in-app updater installs (updater.rs, Install::asset).
-          for name in "Better-Kumo-macOS-${v}.zip" "Better-Kumo-Windows-x64-${v}.zip" "Better-Kumo-Linux-x64-${v}.tar.gz" "better-kumo_${v}_amd64.deb"; do
+          for name in "Better-Kumo-macOS-arm64-${v}.zip" "Better-Kumo-macOS-x64-${v}.zip" "Better-Kumo-macOS-${v}.zip" "Better-Kumo-Windows-x64-${v}.zip" "Better-Kumo-Linux-x64-${v}-webkit.tar.gz" "better-kumo_${v}_amd64.deb"; do
             minisign -S -s "$key" -m "install/$name" -x "service/$name.minisig" > /dev/null
             minisign -V -q -p packaging/release-minisign.pub -m "install/$name" -x "service/$name.minisig"
             # Better Kumo also requires the signed file name, which minisign writes into the trusted comment.
@@ -282,9 +301,9 @@ jobs:
           gh release upload release-files service/* --repo "${{ github.repository }}" --clobber
           notes="Downloads for Better Kumo ${tag#v}.
 
-          - **macOS** (Apple Silicon and Intel, macOS 13+): \`Better-Kumo-macOS-${tag#v}.zip\`. Unzip, move to Applications, then right-click → Open the first time (the app is not notarized).
+          - **macOS** (13+): \`Better-Kumo-macOS-arm64-${tag#v}.zip\` for Apple Silicon (M1 and later), \`Better-Kumo-macOS-x64-${tag#v}.zip\` for Intel. Unzip, move to Applications, then right-click → Open the first time (the app is not notarized). \`Better-Kumo-macOS-${tag#v}.zip\` holds both; earlier versions update through it.
           - **Windows** (10/11, x64): \`Better-Kumo-Windows-x64-${tag#v}-Setup.exe\`. Run it; no administrator rights needed, it updates an earlier install in place. SmartScreen may ask: More info → Run anyway. Portable alternative: \`Better-Kumo-Windows-x64-${tag#v}.zip\`, unzip to a folder that stays and run \`Better Kumo.exe\`.
-          - **Linux** (x64, GTK desktop with a tray): \`sudo apt install better-kumo\` from the APT repository (see the install guide), or \`better-kumo_${tag#v}_amd64.deb\`, or \`Better-Kumo-Linux-x64-${tag#v}.tar.gz\` (needs \`libgtk-3-0\`, \`libayatana-appindicator3-1\`, \`libxdo3\`).
+          - **Linux** (x64, GTK desktop with a tray): \`sudo apt install better-kumo\` from the APT repository (see the install guide), or \`better-kumo_${tag#v}_amd64.deb\`, or \`Better-Kumo-Linux-x64-${tag#v}-webkit.tar.gz\` (needs \`libgtk-3-0\`, \`libayatana-appindicator3-1\`, \`libxdo3\`, \`libwebkit2gtk-4.1-0\`). A tarball install of a version without the Setup guide does not update itself to this one: install \`libwebkit2gtk-4.1-0\`, then this tarball by hand once.
           - **Homebrew** (macOS): \`brew tap igorkravtsov/tap && brew trust igorkravtsov/tap && brew install --cask better-kumo\`.
           - **Android** (8.0+, arm64): \`Better-Kumo-Android-${tag#v}.apk\`. Open it on the phone and allow installing from this source.
           - **iPhone** (iOS 17+): \`Better-Kumo-iOS-${tag#v}.ipa\` through SideStore with a free Apple ID; add the source https://igorkravtsov.github.io/better-kumo-app/sidestore/apps.json in SideStore → Sources to get updates there. Or build it yourself with \`scripts/build-ios-device.sh\` (see docs/install.md).
@@ -439,9 +458,11 @@ jobs:
           curl -fsSL "$base/better-kumo.gpg" -o /usr/share/keyrings/better-kumo.gpg
           echo "deb [signed-by=/usr/share/keyrings/better-kumo.gpg] $base stable main" > /etc/apt/sources.list.d/better-kumo.list
           apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq better-kumo > /dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "better-kumo=${v}" > /dev/null
           dpkg -s better-kumo | grep -E "^(Status|Version)"
           test -x /usr/bin/better-kumo
+          # The package's Depends must bring every library the program links (WebKitGTK since the Setup guide).
+          if ldd -r /usr/bin/better-kumo 2>&1 | grep -E "not found|undefined symbol"; then exit 1; fi
 
   homebrew:
     name: Homebrew cask
@@ -456,14 +477,16 @@ jobs:
       - name: Update the tap
         env:
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        shell: bash # pipefail: a missing zip fails here, not as an empty checksum in the cask
         run: |
           v="${VERSION#v}"
-          sha="$(sha256sum "dist/Better-Kumo-macOS-${v}.zip" | cut -d' ' -f1)"
+          arm64="$(sha256sum "dist/Better-Kumo-macOS-arm64-${v}.zip" | cut -d' ' -f1)"
+          x64="$(sha256sum "dist/Better-Kumo-macOS-x64-${v}.zip" | cut -d' ' -f1)"
           mkdir -p ~/.ssh && printf '%s\n' "$TAP_DEPLOY_KEY" > ~/.ssh/tap && chmod 600 ~/.ssh/tap
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/tap -o StrictHostKeyChecking=accept-new"
           git clone --quiet git@github.com:IgorKravtsov/homebrew-tap.git tap
           mkdir -p tap/Casks
-          sed -e "s/@VERSION@/${v}/" -e "s/@SHA256@/${sha}/" packaging/homebrew/better-kumo.rb > tap/Casks/better-kumo.rb
+          sed -e "s/@VERSION@/${v}/" -e "s/@SHA256_ARM64@/${arm64}/" -e "s/@SHA256_X64@/${x64}/" packaging/homebrew/better-kumo.rb > tap/Casks/better-kumo.rb
           cd tap
           git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \

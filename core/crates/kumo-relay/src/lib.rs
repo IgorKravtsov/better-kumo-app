@@ -1,3 +1,5 @@
+pub mod access;
+pub const UI_CSS: &str = include_str!("ui.css");
 pub mod config;
 pub mod desktop;
 pub mod devices;
@@ -5,10 +7,11 @@ pub mod diagnostics;
 pub mod events;
 mod folder_picker;
 mod idle;
-mod mcp_setup;
+pub mod mcp_setup;
 mod meetings;
 pub mod network;
 pub mod pair_page;
+pub mod phone;
 pub mod push;
 mod server;
 pub mod viewing;
@@ -80,6 +83,7 @@ pub fn open_problem_report(log: &str) -> anyhow::Result<()> {
         .context("cannot open GitHub in the browser")
 }
 use devices::Devices;
+use phone::PhoneActivity;
 use push::{Apns, Ntfy, Outcome};
 use viewing::Viewing;
 
@@ -103,10 +107,13 @@ pub struct Relay {
     uid: String,
     desktop: Option<Arc<desktop::Desktop>>,
     viewing: Viewing,
+    phone_activity: PhoneActivity,
     meetings: Option<Arc<Meetings>>,
     stopping: watch::Sender<bool>,
     /// Set by the tray app: 0 none (a standalone relay), 1 cannot update itself, 2 can.
     auto_update_support: std::sync::atomic::AtomicU8,
+    access: access::NetworkAccess,
+    config: std::sync::OnceLock<Config>,
 }
 
 pub struct RelayParts {
@@ -186,9 +193,12 @@ impl Relay {
             uid: parts.uid,
             desktop: parts.desktop,
             viewing: Viewing::default(),
+            phone_activity: PhoneActivity::default(),
             meetings: parts.meetings,
             stopping: watch::Sender::new(false),
             auto_update_support: std::sync::atomic::AtomicU8::new(0),
+            config: std::sync::OnceLock::new(),
+            access: access::NetworkAccess::default(),
         })
     }
 
@@ -213,6 +223,29 @@ impl Relay {
         self.notifications.read().map(|n| *n).unwrap_or_default()
     }
 
+    /// The relay.toml this Relay started with: its port and secret are the ones it serves, whatever
+    /// the file says now.
+    pub fn config(&self) -> Option<&Config> {
+        self.config.get()
+    }
+
+    /// The Desktop app shows the configured space's office with the user in it. DevTools falls back
+    /// to another Kumospace page when that space is not open, so being attached is not enough.
+    pub async fn desktop_in_office(&self) -> bool {
+        let (Some(desktop), Some(config)) = (&self.desktop, self.config()) else {
+            return false;
+        };
+        if !desktop.connected() {
+            return false;
+        }
+        let path = desktop.evaluate("location.pathname").await.ok();
+        let space = path
+            .as_ref()
+            .and_then(|p| p.as_str())
+            .and_then(|p| p.split('/').find(|segment| !segment.is_empty()));
+        space == Some(config.space.as_str()) && desktop.state().await.is_ok_and(|s| s.me.is_some())
+    }
+
     pub async fn my_status(&self) -> MyStatus {
         match &self.desktop {
             Some(desktop) => desktop.my_status().await,
@@ -234,18 +267,38 @@ impl Relay {
             topic: t.topic,
             enabled: true,
         });
-        if let Some(path) = &self.config_path {
-            let _saving = self.config_saving.lock().unwrap_or_else(|e| e.into_inner());
-            let mut saved = Config::load(path)?;
-            saved.ntfy = config.clone();
-            saved.save(path)?;
-        }
+        self.update_config(|saved| saved.ntfy = config.clone())?;
         let ntfy = match config {
             Some(c) => Some(Ntfy::new(c, build_http_client()?)),
             None => None,
         };
         if let Ok(mut current) = self.ntfy.write() {
             *current = ntfy;
+        }
+        Ok(())
+    }
+
+    /// Changes relay.toml as it is on disk now. Every writer goes through here so that two changes
+    /// at once (settings, a phone pairing) cannot drop each other.
+    fn update_config(&self, change: impl FnOnce(&mut Config)) -> anyhow::Result<()> {
+        self.update_config_if(|config| {
+            change(config);
+            true
+        })
+    }
+
+    /// Like `update_config`, but leaves the file untouched when `change` returns false.
+    fn update_config_if(&self, change: impl FnOnce(&mut Config) -> bool) -> anyhow::Result<()> {
+        let Some(path) = &self.config_path else {
+            return Ok(());
+        };
+        let _saving = self
+            .config_saving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut saved = Config::load(path)?;
+        if change(&mut saved) {
+            saved.save(path)?;
         }
         Ok(())
     }
@@ -693,6 +746,16 @@ impl Relay {
         self.viewing.set(channel_url, std::time::Instant::now());
     }
 
+    pub fn note_phone_activity(&self) {
+        self.phone_activity.seen(std::time::SystemTime::now);
+    }
+
+    pub fn phone_idle_seconds(&self) -> Option<u64> {
+        let handed_off = self.desktop.as_ref().is_some_and(|d| d.handed_off());
+        self.phone_activity
+            .idle_seconds(std::time::SystemTime::now(), handed_off)
+    }
+
     pub fn stop(&self) {
         self.stopping.send_replace(true);
         self.webhooks.stop();
@@ -797,6 +860,12 @@ pub fn init(path: &Path, space: &str, ntfy_topic: Option<String>) -> anyhow::Res
     if path.exists() {
         anyhow::bail!("{} already exists", path.display());
     }
+    let config = new_config(space, ntfy_topic)?;
+    config.create(path)?;
+    Ok(config)
+}
+
+fn new_config(space: &str, ntfy_topic: Option<String>) -> anyhow::Result<Config> {
     let mut secret_bytes = [0u8; 24];
     getrandom::fill(&mut secret_bytes).map_err(|e| anyhow::anyhow!("no system randomness: {e}"))?;
     let secret: String = secret_bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -806,7 +875,6 @@ pub fn init(path: &Path, space: &str, ntfy_topic: Option<String>) -> anyhow::Res
         topic,
         enabled: true,
     });
-    config.save(path)?;
     Ok(config)
 }
 
@@ -828,6 +896,31 @@ pub fn is_signed_in(config: &Config) -> bool {
     kumo_core::SessionStore::load(&FileSessionStore::new(config.session_path())).is_some()
 }
 
+/// Only a missing file is initialized; an unusable one is reported, never replaced.
+async fn load_or_init(
+    path: &Path,
+    space: impl AsyncFnOnce() -> anyhow::Result<String>,
+) -> anyhow::Result<Config> {
+    let exists = std::fs::exists(path)
+        .map_err(|e| anyhow::anyhow!("cannot check relay.toml: {e} ({})", path.display()))?;
+    if exists {
+        return Config::load(path);
+    }
+    let mut config = new_config(&space().await?, None)?;
+    config.local_until_paired = true;
+    // `kumo-relay init` may have written one while the space was looked up: keep that one.
+    match config.create(path) {
+        Ok(()) => Ok(config),
+        Err(e)
+            if e.downcast_ref::<std::io::Error>().map(std::io::Error::kind)
+                == Some(std::io::ErrorKind::AlreadyExists) =>
+        {
+            Config::load(path)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 pub async fn setup_from_desktop(path: &Path, cdp_url: &str) -> anyhow::Result<Config> {
     let desktop = kumo_devtools::import_session(cdp_url).await?;
     let http = build_http_client()?;
@@ -841,16 +934,12 @@ pub async fn setup_from_desktop(path: &Path, cdp_url: &str) -> anyhow::Result<Co
         .await
         .context("the desktop session could not be refreshed")?;
     let api = KumoApi::new(http, core_config.api_base_url.clone(), auth);
-    let mut config = match Config::load(path) {
-        Ok(config) => config,
-        Err(_) => {
-            let space = api
-                .default_space()
-                .await?
-                .context("this Kumospace account has no space")?;
-            init(path, &space, None)?
-        }
-    };
+    let mut config = load_or_init(path, async || {
+        first_space(&api, cdp_url)
+            .await?
+            .context("this Kumospace account has no space")
+    })
+    .await?;
     if config.desktop_cdp.is_none() {
         config.desktop_cdp = Some(cdp_url.to_string());
         config.save(path)?;
@@ -860,6 +949,83 @@ pub async fn setup_from_desktop(path: &Path, cdp_url: &str) -> anyhow::Result<Co
         login_with_token(path, &token).await?;
     }
     Ok(config)
+}
+
+async fn first_space(api: &KumoApi, cdp_url: &str) -> anyhow::Result<Option<String>> {
+    let open = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            usable_space(api, kumo_devtools::desktop_app_spaces(cdp_url).await?).await
+        })
+        .await
+        .context("the space open in Kumospace desktop could not be checked in time")?
+    };
+    // Kumospace may leave defaultSpace empty, as it did for a member who never picked one.
+    let default = async { usable_space(api, api.default_space().await?).await };
+    let member = async { usable_space(api, names(&api.self_spaces().await?)).await };
+    let recent = async { usable_space(api, names(&api.recent_spaces().await?)).await };
+    first_found([
+        Box::pin(open) as futures_util::future::BoxFuture<'_, anyhow::Result<Option<String>>>,
+        Box::pin(default),
+        Box::pin(member),
+        Box::pin(recent),
+    ])
+    .await
+}
+
+/// The first candidate `run` can start with. The saved space is reused on every start, so
+/// a stale one (or a non-space screen like /app) must not be saved.
+async fn usable_space(
+    api: &KumoApi,
+    candidates: impl IntoIterator<Item = String>,
+) -> anyhow::Result<Option<String>> {
+    let mut error = None;
+    for candidate in candidates.into_iter().filter(|c| !c.is_empty()) {
+        match api.space(&candidate).await {
+            Ok(space) if space["uid"].as_str().is_some_and(|uid| !uid.is_empty()) => {
+                return Ok(Some(candidate));
+            }
+            Ok(_) => {}
+            Err(kumo_core::CoreError::Api(e)) if matches!(e.status, 400 | 403 | 404) => {}
+            Err(e) => {
+                error.get_or_insert(e);
+            }
+        }
+    }
+    error.map_or(Ok(None), |e| Err(e.into()))
+}
+
+/// A failing source does not stop the search; all errors are reported only if no source finds a space.
+async fn first_found<'a>(
+    sources: impl IntoIterator<
+        Item = futures_util::future::BoxFuture<'a, anyhow::Result<Option<String>>>,
+    >,
+) -> anyhow::Result<Option<String>> {
+    let mut errors = Vec::new();
+    for source in sources {
+        match source.await {
+            Ok(Some(space)) => return Ok(Some(space)),
+            Ok(None) => {}
+            Err(e) => errors.push(format!("{e:#}")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(None)
+    } else {
+        Err(anyhow::anyhow!(errors.join("; ")))
+    }
+}
+
+// The recentSpaces item shape is undocumented, so a few likely fields are tried.
+fn names(items: &[serde_json::Value]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|v| {
+            [&v["name"], &v["space"]["name"], &v["spaceName"]]
+                .into_iter()
+                .find_map(|f| f.as_str().filter(|s| !s.is_empty()))
+                .map(String::from)
+        })
+        .collect()
 }
 
 pub fn pair_link(config: &Config, url: &str) -> String {
@@ -886,6 +1052,12 @@ pub async fn serve(
     config: Config,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    if !config::has_secret(&config.secret) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the relay secret is empty",
+        ));
+    }
     axum::serve(
         listener,
         server::router(relay.clone(), config)
@@ -903,6 +1075,14 @@ pub async fn serve(
     .await
 }
 
+struct PairingListenersGuard(Arc<Relay>);
+
+impl Drop for PairingListenersGuard {
+    fn drop(&mut self) {
+        self.0.stop_pairing_listeners();
+    }
+}
+
 pub async fn run(
     path: &Path,
     shutdown: impl Future<Output = ()> + Send + 'static,
@@ -910,14 +1090,10 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     let config = Config::load(path)?;
     std::fs::create_dir_all(config.data_dir())?;
-    let listener = tokio::net::TcpListener::bind(&config.listen)
+    let bind = config.bind_address();
+    let listener = tokio::net::TcpListener::bind(&bind)
         .await
-        .with_context(|| {
-            format!(
-                "cannot listen on {}; is another kumo-relay running?",
-                config.listen
-            )
-        })?;
+        .with_context(|| format!("cannot listen on {bind}; is another kumo-relay running?"))?;
     let core_config = KumoConfig::default();
     let http = build_http_client()?;
     let auth = Arc::new(Auth::new(
@@ -937,7 +1113,10 @@ pub async fn run(
         .context("Kumospace returned the space without a uid")?
         .to_string();
 
-    let desktop = config.desktop_cdp.clone().map(desktop::Desktop::new);
+    let desktop = config
+        .desktop_cdp
+        .clone()
+        .map(|cdp| desktop::Desktop::new(cdp, config.space.clone()));
     let relay = Relay::new(RelayParts {
         uid,
         data_dir: config.data_dir(),
@@ -952,6 +1131,11 @@ pub async fn run(
         meetings: desktop.as_ref().map(|d| meetings::for_desktop(&config, d)),
         desktop,
     });
+    relay.access.wait_for_phone(config.waiting_for_phone());
+    let _ = relay.config.set(config.clone());
+    if let Ok(bound) = listener.local_addr() {
+        relay.access.listening_on(bound);
+    }
     if let Some(desktop) = &relay.desktop {
         desktop.spawn(relay.alert_sink());
     }
@@ -974,11 +1158,25 @@ pub async fn run(
         relay.status().ntfy,
         relay.apns.is_some(),
         relay.status().mirroring,
-        config.listen,
+        if config.waiting_for_phone() {
+            format!("{bind} until a phone pairs")
+        } else {
+            bind.clone()
+        },
         now_ms()
     );
     on_ready(relay.clone());
+    // Dropping `run` (or a Ctrl-C) must not leave the pairing listeners serving the network.
+    let _pairing = PairingListenersGuard(relay.clone());
+    let shutdown = {
+        let relay = relay.clone();
+        async move {
+            shutdown.await;
+            relay.stop_pairing_listeners();
+        }
+    };
     let served = serve(listener, relay.clone(), config.clone(), shutdown).await;
+    relay.close_pairing_listeners().await;
     relay.reclaim_handed_off_call().await;
     relay.stop_meetings();
     engine.stop();
@@ -997,11 +1195,98 @@ mod tests {
     use kumo_core::chat::transport::ChatCall;
     use kumo_core::chat::{ChatConnection, ChatTransport};
 
+    fn source<'a>(
+        result: anyhow::Result<Option<&'static str>>,
+    ) -> futures_util::future::BoxFuture<'a, anyhow::Result<Option<String>>> {
+        Box::pin(async move { result.map(|s| s.map(String::from)) })
+    }
+
+    #[tokio::test]
+    async fn first_found_takes_the_earliest_space() {
+        let space = first_found([source(Ok(Some("open"))), source(Ok(Some("default")))])
+            .await
+            .unwrap();
+        assert_eq!(space.as_deref(), Some("open"));
+        let space = first_found([source(Ok(None)), source(Ok(Some("default")))])
+            .await
+            .unwrap();
+        assert_eq!(space.as_deref(), Some("default"));
+    }
+
+    #[tokio::test]
+    async fn first_found_skips_a_failing_source() {
+        let space = first_found([
+            source(Ok(None)),
+            source(Err(anyhow::anyhow!("defaultSpace down"))),
+            source(Ok(Some("member"))),
+        ])
+        .await
+        .unwrap();
+        assert_eq!(space.as_deref(), Some("member"));
+    }
+
+    #[tokio::test]
+    async fn first_found_reports_an_error_only_when_nothing_is_found() {
+        let error = first_found([
+            source(Err(anyhow::anyhow!("desktop timed out"))),
+            source(Ok(None)),
+            source(Err(anyhow::anyhow!("spaces down"))),
+        ])
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "desktop timed out; spaces down");
+        assert_eq!(first_found([source(Ok(None))]).await.unwrap(), None);
+    }
+
+    #[test]
+    fn names_reads_every_known_item_shape() {
+        use serde_json::json;
+        assert_eq!(
+            names(&[
+                json!({ "name": "a" }),
+                json!({}),
+                json!({ "space": { "name": "b" } }),
+                json!({ "name": "", "spaceName": "c" }),
+                json!({ "name": "" }),
+            ]),
+            ["a", "b", "c"]
+        );
+        assert!(names(&[]).is_empty());
+    }
+
     struct Offline;
 
     impl ChatTransport for Offline {
         fn connect<'a>(&'a self, _space_name: &'a str) -> ChatCall<'a, ChatConnection> {
             Box::pin(async { Err(kumo_core::CoreError::Storage("offline".into())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn setup_initializes_only_a_missing_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relay.toml");
+        let created = load_or_init(&path, async || Ok("office".to_string()))
+            .await
+            .unwrap();
+        assert_eq!(created.space, "office");
+        assert!(config::has_secret(&created.secret));
+        assert!(created.local_until_paired);
+        assert_eq!(
+            Config::load(&path).unwrap().bind_address(),
+            "127.0.0.1:8787"
+        );
+
+        for text in [
+            "listen = '0.0.0.0:8787'\nsecret = ' '\nspace = 'office'\n",
+            "secret = \"",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let error = load_or_init(&path, async || panic!("must not initialize"))
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").starts_with("relay.toml "), "{error:#}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
     }
 

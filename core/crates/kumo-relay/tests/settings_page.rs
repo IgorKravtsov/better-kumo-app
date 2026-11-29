@@ -96,6 +96,11 @@ async fn the_page_opens_only_on_this_computer() {
         .await
         .unwrap();
     assert_eq!(html.status(), 200);
+    assert_eq!(
+        html.headers()["content-security-policy"],
+        "frame-ancestors 'none'"
+    );
+    assert_eq!(html.headers()["x-frame-options"], "DENY");
     assert!(html.text().await.unwrap().contains("Better Kumo settings"));
 
     let rebound = page
@@ -495,4 +500,65 @@ async fn events_need_the_secret_and_wait_for_the_next_one() {
     assert_eq!(next["events"][0]["person"]["name"], "Amy");
     assert_eq!(next["latest"], latest + 1);
     assert_eq!(next["desktop_connected"], false);
+}
+
+#[tokio::test]
+async fn serve_refuses_a_blank_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = Relay::new(RelayParts {
+        uid: "uid-me".into(),
+        data_dir: dir.path().to_path_buf(),
+        apns: None,
+        ntfy: None,
+        config_path: None,
+        agents_path: dir.path().join("agents.json"),
+        watch_path: dir.path().join("watch.json"),
+        desktop: None,
+        meetings: None,
+    });
+    let error = kumo_relay::serve(
+        listener,
+        relay,
+        Config::template("  ", "office"),
+        std::future::pending(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[tokio::test]
+async fn the_phones_section_lists_a_code_per_address_for_the_page_only() {
+    let page = Page::start().await;
+    let bare = page
+        .http
+        .get(format!("{}/settings/pair", page.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bare.status(), 403, "the codes hold the secret");
+
+    let opened = page
+        .request(reqwest::Method::POST, "/settings/pair")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opened.status(), 200);
+    let own = page
+        .request(reqwest::Method::GET, "/settings/pair")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(own.status(), 200);
+    assert_eq!(own.headers()["cache-control"], "no-store");
+    let body: Value = own.json().await.unwrap();
+    assert_eq!(body["phone_seen"], false);
+    for code in body["codes"].as_array().unwrap() {
+        let link = code["link"].as_str().unwrap();
+        assert!(link.starts_with("kumowatch://relay?url="), "{link}");
+        assert!(link.ends_with("&secret=secret-0123456789abcdef"), "{link}");
+        assert!(code["svg"].as_str().unwrap().starts_with("<?xml"));
+        assert!(["Tailscale", "Same Wi-Fi"].contains(&code["label"].as_str().unwrap()));
+    }
 }
