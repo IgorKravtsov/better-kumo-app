@@ -69,6 +69,7 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
         .route("/settings/report/log", get(report_log))
         .route(routes::DIAGNOSTICS, get(diagnostics))
         .route("/settings/mcp", get(mcp_setup))
+        .route("/settings/mcp/outdated", get(mcp_outdated))
         .route("/settings/pair", get(pair_codes).post(open_pairing))
         .route("/settings/ai-note", get(ai_note).put(put_ai_note))
         .route(
@@ -565,9 +566,32 @@ async fn mcp_setup(
     State(s): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
-) -> LocalResult<Json<crate::mcp_setup::McpSetup>> {
+) -> LocalResult<Json<McpSettings>> {
     local_call(&peer, &headers, s.config.port())?;
-    Ok(Json(crate::mcp_setup::current()))
+    Ok(Json(McpSettings {
+        setup: crate::mcp_setup::current(),
+        outdated: s.relay.stale_mcp().map(|m| m.notice()),
+    }))
+}
+
+/// Just the stale kumo-mcp notice, cheap enough for the page to poll while AI agents is open.
+async fn mcp_outdated(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<Json<serde_json::Value>> {
+    local_call(&peer, &headers, s.config.port())?;
+    Ok(Json(serde_json::json!({
+        "outdated": s.relay.stale_mcp().map(|m| m.notice()),
+    })))
+}
+
+#[derive(serde::Serialize)]
+struct McpSettings {
+    #[serde(flatten)]
+    setup: crate::mcp_setup::McpSetup,
+    /// Set while an AI agent still runs a kumo-mcp older than this Relay.
+    outdated: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -772,6 +796,12 @@ async fn events(
     axum::extract::Query(query): axum::extract::Query<EventsQuery>,
 ) -> Result<Json<kumo_core::events::EventsPage>, ApiError> {
     authorized(&headers, &s.secret)?;
+    if let Some(agent) = headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+    {
+        s.relay.saw_mcp(agent);
+    }
     Ok(Json(
         s.relay
             .events(
@@ -910,6 +940,7 @@ async fn status_body(relay: &Relay) -> Json<RelayStatus> {
         agents: Some(relay.agents_enabled()),
         idle_seconds: crate::idle::idle_seconds(),
         phone_idle_seconds: relay.phone_idle_seconds(),
+        stale_kumo_mcp: status.stale_mcp.map(|s| s.version),
     })
 }
 

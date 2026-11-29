@@ -8,6 +8,7 @@ pub mod events;
 mod folder_picker;
 mod idle;
 pub mod mcp_setup;
+pub mod mcp_version;
 mod meetings;
 pub mod network;
 pub mod pair_page;
@@ -129,6 +130,7 @@ pub struct Relay {
     /// Set by the tray app: 0 none (a standalone relay), 1 cannot update itself, 2 can.
     auto_update_support: std::sync::atomic::AtomicU8,
     access: access::NetworkAccess,
+    mcp_versions: mcp_version::McpVersions,
     config: std::sync::OnceLock<Config>,
 }
 
@@ -157,6 +159,8 @@ pub struct RelayStatus {
     pub desktop_connected: bool,
     pub phone_in_call: bool,
     pub notifications: NotificationProfile,
+    /// An AI agent is still running a kumo-mcp older than this Relay.
+    pub stale_mcp: Option<mcp_version::StaleMcp>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -215,6 +219,7 @@ impl Relay {
             auto_update_support: std::sync::atomic::AtomicU8::new(0),
             config: std::sync::OnceLock::new(),
             access: access::NetworkAccess::default(),
+            mcp_versions: mcp_version::McpVersions::default(),
         })
     }
 
@@ -232,7 +237,18 @@ impl Relay {
             desktop_connected: self.desktop.as_ref().is_some_and(|d| d.connected()),
             phone_in_call: self.desktop.as_ref().is_some_and(|d| d.handed_off()),
             notifications: self.notifications(),
+            stale_mcp: self.stale_mcp(),
         }
+    }
+
+    /// Just the stale kumo-mcp notice, for callers that poll it without a whole status snapshot.
+    pub fn stale_mcp(&self) -> Option<mcp_version::StaleMcp> {
+        self.mcp_versions.stale()
+    }
+
+    /// Called with the `User-Agent` of each authorized `/v1/events` request.
+    pub fn saw_mcp(&self, user_agent: &str) {
+        self.mcp_versions.saw(user_agent);
     }
 
     pub fn notifications(&self) -> NotificationProfile {

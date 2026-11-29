@@ -7,6 +7,8 @@ use kumo_core::events::EventsPage;
 use crate::kumo::{relay_config, relay_setting};
 
 const SLACK: Duration = Duration::from_secs(10);
+/// The Relay reads this to tell the user when an AI agent still runs an older kumo-mcp.
+pub const USER_AGENT: &str = concat!("kumo-mcp/", env!("CARGO_PKG_VERSION"));
 
 pub struct RelayTarget {
     url: String,
@@ -57,6 +59,7 @@ impl RelayTarget {
         }
         let response = http
             .get(&self.url)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
             .bearer_auth(&self.secret)
             .query(&query)
             .timeout(wait + SLACK)
@@ -243,5 +246,38 @@ mod tests {
         assert_eq!(missed(Some(&at_seven), &page("new", 9, &[4, 5])), 3);
         // Chat seq 8 kept while office seq 9 was evicted.
         assert_eq!(missed(Some(&at_seven), &page("b", 12, &[8, 10, 12])), 2);
+    }
+
+    #[tokio::test]
+    async fn names_itself_to_the_relay() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let app = axum::Router::new().route(
+            routes::EVENTS,
+            axum::routing::get({
+                let seen = seen.clone();
+                move |headers: axum::http::HeaderMap| async move {
+                    *seen.lock().unwrap() = headers[axum::http::header::USER_AGENT]
+                        .to_str()
+                        .unwrap()
+                        .to_string();
+                    axum::Json(EventsPage {
+                        boot: "b".into(),
+                        latest: 0,
+                        events: Vec::new(),
+                        desktop_connected: true,
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let relay = target(&format!("listen = '127.0.0.1:{port}'\nsecret = 's3cr3t'\n")).unwrap();
+        let http = kumo_core::http::build_http_client().unwrap();
+        relay.fetch(&http, None, Duration::ZERO).await.unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            format!("kumo-mcp/{}", env!("CARGO_PKG_VERSION"))
+        );
     }
 }

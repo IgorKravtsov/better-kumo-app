@@ -2264,6 +2264,7 @@ dependencies = [
  "qrcode",
  "regex",
  "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "subtle",

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Set up Better Kumo</title>
 <style>/*UI_CSS*/</style>
+<style>.visually-hidden{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}</style>
 </head>
 <body>
 <aside>
@@ -22,6 +23,8 @@
   </footer>
 </main>
 <div class="dragbar" id="dragbar"></div>
+<!-- Always mounted and never hidden, so screen readers hear the kumo-mcp notice when it appears on Extras. -->
+<div class="visually-hidden" id="mcp-outdated-live" role="status" aria-live="polite"></div>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -223,6 +226,7 @@ const VIEWS = {
       <div class="eyebrow">Step 4 · Optional</div>
       <h1>A few more things</h1>
       <p class="lead">You can change all of these later in the menu bar or in Settings.</p>
+      <div class="card warn" id="mcp-outdated" hidden><div class="title">Restart kumo-mcp</div><div class="sub"></div></div>
       <div class="card">
         ${toggle("agents", "Let AI agents read my chat", "Claude Code, Codex and other agents get your Kumospace chat over MCP.", a.enabled)}
         ${a.enabled ? `<details id="commands" ${ui.commandsOpen ? "open" : ""}>
@@ -306,6 +310,18 @@ function render() {
       auto_update: d.settings.auto_update, meetings_auto_start: d.meetings.auto_start,
     };
     for (const input of $("content").querySelectorAll("input[data-setting]")) input.checked = !!on[input.dataset.setting];
+    // The notice comes and goes on its own: only this placeholder changes, so the step keeps focus and selection.
+    const outdated = $("mcp-outdated");
+    const text = outdated ? d.agents.outdated || "" : "";
+    if (outdated) {
+      const sub = outdated.querySelector(".sub");
+      if (sub.textContent !== text) sub.textContent = text;
+      outdated.hidden = !text;
+    }
+    // The visible card sits in a step that is re-rendered and hidden; this region announces it.
+    const live = $("mcp-outdated-live");
+    const said = text ? `Restart kumo-mcp. ${text}` : "";
+    if (live.textContent !== said) live.textContent = said;
   }
   $("back").style.visibility = ui.step === 0 || cur() === "done" ? "hidden" : "visible";
   $("skip").hidden = !STEPS[ui.step].optional;

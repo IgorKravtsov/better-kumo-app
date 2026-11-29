@@ -763,6 +763,23 @@ file counts as off.
   `~/.local/share/kumowatch-mcp/` stay readable. To shut an agent out for sure, remove `kumo-mcp` from its MCP
   servers (see Uninstalling).
 
+**After an update, restart kumo-mcp.** Better Kumo and `kumo-mcp` update together, but a running `kumo-mcp` keeps its
+old version until it restarts: an agent keeps the `kumo-mcp` it started until the agent (or its MCP server) restarts,
+and `kumo-mcp serve-http` (§6.6) runs on its own on the office computer until you restart it. An older `kumo-mcp` can
+stop seeing office events once Better Kumo logs a new kind of event. When an older `kumo-mcp` asks Better Kumo for
+office events, Better Kumo says so: the menu shows *⚠ kumo-mcp x.y.z is out of date · restart agent or server* (click it
+to open Settings → AI agents), and Settings → AI agents and the Setup guide show *kumo-mcp is out of date (x.y.z,
+Better Kumo a.b.c). Restart your AI agent if it starts kumo-mcp, or restart the standalone kumo-mcp server if you use it
+over HTTP (kumo-mcp serve-http).* If your agent starts `kumo-mcp`, quit and reopen it (in Claude Code, `/mcp` can
+reconnect the server; in Codex, start a new session). If you run `kumo-mcp serve-http`, stop it and start it again;
+restarting the agents on other computers doesn't help. The notice goes away ten minutes after the old `kumo-mcp` last
+asked, even while a current one asks too: an old one may still run beside it. A version is compared by SemVer, so a
+prerelease (`0.3.0-rc.1`) counts as older than its release (`0.3.0`); a version that can't be read shows as *an unknown
+version*. `kumo-mcp` names itself in its `User-Agent` (`kumo-mcp/<version>`). Older builds sent `kumowatch/<version>`
+and are recognized by that on `GET /v1/events`, which nothing else in Better Kumo calls. A program of your own that
+sends such a `User-Agent` to `/v1/events` can raise the notice too. `GET /v1/status` carries the old version as
+`stale_kumo_mcp` (`""` when it sent none or an unreadable one), absent otherwise.
+
 **Safety.** Messages are written by other people, and an agent that reads them can be talked into things. So:
 
 - Keep the writing tools (`send_message`, `react`, `mark_read`, `edit_message`, `delete_message`) on *ask every time*

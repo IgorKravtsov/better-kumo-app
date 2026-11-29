@@ -300,6 +300,7 @@
 <h1>AI agents</h1>
 <p class="lead">kumo-mcp gives Claude Code, Codex and other AI agents your Kumospace chat. Run the command in Terminal, then start a new agent session.</p>
 <section class="card" id="mcp">
+  <div class="message error" id="mcp-outdated" hidden></div>
   <div id="mcp-agents"></div>
   <div class="message" id="mcp-message"></div>
   <div class="row">
@@ -748,9 +749,33 @@ function agentRow(a) {
   return row;
 }
 
+// In the tray app its push (betterKumo.update) is the only writer of the notice, so a late reply
+// can't undo it; a browser tab polls instead, and only the latest request may write.
+const mcpPushed = !!window.ipc;
+let mcpOutdatedAsked = 0;
+function showMcpOutdated(text) {
+  const el = $("mcp-outdated");
+  if (el.textContent !== (text || "")) el.textContent = text || "";
+  el.hidden = !text;
+}
+async function fetchMcpOutdated(path, read) {
+  const asked = ++mcpOutdatedAsked;
+  const reply = await call({ method: "GET", path });
+  if (!mcpPushed && asked === mcpOutdatedAsked) showMcpOutdated(read(reply));
+  return reply;
+}
+async function refreshMcpOutdated() {
+  if (mcpPushed) return;
+  try {
+    await fetchMcpOutdated("/settings/mcp/outdated", (r) => r.outdated);
+  } catch {
+    // refreshMcp shows the error; a missed poll keeps the last notice.
+  }
+}
+
 async function refreshMcp() {
   try {
-    const m = await call({ method: "GET", path: "/settings/mcp" });
+    const m = await fetchMcpOutdated("/settings/mcp", (r) => r.outdated);
     $("mcp-agents").replaceChildren(...m.agents.map(agentRow));
     showWatchPrompt(m.watch);
     $("mcp-message").textContent = "";
@@ -1229,6 +1254,7 @@ function showPane(id) {
   phonesRun++;
   if (id === "phones") showPhones();
   if (id === "recordings") refreshList();
+  if (id === "agents") refreshMcp();
 }
 $("nav").addEventListener("click", (e) => {
   const li = e.target.closest("li[data-pane]");
@@ -1348,6 +1374,7 @@ window.betterKumo = {
       : d.relay.state === "problem" ? d.relay.problem : "Starts once Kumospace is connected";
     $("start-at-login").checked = d.settings.start_at_login;
     $("keep-kumospace-open").checked = d.settings.keep_kumospace_open;
+    if (d.agents) showMcpOutdated(d.agents.outdated);
   },
 };
 if (app) {
@@ -1377,6 +1404,7 @@ addEventListener("focus", refreshPlaces);
 setInterval(refresh, 1000);
 setInterval(refreshList, 2000);
 addEventListener("focus", refreshMcp);
+setInterval(() => { if (!document.hidden && !$("pane-agents").hidden) refreshMcpOutdated(); }, 5000);
 addEventListener("focus", refreshAutoUpdate);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshMcp(); refreshAutoUpdate(); } });
 </script>

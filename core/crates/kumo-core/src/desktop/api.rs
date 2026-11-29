@@ -105,6 +105,11 @@ pub struct RelayStatus {
     /// 0 while a handoff lease is held; `None` before any of these since the Relay started.
     #[serde(default)]
     pub phone_idle_seconds: Option<u64>,
+    /// The version of a kumo-mcp older than the Relay that asked for events in the last ten
+    /// minutes ("" when it sent none or an unreadable one): the AI agent that started it, or a
+    /// standalone `kumo-mcp serve-http`, must restart to pick up the new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_kumo_mcp: Option<String>,
 }
 
 fn first_api() -> u32 {

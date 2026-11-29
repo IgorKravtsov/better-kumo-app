@@ -44,6 +44,7 @@ struct Items {
     restart: MenuItem,
     keep_open: CheckMenuItem,
     agents: CheckMenuItem,
+    mcp_outdated: MenuItem,
     meetings: MenuItem,
     record_now: MenuItem,
     auto_start: CheckMenuItem,
@@ -192,6 +193,7 @@ fn build_menu(keep_open: bool, updater: &Updater) -> (Menu, Items) {
             AgentAccess::load(&AgentAccess::default_path()).enabled,
             None,
         ),
+        mcp_outdated: MenuItem::new("", true, None),
         meetings: MenuItem::new("Meetings: starting…", false, None),
         record_now: MenuItem::new("Start recording now", false, None),
         auto_start: CheckMenuItem::new("Start recording automatically", false, false, None),
@@ -334,6 +336,40 @@ fn refresh(items: &Items, status: &Status<Arc<Relay>>) {
             .is_some_and(|r| r.meetings_auto_start()),
     );
     items.open_meetings.set_enabled(meetings.is_some());
+}
+
+/// An AI agent, or a standalone `kumo-mcp serve-http`, keeps an old kumo-mcp running after an
+/// update until it restarts.
+fn refresh_mcp(menu: &Menu, items: &Items, status: &Status<Arc<Relay>>) {
+    let stale = status.relay.as_ref().and_then(|r| r.stale_mcp());
+    let position = menu
+        .items()
+        .iter()
+        .position(|item| item.id() == items.mcp_outdated.id());
+    match (stale, position) {
+        (Some(stale), position) => {
+            let version = if stale.version.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", stale.version)
+            };
+            items.mcp_outdated.set_text(format!(
+                "⚠ kumo-mcp{version} is out of date · restart agent or server"
+            ));
+            if position.is_none()
+                && let Some(agents) = menu
+                    .items()
+                    .iter()
+                    .position(|i| i.id() == items.agents.id())
+            {
+                let _ = menu.insert(&items.mcp_outdated, agents + 1);
+            }
+        }
+        (None, Some(_)) => {
+            let _ = menu.remove(&items.mcp_outdated);
+        }
+        (None, None) => {}
+    }
 }
 
 fn refresh_update(
@@ -745,6 +781,9 @@ fn main() {
         let Some(items) = items.as_ref() else { return };
         let snapshot = status.lock().map(|s| s.clone()).unwrap_or_default();
         refresh(items, &snapshot);
+        if let Some(menu) = &tray_menu {
+            refresh_mcp(menu, items, &snapshot);
+        }
 
         let mut cx = WindowContext {
             windows: &mut windows,
@@ -920,6 +959,8 @@ fn main() {
                 }
             } else if id == items.settings.id() {
                 cx.show(Kind::Settings, None);
+            } else if id == items.mcp_outdated.id() {
+                cx.show(Kind::Settings, Some(Section::Agents));
             } else if id == items.open_meetings.id() {
                 if let Some(folder) = snapshot.relay.as_ref().and_then(|r| r.meetings_folder()) {
                     let _ = std::fs::create_dir_all(&folder);
