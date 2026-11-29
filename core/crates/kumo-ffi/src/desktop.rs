@@ -799,8 +799,12 @@ impl RelayClient {
             + Send
             + 'static,
     {
+        let asked = self.inner.pairing();
         let status = self.call_relay(f).await?;
-        self.inner.storage.save_mirroring(status.mirroring);
+        // A late reply from a relay forgotten or replaced meanwhile must not overwrite the switch the widget reads.
+        if asked.is_some() && self.inner.pairing() == asked {
+            self.inner.storage.save_mirroring(status.mirroring);
+        }
         Ok(status.into())
     }
 
@@ -835,11 +839,12 @@ impl RelayClient {
 }
 
 impl Inner {
+    fn pairing(&self) -> Option<core::RelayPairing> {
+        self.pairing.lock().ok().and_then(|p| p.clone())
+    }
+
     fn client(&self) -> Result<core::RelayClient, core::RelayError> {
-        self.pairing
-            .lock()
-            .ok()
-            .and_then(|p| p.clone())
+        self.pairing()
             .map(|p| core::RelayClient::new(self.http.clone(), p))
             .ok_or(core::RelayError::NotPaired)
     }

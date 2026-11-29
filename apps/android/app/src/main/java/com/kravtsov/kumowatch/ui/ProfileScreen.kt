@@ -124,6 +124,7 @@ fun ProfileScreen(state: AppState, onBack: () -> Unit) {
             val officeStatus by state.myStatus.collectAsState()
             var pickedStatus by remember { mutableStateOf<MyStatus?>(null) }
             val paired = state.relay.isPaired()
+            val pairingRevision by state.pairings.collectAsState()
             var status by remember { mutableStateOf<RelayStatus?>(null) }
             var statusFailed by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
@@ -144,7 +145,7 @@ fun ProfileScreen(state: AppState, onBack: () -> Unit) {
                 status = current
             }
             var statusAttempt by remember { mutableStateOf(0) }
-            LaunchedEffect(paired, statusAttempt) {
+            LaunchedEffect(paired, pairingRevision, statusAttempt) {
                 status = null
                 statusFailed = false
                 if (paired) {

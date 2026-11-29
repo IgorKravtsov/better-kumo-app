@@ -300,6 +300,8 @@ struct RelaySection: View {
         }
         .onChange(of: model.relayRevision) {
             status = nil
+            topic = ""
+            server = ""
             error = nil
             busy = false
             notice = model.relay.isPaired() ? nil : "Relay forgotten"
@@ -345,7 +347,7 @@ struct RelaySection: View {
         busy = true
         Task {
             notice = nil
-            if await run({ try await model.relay.setNtfy(topic: value.isEmpty ? nil : value, server: newServer) }) {
+            if await run(revision: revision, { try await model.relay.setNtfy(topic: value.isEmpty ? nil : value, server: newServer) }) {
                 notice = value.isEmpty ? "ntfy turned off" : "ntfy settings saved"
                 topic = self.status?.ntfyTopic ?? ""
                 server = ntfyServerField(server: self.status?.ntfyServer)
@@ -376,9 +378,9 @@ struct RelaySection: View {
     }
 
     @discardableResult
-    private func run(_ action: () async throws -> RelayStatus?) async -> Bool {
-        guard model.relay.isPaired() else { return false }
+    private func run(revision expected: Int? = nil, _ action: () async throws -> RelayStatus?) async -> Bool {
         let revision = model.relayRevision
+        guard model.relay.isPaired(), revision == expected ?? revision else { return false }
         busy = true
         let result: Result<RelayStatus?, Error>
         do { result = .success(try await action()) } catch { result = .failure(error) }

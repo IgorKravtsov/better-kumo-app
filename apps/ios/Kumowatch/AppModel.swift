@@ -279,9 +279,9 @@ final class AppModel {
     }
 
     func didReceiveDeviceToken(_ token: String) {
-        guard relay.isPaired() else { return }
-        let revision = relayRevision
         Task {
+            guard relay.isPaired() else { return }
+            let revision = relayRevision
             do {
                 try await relay.registerDevice(token: token, name: UIDevice.current.name)
             } catch where revision == relayRevision {
