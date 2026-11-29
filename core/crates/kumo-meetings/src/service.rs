@@ -122,6 +122,8 @@ pub struct Meetings {
     runtime: tokio::runtime::Handle,
     inner: Mutex<Inner>,
     jobs: Arc<tokio::sync::Mutex<()>>,
+    /// Taken by a settings save and by tidying while it decides on and deletes expired audio.
+    retention: std::sync::Mutex<()>,
     /// One tidy pass at a time; a request while one runs makes it go round once more.
     tidying: std::sync::atomic::AtomicBool,
     tidy_again: std::sync::atomic::AtomicBool,
@@ -180,6 +182,7 @@ impl Meetings {
             module: deps.module,
             transcriber: deps.transcriber,
             jobs: Arc::new(tokio::sync::Mutex::new(())),
+            retention: std::sync::Mutex::new(()),
             tidying: Default::default(),
             tidy_again: Default::default(),
             stopped: Default::default(),
@@ -272,7 +275,7 @@ impl Meetings {
             let more = tokio::task::spawn_blocking(move || {
                 let _job = job;
                 let now_ms = Timestamp::now().as_millisecond();
-                crate::storage::tidy_one(&folder, &dir, &me.config(), now_ms)
+                crate::storage::tidy_one(&folder, &dir, || me.config(), &me.retention, now_ms)
             })
             .await
             .unwrap_or(false);
@@ -291,7 +294,9 @@ impl Meetings {
         self.inner().config.clone()
     }
 
+    /// Waits for a tidy pass deleting expired audio under the old policy, never for compression.
     pub fn set_config(&self, config: MeetingsConfig) {
+        let _policy = self.retention.lock().unwrap_or_else(|e| e.into_inner());
         let mut inner = self.inner();
         inner.detector.set_rules(config.rules());
         if config.model != inner.config.model {
@@ -1115,6 +1120,22 @@ mod tests {
             rig.page.announced.lock().unwrap().as_slice(),
             [ANNOUNCEMENT]
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_settings_save_waits_while_expired_audio_is_being_deleted() {
+        let rig = Rig::new();
+        let deleting = rig.meetings.retention.lock().unwrap();
+        let meetings = rig.meetings.clone();
+        let mut config = meetings.config();
+        config.audio_days = 7;
+        let save = std::thread::spawn(move || meetings.set_config(config));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!save.is_finished());
+        assert_eq!(rig.meetings.inner().config.audio_days, 0);
+        drop(deleting);
+        save.join().unwrap();
+        assert_eq!(rig.meetings.config().audio_days, 7);
     }
 
     #[tokio::test(flavor = "multi_thread")]

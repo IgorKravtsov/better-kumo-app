@@ -158,26 +158,41 @@ pub fn settle(recorded: &RecordedMeeting, config: &MeetingsConfig, now_ms: i64) 
 /// here. Turning Keep the audio off applies to meetings transcribed from then on, so audio kept
 /// before stays until that limit or the Delete audio button. False once the folder setting has
 /// moved away.
-pub fn tidy_one(folder: &Path, dir: &Path, config: &MeetingsConfig, now_ms: i64) -> bool {
-    if config.folder() != folder {
-        return false;
+/// `config` is read under `retention`, the lock a settings save also takes, and the expired audio
+/// is deleted before letting go: a save never reports success while the old policy still deletes.
+pub fn tidy_one(
+    folder: &Path,
+    dir: &Path,
+    config: impl Fn() -> MeetingsConfig,
+    retention: &std::sync::Mutex<()>,
+    now_ms: i64,
+) -> bool {
+    if !transcribed_with_audio(dir) {
+        return config().folder() == folder;
     }
-    if transcribed_with_audio(dir)
-        && let Ok(recorded) = RecordedMeeting::load(dir)
+    let Ok(recorded) = RecordedMeeting::load(dir) else {
+        return config().folder() == folder;
+    };
     {
-        if expired(&recorded, config, now_ms) {
+        let _policy = retention.lock().unwrap_or_else(|e| e.into_inner());
+        let config = config();
+        if config.folder() != folder {
+            return false;
+        }
+        if expired(&recorded, &config, now_ms) {
             remove_audio(&recorded);
-        } else {
-            finish_compressing(&recorded);
+            return true;
         }
     }
+    finish_compressing(&recorded);
     true
 }
 
 /// `config` is read before each meeting, so a change saved meanwhile applies at once.
 pub fn tidy(folder: &Path, config: impl Fn() -> MeetingsConfig, now_ms: i64) {
+    let retention = std::sync::Mutex::new(());
     for dir in settled_meetings(folder) {
-        if !tidy_one(folder, &dir, &config(), now_ms) {
+        if !tidy_one(folder, &dir, &config, &retention, now_ms) {
             return;
         }
     }
