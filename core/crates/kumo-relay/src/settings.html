@@ -1038,18 +1038,34 @@ $("report").addEventListener("click", async () => {
   }
 });
 
-// Switches the app owns. A save shows as done only once the relay answers; a failure says why.
+// Switches saved over HTTP. While a save runs the switch stays disabled and refreshes leave it alone;
+// a failed save goes back to the last value the relay confirmed.
 function showSaved(message, error) {
-  message.textContent = error ? String(error.message || error) : "Saved";
-  message.className = error ? "message error" : "message ok";
+  message.textContent = error === "saving" ? "Saving…" : error ? String(error.message || error) : "Saved";
+  message.className = error && error !== "saving" ? "message error" : error ? "message" : "message ok";
+}
+
+const confirmed = {};
+let desktopSaving = false;
+let agentsSaving = false;
+// Bumped by every read and save, so a read that started before a save cannot land after it.
+let desktopSeq = 0;
+let agentsSeq = 0;
+
+function showDesktop(d) {
+  confirmed.start_at_login = d.start_at_login;
+  confirmed.keep_kumospace_open = d.keep_kumospace_open;
+  $("start-at-login").checked = d.start_at_login;
+  $("keep-kumospace-open").checked = d.keep_kumospace_open;
 }
 
 async function refreshDesktopSwitches(tries = 1) {
   try {
+    const mine = ++desktopSeq;
     const d = await call({ method: "GET", path: "/settings/desktop" });
+    if (desktopSaving || mine !== desktopSeq) return;
     $("desktop-switches").hidden = false;
-    $("start-at-login").checked = d.start_at_login;
-    $("keep-kumospace-open").checked = d.keep_kumospace_open;
+    showDesktop(d);
   } catch (e) {
     // A relay running without the app has none of these; a relay that just started gets them within a second.
     if (e.status !== 404) showSaved($("desktop-message"), e);
@@ -1059,25 +1075,29 @@ async function refreshDesktopSwitches(tries = 1) {
 
 for (const [id, key] of [["start-at-login", "start_at_login"], ["keep-kumospace-open", "keep_kumospace_open"]]) {
   $(id).addEventListener("change", async (e) => {
-    const input = e.target;
-    input.disabled = true;
+    desktopSaving = true;
+    desktopSeq++;
+    for (const other of ["start-at-login", "keep-kumospace-open"]) $(other).disabled = true;
+    showSaved($("desktop-message"), "saving");
     try {
-      const d = await call({ method: "PUT", path: "/settings/desktop", body: { [key]: input.checked } });
-      $("start-at-login").checked = d.start_at_login;
-      $("keep-kumospace-open").checked = d.keep_kumospace_open;
+      showDesktop(await call({ method: "PUT", path: "/settings/desktop", body: { [key]: e.target.checked } }));
       showSaved($("desktop-message"));
     } catch (err) {
-      input.checked = !input.checked;
+      e.target.checked = confirmed[key];
       showSaved($("desktop-message"), err);
     } finally {
-      input.disabled = false;
+      desktopSaving = false;
+      for (const other of ["start-at-login", "keep-kumospace-open"]) $(other).disabled = false;
     }
   });
 }
 
 async function refreshAgents() {
   try {
+    const mine = ++agentsSeq;
     const a = await call({ method: "GET", path: "/settings/agents" });
+    if (agentsSaving || mine !== agentsSeq) return;
+    confirmed.agents = a.enabled;
     $("agents-on").checked = a.enabled;
     $("agents-on").disabled = false;
   } catch (e) {
@@ -1087,15 +1107,20 @@ async function refreshAgents() {
 
 $("agents-on").addEventListener("change", async () => {
   const input = $("agents-on");
+  agentsSaving = true;
+  agentsSeq++;
   input.disabled = true;
+  showSaved($("agents-message"), "saving");
   try {
     const a = await call({ method: "PUT", path: "/settings/agents", body: { enabled: input.checked } });
+    confirmed.agents = a.enabled;
     input.checked = a.enabled;
     showSaved($("agents-message"));
   } catch (e) {
-    input.checked = !input.checked;
+    input.checked = confirmed.agents;
     showSaved($("agents-message"), e);
   } finally {
+    agentsSaving = false;
     input.disabled = false;
   }
 });
@@ -1484,7 +1509,8 @@ addEventListener("focus", refreshPlaces);
 setInterval(refresh, 1000);
 setInterval(refreshList, 2000);
 addEventListener("focus", refreshMcp);
-setInterval(() => { if (!document.hidden && !$("pane-agents").hidden) refreshMcpOutdated(); }, 5000);
+// A paired phone can switch agent access too.
+setInterval(() => { if (!document.hidden && !$("pane-agents").hidden) { refreshMcpOutdated(); refreshAgents(); } }, 5000);
 for (const f of [refreshAutoUpdate, refreshDesktopSwitches, refreshAgents]) addEventListener("focus", () => f());
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { refreshMcp(); refreshAutoUpdate(); refreshDesktopSwitches(); refreshAgents(); }

@@ -46,7 +46,12 @@ pub fn guide_at_start(path: &Path, relay_configured: bool) -> anyhow::Result<boo
     }
 }
 
+/// Settings and the guide write this file from different threads; each write reads the whole file and
+/// renames the same temporary file over it.
+static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn set(path: &Path, key: &str, value: bool) -> anyhow::Result<()> {
+    let _write = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut settings = read(path);
     settings[key] = Value::Bool(value);
     if let Some(dir) = path.parent() {

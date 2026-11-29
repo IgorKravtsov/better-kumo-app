@@ -194,6 +194,8 @@ struct Switches {
     /// Cached: asking the system on every refresh can be slow.
     login: AtomicBool,
     settings_path: std::path::PathBuf,
+    /// Saving and the live value change together, so two calls cannot leave them disagreeing.
+    keep_open_write: Mutex<()>,
 }
 
 impl Switches {
@@ -224,6 +226,10 @@ impl kumo_relay::DesktopSwitches for Switches {
     }
 
     fn set_keep_kumospace_open(&self, on: bool) -> anyhow::Result<()> {
+        let _write = self
+            .keep_open_write
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         settings::set_keep_kumospace_open(&self.settings_path, on)?;
         self.keep_open.store(on, Ordering::Relaxed);
         Ok(())
@@ -655,6 +661,7 @@ fn main() {
                 .unwrap_or(false),
         ),
         settings_path: settings_path.clone(),
+        keep_open_write: Mutex::new(()),
     });
     let status: Shared<Arc<Relay>> = Arc::new(Mutex::new(Status::default()));
     let (stop_tx, stop_rx) = watch::channel(false);

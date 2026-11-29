@@ -578,17 +578,18 @@ async fn open_meetings_folder(
         StatusCode::CONFLICT,
         "meetings need the Kumospace desktop app".into(),
     ))?;
-    std::fs::create_dir_all(&folder)
-        .map_err(|e| rejected(anyhow::anyhow!("cannot create {}: {e}", folder.display())))?;
-    // The folder setting takes any path: never open a file that sits there.
-    if !folder.is_dir() {
-        return Err(rejected(anyhow::anyhow!(
-            "{} is not a folder",
-            folder.display()
-        )));
-    }
-    open::that_detached(&folder)
-        .map_err(|e| rejected(anyhow::anyhow!("cannot open {}: {e}", folder.display())))?;
+    // The folder can be on a network drive that stalls.
+    tokio::task::spawn_blocking(move || {
+        use anyhow::Context;
+        std::fs::create_dir_all(&folder)
+            .with_context(|| format!("cannot create {}", folder.display()))?;
+        // The folder setting takes any path: never open a file that sits there.
+        anyhow::ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+        open::that_detached(&folder).with_context(|| format!("cannot open {}", folder.display()))
+    })
+    .await
+    .map_err(|e| rejected(anyhow::anyhow!("{e}")))?
+    .map_err(rejected)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
