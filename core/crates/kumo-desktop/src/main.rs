@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod actions;
+mod cli;
 mod icon;
 mod kumospace;
 mod launch_agents;
@@ -486,6 +487,8 @@ fn apply(
                 eprintln!("meetings: {e:#}");
             }
         }
+        Action::InstallCli => cx.gatherer.cli.install(),
+        Action::CheckCli => cx.gatherer.cli.check(),
         Action::ShowPairing => {
             if let Some(relay) = relay
                 && let Some(config) = relay.config().cloned()

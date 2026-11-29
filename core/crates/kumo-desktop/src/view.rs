@@ -5,6 +5,7 @@ use kumo_relay::mcp_setup::AgentSetup;
 use kumo_relay::pair_page::PairCode;
 use serde::Serialize;
 
+use crate::cli::{Cli, CliView};
 use crate::kumospace::DesktopAppState;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -15,6 +16,7 @@ pub struct DesktopView {
     pub phone: PhoneView,
     pub meetings: MeetingsView,
     pub agents: AgentsView,
+    pub cli: CliView,
     pub settings: SettingsView,
 }
 
@@ -105,6 +107,7 @@ pub struct Inputs {
     pub codes: Vec<PairCode>,
     pub addresses: usize,
     pub agents: AgentsView,
+    pub cli: CliView,
     pub settings: SettingsView,
 }
 
@@ -118,6 +121,7 @@ impl DesktopView {
             codes,
             addresses,
             agents,
+            cli,
             settings,
         } = inputs;
         let app = match desktop_app {
@@ -172,6 +176,7 @@ impl DesktopView {
                 auto_start: facts.meetings_auto_start,
             },
             agents,
+            cli,
             settings,
         }
     }
@@ -179,6 +184,8 @@ impl DesktopView {
 
 /// Caches the interface scan and the agents' config reads, which are too slow for every refresh.
 pub struct Gatherer {
+    /// Asks the user's shell for its PATH, so it checks only when the guide opens or asks.
+    pub cli: Cli,
     codes: Vec<PairCode>,
     addresses: usize,
     agents: Vec<AgentSetup>,
@@ -190,6 +197,7 @@ const SLOW_REFRESH: std::time::Duration = std::time::Duration::from_secs(4);
 impl Gatherer {
     pub fn new() -> Self {
         Self {
+            cli: Cli::new(),
             codes: Vec::new(),
             addresses: 0,
             agents: Vec::new(),
@@ -209,6 +217,9 @@ impl Gatherer {
         let relay = status.relay.as_ref();
         let config = relay.and_then(|r| r.config());
         // Only the guide shows the codes and the agents; Settings reads its own routes.
+        if guide_open {
+            self.cli.check_once();
+        }
         if guide_open && self.refreshed.is_none_or(|t| t.elapsed() >= SLOW_REFRESH) {
             self.refreshed = Some(std::time::Instant::now());
             self.agents = kumo_relay::mcp_setup::current().agents;
@@ -251,6 +262,7 @@ impl Gatherer {
                 enabled: agents_enabled,
                 list: self.agents.clone(),
             },
+            cli: self.cli.view(),
             settings,
         })
     }
@@ -276,6 +288,7 @@ mod tests {
                 enabled: true,
                 list: Vec::new(),
             },
+            cli: Cli::new().view(),
             settings: SettingsView {
                 start_at_login: true,
                 keep_kumospace_open: true,
