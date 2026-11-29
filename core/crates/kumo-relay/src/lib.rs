@@ -896,6 +896,7 @@ fn new_config(space: &str, ntfy_topic: Option<String>) -> anyhow::Result<Config>
     getrandom::fill(&mut secret_bytes).map_err(|e| anyhow::anyhow!("no system randomness: {e}"))?;
     let secret: String = secret_bytes.iter().map(|b| format!("{b:02x}")).collect();
     let mut config = Config::template(&secret, space);
+    config.listen = format!("0.0.0.0:{}", config::free_port());
     config.ntfy = ntfy_topic.map(|topic| config::NtfyConfig {
         server: "https://ntfy.sh".into(),
         topic,
@@ -1365,9 +1366,10 @@ mod tests {
         assert_eq!(created.space, "office");
         assert!(config::has_secret(&created.secret));
         assert!(created.local_until_paired);
+        assert!((config::DEFAULT_PORT..config::DEFAULT_PORT + 50).contains(&created.port()));
         assert_eq!(
             Config::load(&path).unwrap().bind_address(),
-            "127.0.0.1:8787"
+            format!("127.0.0.1:{}", created.port())
         );
 
         for text in [

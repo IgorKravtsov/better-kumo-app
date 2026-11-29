@@ -3,6 +3,23 @@ use std::path::{Path, PathBuf};
 use kumo_meetings::MeetingsConfig;
 use serde::{Deserialize, Serialize};
 
+/// 8787 clashed with other local servers (T4 Code); 8788 is `kumo-mcp serve-http`.
+pub const DEFAULT_PORT: u16 = 8790;
+
+/// The first port from `DEFAULT_PORT` that nothing listens on, for a new relay.toml: changing it
+/// later means pairing the phone again, so it is chosen only once.
+pub fn free_port() -> u16 {
+    (DEFAULT_PORT..DEFAULT_PORT + 50)
+        .find(|&port| port_is_free(port))
+        .unwrap_or(DEFAULT_PORT)
+}
+
+/// Both binds, since on macOS a program on 127.0.0.1 alone does not stop a bind to every address.
+fn port_is_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+        && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub listen: String,
@@ -210,7 +227,7 @@ impl Config {
             .rsplit(':')
             .next()
             .and_then(|p| p.parse().ok())
-            .unwrap_or(8787)
+            .unwrap_or(DEFAULT_PORT)
     }
 
     pub fn bind_address(&self) -> String {
@@ -228,7 +245,7 @@ impl Config {
 
     pub fn template(secret: &str, space: &str) -> Self {
         Self {
-            listen: "0.0.0.0:8787".into(),
+            listen: format!("0.0.0.0:{DEFAULT_PORT}"),
             secret: secret.into(),
             space: space.into(),
             data_dir: None,
@@ -245,6 +262,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_relay_skips_a_port_another_program_holds_on_loopback() {
+        let first = free_port();
+        let _other = std::net::TcpListener::bind(("127.0.0.1", first)).unwrap();
+        let next = free_port();
+        assert_ne!(next, first);
+        assert!((DEFAULT_PORT..DEFAULT_PORT + 50).contains(&next));
+    }
 
     fn saved(secret: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -355,11 +381,11 @@ mod tests {
     #[test]
     fn a_wildcard_listen_stays_on_loopback_until_a_phone_pairs() {
         let mut config = Config::template("s", "office");
-        assert_eq!(config.bind_address(), "0.0.0.0:8787");
+        assert_eq!(config.bind_address(), "0.0.0.0:8790");
         assert!(!config.waiting_for_phone());
 
         config.local_until_paired = true;
-        assert_eq!(config.bind_address(), "127.0.0.1:8787");
+        assert_eq!(config.bind_address(), "127.0.0.1:8790");
         assert!(config.waiting_for_phone());
 
         config.listen = "[::]:9000".into();
@@ -379,14 +405,14 @@ mod tests {
         let (_dir, path) = saved("s");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("local_until_paired"), "{text}");
-        assert_eq!(Config::load(&path).unwrap().bind_address(), "0.0.0.0:8787");
+        assert_eq!(Config::load(&path).unwrap().bind_address(), "0.0.0.0:8790");
 
         let mut config = Config::load(&path).unwrap();
         config.local_until_paired = true;
         config.save(&path).unwrap();
         assert_eq!(
             Config::load(&path).unwrap().bind_address(),
-            "127.0.0.1:8787"
+            "127.0.0.1:8790"
         );
     }
 

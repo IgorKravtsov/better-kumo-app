@@ -262,7 +262,7 @@ mod tests {
         assert!(relay.phone_seen());
         let saved = Config::load(&path).unwrap();
         assert!(!saved.local_until_paired);
-        assert_eq!(saved.bind_address(), "0.0.0.0:8787");
+        assert_eq!(saved.bind_address(), "0.0.0.0:8790");
         assert_eq!(saved.secret, "s3cret", "the rest of relay.toml is kept");
     }
 
