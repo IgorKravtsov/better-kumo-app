@@ -382,7 +382,7 @@ everything the computer side needs:
   screen, hands calls over and sends notifications.
 - **Pairs phones by QR code.**
 - **Its own windows.** The *Setup guide* and *Settings* open as windows of Better Kumo (the system WebView: WebKit
-  on macOS and Linux, WebView2 on Windows). Without WebView2 (an older Windows 10), Settings opens in the browser.
+  on macOS and Linux, WebView2 on Windows). Without WebView2 (an older Windows 10), Settings opens in the browser, with the same switches.
 
 **The Setup guide** opens by itself the first time Better Kumo starts on a computer it has not set up yet (no
 signed-in relay). It walks

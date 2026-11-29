@@ -11,7 +11,6 @@ mod updater;
 mod view;
 mod windows;
 
-use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -52,8 +51,6 @@ struct Items {
     update: MenuItem,
     update_in_terminal: MenuItem,
     quit: MenuItem,
-    /// Cached: asking the system for Start at login on every refresh can be slow.
-    login: Cell<bool>,
 }
 
 fn place(menu: &Menu, item: &MenuItem, anchor: &MenuId, before: bool, shown: bool) {
@@ -191,6 +188,48 @@ fn autostart() -> Option<AutoLaunch> {
         .ok()
 }
 
+/// The switches the app owns, shared by its windows and the Settings page in a browser.
+struct Switches {
+    keep_open: Arc<AtomicBool>,
+    /// Cached: asking the system on every refresh can be slow.
+    login: AtomicBool,
+    settings_path: std::path::PathBuf,
+}
+
+impl Switches {
+    fn login(&self) -> bool {
+        self.login.load(Ordering::Relaxed)
+    }
+}
+
+impl kumo_relay::DesktopSwitches for Switches {
+    fn start_at_login(&self) -> bool {
+        let on = autostart()
+            .and_then(|a| a.is_enabled().ok())
+            .unwrap_or(self.login());
+        self.login.store(on, Ordering::Relaxed);
+        on
+    }
+
+    fn set_start_at_login(&self, on: bool) -> anyhow::Result<()> {
+        let auto = autostart().ok_or_else(|| anyhow::anyhow!("not available on this system"))?;
+        let result = if on { auto.enable() } else { auto.disable() };
+        self.login
+            .store(auto.is_enabled().unwrap_or(self.login()), Ordering::Relaxed);
+        Ok(result?)
+    }
+
+    fn keep_kumospace_open(&self) -> bool {
+        self.keep_open.load(Ordering::Relaxed)
+    }
+
+    fn set_keep_kumospace_open(&self, on: bool) -> anyhow::Result<()> {
+        settings::set_keep_kumospace_open(&self.settings_path, on)?;
+        self.keep_open.store(on, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
 fn build_menu(updater: &Updater) -> (Menu, Items) {
     let items = Items {
         kumospace: MenuItem::new("Kumospace: starting…", false, None),
@@ -219,11 +258,6 @@ fn build_menu(updater: &Updater) -> (Menu, Items) {
             None,
         ),
         quit: MenuItem::new(format!("Quit {APP_NAME}"), true, None),
-        login: Cell::new(
-            autostart()
-                .and_then(|a| a.is_enabled().ok())
-                .unwrap_or(false),
-        ),
     };
     let help = Submenu::with_items(
         "Help",
@@ -479,13 +513,7 @@ impl WindowContext<'_> {
     }
 }
 
-fn apply(
-    action: Action,
-    from: WindowId,
-    cx: &mut WindowContext,
-    items: &Items,
-    keep_open: &AtomicBool,
-) {
+fn apply(action: Action, from: WindowId, cx: &mut WindowContext, switches: &Switches) {
     let relay = cx.status.relay.clone();
     match action {
         Action::Ready => {
@@ -547,14 +575,7 @@ fn apply(
             cx.gatherer.refresh_soon();
         }
         Action::Set { setting, on } => {
-            set(
-                setting,
-                on,
-                relay.as_deref(),
-                items,
-                keep_open,
-                cx.settings_path,
-            );
+            set(setting, on, relay.as_deref(), switches);
             // The page flipped its switch already; the state it gets back shows what really happened.
             cx.windows.resend_all();
             cx.gatherer.refresh_soon();
@@ -564,14 +585,8 @@ fn apply(
     }
 }
 
-fn set(
-    setting: Setting,
-    on: bool,
-    relay: Option<&Relay>,
-    items: &Items,
-    keep_open: &AtomicBool,
-    settings_path: &std::path::Path,
-) {
+fn set(setting: Setting, on: bool, relay: Option<&Relay>, switches: &Switches) {
+    use kumo_relay::DesktopSwitches;
     match setting {
         Setting::Agents => {
             let path = AgentAccess::default_path();
@@ -580,17 +595,12 @@ fn set(
             }
         }
         Setting::StartAtLogin => {
-            if let Some(auto) = autostart() {
-                let result = if on { auto.enable() } else { auto.disable() };
-                if let Err(e) = result {
-                    eprintln!("autostart: {e}");
-                }
-                items.login.set(auto.is_enabled().unwrap_or(false));
+            if let Err(e) = switches.set_start_at_login(on) {
+                eprintln!("autostart: {e:#}");
             }
         }
         Setting::KeepKumospaceOpen => {
-            keep_open.store(on, Ordering::Relaxed);
-            if let Err(e) = settings::set_keep_kumospace_open(settings_path, on) {
+            if let Err(e) = switches.set_keep_kumospace_open(on) {
                 eprintln!("settings: {e:#}");
             }
         }
@@ -637,6 +647,15 @@ fn main() {
     let keep_open = Arc::new(AtomicBool::new(settings::keep_kumospace_open(
         &settings_path,
     )));
+    let switches = Arc::new(Switches {
+        keep_open: keep_open.clone(),
+        login: AtomicBool::new(
+            autostart()
+                .and_then(|a| a.is_enabled().ok())
+                .unwrap_or(false),
+        ),
+        settings_path: settings_path.clone(),
+    });
     let status: Shared<Arc<Relay>> = Arc::new(Mutex::new(Status::default()));
     let (stop_tx, stop_rx) = watch::channel(false);
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -757,7 +776,7 @@ fn main() {
         };
         match event {
             Event::UserEvent(UserEvent::Message { window, text }) => match Action::parse(&text) {
-                Some(action) => apply(action, window, &mut cx, items, &keep_open),
+                Some(action) => apply(action, window, &mut cx, &switches),
                 None => eprintln!("window: ignored a message it does not know"),
             },
             Event::WindowEvent {
@@ -776,13 +795,9 @@ fn main() {
             settings_relay = relay_id;
         }
         let open_now = (windows.has(Kind::Guide), windows.has(Kind::Settings));
-        if (open_now.0 && !open_windows.0 || open_now.1 && !open_windows.1)
-            && let Some(auto) = autostart()
-        {
+        if open_now.0 && !open_windows.0 || open_now.1 && !open_windows.1 {
             // Start at login can change outside the app; read it again when a window opens.
-            items
-                .login
-                .set(auto.is_enabled().unwrap_or(items.login.get()));
+            kumo_relay::DesktopSwitches::start_at_login(&*switches);
         }
         open_windows = open_now;
         if !windows.is_empty()
@@ -809,7 +824,7 @@ fn main() {
                 windows.has(Kind::Guide),
                 AgentAccess::load(&AgentAccess::default_path()).enabled,
                 SettingsView {
-                    start_at_login: items.login.get(),
+                    start_at_login: switches.login(),
                     keep_kumospace_open: keep_open.load(Ordering::Relaxed),
                     auto_update: updater
                         .install
@@ -839,6 +854,7 @@ fn main() {
         let supported = updater.install.installs_by_itself();
         if let Some(relay) = &snapshot.relay {
             relay.set_auto_update_support(supported);
+            relay.set_desktop_switches(switches.clone());
         }
         let auto = supported && AutoUpdate::load(&AutoUpdate::default_path()).enabled;
         let busy = snapshot

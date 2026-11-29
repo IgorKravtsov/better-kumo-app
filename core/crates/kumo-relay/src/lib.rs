@@ -104,6 +104,15 @@ use phone::PhoneActivity;
 use push::{Apns, Ntfy, Outcome};
 use viewing::Viewing;
 
+/// Settings the tray app owns, so the Settings page can change them in a browser too; a standalone
+/// relay has none.
+pub trait DesktopSwitches: Send + Sync {
+    fn start_at_login(&self) -> bool;
+    fn set_start_at_login(&self, on: bool) -> anyhow::Result<()>;
+    fn keep_kumospace_open(&self) -> bool;
+    fn set_keep_kumospace_open(&self, on: bool) -> anyhow::Result<()>;
+}
+
 pub struct Relay {
     devices: Devices,
     apns: Option<Apns>,
@@ -129,6 +138,7 @@ pub struct Relay {
     stopping: watch::Sender<bool>,
     /// Set by the tray app: 0 none (a standalone relay), 1 cannot update itself, 2 can.
     auto_update_support: std::sync::atomic::AtomicU8,
+    desktop_switches: std::sync::OnceLock<Arc<dyn DesktopSwitches>>,
     access: access::NetworkAccess,
     mcp_versions: mcp_version::McpVersions,
     config: std::sync::OnceLock<Config>,
@@ -217,6 +227,7 @@ impl Relay {
             meetings: parts.meetings,
             stopping: watch::Sender::new(false),
             auto_update_support: std::sync::atomic::AtomicU8::new(0),
+            desktop_switches: std::sync::OnceLock::new(),
             config: std::sync::OnceLock::new(),
             access: access::NetworkAccess::default(),
             mcp_versions: mcp_version::McpVersions::default(),
@@ -341,6 +352,15 @@ impl Relay {
 
     pub fn set_agents(&self, enabled: bool) -> kumo_core::Result<()> {
         kumo_core::desktop::AgentAccess { enabled }.save(&self.agents_path)
+    }
+
+    /// The tray app registers its switches once per relay; later calls are ignored.
+    pub fn set_desktop_switches(&self, switches: Arc<dyn DesktopSwitches>) {
+        let _ = self.desktop_switches.set(switches);
+    }
+
+    pub fn desktop_switches(&self) -> Option<&Arc<dyn DesktopSwitches>> {
+        self.desktop_switches.get()
     }
 
     fn auto_update_path(&self) -> PathBuf {

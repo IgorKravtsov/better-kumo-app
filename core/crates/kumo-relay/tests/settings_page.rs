@@ -460,6 +460,112 @@ async fn the_page_switches_automatic_updates_only_with_the_tray_app() {
 }
 
 #[tokio::test]
+async fn the_page_switches_agent_access() {
+    let page = Page::start().await;
+    let request = |method| page.request(method, "/settings/agents");
+    let forged = request(reqwest::Method::PUT)
+        .header("origin", "https://evil.example")
+        .json(&json!({ "enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged.status(), 403);
+    let saved: Value = request(reqwest::Method::PUT)
+        .json(&json!({ "enabled": false }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved, json!({ "enabled": false }));
+    assert!(!page.relay.agents_enabled());
+    let read: Value = request(reqwest::Method::GET)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read, json!({ "enabled": false }));
+}
+
+#[derive(Default)]
+struct FakeSwitches {
+    login: std::sync::atomic::AtomicBool,
+    keep_open: std::sync::atomic::AtomicBool,
+    broken: bool,
+}
+
+impl kumo_relay::DesktopSwitches for FakeSwitches {
+    fn start_at_login(&self) -> bool {
+        self.login.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn set_start_at_login(&self, on: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.broken, "read-only");
+        self.login.store(on, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+    fn keep_kumospace_open(&self) -> bool {
+        self.keep_open.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn set_keep_kumospace_open(&self, on: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.broken, "read-only");
+        self.keep_open
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_page_switches_the_apps_settings_only_with_the_tray_app() {
+    let page = Page::start().await;
+    let request = |method| page.request(method, "/settings/desktop");
+    let standalone = request(reqwest::Method::GET).send().await.unwrap();
+    assert_eq!(standalone.status(), 404);
+
+    page.relay
+        .set_desktop_switches(std::sync::Arc::new(FakeSwitches::default()));
+    let forged = request(reqwest::Method::PUT)
+        .header("origin", "https://evil.example")
+        .json(&json!({ "start_at_login": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged.status(), 403);
+    let saved: Value = request(reqwest::Method::PUT)
+        .json(&json!({ "keep_kumospace_open": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        saved,
+        json!({ "start_at_login": false, "keep_kumospace_open": true })
+    );
+}
+
+#[tokio::test]
+async fn a_failed_switch_says_so() {
+    let page = Page::start().await;
+    page.relay
+        .set_desktop_switches(std::sync::Arc::new(FakeSwitches {
+            broken: true,
+            ..FakeSwitches::default()
+        }));
+    let failed = page
+        .request(reqwest::Method::PUT, "/settings/desktop")
+        .json(&json!({ "start_at_login": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(failed.status(), 500);
+    assert!(failed.text().await.unwrap().contains("Start at login"));
+}
+
+#[tokio::test]
 async fn events_need_the_secret_and_wait_for_the_next_one() {
     use kumo_core::events::{EventKind, OfficeEvent, Who};
     let page = Page::start().await;
