@@ -90,7 +90,8 @@ fun ProfileScreen(state: AppState, onBack: () -> Unit) {
             onDismissRequest = { reportProblem = false },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            ReportProblemScreen(state.relay) { reportProblem = false }
+            val pairing by state.pairings.collectAsState()
+            ReportProblemScreen(state.relay, pairing) { reportProblem = false }
         }
     }
     if (pickSpace) {
@@ -313,7 +314,7 @@ fun ProfileScreen(state: AppState, onBack: () -> Unit) {
                 },
                 trailingContent = {
                     if (paired) {
-                        androidx.compose.material3.TextButton(onClick = { state.relay.forget(); message = "Relay forgotten" }) { Text("Forget") }
+                        androidx.compose.material3.TextButton(onClick = { state.forgetRelay(); message = "Relay forgotten" }) { Text("Forget") }
                     }
                 },
             )

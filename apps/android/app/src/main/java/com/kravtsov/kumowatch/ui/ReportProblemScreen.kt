@@ -91,10 +91,11 @@ private fun phoneDescription(context: Context): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReportProblemScreen(relay: RelayClient, onDone: () -> Unit) {
+fun ReportProblemScreen(relay: RelayClient, pairing: Int, onDone: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val paired = remember { relay.isPaired() }
+    // Read again when the phone pairs with another computer (or the same one anew) meanwhile.
+    val paired = remember(pairing) { relay.isPaired() }
     var error by remember { mutableStateOf<String?>(null) }
     var opened by rememberSaveable { mutableStateOf(false) }
     var title by rememberSaveable { mutableStateOf("") }
@@ -105,10 +106,13 @@ fun ReportProblemScreen(relay: RelayClient, onDone: () -> Unit) {
     var loading by remember { mutableStateOf(paired) }
     var result by remember { mutableStateOf<LogResult?>(null) }
     var attempt by remember { mutableStateOf(0) }
-    LaunchedEffect(attempt) {
+    // A new pairing cancels a fetch for the old one (its result is never stored) and drops the
+    // old computer's log and the choice to send it before anything else can use them.
+    LaunchedEffect(attempt, pairing) {
+        includeLog = false
+        result = null
         if (paired) {
             loading = true
-            includeLog = false
             result = fetchDiagnostics(relay)
         }
         loading = false
