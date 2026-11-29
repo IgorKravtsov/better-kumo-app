@@ -67,61 +67,97 @@ pub fn settled_meetings(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Fails, naming the first folder, when any audio could not be deleted.
+/// Names a meeting in the log by when it began: its folder is named after the room too, and
+/// the log can end up in a problem report.
+fn label(dir: &Path) -> String {
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let when: String = name.chars().take(16).collect();
+    format!("the {when} meeting")
+}
+
+/// Fails when the folder or any meeting in it could not be read, or any audio deleted. One
+/// scan, every error counted: "Deleted" must mean every transcribed meeting was looked at.
 pub fn delete_audio(folder: &Path) -> anyhow::Result<usize> {
+    let entries = match std::fs::read_dir(folder) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        entries => entries.context("cannot read the meetings folder")?,
+    };
     let mut deleted = 0;
     let mut failed = Vec::new();
-    // A folder that cannot be read is an error here, not "nothing to delete"; a missing one is.
-    match std::fs::read_dir(folder) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(e).with_context(|| format!("cannot read {}", folder.display()));
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                failed.push(format!("reading the folder: {e}"));
+                continue;
+            }
+        };
+        let dir = entry.path();
+        // file_type does not follow links: a linked folder may be another meeting's.
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => {}
+            Ok(_) => continue,
+            Err(e) => {
+                failed.push(format!("{}: {e}", label(&dir)));
+                continue;
+            }
         }
-        _ => {}
-    }
-    // No meeting.json parsing: a damaged one must not keep its audio from being deleted.
-    for dir in settled_meetings(folder) {
-        let audio = dir.join(AUDIO_DIR);
-        match std::fs::remove_dir_all(&audio) {
+        // No meeting.json parsing: a damaged one must not keep its audio from being deleted.
+        if !dir.join(MEETING_FILE).exists() || !transcribed_with_audio(&dir) {
+            continue;
+        }
+        match std::fs::remove_dir_all(dir.join(AUDIO_DIR)) {
             Ok(()) => deleted += 1,
-            Err(e) => failed.push(format!("{}: {e}", audio.display())),
+            Err(e) => failed.push(format!("{}: {e}", label(&dir))),
         }
     }
     if let Some(first) = failed.first() {
         anyhow::bail!(
-            "deleted the audio of {deleted} meetings, but not of {} (first: {first})",
+            "deleted the audio of {deleted} meetings, but {} failed (first: {first})",
             failed.len()
         );
     }
     Ok(deleted)
 }
 
-pub fn settle(recorded: &RecordedMeeting, config: &MeetingsConfig, now_ms: i64) {
+fn expired(recorded: &RecordedMeeting, config: &MeetingsConfig, now_ms: i64) -> bool {
     // Saturating: a hand-edited huge value must mean "long ago", never wrap into the future.
     let kept_ms = i64::try_from(config.audio_days)
         .unwrap_or(i64::MAX)
         .saturating_mul(DAY_MS);
-    let expired =
-        config.audio_days > 0 && recorded.meeting.ended_ms < now_ms.saturating_sub(kept_ms);
-    if !config.keep_audio || expired {
-        match std::fs::remove_dir_all(recorded.dir.join(AUDIO_DIR)) {
-            Ok(()) => eprintln!("meetings: deleted the audio of {}", recorded.dir.display()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => eprintln!(
-                "meetings: cannot delete the audio of {}: {e}",
-                recorded.dir.display()
-            ),
-        }
-    } else if config.compress_audio
-        && let Err(e) = compress(recorded)
-    {
-        eprintln!(
-            "meetings: cannot compress {}: {e:#}",
-            recorded.dir.display()
-        );
+    config.audio_days > 0 && recorded.meeting.ended_ms < now_ms.saturating_sub(kept_ms)
+}
+
+fn remove_audio(recorded: &RecordedMeeting) {
+    match std::fs::remove_dir_all(recorded.dir.join(AUDIO_DIR)) {
+        Ok(()) => eprintln!("meetings: deleted the audio of {}", label(&recorded.dir)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!(
+            "meetings: cannot delete the audio of {}: {e}",
+            label(&recorded.dir)
+        ),
     }
 }
 
-/// Settles one meeting if it still qualifies; false once the folder setting has moved away.
+/// Right after a transcription succeeded: the audio goes unless it is kept, and kept audio is
+/// compressed if that is on.
+pub fn settle(recorded: &RecordedMeeting, config: &MeetingsConfig, now_ms: i64) {
+    if !config.keep_audio || expired(recorded, config, now_ms) {
+        remove_audio(recorded);
+    } else if config.compress_audio
+        && let Err(e) = compress(recorded)
+    {
+        eprintln!("meetings: cannot compress {}: {e:#}", label(&recorded.dir));
+    }
+}
+
+/// Upkeep of meetings transcribed before: only an explicit "Delete kept audio after" deletes
+/// here. Turning Keep the audio off applies to meetings transcribed from then on, so audio kept
+/// before stays until that limit or the Delete audio button. False once the folder setting has
+/// moved away.
 pub fn tidy_one(folder: &Path, dir: &Path, config: &MeetingsConfig, now_ms: i64) -> bool {
     if config.folder() != folder {
         return false;
@@ -129,7 +165,11 @@ pub fn tidy_one(folder: &Path, dir: &Path, config: &MeetingsConfig, now_ms: i64)
     if transcribed_with_audio(dir)
         && let Ok(recorded) = RecordedMeeting::load(dir)
     {
-        settle(&recorded, config, now_ms);
+        if expired(&recorded, config, now_ms) {
+            remove_audio(&recorded);
+        } else {
+            finish_compressing(&recorded);
+        }
     }
     true
 }
@@ -163,6 +203,35 @@ fn plain_name(name: &str) -> bool {
 }
 
 /// WAVs are deleted only after meeting.json points at the FLACs, so a crash leaves both, never neither.
+/// Removes the WAVs an earlier compression left beside their FLACs, once meeting.json is known
+/// to point at the FLACs for good: the audio folder and the meeting folder are both synced first.
+fn finish_compressing(recorded: &RecordedMeeting) {
+    let leftovers: Vec<PathBuf> = recorded
+        .meeting
+        .tracks
+        .iter()
+        .filter(|t| plain_name(&t.file) && t.file.ends_with(".flac"))
+        .filter(|t| recorded.track_path(t).is_file())
+        .map(|t| {
+            recorded
+                .dir
+                .join(AUDIO_DIR)
+                .join(format!("{}.wav", t.file.trim_end_matches(".flac")))
+        })
+        .filter(|wav| wav.is_file())
+        .collect();
+    if leftovers.is_empty()
+        || sync_dir(&recorded.dir.join(AUDIO_DIR))
+            .and_then(|()| sync_dir(&recorded.dir))
+            .is_err()
+    {
+        return;
+    }
+    for wav in leftovers {
+        let _ = std::fs::remove_file(wav);
+    }
+}
+
 pub fn compress(recorded: &RecordedMeeting) -> anyhow::Result<()> {
     let mut meeting = recorded.meeting.clone();
     let mut changed = false;
@@ -171,19 +240,6 @@ pub fn compress(recorded: &RecordedMeeting) -> anyhow::Result<()> {
             anyhow::bail!("track {:?} is not a file name", track.file);
         }
         if !track.file.ends_with(".wav") {
-            // A WAV left beside its FLAC by an earlier pass that stopped after meeting.json moved on.
-            let wav = recorded
-                .dir
-                .join(AUDIO_DIR)
-                .join(format!("{}.wav", track.file.trim_end_matches(".flac")));
-            // Only once the FLAC's name is known to be on disk.
-            if track.file.ends_with(".flac")
-                && recorded.track_path(track).is_file()
-                && wav.is_file()
-                && sync_dir(&recorded.dir.join(AUDIO_DIR)).is_ok()
-            {
-                let _ = std::fs::remove_file(wav);
-            }
             continue;
         }
         let wav = recorded.track_path(track);
@@ -197,6 +253,7 @@ pub fn compress(recorded: &RecordedMeeting) -> anyhow::Result<()> {
         changed = true;
     }
     if !changed {
+        finish_compressing(recorded);
         return Ok(());
     }
     // The FLAC names first: meeting.json must never point at names a power loss could undo.
@@ -212,7 +269,7 @@ pub fn compress(recorded: &RecordedMeeting) -> anyhow::Result<()> {
     // The FLAC names and the new meeting.json must survive a power loss before any WAV goes;
     // if that cannot be confirmed the WAVs stay, and a later pass removes them.
     if let Err(e) = sync_dir(&recorded.dir) {
-        eprintln!("meetings: kept the WAVs of {}: {e}", recorded.dir.display());
+        eprintln!("meetings: kept the WAVs of {}: {e}", label(&recorded.dir));
         return Ok(());
     }
     for track in &recorded.meeting.tracks {
@@ -220,10 +277,7 @@ pub fn compress(recorded: &RecordedMeeting) -> anyhow::Result<()> {
             let _ = std::fs::remove_file(recorded.track_path(track));
         }
     }
-    eprintln!(
-        "meetings: compressed the audio of {}",
-        recorded.dir.display()
-    );
+    eprintln!("meetings: compressed the audio of {}", label(&recorded.dir));
     Ok(())
 }
 
@@ -244,11 +298,12 @@ fn encode_flac(wav: &Path, partial: &Path) -> anyhow::Result<()> {
     use flacenc::error::Verify;
     use flacenc::source::{Context, Fill, FrameBuf};
 
-    let mut reader =
-        hound::WavReader::open(wav).with_context(|| format!("cannot open {}", wav.display()))?;
+    // File names only in errors: they are logged, and the folder is named after the room.
+    let track = wav.file_name().unwrap_or_default().to_string_lossy();
+    let mut reader = hound::WavReader::open(wav).with_context(|| format!("cannot open {track}"))?;
     let spec = reader.spec();
     if spec.channels != 1 || spec.bits_per_sample != 16 || spec.sample_rate != SAMPLE_RATE {
-        anyhow::bail!("{} is not a 16 kHz mono 16-bit track", wav.display());
+        anyhow::bail!("{track} is not a 16 kHz mono 16-bit track");
     }
     let flac_err = |e: &dyn std::fmt::Debug| anyhow::anyhow!("flac encoding: {e:?}");
     let config = flacenc::config::Encoder::default()
@@ -261,8 +316,7 @@ fn encode_flac(wav: &Path, partial: &Path) -> anyhow::Result<()> {
         .map_err(|e| flac_err(&e))?;
     info.set_total_samples(reader.len() as usize);
 
-    let file = std::fs::File::create(partial)
-        .with_context(|| format!("cannot write {}", partial.display()))?;
+    let file = std::fs::File::create(partial).with_context(|| format!("cannot write {track}"))?;
     let mut out = std::io::BufWriter::new(file);
     let mut sink = flacenc::bitsink::ByteSink::new();
     stream.write(&mut sink).map_err(|e| flac_err(&e))?;
@@ -355,6 +409,7 @@ mod tests {
         assert_eq!(before.meetings, 3);
         let config = MeetingsConfig {
             keep_audio: true,
+            compress_audio: true,
             ..MeetingsConfig::default()
         };
         let current = || MeetingsConfig {
@@ -362,10 +417,12 @@ mod tests {
             audio_days: 7,
             ..config.clone()
         };
+        // Upkeep only expires; compressing is for a meeting just transcribed.
         tidy(folder.path(), current, NOW);
-
         assert!(!old.dir.join(AUDIO_DIR).exists());
         assert!(pending.dir.join(AUDIO_DIR).join("01-a.wav").exists());
+        assert!(fresh.dir.join(AUDIO_DIR).join("01-a.wav").exists());
+        settle(&fresh, &current(), NOW);
         let fresh = RecordedMeeting::load(&fresh.dir).unwrap();
         assert_eq!(fresh.meeting.tracks[0].file, "01-a.flac");
         let flac = fresh.track_path(&fresh.meeting.tracks[0]);
@@ -427,21 +484,26 @@ mod tests {
     }
 
     #[test]
-    fn without_keep_audio_or_on_request_the_audio_goes() {
+    fn keep_audio_off_applies_to_new_transcripts_and_the_button_to_all() {
         let folder = tempfile::tempdir().unwrap();
-        let done = meeting(folder.path(), "done", NOW, true);
+        let kept = meeting(folder.path(), "kept before", NOW - 30 * DAY_MS, true);
         let pending = meeting(folder.path(), "pending", NOW, false);
         let config = || MeetingsConfig {
             folder: Some(folder.path().to_path_buf()),
             ..MeetingsConfig::default()
         };
+        assert!(!config().keep_audio && !config().compress_audio);
+        // Audio kept before the setting was turned off stays.
         tidy(folder.path(), config, NOW);
-        assert!(!done.dir.join(AUDIO_DIR).exists());
-        assert!(pending.dir.join(AUDIO_DIR).exists());
+        assert!(kept.dir.join(AUDIO_DIR).join("01-a.wav").exists());
 
-        let kept = meeting(folder.path(), "kept", NOW, true);
+        let new = meeting(folder.path(), "just transcribed", NOW, true);
+        settle(&new, &config(), NOW);
+        assert!(!new.dir.join(AUDIO_DIR).exists());
+
         assert_eq!(delete_audio(folder.path()).unwrap(), 1);
         assert!(!kept.dir.join(AUDIO_DIR).exists());
         assert!(pending.dir.join(AUDIO_DIR).exists());
+        assert_eq!(delete_audio(&folder.path().join("missing")).unwrap(), 0);
     }
 }

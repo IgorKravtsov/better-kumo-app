@@ -54,6 +54,7 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
             axum::routing::delete(delete_audio),
         )
         .route("/settings/report", post(report_problem))
+        .route("/settings/report/log", get(report_log))
         .route(routes::DIAGNOSTICS, get(diagnostics))
         .route("/settings/mcp", get(mcp_setup))
         .route("/settings/ai-note", get(ai_note).put(put_ai_note))
@@ -220,6 +221,8 @@ struct StorageSettings {
     log_bytes: u64,
     log_folder: String,
     audio: Option<kumo_meetings::AudioUsage>,
+    /// The folder `audio` was counted in; a delete names it and fails if it changed.
+    audio_folder: Option<String>,
 }
 
 async fn storage_body(relay: &Arc<Relay>) -> LocalResult<Json<StorageSettings>> {
@@ -234,6 +237,9 @@ async fn storage_body(relay: &Arc<Relay>) -> LocalResult<Json<StorageSettings>> 
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             audio: relay.meeting_audio_usage(),
+            audio_folder: relay
+                .meetings_config()
+                .map(|c| c.folder().display().to_string()),
         })
     })
     .await
@@ -262,23 +268,75 @@ async fn put_storage(
     storage_body(&s.relay).await
 }
 
+#[derive(serde::Deserialize)]
+struct AudioTarget {
+    folder: std::path::PathBuf,
+}
+
+#[derive(serde::Serialize)]
+struct Deleted {
+    deleted: usize,
+    #[serde(flatten)]
+    storage: StorageSettings,
+}
+
 async fn delete_audio(
     State(s): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
-) -> LocalResult<Json<StorageSettings>> {
+    axum::extract::Query(target): axum::extract::Query<AudioTarget>,
+) -> LocalResult<Json<Deleted>> {
     local_call(&peer, &headers, s.config.port())?;
-    s.relay.delete_meeting_audio().await.map_err(rejected)?;
-    storage_body(&s.relay).await
+    let deleted = s
+        .relay
+        .delete_meeting_audio(target.folder)
+        .await
+        .map_err(rejected)?;
+    let Json(storage) = storage_body(&s.relay).await?;
+    Ok(Json(Deleted { deleted, storage }))
+}
+
+#[derive(serde::Serialize)]
+struct ReportLog {
+    log: String,
+}
+
+/// The excerpt to show before the person chooses to include it.
+async fn report_log(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<Json<ReportLog>> {
+    local_call(&peer, &headers, s.config.port())?;
+    Ok(Json(ReportLog {
+        log: s.relay.redacted_log().await,
+    }))
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct ReportRequest {
+    /// Exactly what the page showed and the person chose to include; empty for none.
+    log: String,
 }
 
 async fn report_problem(
     State(s): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> LocalResult<StatusCode> {
     local_call(&peer, &headers, s.config.port())?;
-    let log = crate::problem_log(Some(&s.relay)).await;
+    let request: ReportRequest = if body.is_empty() {
+        ReportRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad report: {e}")))?
+    };
+    if request.log.len() > 1_000_000 {
+        return Err((StatusCode::BAD_REQUEST, "the log is too long".into()));
+    }
+    let log = request.log;
     tokio::task::spawn_blocking(move || crate::open_problem_report(&log))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?

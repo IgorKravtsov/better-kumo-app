@@ -40,81 +40,38 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.kravtsov.kumowatch.Diagnostics
 import com.kravtsov.kumowatch.IssueReport
-import com.kravtsov.kumowatch.RelayPairingStorage
+import uniffi.kumo_ffi.RelayClient
+import uniffi.kumo_ffi.RelayException
 import android.content.ActivityNotFoundException
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
-private const val MAX_DIAGNOSTICS_CHARS = 1_000_000
 /** Long pastes would overflow the saved-state Bundle; GitHub's link holds far less anyway. */
 private const val MAX_DRAFT_CHARS = 20_000
 
-/**
- * GET /v1/diagnostics on the paired relay; null on any error, a 404 from older relays, or after 8 s
- * in all. The form stops waiting at the deadline even if a slow reply keeps the socket busy.
- */
-private suspend fun fetchDiagnostics(context: Context): Diagnostics? {
-    // Keystore decryption off the main thread.
-    val pairing = withContext(Dispatchers.IO) { RelayPairingStorage(context).load() } ?: return null
-    val connection = runCatching {
-        URL(pairing.url.trimEnd('/') + "/v1/diagnostics").openConnection() as HttpURLConnection
-    }.getOrNull() ?: return null
-    val abandoned = java.util.concurrent.atomic.AtomicBoolean(false)
-    // Outside the caller's scope, since a blocked read ignores cancellation; at the deadline or when
-    // the form goes away, disconnecting closes the socket, which ends the read, and a worker that
-    // had not started yet sees `abandoned` and never connects.
-    val reply = CoroutineScope(Dispatchers.IO).async { requestDiagnostics(connection, pairing.secret, abandoned) }
-    return try {
-        withTimeoutOrNull(8_000) { reply.await() }
-    } finally {
-        if (!reply.isCompleted) {
-            abandoned.set(true)
-            connection.disconnect()
-        }
-    }
+/** The log, or why there is none and whether trying again could help. */
+private sealed interface LogResult {
+    data class Got(val diagnostics: Diagnostics) : LogResult
+    data class Missing(val reason: String, val retry: Boolean) : LogResult
 }
 
-private fun requestDiagnostics(
-    connection: HttpURLConnection,
-    secret: String,
-    abandoned: java.util.concurrent.atomic.AtomicBoolean,
-): Diagnostics? {
-    if (abandoned.get()) return null
-    return runCatching {
-        try {
-            connection.connectTimeout = 5000
-            connection.readTimeout = 5000
-            connection.setRequestProperty("Authorization", "Bearer $secret")
-            if (connection.responseCode != 200) return@runCatching null
-            val text = connection.inputStream.bufferedReader().use { reader ->
-                val buffer = CharArray(MAX_DIAGNOSTICS_CHARS + 1)
-                var read = 0
-                while (read < buffer.size) {
-                    val n = reader.read(buffer, read, buffer.size - read)
-                    if (n < 0) break
-                    read += n
-                }
-                if (read > MAX_DIAGNOSTICS_CHARS) return@runCatching null
-                String(buffer, 0, read)
-            }
-            // Strict: a proxy's JSON error page must not pass for a relay's answer.
-            val json = JSONObject(text)
-            val version = json.opt("version") as? String ?: return@runCatching null
-            val os = json.opt("os") as? String ?: return@runCatching null
-            val log = json.opt("log") as? String ?: return@runCatching null
-            Diagnostics(version, os, log)
-        } finally {
-            connection.disconnect()
-        }
-    }.getOrNull()
+/**
+ * Through the app's relay client: the pairing it uses now, 8 s for the whole call, and the request
+ * is cancelled when this coroutine is (the form closed), even before it started.
+ */
+private suspend fun fetchDiagnostics(relay: RelayClient): LogResult = try {
+    val d = relay.diagnostics()
+    LogResult.Got(Diagnostics(d.version, d.os, d.log))
+} catch (e: RelayException.Unauthorized) {
+    LogResult.Missing("The computer no longer accepts this phone's pairing. Pair it again.", retry = false)
+} catch (e: RelayException.Rejected) {
+    LogResult.Missing(e.message ?: "The computer refused to send its log.", retry = false)
+} catch (e: RelayException.NotPaired) {
+    LogResult.Missing("Pair a computer to include its log.", retry = false)
+} catch (e: RelayException) {
+    LogResult.Missing("Couldn't reach the computer. It may be asleep or offline.", retry = true)
 }
 
 /** A new file for each share: an app still holding an earlier grant never sees a later log. */
@@ -134,33 +91,41 @@ private fun phoneDescription(context: Context): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReportProblemScreen(paired: Boolean, onDone: () -> Unit) {
+fun ReportProblemScreen(relay: RelayClient, onDone: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val paired = remember { relay.isPaired() }
     var error by remember { mutableStateOf<String?>(null) }
     var opened by rememberSaveable { mutableStateOf(false) }
     var title by rememberSaveable { mutableStateOf("") }
     var description by rememberSaveable { mutableStateOf("") }
-    var includeLog by rememberSaveable { mutableStateOf(true) }
+    // Off until the person has seen the log and chosen to send it.
+    var includeLog by rememberSaveable { mutableStateOf(false) }
     var loading by remember { mutableStateOf(paired) }
-    var diagnostics by remember { mutableStateOf<Diagnostics?>(null) }
+    var result by remember { mutableStateOf<LogResult?>(null) }
     var attempt by remember { mutableStateOf(0) }
-    LaunchedEffect(paired, attempt) {
+    LaunchedEffect(attempt) {
         if (paired) {
             loading = true
-            diagnostics = fetchDiagnostics(context)
+            result = fetchDiagnostics(relay)
         }
         loading = false
     }
+    val diagnostics = (result as? LogResult.Got)?.diagnostics
+    // The text the Save picker was opened for, so a newer fetch cannot change what gets saved.
+    var saving by remember { mutableStateOf<String?>(null) }
     val save = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
-        val text = diagnostics?.log ?: return@rememberLauncherForActivityResult
+        val text = saving ?: return@rememberLauncherForActivityResult
+        saving = null
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             error = runCatching {
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { it.write((text + "\n").toByteArray()) }
+                    val output = context.contentResolver.openOutputStream(uri)
+                        ?: throw java.io.IOException("the selected document couldn't be opened")
+                    output.use { it.write((text + "\n").toByteArray()) }
                 }
             }.exceptionOrNull()?.let { "Couldn't save the log: ${it.message ?: it.javaClass.simpleName}" }
         }
@@ -179,8 +144,7 @@ fun ReportProblemScreen(paired: Boolean, onDone: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState())) {
             Text(
                 "Describe the problem here. GitHub opens with it filled in: add screenshots there and tap Submit. " +
-                    "The computer's recent log goes along unless you switch it off. Names, ids and paths it " +
-                    "recognizes are removed, and GitHub gets the draft as soon as it opens, so look it over first.",
+                    "GitHub receives the draft as soon as it opens, before you tap Submit.",
                 Modifier.padding(16.dp),
             )
             OutlinedTextField(
@@ -204,25 +168,44 @@ fun ReportProblemScreen(paired: Boolean, onDone: () -> Unit) {
             )
             ListItem(
                 headlineContent = { Text("Include the computer's log") },
-                supportingContent = when {
-                    !paired -> { { Text("Pair a computer to include its log.") } }
-                    loading -> { { Text("Getting the log…") } }
-                    log == null -> {
-                        {
-                            Text(
-                                "The computer didn't send its log. It may be asleep or offline, " +
-                                    "or Better Kumo there may need an update.",
-                            )
-                        }
-                    }
-                    else -> null
+                supportingContent = {
+                    val missing = result as? LogResult.Missing
+                    Text(
+                        when {
+                            !paired -> "Pair a computer to include its log."
+                            loading -> "Getting the log…"
+                            missing != null -> missing.reason
+                            log == null -> "The computer's log is empty."
+                            else -> "Its recent lines, with the names, ids and paths Better Kumo recognizes " +
+                                "removed. Read it below first: anything left in it goes to GitHub."
+                        },
+                    )
                 },
                 trailingContent = {
-                    Switch(checked = paired && includeLog, enabled = paired, onCheckedChange = { includeLog = it })
+                    Switch(
+                        checked = log != null && includeLog,
+                        enabled = log != null,
+                        onCheckedChange = { includeLog = it },
+                    )
                 },
             )
+            if (log != null) {
+                // Exactly what goes into the issue and the file, readable before it is switched on.
+                androidx.compose.material3.Surface(
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant,
+                    shape = androidx.compose.material3.MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                ) {
+                    Text(
+                        log,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(8.dp),
+                    )
+                }
+            }
             Button(
-                enabled = (!loading || !includeLog) && (title.isNotBlank() || description.isNotBlank()),
+                enabled = title.isNotBlank() || description.isNotBlank(),
                 onClick = {
                     val current = diagnostics
                     val computer = when {
@@ -242,7 +225,7 @@ fun ReportProblemScreen(paired: Boolean, onDone: () -> Unit) {
                 },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             ) { Text("Open GitHub") }
-            if (log != null) {
+            if (log != null && includeLog) {
                 TextButton(
                     onClick = {
                         scope.launch {
@@ -266,10 +249,13 @@ fun ReportProblemScreen(paired: Boolean, onDone: () -> Unit) {
                 ) { Text("Share the log file…") }
                 // Somewhere GitHub's upload picker can reach, such as Downloads.
                 TextButton(
-                    onClick = { save.launch("better-kumo-log.txt") },
+                    onClick = {
+                        saving = log
+                        save.launch("better-kumo-log.txt")
+                    },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 ) { Text("Save the log file…") }
-            } else if (paired && !loading) {
+            } else if ((result as? LogResult.Missing)?.retry == true && !loading) {
                 TextButton(
                     onClick = { attempt++ },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),

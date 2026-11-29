@@ -63,9 +63,8 @@ fn keep_logs_small() {
         kumo_relay::diagnostics::rotate(&path, &logs, std::time::SystemTime::now())
             || !path.exists()
     };
-    if check() {
-        redirect_logs();
-    }
+    // Also retried while a reopen failed, whatever the file is doing meanwhile.
+    let mut pending = check() && !redirect_logs();
     std::thread::spawn(move || {
         use std::io::Write;
         let mut ticks = 0u32;
@@ -77,58 +76,81 @@ fn keep_logs_small() {
             }
             std::thread::sleep(Duration::from_secs(10 * 60));
             ticks += 1;
-            if check() {
-                redirect_logs();
+            if check() || pending {
+                pending = !redirect_logs();
             }
         }
     });
 }
 
-#[cfg(unix)]
-fn redirect_logs() {
-    use std::os::fd::AsRawFd;
+fn open_log() -> Option<std::fs::File> {
     let path = log_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(file) = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
-    {
-        unsafe {
-            libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO);
-            libc::dup2(file.as_raw_fd(), libc::STDOUT_FILENO);
-        }
-        // stdout and stderr hold their own copies, so a reopen after rotation leaks nothing.
-        drop(file);
-    }
+        .ok()
 }
 
+/// False when stdout or stderr could not be pointed at the log; the caller tries again later.
+#[cfg(unix)]
+fn redirect_logs() -> bool {
+    use std::os::fd::AsRawFd;
+    let Some(file) = open_log() else {
+        return false;
+    };
+    // stdout and stderr get their own copies, and the old ones close: a reopen leaks nothing.
+    let err = unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) };
+    let out = unsafe { libc::dup2(file.as_raw_fd(), libc::STDOUT_FILENO) };
+    err >= 0 && out >= 0
+}
+
+/// Windows has no dup2: the standard handles are set to the new file, and the file opened the
+/// time before is closed, so a rotated or pruned log does not stay open until the app quits.
+/// Rust writes look the handle up on every write under the stdout/stderr locks, so with both
+/// locks held no write can still be using the old one.
 #[cfg(windows)]
-fn redirect_logs() {
+fn redirect_logs() -> bool {
+    use std::io::Write;
     use std::os::windows::io::AsRawHandle;
+    use std::sync::Mutex;
     use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
-    let path = log_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let handle = file.as_raw_handle();
+    static OPEN: Mutex<Option<std::fs::File>> = Mutex::new(None);
+    let Some(file) = open_log() else {
+        return false;
+    };
+    let mut out = std::io::stdout().lock();
+    let _err = std::io::stderr().lock();
+    let _ = out.flush();
+    let handle = file.as_raw_handle();
+    let set = unsafe {
+        SetStdHandle(STD_ERROR_HANDLE, handle) != 0 && SetStdHandle(STD_OUTPUT_HANDLE, handle) != 0
+    };
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    if set {
+        // Drops the previous file, closing its handle; nothing points at it any more.
+        *open = Some(file);
+    } else if let Some(previous) = open.as_ref() {
+        // Back to the previous file, so the new handle can close with `file`.
+        let previous = previous.as_raw_handle();
         unsafe {
-            SetStdHandle(STD_ERROR_HANDLE, handle);
-            SetStdHandle(STD_OUTPUT_HANDLE, handle);
+            SetStdHandle(STD_ERROR_HANDLE, previous);
+            SetStdHandle(STD_OUTPUT_HANDLE, previous);
         }
-        std::mem::forget(file);
+    } else {
+        // Nothing to go back to: keep the file open rather than leave a handle that closed.
+        *open = Some(file);
     }
+    set
 }
 
 #[cfg(not(any(unix, windows)))]
-fn redirect_logs() {}
+fn redirect_logs() -> bool {
+    true
+}
 
 fn autostart() -> Option<AutoLaunch> {
     let exe = std::env::current_exe().ok()?;
@@ -582,16 +604,13 @@ fn main() {
             } else if id == items.log.id() {
                 let _ = open::that(log_path());
             } else if id == items.report.id() {
-                let relay = snapshot.relay.clone();
-                runtime.spawn(async move {
-                    let log = kumo_relay::problem_log(relay.as_deref()).await;
-                    if let Ok(Err(e)) =
-                        tokio::task::spawn_blocking(move || kumo_relay::open_problem_report(&log))
-                            .await
-                    {
-                        eprintln!("report: {e:#}");
-                    }
-                });
+                // The form in Settings: the log goes only after it was shown and switched on.
+                if let Err(e) = open::that(format!(
+                    "http://127.0.0.1:{}/settings#report-problem",
+                    snapshot.port
+                )) {
+                    eprintln!("report: {e}");
+                }
             } else if id == items.update.id() {
                 match update.offered() {
                     _ if matches!(update, UpdateState::Installed(_)) => auto_installing = false,

@@ -8,18 +8,27 @@ object IssueReport {
     const val NEW_ISSUE = "https://github.com/IgorKravtsov/better-kumo-app/issues/new"
     const val MAX_URL = 7000
 
-    /** Phone and computer lines are capped, so title and environment can never fill the link. */
+    /**
+     * Title and environment lines are capped by characters and by their encoded length (a CJK
+     * character takes 9), so together they can never fill the link: 2000 + 2 × 1000 + the template.
+     */
     private const val MAX_ENVIRONMENT = 300
 
+    /** At most [chars] UTF-16 units and [encoded] URL characters, never splitting a surrogate pair. */
+    internal fun capped(text: String, chars: Int, encoded: Int): String {
+        var n = minOf(chars, text.length)
+        while (true) {
+            if (n in 1 until text.length && text[n - 1].isHighSurrogate()) n--
+            if (n == 0 || encode(text.take(n)).length <= encoded) return text.take(n)
+            n--
+        }
+    }
+
     fun url(title: String, description: String, phone: String, computer: String, log: String?): String {
-        val phone = phone.take(MAX_ENVIRONMENT)
-        val computer = computer.take(MAX_ENVIRONMENT)
-        val heading = title.trim().let { t ->
-            // GitHub's title limit; never cut an emoji's surrogate pair in half.
-            var n = minOf(256, t.length)
-            if (n in 1 until t.length && t[n - 1].isHighSurrogate()) n--
-            t.take(n)
-        }.ifEmpty { "Problem: " }
+        val phone = capped(phone, MAX_ENVIRONMENT, 1000)
+        val computer = capped(computer, MAX_ENVIRONMENT, 1000)
+        // 256 is GitHub's title limit.
+        val heading = capped(title.trim(), 256, 2000).ifEmpty { "Problem: " }
         val text = description.trim()
         var lines = log?.lines()?.dropLastWhile { it.isBlank() }.orEmpty()
         // Too long without any log: no line can fit, so skip trying each one.

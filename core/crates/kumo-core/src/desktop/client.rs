@@ -214,6 +214,11 @@ impl RelayClient {
         self.get(routes::NEARBY_CHAT).await
     }
 
+    /// The computer's version and redacted recent log, for a problem report.
+    pub async fn diagnostics(&self) -> Result<super::api::Diagnostics, RelayError> {
+        self.get(routes::DIAGNOSTICS).await
+    }
+
     pub async fn send_nearby(&self, message: &str) -> Result<(), RelayError> {
         let _: OkReply = self
             .send(

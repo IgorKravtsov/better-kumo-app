@@ -386,12 +386,8 @@ impl Desktop {
             }
             let update = self.named(update).await;
             if let Some(alert) = space_alert(&update) {
-                // One line, so a report's redaction can always find the whole title.
-                eprintln!(
-                    "desktop: {:?} ({})",
-                    alert.kind,
-                    alert.title.replace(['\r', '\n'], " ")
-                );
+                // The kind only: a title names people and quotes chat, and the log can be reported.
+                eprintln!("desktop: {:?} alert", alert.kind);
                 alerts.alert(alert);
             }
         }

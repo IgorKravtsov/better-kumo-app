@@ -82,11 +82,12 @@ fun RootScreen(state: AppState, pendingLink: MutableStateFlow<String?>) {
 
 @Composable
 private fun ChatsNavigation(state: AppState) {
-    var openChannel by remember { mutableStateOf<String?>(null) }
-    var showProfile by remember { mutableStateOf(false) }
-    var showCall by remember { mutableStateOf(false) }
-    var showDesktop by remember { mutableStateOf(false) }
-    var showNearby by remember { mutableStateOf(false) }
+    // Saveable: rotating the phone or a recreated activity comes back to the same screen.
+    var openChannel by rememberSaveable { mutableStateOf<String?>(null) }
+    var showProfile by rememberSaveable { mutableStateOf(false) }
+    var showCall by rememberSaveable { mutableStateOf(false) }
+    var showDesktop by rememberSaveable { mutableStateOf(false) }
+    var showNearby by rememberSaveable { mutableStateOf(false) }
     var openThread by remember { mutableStateOf<uniffi.kumo_ffi.MessageItem?>(null) }
     var tab by rememberSaveable { mutableStateOf(1) }
     val openRequest by state.openRequest.collectAsState()

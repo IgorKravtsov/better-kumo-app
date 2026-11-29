@@ -78,4 +78,12 @@ class IssueReportTest {
         assertTrue(url.length <= IssueReport.MAX_URL)
         assertFalse(body(url).contains("line 300"))
     }
+
+    @Test
+    fun multibyteTitleAndEnvironmentStillFit() {
+        val url = IssueReport.url("問".repeat(256), "説明".repeat(5_000), "電".repeat(300), "脑".repeat(300), longLog())
+        assertTrue(url.length <= IssueReport.MAX_URL)
+        assertTrue(title(url).startsWith("問"))
+        assertTrue(body(url).contains("説明"))
+    }
 }

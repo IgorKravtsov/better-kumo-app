@@ -1,36 +1,16 @@
 import Foundation
 
-struct RelayDiagnostics: Sendable, Equatable {
-    var version: String
-    var os: String
-    var log: String
-
-    /// Older relays answer 404.
-    /// Gives up after 8 s in all: the request's own timeout only covers a silent connection.
-    static func fetch() async -> RelayDiagnostics? {
-        await withTaskGroup(of: RelayDiagnostics?.self) { group in
-            group.addTask { await request() }
-            group.addTask { try? await Task.sleep(for: .seconds(8)); return nil }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
-    }
-
-    private static func request() async -> RelayDiagnostics? {
-        guard let relay = SharedRelay.load(),
-              let reply = try? await relay.request("GET", "/v1/diagnostics", timeout: 5),
-              let version = reply["version"] as? String, let os = reply["os"] as? String,
-              let log = reply["log"] as? String else { return nil }
-        return RelayDiagnostics(version: version, os: os, log: log)
-    }
-}
-
 enum ProblemReport {
     static let newIssue = "https://github.com/IgorKravtsov/better-kumo-app/issues/new"
     static let maxURLLength = 7000
 
-    static func issueURL(title: String, description: String, phone: String, computer: String, log: String?) -> URL {
+    struct Link {
+        var url: URL
+        /// The description did not fit and was cut.
+        var cut: Bool
+    }
+
+    static func issueURL(title: String, description: String, phone: String, computer: String, log: String?) -> Link {
         let title = cappedTitle(title.trimmingCharacters(in: .whitespacesAndNewlines))
         let description = description.trimmingCharacters(in: .whitespacesAndNewlines)
         // Capped, so title and environment can never fill the link on their own.
@@ -46,13 +26,13 @@ enum ProblemReport {
         lines = []
         if url(description).count <= maxURLLength { lines = all }
         while url(description).count > maxURLLength, !lines.isEmpty { lines.removeFirst() }
-        guard url(description).count > maxURLLength else { return URL(string: url(description))! }
+        guard url(description).count > maxURLLength else { return Link(url: URL(string: url(description))!, cut: false) }
         var low = 0, high = description.count
         while low < high {
             let mid = (low + high + 1) / 2
             if url(String(description.prefix(mid)) + "…").count <= maxURLLength { low = mid } else { high = mid - 1 }
         }
-        return URL(string: url(String(description.prefix(low)) + "…"))!
+        return Link(url: URL(string: url(String(description.prefix(low)) + "…"))!, cut: true)
     }
 
     /// GitHub keeps 256 characters of a title; the link budget is counted in encoded bytes, by

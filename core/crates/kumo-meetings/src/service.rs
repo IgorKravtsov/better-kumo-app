@@ -220,12 +220,14 @@ impl Meetings {
         crate::storage::audio_usage(&self.folder())
     }
 
-    /// The folder is the one shown when the person confirmed, even if it changes while a
-    /// transcription holds `jobs`. The guard moves into the blocking work, so a dropped request
-    /// cannot let a tidy pass start while files are still being deleted.
-    pub async fn delete_audio(&self) -> anyhow::Result<usize> {
-        let folder = self.folder();
+    /// `folder` is the one shown when the person confirmed; if the setting has moved on since,
+    /// nothing is deleted. The guard moves into the blocking work, so a dropped request cannot
+    /// let a tidy pass start while files are still being deleted.
+    pub async fn delete_audio(&self, folder: PathBuf) -> anyhow::Result<usize> {
         let job = self.jobs.clone().lock_owned().await;
+        if folder != self.folder() {
+            anyhow::bail!("the meetings folder has changed since; look at the storage again");
+        }
         tokio::task::spawn_blocking(move || {
             let _job = job;
             crate::storage::delete_audio(&folder)

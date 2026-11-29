@@ -90,7 +90,7 @@ fun ProfileScreen(state: AppState, onBack: () -> Unit) {
             onDismissRequest = { reportProblem = false },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            ReportProblemScreen(state.relay.isPaired()) { reportProblem = false }
+            ReportProblemScreen(state.relay) { reportProblem = false }
         }
     }
     if (pickSpace) {

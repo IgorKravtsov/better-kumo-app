@@ -22,7 +22,7 @@ pub struct MeetingsConfig {
     /// Kept audio is deleted this many days after the meeting; 0 (the default, so configs from
     /// before this setting keep what they kept) keeps it.
     pub audio_days: u64,
-    /// Kept audio is stored as FLAC, a fraction of the WAV size.
+    /// Kept audio is stored as FLAC, a fraction of the WAV size, once its meeting is transcribed.
     pub compress_audio: bool,
     pub announce: bool,
     pub transcriber: Option<PathBuf>,
@@ -42,7 +42,7 @@ impl Default for MeetingsConfig {
             folder: None,
             keep_audio: false,
             audio_days: 0,
-            compress_audio: true,
+            compress_audio: false,
             announce: true,
             transcriber: None,
         }
@@ -131,7 +131,7 @@ mod tests {
         assert_eq!(config.language, "auto");
         assert!(config.announce);
         assert_eq!(config.audio_days, 0);
-        assert!(config.compress_audio);
+        assert!(!config.compress_audio);
         assert!(config.folder().ends_with("Documents/Better Kumo/Meetings"));
     }
 

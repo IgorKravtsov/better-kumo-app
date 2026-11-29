@@ -57,35 +57,21 @@ fn config_literals(path: &Path) -> Vec<(String, String)> {
     literals
 }
 
-/// Without a running relay the chat directory is unknown, so only notice lines lose their names.
-pub async fn problem_log(relay: Option<&Relay>) -> String {
-    match relay {
-        Some(relay) => relay.redacted_log().await,
-        None => diagnostics::Redactor::new(
-            config_literals(&config::default_config_path()),
-            Vec::new(),
-            None,
-        )
-        .apply(&diagnostics::tail(
-            &diagnostics::log_path(),
-            diagnostics::REPORT_LINES,
-        )),
-    }
-}
-
-/// Fails when no browser opened; a log file that could not be written is only logged.
+/// `log` is the excerpt the person looked at and chose to include, or empty. Fails when no
+/// browser opened; a log file that could not be written is only logged.
 pub fn open_problem_report(log: &str) -> anyhow::Result<()> {
     let environment = format!(
         "- Computer: Better Kumo {} on {}",
         env!("CARGO_PKG_VERSION"),
         diagnostics::os()
     );
-    // Beside the log, not in a shared /tmp where another user could read it or plant a link.
-    let file = diagnostics::log_path().with_file_name(diagnostics::EXPORT);
-    if log.is_empty() {
-        let _ = std::fs::remove_file(&file);
-    } else {
-        match std::fs::write(&file, format!("{log}\n")) {
+    // Beside the log, not in a shared /tmp where another user could read it or plant a link;
+    // a new file each time, created only if it does not exist yet.
+    if !log.is_empty() {
+        let file = diagnostics::export_path(&diagnostics::log_path(), std::time::SystemTime::now());
+        let written = std::fs::File::create_new(&file)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{log}\n").as_bytes()));
+        match written {
             Ok(()) => diagnostics::reveal(&file),
             Err(e) => eprintln!("report: cannot write {}: {e}", file.display()),
         }
@@ -593,15 +579,32 @@ impl Relay {
         self.meetings.as_ref().map(|m| m.audio_usage())
     }
 
-    pub async fn delete_meeting_audio(&self) -> anyhow::Result<usize> {
+    /// `folder` is the one the person saw the usage of; a different current folder is refused.
+    pub async fn delete_meeting_audio(&self, folder: PathBuf) -> anyhow::Result<usize> {
         self.meetings
             .as_ref()
             .context("meeting recording needs the desktop app")?
-            .delete_audio()
+            .delete_audio(folder)
             .await
     }
 
-    pub async fn redacted_log(&self) -> String {
+    /// The slow parts (the chat store, the files, the patterns) run on the blocking pool.
+    pub async fn redacted_log(self: &Arc<Self>) -> String {
+        // Bounded well under the phones' wait: a hung Kumospace window must not cost the whole log.
+        let mut people = Vec::new();
+        if let Some(desktop) = &self.desktop
+            && let Ok(Ok(state)) =
+                tokio::time::timeout(std::time::Duration::from_secs(2), desktop.state()).await
+        {
+            people = state.people;
+        }
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.redact_tail(people))
+            .await
+            .unwrap_or_default()
+    }
+
+    fn redact_tail(&self, people: Vec<kumo_core::desktop::DesktopPerson>) -> String {
         let mut literals = vec![(self.uid.clone(), "<my-id>".to_string())];
         if let Some(path) = &self.config_path {
             literals.extend(config_literals(path));
@@ -627,17 +630,11 @@ impl Relay {
         };
         let mut names = names;
         let mut me = me;
-        // Bounded well under the phones' wait: a hung Kumospace window must not cost the whole log.
-        if let Some(desktop) = &self.desktop
-            && let Ok(Ok(state)) =
-                tokio::time::timeout(std::time::Duration::from_secs(2), desktop.state()).await
-        {
-            for person in state.people {
-                if person.is_self {
-                    me = me.or(Some(person.name));
-                } else {
-                    names.push(person.name);
-                }
+        for person in people {
+            if person.is_self {
+                me = me.or(Some(person.name));
+            } else {
+                names.push(person.name);
             }
         }
         diagnostics::Redactor::new(literals, names, me).apply(&diagnostics::tail(

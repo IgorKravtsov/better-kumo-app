@@ -13,8 +13,8 @@ pub const ISSUES_NEW: &str = "https://github.com/IgorKravtsov/better-kumo-app/is
 pub const REPORT_LINES: usize = 300;
 /// Stands for the meetings folder in a report.
 pub const MEETINGS: &str = "<meetings>";
-/// The redacted excerpt handed to a report as a file, beside the log itself.
-pub const EXPORT: &str = "better-kumo-log.txt";
+/// Redacted excerpts handed to reports as files, beside the log itself: `better-kumo-log-….txt`.
+const EXPORT_STEM: &str = "better-kumo-log-";
 /// GitHub refuses longer new-issue links.
 const MAX_URL: usize = 7_000;
 const MB: u64 = 1024 * 1024;
@@ -136,30 +136,89 @@ pub fn rotate(path: &Path, config: &LogsConfig, now: SystemTime) -> bool {
     moved
 }
 
+/// A new file for each report, so a draft opened earlier keeps the excerpt it was made with.
+pub fn export_path(log: &Path, now: SystemTime) -> PathBuf {
+    let stamp = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    (0..)
+        .map(|n| {
+            let suffix = if n == 0 {
+                String::new()
+            } else {
+                format!("-{n}")
+            };
+            log.with_file_name(format!("{EXPORT_STEM}{stamp}{suffix}.txt"))
+        })
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| log.with_file_name(format!("{EXPORT_STEM}{stamp}.txt")))
+}
+
 fn prune(path: &Path, config: &LogsConfig, now: SystemTime) {
-    // A report's copy is for attaching right away; it goes with the logs it was cut from.
-    let export = path.with_file_name(EXPORT);
-    if std::fs::metadata(&export)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > DAY))
+    // A report's copy is for attaching right away; a day later it goes.
+    if let Some(dir) = path.parent()
+        && let Ok(entries) = std::fs::read_dir(dir)
     {
-        let _ = std::fs::remove_file(export);
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > DAY));
+            if name.starts_with(EXPORT_STEM) && name.ends_with(".txt") && stale {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
     let oldest = now.checked_sub(Duration::from_secs(
         config.keep_days.saturating_mul(DAY.as_secs()),
     ));
     let mut used = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    for (file, meta) in rotated(path) {
+    // Newest first; once one does not fit, it and everything older goes, so no gap is left.
+    let mut full = false;
+    for (n, (file, meta)) in rotated(path).into_iter().enumerate() {
         let expired = match (meta.modified(), oldest) {
             (Ok(modified), Some(oldest)) => modified < oldest,
             _ => false,
         };
-        if expired || used + meta.len() > config.max_bytes() {
+        let room = config.max_bytes().saturating_sub(used);
+        if !full && !expired && meta.len() > room && n == 0 && room > 0 {
+            // The newest part alone is over the budget (a busy hour, or a lowered limit): its
+            // end is the most useful part, so that much of it stays.
+            if keep_end(&file, room).is_ok() {
+                used += room;
+                full = true;
+                continue;
+            }
+        }
+        full |= meta.len() > room;
+        if expired || full {
             let _ = std::fs::remove_file(file);
         } else {
             used += meta.len();
         }
     }
+}
+
+/// Cuts `file` down to its last `bytes`, from a line start; its age stays.
+fn keep_end(file: &Path, bytes: u64) -> std::io::Result<()> {
+    let mut f = std::fs::File::open(file)?;
+    let meta = f.metadata()?;
+    let len = meta.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(bytes)))?;
+    let mut end = Vec::new();
+    f.take(bytes).read_to_end(&mut end)?;
+    let from = end.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let part = file.with_extension("log.part");
+    std::fs::write(&part, &end[from..])?;
+    if let Ok(modified) = meta.modified() {
+        std::fs::File::options()
+            .write(true)
+            .open(&part)?
+            .set_modified(modified)?;
+    }
+    std::fs::rename(&part, file)
 }
 
 pub fn log_bytes(path: &Path) -> u64 {
@@ -195,7 +254,8 @@ fn tail_of(path: &Path, lines: usize) -> String {
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let _ = file.seek(SeekFrom::Start(len.saturating_sub(window)));
     let mut bytes = Vec::new();
-    let _ = file.read_to_end(&mut bytes);
+    // `take`: lines appended meanwhile must not make the read longer than the window.
+    let _ = file.take(window).read_to_end(&mut bytes);
     let text = String::from_utf8_lossy(&bytes);
     let all: Vec<&str> = text.trim_end().lines().collect();
     let skip_partial = usize::from(len > window);
@@ -212,6 +272,9 @@ pub struct Redactor {
     /// All literals in one pattern, replaced in one pass: a placeholder put in by one literal
     /// (`<meetings>`) is never rewritten by another (a topic named `meetings`).
     literal: Option<Regex>,
+    /// The meetings folder with whatever path follows it, matched before anything else changes
+    /// the text (an email-like folder name, a topic named like part of it).
+    meetings: Option<Regex>,
     names: Option<Regex>,
     me: Option<String>,
 }
@@ -240,6 +303,16 @@ impl Redactor {
         let home = std::env::home_dir()
             .map(|h| h.to_string_lossy().into_owned())
             .filter(|h| h.len() > 1);
+        let (folders, literals): (Vec<_>, Vec<_>) =
+            literals.into_iter().partition(|(_, to)| to == MEETINGS);
+        let folders: Vec<String> = folders
+            .into_iter()
+            .map(|(from, _)| regex::escape(from.trim_end_matches(['/', '\\'])))
+            .filter(|from| from.len() >= 3)
+            .collect();
+        let meetings = (!folders.is_empty())
+            .then(|| Regex::new(&format!(r"(?:{})([/\\][^:\n]*)?", folders.join("|"))).ok())
+            .flatten();
         let mut literals: Vec<(String, String)> = literals
             .into_iter()
             .filter(|(from, _)| from.len() >= 3)
@@ -248,9 +321,9 @@ impl Redactor {
         literals.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
         let literal = (!literals.is_empty())
             .then(|| {
-                let alternation: Vec<String> = literals
-                    .iter()
-                    .map(|(from, _)| regex::escape(from))
+                // A placeholder already in the text matches first and is left as it is.
+                let alternation: Vec<String> = std::iter::once(r"<[\w -]+>".to_string())
+                    .chain(literals.iter().map(|(from, _)| regex::escape(from)))
                     .collect();
                 Regex::new(&alternation.join("|")).ok()
             })
@@ -258,6 +331,7 @@ impl Redactor {
         Self {
             literals,
             literal,
+            meetings,
             names,
             me: me.map(|m| m.trim().to_string()),
         }
@@ -280,10 +354,15 @@ impl Redactor {
             Regex::new(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b").unwrap()
         });
 
-        // Alert titles hold names in many shapes (and chat text), and old lines name people the
-        // directory may no longer list: the kind is enough for a report.
+        // Alert titles (logged by older versions) hold names in many shapes and chat text, and
+        // name people the directory may no longer list: the kind is enough for a report.
         static NOTICE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?m)^(desktop: [A-Z]\w* \().*\)$").unwrap());
+        // A meeting folder is named after its room: keep only that it was one. Also under a
+        // folder used before the current one, by its default name.
+        static MEETING: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?:[A-Za-z]:)?[/\\][^:\n]*?[/\\]Meetings([/\\][^:\n]*)?").unwrap()
+        });
 
         // Covers a space renamed since, or a relay.toml that is missing or unreadable.
         static STARTUP: LazyLock<Regex> =
@@ -293,11 +372,25 @@ impl Redactor {
         static NTFY_LINE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?m)^ntfy: .*$").unwrap());
         static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https?://\S+").unwrap());
+        // Everything that recognizes a record's shape runs on the original text, before any
+        // configurable replacement can change it (a topic named `desktop`, say).
         let mut text = NTFY_LINE
             .replace_all(text, |c: &regex::Captures| {
                 URL.replace_all(&c[0], "<url>").into_owned()
             })
             .into_owned();
+        text = NOTICE.replace_all(&text, "${1}<title>)").into_owned();
+        let meeting = |c: &regex::Captures| {
+            if c.get(1).is_some() {
+                format!("{MEETINGS}/<meeting>")
+            } else {
+                MEETINGS.to_string()
+            }
+        };
+        if let Some(meetings) = &self.meetings {
+            text = meetings.replace_all(&text, meeting).into_owned();
+        }
+        text = MEETING.replace_all(&text, meeting).into_owned();
         text = EMAIL.replace_all(&text, "<email>").into_owned();
         text = QUERY.replace_all(&text, "$1?…").into_owned();
         if let Some(literal) = &self.literal {
@@ -317,16 +410,6 @@ impl Redactor {
             LazyLock::new(|| Regex::new(r"(/Users/|/home/|\\Users\\)[^/\\\s]+").unwrap());
         text = STARTUP
             .replace_all(&text, "${1}<space> as <my-id>")
-            .into_owned();
-        text = NOTICE.replace_all(&text, "${1}<title>)").into_owned();
-        // A meeting folder is named after its room: keep only that it was one.
-        // Also under a folder used before the current one, by its default name.
-        static MEETING: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(<meetings>|(?:[A-Za-z]:)?[/\\][^:\n]*?[/\\]Meetings)[/\\][^:\n]*")
-                .unwrap()
-        });
-        text = MEETING
-            .replace_all(&text, "<meetings>/<meeting>")
             .into_owned();
         // Lines from before ntfy errors kept only the status carry the server's reply.
         static NTFY: LazyLock<Regex> =
@@ -555,6 +638,13 @@ mod tests {
             keep_days: 30,
             max_mb: 1,
         };
+        // Older than the part about to be made, so the new one is the newest.
+        std::fs::File::options()
+            .write(true)
+            .open(&newest)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(60))
+            .unwrap();
         std::fs::write(&log, "new\n").unwrap();
         assert!(rotate(&log, &tight, now + DAY * 3));
         let left = rotated(&log);
@@ -571,18 +661,60 @@ mod tests {
         assert!(rotate(&log, &least, now + DAY * 3));
         assert!(rotated(&log).iter().any(|(_, m)| m.len() == 300_000));
 
-        let export = dir.path().join(EXPORT);
+        // A part bigger than the whole budget keeps its end, and the older ones go.
+        let big: String = (0..200_000).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(&log, &big).unwrap();
+        assert!(rotate(&log, &least, now + DAY * 4));
+        let left = rotated(&log);
+        assert_eq!(left.len(), 1);
+        assert!(left[0].1.len() <= MB);
+        assert!(tail(&left[0].0, 1).ends_with("line 199999"));
+        assert!(
+            std::fs::read_to_string(&left[0].0)
+                .unwrap()
+                .starts_with("line ")
+        );
+
+        let export = export_path(&log, now);
+        assert_ne!(export, export_path(&dir.path().join("x.log"), now + DAY));
         std::fs::write(&export, "report").unwrap();
+        assert_ne!(export_path(&log, now), export);
         std::fs::File::options()
             .write(true)
             .open(&export)
             .unwrap()
             .set_modified(now + DAY * 3)
             .unwrap();
-        assert!(!rotate(&log, &least, now + DAY * 3));
+        assert!(!rotate(&log, &least, now + DAY * 4));
         assert!(export.exists());
         rotate(&log, &least, now + DAY * 5);
         assert!(!export.exists());
+    }
+
+    #[test]
+    fn a_part_that_does_not_fit_takes_the_older_ones_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("better-kumo.log");
+        let now = SystemTime::now();
+        // Newest to oldest: 600 KB, 300 KB (does not fit a 1 MB budget with the first), 100 KB.
+        for (day, size) in [(1, 600_000), (2, 300_000), (3, 100_000)] {
+            let file = dir.path().join(format!("better-kumo.2026-01-0{day}.log"));
+            std::fs::write(&file, vec![b'z'; size]).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(now - DAY * day)
+                .unwrap();
+        }
+        std::fs::write(&log, vec![b'z'; 200_000]).unwrap();
+        let config = LogsConfig {
+            keep_days: 30,
+            max_mb: 1,
+        };
+        assert!(!rotate(&log, &config, now));
+        let left: Vec<u64> = rotated(&log).iter().map(|(_, m)| m.len()).collect();
+        assert_eq!(left, [600_000]);
     }
 
     #[test]
@@ -635,7 +767,7 @@ mod tests {
             got,
             "kumo-relay: space <space> as <my-id>, topic <topic>\n\
              desktop: Nudge (<title>)\n\
-             desktop: FloorEntry (<person 2> joined) then <person 3>, <person 1> again; <person 4>, Alice, Pintos\n\
+             desktop: FloorEntry (<person 1> joined) then <person 2>, <person 3> again; <person 4>, Alice, Pintos\n\
              <person 5> said hi to <person 6>.\n\
              meeting with <me> in 01-<uuid>.wav\n\
              desktop: FloorEntry (<title>)\n\
@@ -659,6 +791,29 @@ mod tests {
         assert_eq!(
             got,
             "kumo-relay: space <space> as <my-id>, ntfy=true, apns=false, mirroring=true"
+        );
+    }
+
+    #[test]
+    fn record_shapes_are_found_before_anything_configurable_changes_them() {
+        let redactor = Redactor::new(
+            vec![
+                ("desktop".into(), "<topic>".into()),
+                ("/srv/alex@example.com/Recordings/".into(), MEETINGS.into()),
+            ],
+            Vec::<String>::new(),
+            None,
+        );
+        let got = redactor.apply(
+            "desktop: Knock (Former Colleague is knocking)\n\
+             meetings: recording into /srv/alex@example.com/Recordings/2026-11-27 Board room\n\
+             meetings: folder /srv/alex@example.com/Recordings",
+        );
+        assert_eq!(
+            got,
+            "<topic>: Knock (<title>)\n\
+             meetings: recording into <meetings>/<meeting>\n\
+             meetings: folder <meetings>"
         );
     }
 
