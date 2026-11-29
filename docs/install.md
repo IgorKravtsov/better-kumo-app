@@ -663,6 +663,9 @@ On a Mac, transcription uses the GPU (Metal). On Windows and Linux it runs on th
 transcriber = "/path/to/core/target/release/better-kumo-transcriber"
 ```
 
+A transcriber must exit with status 0 only after `transcript.md` is complete. On a non-zero exit Better Kumo deletes
+whatever `transcript.md` it left and keeps the audio.
+
 ### 6.6 Your Kumospace chat in Claude Code, Codex and other AI agents
 
 `kumo-mcp` is an [MCP](https://modelcontextprotocol.io) server that gives an AI agent your Kumospace chat. The agent

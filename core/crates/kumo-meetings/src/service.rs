@@ -604,15 +604,22 @@ impl Meetings {
             .context("install the meetings module in Settings")?;
         let model = self.model().await?;
         let config = self.config();
-        self.transcriber
+        let path = recorded.dir.join(TRANSCRIPT_FILE);
+        let done = self
+            .transcriber
             .transcribe(Job {
                 binary: &binary,
                 model: &model,
                 language: &config.language,
                 meeting: &recorded.dir,
             })
-            .await?;
-        let path = recorded.dir.join(TRANSCRIPT_FILE);
+            .await;
+        if let Err(e) = done {
+            // Whatever a failed transcriber left is incomplete; it must not count as transcribed,
+            // which is what lets the audio go.
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
         if !path.exists() {
             anyhow::bail!("the transcriber wrote no transcript");
         }
@@ -945,6 +952,8 @@ mod tests {
         fn transcribe<'a>(&'a self, job: Job<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
             Box::pin(async move {
                 if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    // A custom transcriber that wrote half a transcript before failing.
+                    std::fs::write(job.meeting.join(TRANSCRIPT_FILE), "# half")?;
                     anyhow::bail!("whisper crashed");
                 }
                 InProcess.transcribe(job).await
@@ -1165,8 +1174,12 @@ mod tests {
         let failed = MeetingState::Failed {
             error: "whisper crashed".into(),
         };
-        rig.settled(&failed).await;
+        let list = rig.settled(&failed).await;
         assert_eq!(rig.meetings.status().transcribing, 0);
+        // Its half transcript is gone, so the meeting still counts as untranscribed and keeps
+        // its audio.
+        assert_eq!(list[0].transcript, None);
+        assert!(crate::storage::settled_meetings(&rig.meetings.folder()).is_empty());
 
         rig.meetings.transcribe_pending().unwrap();
         let list = rig.settled(&MeetingState::Done).await;

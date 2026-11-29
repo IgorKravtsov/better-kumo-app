@@ -208,6 +208,20 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// A track as recorded: a link in its place (planted to read a file from elsewhere) is refused.
+fn open_track(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    let file = options.open(path)?;
+    // Windows opens a link's target, and a Unix FIFO or device is no track either.
+    if !file.metadata()?.is_file() || std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(std::io::Error::other("not a plain file"));
+    }
+    Ok(file)
+}
+
 /// A new file at `path`: whatever was there (a leftover, or a link planted to point elsewhere)
 /// is removed first, and `create_new` never follows a link that appears meanwhile.
 fn fresh_file(path: &Path) -> std::io::Result<std::fs::File> {
@@ -325,7 +339,10 @@ fn encode_flac(wav: &Path, partial: &Path) -> anyhow::Result<()> {
 
     // File names only in errors: they are logged, and the folder is named after the room.
     let track = wav.file_name().unwrap_or_default().to_string_lossy();
-    let mut reader = hound::WavReader::open(wav).with_context(|| format!("cannot open {track}"))?;
+    let mut reader = hound::WavReader::new(std::io::BufReader::new(
+        open_track(wav).with_context(|| format!("cannot open {track}"))?,
+    ))
+    .with_context(|| format!("cannot read {track}"))?;
     let spec = reader.spec();
     if spec.channels != 1 || spec.bits_per_sample != 16 || spec.sample_rate != SAMPLE_RATE {
         anyhow::bail!("{track} is not a 16 kHz mono 16-bit track");
@@ -505,6 +522,26 @@ mod tests {
             RecordedMeeting::load(&recorded.dir).unwrap().meeting.tracks[0].file,
             "01-a.flac"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_track_that_is_a_link_is_not_read_or_replaced() {
+        let folder = tempfile::tempdir().unwrap();
+        let recorded = meeting(folder.path(), "linked track", NOW, true);
+        let wav = recorded.dir.join(AUDIO_DIR).join("01-a.wav");
+        let outside = folder.path().join("elsewhere.wav");
+        std::fs::rename(&wav, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &wav).unwrap();
+        assert!(compress(&recorded).is_err());
+        assert!(outside.exists());
+        assert!(
+            std::fs::symlink_metadata(&wav)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!recorded.dir.join(AUDIO_DIR).join("01-a.flac").exists());
     }
 
     #[test]
