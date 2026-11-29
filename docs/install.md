@@ -726,7 +726,7 @@ Reading never marks anything as read.
 **Watch for events while you are away.** `kumo-mcp watch` prints things that match any of several rules as they
 happen, one JSON object per line, each with the names of the rules it matched. So one agent session can, for example, answer messages from
 Amy, answer messages from Bo and tell you when Cy comes to the floor. A rule is *what* (any of `message`, `nudge`,
-`knock`, `entered_room`, `left_room`, `joined_floor`, `online`, `offline`, `status`, `nearby_chat`), *from whom*
+`knock`, `entered_room`, `left_room`, `joined_floor`, `online`, `offline`, `status`, `nearby_chat`, `broadcast`), *from whom*
 (user ids or names) and, for office events, *where* (rooms or floors); leave a part empty for "any".
 
 - Save rules under Settings → AI agents → *Saved watch rules* (stored in `~/.config/kumowatch/watch.json`), or
@@ -873,7 +873,9 @@ Other programs, such as a Home Assistant integration, can read the desktop's sta
    message from someone else, in any chat, is an event with `"kind": "message"`, `person`, `at` (ms), `chat` (the
    chat's title), `text` (as a person reads it), `channel`, `channel_type` (`direct`, `group`, `channel` or `other`)
    and, only when true, `mentions_me` and `thread`; `GET /v1/events` returns the same entries. Your own messages are
-   not included. Check the header
+   not included. Someone starting a Broadcast is an event with `"kind": "broadcast"`, `person` (the host), `at`,
+   `room` / `floor` (where the host is, when known) and `text` (`camera` or `screen`); it is recorded even with
+   notifications off or the Broadcast already on your screen. Check the header
    `X-Kumo-Signature: sha256=<hex HMAC-SHA256 of the body with your secret>` and drop a `desktop` post whose `seq` is
    not newer than the last one you applied with the same `boot`.
 

@@ -711,6 +711,19 @@ async fn put_watch_list(
     local_call(&peer, &headers, s.config.port())?;
     let rules: kumo_core::events::WatchRules = serde_json::from_slice(&body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad watch rules: {e}")))?;
+    let unknown = rules
+        .rules
+        .iter()
+        .any(|r| r.kinds.contains(&kumo_core::events::EventKind::Other));
+    if unknown {
+        let known = kumo_core::events::EventKind::ALL
+            .map(|k| k.name())
+            .join(", ");
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("bad watch rules: unknown event kind, expected one of {known}"),
+        ));
+    }
     let saved = s.relay.set_watch_rules(&rules).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,

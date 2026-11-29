@@ -101,7 +101,7 @@ enum Command {
         #[arg(
             long,
             value_delimiter = ',',
-            help = "message, nudge, knock, entered_room, left_room, joined_floor, online, offline, status, nearby_chat"
+            help = "message, nudge, knock, entered_room, left_room, joined_floor, online, offline, status, nearby_chat, broadcast"
         )]
         kinds: Option<Vec<String>>,
         #[arg(
