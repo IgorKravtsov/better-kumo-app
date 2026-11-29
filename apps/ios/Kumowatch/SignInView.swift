@@ -151,7 +151,8 @@ struct RelaySection: View {
     @State private var scanning = false
     @State private var topic = ""
     @State private var server = ""
-    @FocusState private var serverFocused: Bool
+    private enum NtfyField { case server, topic }
+    @FocusState private var focus: NtfyField?
     @State private var pickedStatus: MyStatus?
 
     var body: some View {
@@ -222,31 +223,32 @@ struct RelaySection: View {
                     Text("This phone can't receive notifications on iOS yet, so they come through ntfy.")
                         .font(.footnote).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("ntfy topic").font(.subheadline)
-                        TextField("Enter a topic", text: $topic)
-                            .textFieldStyle(.roundedBorder)
-                            .disabled(busy)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(topicDraft.isEmpty ? .done : .next)
-                            .onSubmit { if topicDraft.isEmpty { saveNtfy() } else { serverFocused = true } }
-                        Text(status.ntfyTopic == nil
-                            ? "Nothing is sent until you enter a topic. Subscribe to the same topic in the ntfy app."
-                            : "Subscribe to this topic in the ntfy app. Clear it to stop ntfy.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
                         Text("ntfy server").font(.subheadline)
                         TextField("ntfy.sh", text: $server)
                             .textFieldStyle(.roundedBorder)
-                            .focused($serverFocused)
-                            .disabled(busy || topicDraft.isEmpty)
+                            .focused($focus, equals: .server)
+                            .disabled(busy)
                             .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.next)
+                            .onSubmit { focus = .topic }
+                        Text("Leave it empty for ntfy.sh. With your own server, add it in the ntfy app too. Turning ntfy off forgets the server.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("ntfy topic").font(.subheadline)
+                        TextField("Enter a topic", text: $topic)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($focus, equals: .topic)
+                            .disabled(busy)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .submitLabel(.done)
                             .onSubmit(saveNtfy)
-                        Text("Leave it empty for ntfy.sh. With your own server, add it in the ntfy app too. Turning ntfy off forgets the server.")
+                        Text(status.ntfyTopic == nil
+                            ? "Nothing is sent until you enter a topic. Subscribe to the same topic in the ntfy app."
+                            : "Subscribe to this topic in the ntfy app. Clear it to stop ntfy.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if ntfyChanged(status) {
@@ -273,11 +275,7 @@ struct RelaySection: View {
                     }
                 }
                 .disabled(busy)
-                Button("Forget relay", role: .destructive) {
-                    model.relay.forget()
-                    status = nil
-                    notice = nil
-                }
+                Button("Forget relay", role: .destructive, action: model.forgetRelay)
             } else {
                 Button {
                     Task { await openScanner() }
@@ -299,6 +297,13 @@ struct RelaySection: View {
         .task { await run { try await model.relay.status() } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, !busy { Task { await run { try await model.relay.status() } } }
+        }
+        .onChange(of: model.relayRevision) {
+            status = nil
+            error = nil
+            busy = false
+            notice = model.relay.isPaired() ? nil : "Relay forgotten"
+            if model.relay.isPaired() { Task { await run { try await model.relay.status() } } }
         }
         .onChange(of: status?.ntfyTopic, initial: true) { _, value in topic = value ?? "" }
         .onChange(of: status?.ntfyServer, initial: true) { _, value in server = ntfyServerField(server: value) }
@@ -336,6 +341,7 @@ struct RelaySection: View {
         guard !busy, let status, ntfyChanged(status) else { return }
         let value = topicDraft
         let newServer = serverChanged(status) ? serverDraft : nil
+        let revision = model.relayRevision
         busy = true
         Task {
             notice = nil
@@ -344,7 +350,7 @@ struct RelaySection: View {
                 topic = self.status?.ntfyTopic ?? ""
                 server = ntfyServerField(server: self.status?.ntfyServer)
             }
-            busy = false
+            if revision == model.relayRevision { busy = false }
         }
     }
 
@@ -364,9 +370,7 @@ struct RelaySection: View {
     private func pair(_ code: String) async {
         guard let url = URL(string: code) else { return }
         await model.handle(url: url)
-        if model.relay.isPaired() {
-            await run { try await model.relay.status() }
-        } else {
+        if !model.relay.isPaired() {
             error = "That QR code isn't a relay pairing link."
         }
     }
@@ -374,13 +378,18 @@ struct RelaySection: View {
     @discardableResult
     private func run(_ action: () async throws -> RelayStatus?) async -> Bool {
         guard model.relay.isPaired() else { return false }
+        let revision = model.relayRevision
         busy = true
-        defer { busy = false }
-        do {
-            if let s = try await action() { status = s }
+        let result: Result<RelayStatus?, Error>
+        do { result = .success(try await action()) } catch { result = .failure(error) }
+        guard revision == model.relayRevision else { return false }
+        busy = false
+        switch result {
+        case .success(let s):
+            if let s { status = s }
             error = nil
             return true
-        } catch {
+        case .failure(let error):
             self.error = describe(error)
             return false
         }
