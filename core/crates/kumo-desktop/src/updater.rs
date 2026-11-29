@@ -614,7 +614,11 @@ fn is_newer(candidate: &str, current: &str) -> bool {
 /// The Mac's own processor, not this build's: an Intel build running under Rosetta updates to the
 /// Apple Silicon one.
 fn mac_arch() -> &'static str {
-    if std::env::consts::ARCH == "aarch64" || runs_under_rosetta() {
+    mac_arch_for(std::env::consts::ARCH, runs_under_rosetta())
+}
+
+fn mac_arch_for(build_arch: &str, under_rosetta: bool) -> &'static str {
+    if build_arch == "aarch64" || under_rosetta {
         "arm64"
     } else {
         "x64"
@@ -1092,22 +1096,17 @@ mod tests {
 
     #[test]
     fn a_mac_downloads_the_build_for_its_own_processor() {
+        assert_eq!(mac_arch_for("aarch64", false), "arm64");
+        assert_eq!(mac_arch_for("x86_64", false), "x64");
+        // An Intel build under Rosetta runs on Apple Silicon.
+        assert_eq!(mac_arch_for("x86_64", true), "arm64");
+
         let mac = Install::MacApp {
             bundle: "/Applications/Better Kumo.app".into(),
             homebrew: false,
         };
         let asset = mac.asset("1.2.3").unwrap();
-        assert!(
-            [
-                "Better-Kumo-macOS-arm64-1.2.3.zip",
-                "Better-Kumo-macOS-x64-1.2.3.zip"
-            ]
-            .contains(&asset.as_str()),
-            "{asset}"
-        );
-        if cfg!(target_arch = "aarch64") {
-            assert_eq!(asset, "Better-Kumo-macOS-arm64-1.2.3.zip");
-        }
+        assert_eq!(asset, format!("Better-Kumo-macOS-{}-1.2.3.zip", mac_arch()));
     }
 
     #[test]

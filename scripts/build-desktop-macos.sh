@@ -11,6 +11,7 @@ BUILD="$(git -C "$ROOT" rev-list --count HEAD)"
 # KUMO_ARCH: arm64 or x64 (a release has one of each), universal (both in one, for updating versions
 # before the split), or unset for this Mac's own build.
 ARCH="${KUMO_ARCH:-}"
+case "$ARCH" in arm64 | x64 | universal | "") ;; *) echo "KUMO_ARCH must be arm64, x64 or universal" >&2; exit 2 ;; esac
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 build() { cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-desktop -p kumo-mcp --release "$@"; }
 case "$ARCH" in
@@ -33,7 +34,6 @@ case "$ARCH" in
     build
     for bin in better-kumo kumo-mcp; do install -m 755 "$ROOT/core/target/release/$bin" "$APP/Contents/MacOS/$bin"; done
     ;;
-  *) echo "KUMO_ARCH must be arm64, x64 or universal" >&2; exit 2 ;;
 esac
 
 ICONSET="$(mktemp -d)/AppIcon.iconset"

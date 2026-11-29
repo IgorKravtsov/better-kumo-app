@@ -29,6 +29,7 @@ jobs:
         with:
           workspaces: core
       - name: Build
+        shell: bash # pipefail: a failed build stops the loop instead of reaching mv with no zip
         run: |
           export KUMO_VERSION="${VERSION#v}"
           mkdir -p out
@@ -476,6 +477,7 @@ jobs:
       - name: Update the tap
         env:
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        shell: bash # pipefail: a missing zip fails here, not as an empty checksum in the cask
         run: |
           v="${VERSION#v}"
           arm64="$(sha256sum "dist/Better-Kumo-macOS-arm64-${v}.zip" | cut -d' ' -f1)"
