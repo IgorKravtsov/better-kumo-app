@@ -31,11 +31,12 @@ const PAGE_JS: &str = include_str!("page.js");
 pub const BROADCAST_WATCH: Duration = Duration::from_secs(4);
 const BROADCAST_POLL: Duration = Duration::from_millis(400);
 const NEARBY_SEND_ATTEMPTS: usize = 3;
-/// How long one event waits for the page to name a person the census lacks; the frame loop
-/// is serial, so a stuck page must not hold the frames behind it.
+/// How long one event waits for the page to name a person the census lacks; deliveries are
+/// serial, so a stuck page must not hold the events and alerts behind it (the frame pump never
+/// waits on it).
 const PAGE_PERSON_WAIT: Duration = Duration::from_millis(1500);
 /// How long a page lookup's answer, a miss included, stands in for asking again: each person
-/// costs the serial frame loop at most one lookup per this long.
+/// costs the serial delivery stage at most one lookup per this long.
 const PAGE_PERSON_TTL: Duration = Duration::from_secs(10 * 60);
 const PAGE_PERSON_CACHE_SIZE: usize = 512;
 
@@ -362,32 +363,57 @@ impl Desktop {
         self.office.places()
     }
 
+    /// The frame pump only updates the mirror and wakes waiters (call tokens, watchers); anything
+    /// that may wait on the page (naming strangers, the on-screen broadcast check) runs in one
+    /// delivery stage that takes each frame's events and alerts strictly in frame order.
     async fn attached(&self, mut events: PageEvents, alerts: &dyn AlertSink) -> anyhow::Result<()> {
         self.inject().await?;
         if !self.connected.swap(true, Ordering::SeqCst) {
             eprintln!("desktop: connected");
         }
         self.changed();
-        while let Some(event) = events.recv().await {
-            match event {
-                PageEvent::OfficeFrame(frame) => self.observe(&frame, alerts).await,
-                PageEvent::Reloaded => {
-                    if let Err(e) = self.inject().await {
-                        eprintln!("desktop: page reloaded, injecting failed: {e:#}");
+        let (observed, deliveries) = tokio::sync::mpsc::unbounded_channel();
+        let pump = async move {
+            while let Some(event) = events.recv().await {
+                match event {
+                    PageEvent::OfficeFrame(frame) => {
+                        let seen = self.office.observe(&frame);
+                        self.changed();
+                        if !seen.updates.is_empty() || !seen.events.is_empty() {
+                            let _ = observed.send(seen);
+                        }
+                    }
+                    PageEvent::Reloaded => {
+                        if let Err(e) = self.inject().await {
+                            eprintln!("desktop: page reloaded, injecting failed: {e:#}");
+                        }
                     }
                 }
             }
-        }
-        bail!("desktop page closed")
+            // Dropping the sender lets the delivery stage finish what was already observed.
+            drop(observed);
+            bail!("desktop page closed")
+        };
+        let (result, ()) = tokio::join!(pump, self.deliver_all(deliveries, alerts));
+        result
     }
 
-    async fn observe(&self, frame: &str, alerts: &dyn AlertSink) {
-        self.changed();
+    async fn deliver_all(
+        &self,
+        mut deliveries: tokio::sync::mpsc::UnboundedReceiver<Observed>,
+        alerts: &dyn AlertSink,
+    ) {
+        while let Some(observed) = deliveries.recv().await {
+            self.deliver_observed(observed, alerts).await;
+        }
+    }
+
+    async fn deliver_observed(&self, observed: Observed, alerts: &dyn AlertSink) {
         let Observed {
             updates,
             mut events,
             strangers,
-        } = self.office.observe(frame);
+        } = observed;
         // One cached page lookup per stranger serves both the event (UID and name) and the alert.
         for Stranger { event, ids } in strangers {
             let person = self.page_person(&ids).await;

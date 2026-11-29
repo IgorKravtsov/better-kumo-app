@@ -735,6 +735,70 @@ async fn knock_from_someone_in_the_mirror_needs_no_page_lookup() {
 }
 
 #[tokio::test]
+async fn a_stuck_page_lookup_does_not_hold_the_frames_behind_it() {
+    let h = Harness::start().await;
+    h.replay.hold(r#"window.__kumo.personOf("c-sam")"#);
+    h.replay
+        .answer("window.__kumo.call()", page_call(&token_expiring_in(30)));
+    let started = std::time::Instant::now();
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    h.replay.recording(REFRESHED_ROOM);
+    h.until(|h| h.page_lookups() == 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let call = h.client.call().await.unwrap();
+    assert_eq!(call.token, last_frame_token(REFRESHED_ROOM));
+    assert!(
+        h.sent().is_empty(),
+        "the room frame was applied without asking for a fresh token"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(1000),
+        "the room frame did not wait for the page lookup"
+    );
+    let logged = h.relay.events(None, Some(0), Duration::ZERO).await;
+    assert!(
+        logged
+            .events
+            .iter()
+            .all(|e| e.event.kind != EventKind::Nudge),
+        "the nudge is still waiting for its lookup"
+    );
+}
+
+#[tokio::test]
+async fn events_behind_a_stuck_page_lookup_are_logged_in_frame_order() {
+    let h = Harness::start().await;
+    h.replay.hold(r#"window.__kumo.personOf("c-sam")"#);
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    h.replay.recording(KNOCK_FROM_KNOWN_PERSON);
+    let mut kinds = Vec::new();
+    for _ in 0..400 {
+        let page = h.relay.events(None, Some(0), Duration::ZERO).await;
+        kinds = page
+            .events
+            .iter()
+            .map(|e| (e.event.kind, e.event.person.user_id.clone()))
+            .filter(|(k, _)| matches!(k, EventKind::Nudge | EventKind::Knock))
+            .collect();
+        if kinds.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        kinds,
+        vec![
+            (EventKind::Nudge, "c-sam".to_string()),
+            (EventKind::Knock, "uid-bo".to_string())
+        ]
+    );
+    assert_eq!(
+        h.alerts().iter().map(|a| a.kind).collect::<Vec<_>>(),
+        vec![AlertKind::Nudge, AlertKind::Knock]
+    );
+}
+
+#[tokio::test]
 async fn client_reads_the_page_state_as_typed_desktop_state() {
     let h = Harness::start().await;
     let state = h.client.desktop().await.unwrap();
