@@ -624,6 +624,43 @@ async fn a_uid_missing_under_one_alias_is_taken_from_the_next() {
 }
 
 #[tokio::test]
+async fn a_name_only_cache_hit_still_asks_the_other_alias_for_the_uid() {
+    let h = Harness::start().await;
+    h.replay.answer(
+        r#"window.__kumo.personOf("c-sam")"#,
+        json!({ "uid": "", "name": "Sam Placeholder" }),
+    );
+    h.replay.answer(
+        r#"window.__kumo.personOf("s-sam")"#,
+        json!({ "uid": "uid-sam", "name": "" }),
+    );
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    h.logged(EventKind::Nudge).await;
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","senderId":"c-sam","fromUserId":"s-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(
+        (knock.person.user_id.as_str(), knock.person.name.as_str()),
+        ("uid-sam", "Sam Placeholder")
+    );
+}
+
+#[tokio::test]
+async fn a_knock_prefers_the_census_record_that_has_a_uid() {
+    let h = Harness::start().await;
+    h.replay.frame(
+        r#"{"op":"census","data":{"c-sam":{"name":"Sam","roomName":"floor-1"},"s-sam":{"name":"Sam","roomName":"floor-1","firebaseUid":"uid-sam"}}}"#,
+    );
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","senderId":"c-sam","fromUserId":"s-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(knock.person.user_id, "uid-sam");
+    assert_eq!(h.page_lookups(), 0);
+}
+
+#[tokio::test]
 async fn a_census_record_without_a_uid_still_gets_the_uid_from_the_page() {
     let h = Harness::start().await;
     h.replay

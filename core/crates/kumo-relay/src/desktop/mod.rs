@@ -512,13 +512,32 @@ struct PagePeople {
 }
 
 impl PagePeople {
+    /// The cached answers for these aliases merged, or `None` when a field is still missing and
+    /// some alias has not been asked yet: a partial hit must not hide another alias's UID.
     fn get(&self, ids: &[String], now: std::time::Instant) -> Option<Option<PagePerson>> {
-        ids.iter().find_map(|id| {
-            self.by_id
+        let mut merged = PagePerson::default();
+        let mut all_asked = !ids.is_empty();
+        for id in ids {
+            match self
+                .by_id
                 .get(id)
                 .filter(|(at, _)| now.duration_since(*at) < PAGE_PERSON_TTL)
-                .map(|(_, person)| person.clone())
-        })
+            {
+                Some((_, Some(found))) => {
+                    if merged.uid.is_empty() {
+                        merged.uid = found.uid.clone();
+                    }
+                    if merged.name.is_empty() {
+                        merged.name = found.name.clone();
+                    }
+                }
+                Some((_, None)) => {}
+                None => all_asked = false,
+            }
+        }
+        let complete = !merged.uid.is_empty() && !merged.name.is_empty();
+        (complete || all_asked)
+            .then(|| (!(merged.uid.is_empty() && merged.name.is_empty())).then_some(merged))
     }
 
     fn put(&mut self, ids: &[String], person: Option<PagePerson>, now: std::time::Instant) {

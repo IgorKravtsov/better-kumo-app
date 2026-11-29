@@ -74,8 +74,10 @@ impl Mirror {
                     "doorKnock" => EventKind::Knock,
                     _ => return None,
                 };
+                // Prefer the record that carries a UID, so watch rules can match the event.
                 let id = sender_ids(data)
-                    .find(|id| self.office.person(id).is_some())
+                    .find(|id| self.office.person(id).is_some_and(|p| !p.uid.is_empty()))
+                    .or_else(|| sender_ids(data).find(|id| self.office.person(id).is_some()))
                     .or_else(|| sender_ids(data).next())
                     .unwrap_or_default();
                 let (person, _, _) = self.who(id, sender_name.as_ref());
