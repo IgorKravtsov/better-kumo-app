@@ -1092,7 +1092,10 @@ for (const [id, key] of [["start-at-login", "start_at_login"], ["keep-kumospace-
   });
 }
 
+let agentsReading = false;
 async function refreshAgents() {
+  if (agentsReading) return;
+  agentsReading = true;
   try {
     const mine = ++agentsSeq;
     const a = await call({ method: "GET", path: "/settings/agents" });
@@ -1102,6 +1105,8 @@ async function refreshAgents() {
     $("agents-on").disabled = false;
   } catch (e) {
     showSaved($("agents-message"), e);
+  } finally {
+    agentsReading = false;
   }
 }
 

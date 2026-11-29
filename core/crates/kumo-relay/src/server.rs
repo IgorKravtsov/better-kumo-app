@@ -759,9 +759,12 @@ async fn agents(
     headers: HeaderMap,
 ) -> LocalResult<Json<AgentsSetting>> {
     local_call(&peer, &headers, s.config.port())?;
-    Ok(Json(AgentsSetting {
-        enabled: s.relay.agents_enabled(),
-    }))
+    let relay = s.relay.clone();
+    // The file can be on a home directory mounted over the network.
+    let enabled = tokio::task::spawn_blocking(move || relay.agents_enabled())
+        .await
+        .map_err(|e| rejected(anyhow::anyhow!("{e}")))?;
+    Ok(Json(AgentsSetting { enabled }))
 }
 
 async fn put_agents(
@@ -773,15 +776,20 @@ async fn put_agents(
     local_call(&peer, &headers, s.config.port())?;
     let setting: AgentsSetting = serde_json::from_slice(&body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad agents setting: {e}")))?;
-    s.relay.set_agents(setting.enabled).map_err(|e| {
+    let relay = s.relay.clone();
+    let enabled = tokio::task::spawn_blocking(move || {
+        relay.set_agents(setting.enabled)?;
+        kumo_core::Result::Ok(relay.agents_enabled())
+    })
+    .await
+    .map_err(|e| rejected(anyhow::anyhow!("{e}")))?
+    .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("cannot save the agents setting: {e}"),
         )
     })?;
-    Ok(Json(AgentsSetting {
-        enabled: s.relay.agents_enabled(),
-    }))
+    Ok(Json(AgentsSetting { enabled }))
 }
 
 #[derive(serde::Serialize)]
