@@ -80,7 +80,13 @@ impl Mirror {
                     .or_else(|| sender_ids(data).find(|id| self.office.person(id).is_some()))
                     .or_else(|| sender_ids(data).next())
                     .unwrap_or_default();
-                let (person, _, _) = self.who(id, sender_name.as_ref());
+                let (mut person, _, _) = self.who(id, sender_name.as_ref());
+                // The UID-bearing record may lack the name another alias already gave.
+                if person.name.trim().is_empty()
+                    && let Some(name) = sender_name
+                {
+                    person.name.clone_from(name);
+                }
                 let mut event = OfficeEvent::new(kind, at, person);
                 if kind == EventKind::Knock {
                     event.room = Self::place(&self.zones, self.office.self_zone_id.as_ref());

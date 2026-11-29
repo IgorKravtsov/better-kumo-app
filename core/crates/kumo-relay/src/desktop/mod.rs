@@ -495,10 +495,25 @@ impl Desktop {
         {
             return cached;
         }
-        let person = tokio::time::timeout(PAGE_PERSON_WAIT, self.ask_page(ids))
+        // Fields still cached under some alias survive a lookup that misses or times out.
+        let mut known = self
+            .page_people
+            .lock()
+            .map(|people| people.merged(ids, now))
+            .unwrap_or_default();
+        let found = tokio::time::timeout(PAGE_PERSON_WAIT, self.ask_page(ids))
             .await
             .ok()
             .flatten();
+        if let Some(found) = found {
+            if known.uid.is_empty() {
+                known.uid = found.uid;
+            }
+            if known.name.is_empty() {
+                known.name = found.name;
+            }
+        }
+        let person = (!(known.uid.is_empty() && known.name.is_empty())).then_some(known);
         if let Ok(mut people) = self.page_people.lock() {
             people.put(ids, person.clone(), std::time::Instant::now());
         }
@@ -538,9 +553,12 @@ struct PagePeople {
 }
 
 impl PagePeople {
-    /// The cached answers for these aliases merged, or `None` when a field is still missing and
-    /// some alias has not been asked yet: a partial hit must not hide another alias's UID.
-    fn get(&self, ids: &[String], now: std::time::Instant) -> Option<Option<PagePerson>> {
+    /// The unexpired cached fields for these aliases, merged.
+    fn merged(&self, ids: &[String], now: std::time::Instant) -> PagePerson {
+        self.fresh(ids, now).0
+    }
+
+    fn fresh(&self, ids: &[String], now: std::time::Instant) -> (PagePerson, bool) {
         let mut merged = PagePerson::default();
         let mut all_asked = !ids.is_empty();
         for id in ids {
@@ -561,6 +579,13 @@ impl PagePeople {
                 None => all_asked = false,
             }
         }
+        (merged, all_asked)
+    }
+
+    /// The cached answers for these aliases merged, or `None` when a field is still missing and
+    /// some alias has not been asked yet: a partial hit must not hide another alias's UID.
+    fn get(&self, ids: &[String], now: std::time::Instant) -> Option<Option<PagePerson>> {
+        let (merged, all_asked) = self.fresh(ids, now);
         let complete = !merged.uid.is_empty() && !merged.name.is_empty();
         (complete || all_asked)
             .then(|| (!(merged.uid.is_empty() && merged.name.is_empty())).then_some(merged))
