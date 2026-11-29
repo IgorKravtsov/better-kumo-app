@@ -1149,6 +1149,27 @@ async fn a_broadcast_is_recorded_in_the_event_log() {
 }
 
 #[tokio::test]
+async fn a_broadcast_from_an_unknown_host_is_named_by_one_page_lookup() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.nameOf("c-amy")"#, json!("Amy"));
+    h.replay.frame(AMY_BROADCASTS);
+    h.until(|h| !h.alerts().is_empty()).await;
+    assert_eq!(h.alerts()[0].title, "Amy started a broadcast");
+    assert_eq!(
+        amy_broadcast(&h.logged("broadcast").await)["person"]["name"],
+        "Amy"
+    );
+    let lookups = h
+        .replay
+        .evaluated()
+        .into_iter()
+        .filter(|e| e.starts_with("window.__kumo.nameOf("))
+        .count();
+    assert_eq!(lookups, 1);
+}
+
+#[tokio::test]
 async fn a_broadcast_is_recorded_with_pushes_and_broadcast_alerts_off() {
     let h = Harness::start().await;
     h.replay

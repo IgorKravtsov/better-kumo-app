@@ -26,6 +26,10 @@ pub enum EventKind {
     Status,
     NearbyChat,
     Broadcast,
+    /// A kind this build does not know, from a newer relay or a newer watch.json. It is
+    /// never matched by a watch rule and never listed in `ALL`.
+    #[serde(other)]
+    Other,
 }
 
 impl EventKind {
@@ -44,7 +48,7 @@ impl EventKind {
     ];
 
     pub fn is_office(self) -> bool {
-        self != EventKind::Message
+        !matches!(self, EventKind::Message | EventKind::Other)
     }
 
     pub fn name(self) -> &'static str {
@@ -60,6 +64,7 @@ impl EventKind {
             EventKind::Status => "status",
             EventKind::NearbyChat => "nearby_chat",
             EventKind::Broadcast => "broadcast",
+            EventKind::Other => "other",
         }
     }
 
@@ -218,7 +223,7 @@ pub struct WatchRule {
 
 impl WatchRule {
     pub fn wants(&self, kind: EventKind) -> bool {
-        self.kinds.is_empty() || self.kinds.contains(&kind)
+        kind != EventKind::Other && (self.kinds.is_empty() || self.kinds.contains(&kind))
     }
 
     fn covers_person(&self, user_id: &str, name: &str) -> bool {
@@ -295,10 +300,15 @@ impl WatchRules {
         let rules = self
             .rules
             .iter()
+            // A rule naming only kinds this build does not know watches nothing here; with
+            // them dropped its empty kinds would mean every kind.
+            .filter(|rule| {
+                rule.kinds.is_empty() || rule.kinds.iter().any(|k| *k != EventKind::Other)
+            })
             .map(|rule| {
                 let mut kinds: Vec<EventKind> = Vec::new();
                 for kind in &rule.kinds {
-                    if !kinds.contains(kind) {
+                    if *kind != EventKind::Other && !kinds.contains(kind) {
                         kinds.push(*kind);
                     }
                 }
@@ -519,6 +529,75 @@ mod tests {
             mentions_me: false,
             channel_is_open: true,
         }
+    }
+
+    #[test]
+    fn an_events_page_with_an_unknown_kind_still_reads() {
+        let page: EventsPage = serde_json::from_value(serde_json::json!({
+            "boot": "b1",
+            "latest": 2,
+            "desktop_connected": true,
+            "events": [
+                { "seq": 1, "kind": "teleport", "at": 5, "person": { "user_id": "u1", "name": "Amy" } },
+                { "seq": 2, "kind": "nudge", "at": 6, "person": { "user_id": "u1", "name": "Amy" } },
+            ],
+        }))
+        .unwrap();
+        let kinds: Vec<EventKind> = page.events.iter().map(|e| e.event.kind).collect();
+        assert_eq!(kinds, [EventKind::Other, EventKind::Nudge]);
+        assert!(!EventKind::ALL.contains(&EventKind::Other));
+        assert_eq!(EventKind::parse("other"), None);
+        let anything = WatchRules {
+            rules: vec![WatchRule::default()],
+        };
+        assert!(anything.matching(&page.events[0].event).is_empty());
+        assert_eq!(anything.matching(&page.events[1].event), ["rule 1"]);
+    }
+
+    #[test]
+    fn watch_rules_with_an_unknown_kind_keep_the_other_rules() {
+        let dir = std::env::temp_dir().join(format!(
+            "kumo-watch-unknown-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(WATCH_FILE);
+        std::fs::write(
+            &path,
+            r#"{"rules":[
+                {"label":"Amy","kinds":["teleport","nudge"],"people":[{"user_id":"u1"}]},
+                {"label":"only new","kinds":["teleport"]},
+                {"label":"Bo","kinds":["knock"]}
+            ]}"#,
+        )
+        .unwrap();
+        let rules = WatchRules::load(&path);
+        let summary: Vec<(&str, &[EventKind])> = rules
+            .rules
+            .iter()
+            .map(|r| (r.label.as_str(), r.kinds.as_slice()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Amy", &[EventKind::Nudge][..]),
+                ("Bo", &[EventKind::Knock][..]),
+            ]
+        );
+        let online = OfficeEvent::new(
+            EventKind::Online,
+            0,
+            Who {
+                user_id: "u9".into(),
+                name: "Cy".into(),
+            },
+        );
+        assert!(rules.matching(&online).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1656,6 +1656,30 @@ mod tests {
     }
 
     #[test]
+    fn an_event_kind_this_build_does_not_know_is_never_reported() {
+        let anything = rules_from(&[RuleParams {
+            label: None,
+            kinds: None,
+            people: None,
+            places: None,
+        }])
+        .unwrap();
+        let page: kumo_core::events::EventsPage = serde_json::from_value(json!({
+            "boot": "b1",
+            "latest": 2,
+            "desktop_connected": true,
+            "events": [
+                { "seq": 1, "kind": "teleport", "at": 5, "person": { "user_id": "u1", "name": "Amy" } },
+                { "seq": 2, "kind": "knock", "at": 6, "person": { "user_id": "u1", "name": "Amy" } },
+            ],
+        }))
+        .unwrap();
+        let found = office_matches(&anything, page.events);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["kind"], "knock");
+    }
+
+    #[test]
     fn remote_mode_does_not_offer_local_files() {
         assert!(send_has_files(&server(false)));
         let remote = server(true);

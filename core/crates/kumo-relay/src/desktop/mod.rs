@@ -4,6 +4,7 @@ mod lease;
 mod office_mirror;
 pub mod replay;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -374,10 +375,27 @@ impl Desktop {
     async fn observe(&self, frame: &str, alerts: &dyn AlertSink) {
         self.changed();
         let observed = self.office.observe(frame);
+        // Broadcast events come from the frame's broadcast updates, one each and
+        // in order; the event may carry the census uid instead of the host id.
+        let mut hosts = observed.updates.iter().filter_map(|u| match u {
+            SpaceUpdate::Broadcast { host_id, .. } => Some(host_id.clone()),
+            _ => None,
+        });
+        let mut host_names: HashMap<String, Option<String>> = HashMap::new();
         for mut event in observed.events {
-            if event.kind == EventKind::Broadcast && event.person.name.is_empty() {
-                let ids = [event.person.user_id.clone()];
-                event.person.name = self.page_name(&ids).await.unwrap_or_default();
+            let host = (event.kind == EventKind::Broadcast)
+                .then(|| hosts.next())
+                .flatten();
+            if let Some(host) = host
+                && event.person.name.is_empty()
+            {
+                let mut ids = vec![event.person.user_id.clone()];
+                if host != event.person.user_id {
+                    ids.push(host.clone());
+                }
+                let name = self.page_name(&ids).await;
+                event.person.name = name.clone().unwrap_or_default();
+                host_names.insert(host, name);
             }
             alerts.event(event);
         }
@@ -389,7 +407,18 @@ impl Desktop {
                 eprintln!("desktop: the broadcast is already on screen, no alert");
                 continue;
             }
-            let update = self.named(update).await;
+            let resolved = match &update {
+                SpaceUpdate::Broadcast {
+                    host_id,
+                    sender_name: None,
+                    ..
+                } => host_names.get(host_id).cloned(),
+                _ => None,
+            };
+            let update = match resolved {
+                Some(name) => update.named(name),
+                None => self.named(update).await,
+            };
             if let Some(alert) = space_alert(&update) {
                 eprintln!("desktop: {:?} ({})", alert.kind, alert.title);
                 alerts.alert(alert);
