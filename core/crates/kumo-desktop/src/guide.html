@@ -61,7 +61,8 @@ function stepDone(id) {
     default: return false;
   }
 }
-const reachable = (i) => i <= ui.furthest || stepDone("kumospace");
+// Extras holds switches the menu no longer has, so it opens even before Kumospace connects.
+const reachable = (i) => i <= ui.furthest || stepDone("kumospace") || STEPS[i].id === "extras";
 const canContinue = () => !["kumospace", "phone", "meetings"].includes(cur()) || stepDone(cur());
 
 const VIEWS = {
@@ -74,7 +75,7 @@ const VIEWS = {
       ["🖥", "Kumospace desktop", "Connect the Kumospace app on this computer", true],
       ["📱", "Your phone", "Install Better Kumo on iPhone or Android and pair it", false],
       ["🎙", "Meetings", "Record conversations and transcribe them on this computer", false],
-      ["✨", "Extras", "AI agents, start at login, automatic updates", false],
+      ["✨", "Extras", "AI agents, start at login, keeping Kumospace open, automatic updates", false],
     ].map(([icon, title, sub, required]) => `
       <div class="card row">
         <div class="icon">${icon}</div>
@@ -225,7 +226,7 @@ const VIEWS = {
     return `
       <div class="eyebrow">Step 4 · Optional</div>
       <h1>A few more things</h1>
-      <p class="lead">You can change all of these later in the menu bar or in Settings.</p>
+      <p class="lead">You can change all of these later in Settings.</p>
       <div class="card warn" id="mcp-outdated" hidden><div class="title">Restart kumo-mcp</div><div class="sub"></div></div>
       <div class="card">
         ${toggle("agents", "Let AI agents read my chat", "Claude Code, Codex and other agents get your Kumospace chat over MCP.", a.enabled)}
@@ -237,6 +238,7 @@ const VIEWS = {
       </div>
       <div class="card">
         ${toggle("start_at_login", "Start Better Kumo at login", "So your phone and agents find it when you open your computer.", d.settings.start_at_login)}
+        ${toggle("keep_kumospace_open", "Keep Kumospace open", "Opens Kumospace again if it quits, so your phone stays connected.", d.settings.keep_kumospace_open)}
         ${d.settings.auto_update === null ? "" : toggle("auto_update", "Install updates automatically", "Never during a recording or while your phone is in a call.", d.settings.auto_update)}
       </div>
       <p class="note">Notifications are set up from the phone app. More options are in <b>Settings…</b> in the menu bar.</p>`;
@@ -279,7 +281,9 @@ function enter(i) {
 function go(delta, skipped) {
   if (skipped) ui.skipped[cur()] = true; else delete ui.skipped[cur()];
   if (cur() === "done" && delta > 0) return send({ action: "finish" });
-  enter(Math.max(0, Math.min(STEPS.length - 1, ui.step + delta)));
+  const next = Math.max(0, Math.min(STEPS.length - 1, ui.step + delta));
+  // Extras opens before Kumospace connects; Done must not say "ready" then.
+  enter(STEPS[next].id === "done" && !stepDone("kumospace") ? STEPS.findIndex((s) => s.id === "kumospace") : next);
 }
 
 // Unchanged markup is left in place, so a state update elsewhere keeps focus and selection here.
@@ -306,7 +310,7 @@ function render() {
   // A switch the user flipped keeps its markup, so set it from the state: a change that failed shows.
   if (d) {
     const on = {
-      agents: d.agents.enabled, start_at_login: d.settings.start_at_login,
+      agents: d.agents.enabled, start_at_login: d.settings.start_at_login, keep_kumospace_open: d.settings.keep_kumospace_open,
       auto_update: d.settings.auto_update, meetings_auto_start: d.meetings.auto_start,
     };
     for (const input of $("content").querySelectorAll("input[data-setting]")) input.checked = !!on[input.dataset.setting];

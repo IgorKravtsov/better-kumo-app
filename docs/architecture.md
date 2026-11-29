@@ -275,7 +275,7 @@ one-time Whisper model download.
   without a transcript (the app quit) is transcribed on the next start.
 - **Relay.** `kumo-relay` owns one `Meetings` per Desktop bridge (`meetings.rs` adapts `Desktop` to `MeetingPage`).
   The Settings page (`GET /settings`, JSON under `/settings/meetings`) installs or removes the module and edits
-  `[meetings]` in `relay.toml`; the tray's *Start recording automatically* switch flips `auto_start`, and *Start recording now* / *Stop recording*
+  `[meetings]` in `relay.toml`; the Settings window's *Start recording automatically* switch flips `auto_start`, and *Start recording now* / *Stop recording*
   (also `POST` / `DELETE /settings/meetings/recording`) record by hand. The page and its JSON
   answer only on loopback with a local `Host`, and the calls also need the page's `x-better-kumo` header and a local
   (or no) `Origin`, so another website open in the browser can't read or change them. When a Meeting

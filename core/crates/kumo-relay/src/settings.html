@@ -227,6 +227,7 @@
       <div class="picker">
         <input type="text" id="folder" spellcheck="false">
         <button type="button" class="secondary" id="choose-folder">Choose…</button>
+        <button type="button" class="secondary app-only" id="open-folder">Open</button>
       </div>
     </div>
   </div>
@@ -299,6 +300,12 @@
 <section class="pane" id="pane-agents" hidden>
 <h1>AI agents</h1>
 <p class="lead">kumo-mcp gives Claude Code, Codex and other AI agents your Kumospace chat. Run the command in Terminal, then start a new agent session.</p>
+<section class="card app-only">
+  <div class="row">
+    <label for="agents-on">Let AI agents read my chat<small>Claude Code, Codex and other agents get your Kumospace chat over MCP.</small></label>
+    <input type="checkbox" class="switch" id="agents-on">
+  </div>
+</section>
 <section class="card" id="mcp">
   <div class="message error" id="mcp-outdated" hidden></div>
   <div id="mcp-agents"></div>
@@ -1374,15 +1381,20 @@ window.betterKumo = {
       : d.relay.state === "problem" ? d.relay.problem : "Starts once Kumospace is connected";
     $("start-at-login").checked = d.settings.start_at_login;
     $("keep-kumospace-open").checked = d.settings.keep_kumospace_open;
-    if (d.agents) showMcpOutdated(d.agents.outdated);
+    if (d.agents) {
+      $("agents-on").checked = d.agents.enabled;
+      showMcpOutdated(d.agents.outdated);
+    }
   },
 };
 if (app) {
   $("start-at-login").addEventListener("change", (e) => app.send({ action: "set", setting: "start_at_login", on: e.target.checked }));
   $("keep-kumospace-open").addEventListener("change", (e) => app.send({ action: "set", setting: "keep_kumospace_open", on: e.target.checked }));
+  $("agents-on").addEventListener("change", (e) => app.send({ action: "set", setting: "agents", on: e.target.checked }));
   $("restart-kumospace").addEventListener("click", () => app.send({ action: "restart_kumospace" }));
   $("open-guide").addEventListener("click", () => app.send({ action: "open_guide" }));
   $("open-log").addEventListener("click", () => app.send({ action: "open", link: "log" }));
+  $("open-folder").addEventListener("click", () => app.send({ action: "open", link: "meetings_folder" }));
   const bar = document.createElement("div");
   bar.className = "dragbar";
   bar.addEventListener("mousedown", (e) => { if (e.button === 0 && e.detail === 1) app.send({ action: "drag" }); });
