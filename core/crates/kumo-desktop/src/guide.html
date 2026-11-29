@@ -62,7 +62,8 @@ function stepDone(id) {
   }
 }
 // Extras holds switches the menu no longer has, so it opens even before Kumospace connects.
-const reachable = (i) => i <= ui.furthest || stepDone("kumospace") || STEPS[i].id === "extras";
+const reachable = (i) => STEPS[i].id === "extras"
+  || ((i <= ui.furthest || stepDone("kumospace")) && (STEPS[i].id !== "done" || stepDone("kumospace")));
 const canContinue = () => !["kumospace", "phone", "meetings"].includes(cur()) || stepDone(cur());
 
 const VIEWS = {
@@ -205,7 +206,8 @@ const VIEWS = {
         on this computer. Nothing is uploaded. Record people only with their consent.</p>
       <div class="card">${module}</div>
       <div class="card" ${ready ? "" : 'style="opacity:.5;pointer-events:none"'}>
-        <div class="row"><div class="grow"><div class="title">Saved to</div><div class="sub mono">${esc(m.folder || "")}</div></div></div>
+        <div class="row"><div class="grow"><div class="title">Saved to</div><div class="sub mono">${esc(m.folder || "")}</div></div>
+          ${m.folder ? `<button data-send='{"action":"open","link":"meetings_folder"}'>Open</button>` : ""}</div>
         <div class="row"><label class="grow" for="set-meetings_auto_start"><div class="title">Start recording automatically</div>
           <div class="sub">When the same people stay near you for a few seconds</div></label>
           <input type="checkbox" class="switch" id="set-meetings_auto_start" data-setting="meetings_auto_start" ${m.auto_start ? "checked" : ""} ${ready ? "" : "disabled"}></div>
@@ -229,7 +231,7 @@ const VIEWS = {
       <p class="lead">You can change all of these later in Settings.</p>
       <div class="card warn" id="mcp-outdated" hidden><div class="title">Restart kumo-mcp</div><div class="sub"></div></div>
       <div class="card">
-        ${toggle("agents", "Let AI agents read my chat", "Claude Code, Codex and other agents get your Kumospace chat over MCP.", a.enabled)}
+        ${toggle("agents", "Let AI agents use my chat", "Claude Code, Codex and other agents can read your Kumospace chat and send messages as you over MCP.", a.enabled)}
         ${a.enabled ? `<details id="commands" ${ui.commandsOpen ? "open" : ""}>
           <summary>Connect Claude Code and Codex</summary>
           ${commands}
@@ -271,7 +273,7 @@ function startPairing() {
 }
 function enter(i) {
   ui.step = i;
-  ui.furthest = Math.max(ui.furthest, i);
+  if (stepDone("kumospace") || STEPS[i].id !== "extras") ui.furthest = Math.max(ui.furthest, i);
   ui.visited[cur()] = true;
   clearInterval(pairing);
   if (cur() === "phone" && ui.pairing) startPairing();
@@ -281,9 +283,10 @@ function enter(i) {
 function go(delta, skipped) {
   if (skipped) ui.skipped[cur()] = true; else delete ui.skipped[cur()];
   if (cur() === "done" && delta > 0) return send({ action: "finish" });
-  const next = Math.max(0, Math.min(STEPS.length - 1, ui.step + delta));
-  // Extras opens before Kumospace connects; Done must not say "ready" then.
-  enter(STEPS[next].id === "done" && !stepDone("kumospace") ? STEPS.findIndex((s) => s.id === "kumospace") : next);
+  let next = Math.max(0, Math.min(STEPS.length - 1, ui.step + delta));
+  // Extras opens before Kumospace connects: leaving it goes back to where the wizard got to, never to Done.
+  if (cur() === "extras" && !stepDone("kumospace")) next = delta < 0 ? ui.furthest : STEPS.findIndex((s) => s.id === "kumospace");
+  enter(next);
 }
 
 // Unchanged markup is left in place, so a state update elsewhere keeps focus and selection here.

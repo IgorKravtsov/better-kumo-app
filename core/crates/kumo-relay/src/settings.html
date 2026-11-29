@@ -302,8 +302,8 @@
 <p class="lead">kumo-mcp gives Claude Code, Codex and other AI agents your Kumospace chat. Run the command in Terminal, then start a new agent session.</p>
 <section class="card app-only">
   <div class="row">
-    <label for="agents-on">Let AI agents read my chat<small>Claude Code, Codex and other agents get your Kumospace chat over MCP.</small></label>
-    <input type="checkbox" class="switch" id="agents-on">
+    <label for="agents-on">Let AI agents use my chat<small>Claude Code, Codex and other agents can read your Kumospace chat and send messages as you over MCP.</small></label>
+    <input type="checkbox" class="switch" id="agents-on" disabled>
   </div>
 </section>
 <section class="card" id="mcp">
@@ -485,6 +485,8 @@ function showDirty() {
   $("save-bar").classList.toggle("dirty", dirty);
   $("unsaved").hidden = !dirty;
   $("discard").hidden = !dirty;
+  // Open goes to the saved folder, not to a path still being typed.
+  $("open-folder").disabled = changed.includes("folder");
   $("save").disabled = !dirty;
   if (dirty && $("save-message").classList.contains("ok")) $("save-message").textContent = "";
 }
@@ -1383,6 +1385,7 @@ window.betterKumo = {
     $("keep-kumospace-open").checked = d.settings.keep_kumospace_open;
     if (d.agents) {
       $("agents-on").checked = d.agents.enabled;
+      $("agents-on").disabled = false;
       showMcpOutdated(d.agents.outdated);
     }
   },

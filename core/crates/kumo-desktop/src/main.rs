@@ -506,10 +506,14 @@ fn apply(
                     let _ = open::that(url);
                 }
                 (None, Some(path)) => {
-                    if link == Link::MeetingsFolder {
-                        let _ = std::fs::create_dir_all(&path);
+                    // The folder setting takes any path: never open a file that sits there.
+                    if link == Link::MeetingsFolder
+                        && (std::fs::create_dir_all(&path).is_err() || !path.is_dir())
+                    {
+                        eprintln!("meetings: {} is not a folder", path.display());
+                    } else {
+                        let _ = open::that(path);
                     }
-                    let _ = open::that(path);
                 }
                 (None, None) => {}
             }
@@ -769,6 +773,16 @@ fn main() {
             }
         } else {
             settings_relay = relay_id;
+        }
+        if windows.is_empty() {
+            last_view = None;
+        } else if last_view.is_none()
+            && let Some(auto) = autostart()
+        {
+            // Start at login can change outside the app; read it again when a window opens.
+            items
+                .login
+                .set(auto.is_enabled().unwrap_or(items.login.get()));
         }
         if !windows.is_empty()
             && last_view.is_none_or(|t| t.elapsed() >= Duration::from_millis(900))
