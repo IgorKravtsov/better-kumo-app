@@ -601,6 +601,68 @@ async fn knock_from_someone_only_the_page_knows_carries_their_uid_for_watch_rule
 }
 
 #[tokio::test]
+async fn a_uid_missing_under_one_alias_is_taken_from_the_next() {
+    let h = Harness::start().await;
+    h.replay.answer(
+        r#"window.__kumo.personOf("c-sam")"#,
+        json!({ "uid": "", "name": "Sam Placeholder" }),
+    );
+    h.replay.answer(
+        r#"window.__kumo.personOf("s-sam")"#,
+        json!({ "uid": "uid-sam", "name": "" }),
+    );
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","senderId":"c-sam","fromUserId":"s-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(
+        (knock.person.user_id.as_str(), knock.person.name.as_str()),
+        ("uid-sam", "Sam Placeholder")
+    );
+    assert!(sam_rule(EventKind::Knock).matches(&knock));
+    assert_eq!(h.page_lookups(), 2);
+}
+
+#[tokio::test]
+async fn a_census_record_without_a_uid_still_gets_the_uid_from_the_page() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
+    h.replay
+        .frame(r#"{"op":"census","data":{"c-sam":{"name":"Sam","roomName":"floor-1"}}}"#);
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","fromUserId":"c-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(
+        (knock.person.user_id.as_str(), knock.person.name.as_str()),
+        ("uid-sam", "Sam")
+    );
+    assert!(sam_rule(EventKind::Knock).matches(&knock));
+    assert_eq!(h.page_lookups(), 1);
+}
+
+#[tokio::test]
+async fn a_stranger_seen_again_in_a_later_frame_is_not_looked_up_again() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    h.logged(EventKind::Nudge).await;
+    h.until(|h| !h.alerts().is_empty()).await;
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","fromUserId":"c-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(knock.person.user_id, "uid-sam");
+    assert_eq!(
+        h.alerts().last().unwrap().title,
+        "Sam Placeholder is knocking"
+    );
+    assert_eq!(h.page_lookups(), 1, "the page is asked once per person");
+}
+
+#[tokio::test]
 async fn a_person_the_page_does_not_know_keeps_their_session_id() {
     let h = Harness::start().await;
     h.replay.recording(NUDGE_FROM_STRANGER);

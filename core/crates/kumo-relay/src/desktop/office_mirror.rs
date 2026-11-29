@@ -125,8 +125,8 @@ impl Mirror {
         }
     }
 
-    /// The ids an update's person goes by when the census does not know any of them, so the
-    /// page can be asked for their UID and name.
+    /// The ids an update's person goes by when the census has no UID for them (it lacks them,
+    /// or keeps a record without `firebaseUid`), so the page can be asked for their UID and name.
     fn stranger(&self, update: &SpaceUpdate) -> Option<Vec<String>> {
         let ids: Vec<String> = match update {
             SpaceUpdate::Sound { data, .. } => sender_ids(data).map(String::from).collect(),
@@ -135,11 +135,12 @@ impl Mirror {
             _ => Vec::new(),
         };
         let ids: Vec<String> = ids.into_iter().filter(|id| !id.is_empty()).collect();
-        (!ids.is_empty() && !ids.iter().any(|id| self.office.person(id).is_some())).then_some(ids)
+        let has_uid = |id: &String| self.office.person(id).is_some_and(|p| !p.uid.is_empty());
+        (!ids.is_empty() && !ids.iter().any(has_uid)).then_some(ids)
     }
 }
 
-/// An event whose person the census lacks: `events[event]` still carries a session id as its
+/// An event whose person the census has no UID for: `events[event]` still carries a session id as its
 /// `user_id`, and `ids` are what the page can look them up by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stranger {

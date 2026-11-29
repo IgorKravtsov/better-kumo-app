@@ -34,6 +34,10 @@ const NEARBY_SEND_ATTEMPTS: usize = 3;
 /// How long one event waits for the page to name a person the census lacks; the frame loop
 /// is serial, so a stuck page must not hold the frames behind it.
 const PAGE_PERSON_WAIT: Duration = Duration::from_millis(1500);
+/// How long a page lookup's answer, a miss included, stands in for asking again: each person
+/// costs the serial frame loop at most one lookup per this long.
+const PAGE_PERSON_TTL: Duration = Duration::from_secs(10 * 60);
+const PAGE_PERSON_CACHE_SIZE: usize = 512;
 
 pub trait AlertSink: Send + Sync {
     fn alert(&self, alert: Alert);
@@ -50,6 +54,7 @@ pub struct Desktop {
     broadcast_watch: Duration,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     changes: tokio::sync::watch::Sender<u64>,
+    page_people: Mutex<PagePeople>,
 }
 
 impl Desktop {
@@ -79,6 +84,7 @@ impl Desktop {
             broadcast_watch,
             tasks: Mutex::new(Vec::new()),
             changes: tokio::sync::watch::Sender::new(0),
+            page_people: Mutex::new(PagePeople::default()),
         })
     }
 
@@ -382,22 +388,9 @@ impl Desktop {
             mut events,
             strangers,
         } = self.office.observe(frame);
-        // One page lookup per stranger serves both the event (UID and name) and the alert.
-        let mut looked_up: HashMap<String, Option<PagePerson>> = HashMap::new();
+        // One cached page lookup per stranger serves both the event (UID and name) and the alert.
         for Stranger { event, ids } in strangers {
-            let person = match ids.iter().find_map(|id| looked_up.get(id)) {
-                Some(person) => person.clone(),
-                None => {
-                    let person = tokio::time::timeout(PAGE_PERSON_WAIT, self.page_person(&ids))
-                        .await
-                        .ok()
-                        .flatten();
-                    for id in &ids {
-                        looked_up.insert(id.clone(), person.clone());
-                    }
-                    person
-                }
-            };
+            let person = self.page_person(&ids).await;
             if let (Some(person), Some(event)) = (person, events.get_mut(event)) {
                 if !person.uid.is_empty() {
                     event.person.user_id = person.uid;
@@ -418,14 +411,7 @@ impl Desktop {
                 eprintln!("desktop: the broadcast is already on screen, no alert");
                 continue;
             }
-            let known = update
-                .unnamed_sender()
-                .iter()
-                .find_map(|id| looked_up.get(id).cloned());
-            let update = match known {
-                Some(person) => update.named(person.map(|p| p.name).filter(|n| !n.is_empty())),
-                None => self.named(update).await,
-            };
+            let update = self.named(update).await;
             if let Some(alert) = space_alert(&update) {
                 eprintln!("desktop: {:?} ({})", alert.kind, alert.title);
                 alerts.alert(alert);
@@ -472,19 +458,80 @@ impl Desktop {
             .filter(|n| !n.is_empty())
     }
 
+    /// The page's answer for these ids, from the cache when one of them was asked about lately.
     async fn page_person(&self, ids: &[String]) -> Option<PagePerson> {
+        let now = std::time::Instant::now();
+        if let Some(cached) = self
+            .page_people
+            .lock()
+            .ok()
+            .and_then(|people| people.get(ids, now))
+        {
+            return cached;
+        }
+        let person = tokio::time::timeout(PAGE_PERSON_WAIT, self.ask_page(ids))
+            .await
+            .ok()
+            .flatten();
+        if let Ok(mut people) = self.page_people.lock() {
+            people.put(ids, person.clone(), std::time::Instant::now());
+        }
+        person
+    }
+
+    /// Asks under every alias until both the UID and the name are known: one alias's record can
+    /// lack a field another's has.
+    async fn ask_page(&self, ids: &[String]) -> Option<PagePerson> {
+        let mut person = PagePerson::default();
         for id in ids {
             let expression = format!("window.__kumo.personOf({})", Value::String(id.clone()));
             let Ok(found) = self.dev_tools.evaluate(&expression).await else {
                 continue;
             };
-            if let Ok(person) = serde_json::from_value::<PagePerson>(found)
-                && !(person.uid.is_empty() && person.name.is_empty())
-            {
-                return Some(person);
+            let Ok(found) = serde_json::from_value::<PagePerson>(found) else {
+                continue;
+            };
+            if person.uid.is_empty() {
+                person.uid = found.uid;
+            }
+            if person.name.is_empty() {
+                person.name = found.name;
+            }
+            if !person.uid.is_empty() && !person.name.is_empty() {
+                break;
             }
         }
-        None
+        (!(person.uid.is_empty() && person.name.is_empty())).then_some(person)
+    }
+}
+
+/// Page lookups by id, misses and timeouts included, each good for `PAGE_PERSON_TTL`.
+#[derive(Default)]
+struct PagePeople {
+    by_id: HashMap<String, (std::time::Instant, Option<PagePerson>)>,
+}
+
+impl PagePeople {
+    fn get(&self, ids: &[String], now: std::time::Instant) -> Option<Option<PagePerson>> {
+        ids.iter().find_map(|id| {
+            self.by_id
+                .get(id)
+                .filter(|(at, _)| now.duration_since(*at) < PAGE_PERSON_TTL)
+                .map(|(_, person)| person.clone())
+        })
+    }
+
+    fn put(&mut self, ids: &[String], person: Option<PagePerson>, now: std::time::Instant) {
+        if self.by_id.len() + ids.len() > PAGE_PERSON_CACHE_SIZE {
+            self.by_id
+                .retain(|_, (at, _)| now.duration_since(*at) < PAGE_PERSON_TTL);
+        }
+        if self.by_id.len() + ids.len() > PAGE_PERSON_CACHE_SIZE {
+            self.by_id.clear();
+        }
+        for id in ids {
+            self.by_id.insert(id.clone(), (now, person.clone()));
+        }
     }
 }
 

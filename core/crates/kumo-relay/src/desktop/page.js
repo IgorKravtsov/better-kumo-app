@@ -187,8 +187,11 @@
       const census = s.users.censusMap || {};
       const users = s.users.usersMap || {};
       const byUid = (map) => Object.values(map).find((u) => u && u.firebaseUid === id);
-      const u = census[id] || users[id] || byUid(census) || byUid(users);
-      return u ? { uid: u.firebaseUid || "", name: u.name || "" } : null;
+      // Records of one person can each lack a field (a census entry without its UID), so merge them.
+      const found = [census[id], users[id], byUid(census), byUid(users)].filter(Boolean);
+      if (!found.length) return null;
+      const field = (key) => (found.find((u) => u[key]) || {})[key] || "";
+      return { uid: field("firebaseUid"), name: field("name") };
     },
   };
   return true;
