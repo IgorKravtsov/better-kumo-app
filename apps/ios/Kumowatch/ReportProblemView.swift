@@ -24,6 +24,7 @@ struct ReportProblemView: View {
         let paired = pairedURL != nil
         let log = diagnostics?.log ?? ""
         let link = issueLink(paired: paired)
+        let env = environment(paired: paired)
         NavigationStack {
             Form {
                 Section {
@@ -75,6 +76,8 @@ struct ReportProblemView: View {
                             .font(.footnote).foregroundStyle(.orange)
                         Button("Copy the description") { UIPasteboard.general.string = details }
                     }
+                    Text("The issue also gets these lines:\nPhone: \(env.phone)\nComputer: \(env.computer)")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Button("Open GitHub") {
                         // The sheet stays: GitHub may ask to sign in, and the log file is shared from here.
                         openURL(link.url) { accepted in
@@ -133,7 +136,8 @@ struct ReportProblemView: View {
         !(title + details).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func issueLink(paired: Bool) -> ProblemReport.Link {
+    /// The phone and computer lines the issue's Environment section gets; shown on the form too.
+    private func environment(paired: Bool) -> (phone: String, computer: String) {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
@@ -143,7 +147,12 @@ struct ReportProblemView: View {
         } else {
             paired ? "log not available" : "not paired"
         }
-        return ProblemReport.issueURL(title: title, description: details, phone: phone, computer: computer, log: includeLog ? diagnostics?.log : nil)
+        return (phone, computer)
+    }
+
+    private func issueLink(paired: Bool) -> ProblemReport.Link {
+        let env = environment(paired: paired)
+        return ProblemReport.issueURL(title: title, description: details, phone: env.phone, computer: env.computer, log: includeLog ? diagnostics?.log : nil)
     }
 
     /// The model identifier, such as `iPhone17,1`; the simulator reports the one it simulates.

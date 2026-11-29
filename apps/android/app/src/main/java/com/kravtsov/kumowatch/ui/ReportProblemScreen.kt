@@ -206,16 +206,22 @@ fun ReportProblemScreen(relay: RelayClient, onDone: () -> Unit) {
                     )
                 }
             }
+            // Everything else the issue gets, shown before it opens.
+            val phone = remember { phoneDescription(context) }
+            val computer = when {
+                !paired -> "not paired"
+                diagnostics == null -> "log not available"
+                else -> "Better Kumo ${diagnostics.version} on ${diagnostics.os}"
+            }
+            Text(
+                "The issue also gets these lines:\nPhone: $phone\nComputer: $computer",
+                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
             Button(
                 enabled = title.isNotBlank() || description.isNotBlank(),
                 onClick = {
-                    val current = diagnostics
-                    val computer = when {
-                        !paired -> "not paired"
-                        current == null -> "log not available"
-                        else -> "Better Kumo ${current.version} on ${current.os}"
-                    }
-                    val url = IssueReport.url(title, description, phoneDescription(context), computer, log?.takeIf { includeLog })
+                    val url = IssueReport.url(title, description, phone, computer, log?.takeIf { includeLog })
                     // The form stays: GitHub may ask to sign in, and the log file is shared from here.
                     try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
