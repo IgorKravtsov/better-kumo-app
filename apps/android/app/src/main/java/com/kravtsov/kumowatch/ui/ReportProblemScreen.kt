@@ -99,14 +99,16 @@ fun ReportProblemScreen(relay: RelayClient, onDone: () -> Unit) {
     var opened by rememberSaveable { mutableStateOf(false) }
     var title by rememberSaveable { mutableStateOf("") }
     var description by rememberSaveable { mutableStateOf("") }
-    // Off until the person has seen the log and chosen to send it.
-    var includeLog by rememberSaveable { mutableStateOf(false) }
+    // Off until the person has seen this log and chosen to send it. Not saveable: after the activity
+    // is recreated the log is fetched again and may differ, so it must be chosen again.
+    var includeLog by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(paired) }
     var result by remember { mutableStateOf<LogResult?>(null) }
     var attempt by remember { mutableStateOf(0) }
     LaunchedEffect(attempt) {
         if (paired) {
             loading = true
+            includeLog = false
             result = fetchDiagnostics(relay)
         }
         loading = false
