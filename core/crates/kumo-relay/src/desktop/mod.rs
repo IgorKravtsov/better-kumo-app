@@ -15,24 +15,30 @@ use kumo_core::chat::notifications::MyStatus;
 use kumo_core::desktop::{
     DesktopCall, DesktopState, Handoff, MediaRequest, NearbyChat, NearbyRoom,
 };
-use kumo_core::events::EventKind;
 use kumo_core::space::SpaceUpdate;
 use kumo_core::ws::{ClientOp, Command, JoinData, Position};
+use serde::Deserialize;
 use serde_json::Value;
 
 pub use cdp::Cdp;
 pub use dev_tools::{DevTools, PageEvent, PageEvents};
 pub use lease::{LeaseTiming, NotInCall, StaleLease};
-pub use office_mirror::{Observed, OfficeMirror, Places};
+pub use office_mirror::{Observed, OfficeMirror, Places, Stranger};
 
 use lease::Leases;
 
 const PAGE_JS: &str = include_str!("page.js");
 pub const BROADCAST_WATCH: Duration = Duration::from_secs(4);
 const BROADCAST_POLL: Duration = Duration::from_millis(400);
-/// How long a logged broadcast waits for the page to name its host; the frame loop is serial.
-const EVENT_NAME_WAIT: Duration = Duration::from_millis(1500);
 const NEARBY_SEND_ATTEMPTS: usize = 3;
+/// How long one event waits for the page to name a person the census lacks; deliveries are
+/// serial, so a stuck page must not hold the events and alerts behind it (the frame pump never
+/// waits on it).
+const PAGE_PERSON_WAIT: Duration = Duration::from_millis(1500);
+/// How long a page lookup's answer, a miss included, stands in for asking again: each person
+/// costs the serial delivery stage at most one lookup per this long.
+const PAGE_PERSON_TTL: Duration = Duration::from_secs(10 * 60);
+const PAGE_PERSON_CACHE_SIZE: usize = 512;
 
 pub trait AlertSink: Send + Sync {
     fn alert(&self, alert: Alert);
@@ -49,6 +55,7 @@ pub struct Desktop {
     broadcast_watch: Duration,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     changes: tokio::sync::watch::Sender<u64>,
+    page_people: Mutex<PagePeople>,
 }
 
 impl Desktop {
@@ -78,6 +85,7 @@ impl Desktop {
             broadcast_watch,
             tasks: Mutex::new(Vec::new()),
             changes: tokio::sync::watch::Sender::new(0),
+            page_people: Mutex::new(PagePeople::default()),
         })
     }
 
@@ -355,56 +363,73 @@ impl Desktop {
         self.office.places()
     }
 
+    /// The frame pump only updates the mirror and wakes waiters (call tokens, watchers); anything
+    /// that may wait on the page (naming strangers, the on-screen broadcast check) runs in one
+    /// delivery stage that takes each frame's events and alerts strictly in frame order.
     async fn attached(&self, mut events: PageEvents, alerts: &dyn AlertSink) -> anyhow::Result<()> {
         self.inject().await?;
         if !self.connected.swap(true, Ordering::SeqCst) {
             eprintln!("desktop: connected");
         }
         self.changed();
-        while let Some(event) = events.recv().await {
-            match event {
-                PageEvent::OfficeFrame(frame) => self.observe(&frame, alerts).await,
-                PageEvent::Reloaded => {
-                    if let Err(e) = self.inject().await {
-                        eprintln!("desktop: page reloaded, injecting failed: {e:#}");
+        let (observed, deliveries) = tokio::sync::mpsc::unbounded_channel();
+        let pump = async move {
+            while let Some(event) = events.recv().await {
+                match event {
+                    PageEvent::OfficeFrame(frame) => {
+                        let seen = self.office.observe(&frame);
+                        self.changed();
+                        if !seen.updates.is_empty() || !seen.events.is_empty() {
+                            let _ = observed.send(seen);
+                        }
+                    }
+                    PageEvent::Reloaded => {
+                        if let Err(e) = self.inject().await {
+                            eprintln!("desktop: page reloaded, injecting failed: {e:#}");
+                        }
                     }
                 }
             }
-        }
-        bail!("desktop page closed")
+            // Dropping the sender lets the delivery stage finish what was already observed.
+            drop(observed);
+            bail!("desktop page closed")
+        };
+        let (result, ()) = tokio::join!(pump, self.deliver_all(deliveries, alerts));
+        result
     }
 
-    async fn observe(&self, frame: &str, alerts: &dyn AlertSink) {
-        self.changed();
-        let observed = self.office.observe(frame);
-        // Broadcast events come from the frame's broadcast updates, one each and
-        // in order; the event may carry the census uid instead of the host id.
-        let mut hosts = observed.updates.iter().filter_map(|u| match u {
-            SpaceUpdate::Broadcast { host_id, .. } => Some(host_id.clone()),
-            _ => None,
-        });
-        let mut host_names: HashMap<String, Option<String>> = HashMap::new();
-        for mut event in observed.events {
-            let host = (event.kind == EventKind::Broadcast)
-                .then(|| hosts.next())
-                .flatten();
-            if let Some(host) = host
-                && event.person.name.is_empty()
-            {
-                let mut ids = vec![event.person.user_id.clone()];
-                if host != event.person.user_id {
-                    ids.push(host.clone());
+    async fn deliver_all(
+        &self,
+        mut deliveries: tokio::sync::mpsc::UnboundedReceiver<Observed>,
+        alerts: &dyn AlertSink,
+    ) {
+        while let Some(observed) = deliveries.recv().await {
+            self.deliver_observed(observed, alerts).await;
+        }
+    }
+
+    async fn deliver_observed(&self, observed: Observed, alerts: &dyn AlertSink) {
+        let Observed {
+            updates,
+            mut events,
+            strangers,
+        } = observed;
+        // One cached page lookup per stranger serves both the event (UID and name) and the alert.
+        for Stranger { event, ids } in strangers {
+            let person = self.page_person(&ids).await;
+            if let (Some(person), Some(event)) = (person, events.get_mut(event)) {
+                if !person.uid.is_empty() {
+                    event.person.user_id = person.uid;
                 }
-                let name = tokio::time::timeout(EVENT_NAME_WAIT, self.page_name(&ids))
-                    .await
-                    .ok()
-                    .flatten();
-                event.person.name = name.clone().unwrap_or_default();
-                host_names.insert(host, name);
+                if event.person.name.is_empty() {
+                    event.person.name = person.name;
+                }
             }
+        }
+        for event in events {
             alerts.event(event);
         }
-        for update in observed.updates {
+        for update in updates {
             if space_alert(&update).is_none() {
                 continue;
             }
@@ -412,18 +437,7 @@ impl Desktop {
                 eprintln!("desktop: the broadcast is already on screen, no alert");
                 continue;
             }
-            let resolved = match &update {
-                SpaceUpdate::Broadcast {
-                    host_id,
-                    sender_name: None,
-                    ..
-                } => host_names.get(host_id).cloned(),
-                _ => None,
-            };
-            let update = match resolved {
-                Some(name) => update.named(name),
-                None => self.named(update).await,
-            };
+            let update = self.named(update).await;
             if let Some(alert) = space_alert(&update) {
                 eprintln!("desktop: {:?} ({})", alert.kind, alert.title);
                 alerts.alert(alert);
@@ -464,14 +478,140 @@ impl Desktop {
     }
 
     async fn page_name(&self, ids: &[String]) -> Option<String> {
-        for id in ids {
-            let expression = format!("window.__kumo.nameOf({})", Value::String(id.clone()));
-            if let Ok(Value::String(name)) = self.dev_tools.evaluate(&expression).await {
-                return Some(name);
+        self.page_person(ids)
+            .await
+            .map(|p| p.name)
+            .filter(|n| !n.is_empty())
+    }
+
+    /// The page's answer for these ids, from the cache when one of them was asked about lately.
+    async fn page_person(&self, ids: &[String]) -> Option<PagePerson> {
+        let now = std::time::Instant::now();
+        if let Some(cached) = self
+            .page_people
+            .lock()
+            .ok()
+            .and_then(|people| people.get(ids, now))
+        {
+            return cached;
+        }
+        // Fields still cached under some alias survive a lookup that misses or times out.
+        let mut known = self
+            .page_people
+            .lock()
+            .map(|people| people.merged(ids, now))
+            .unwrap_or_default();
+        let found = tokio::time::timeout(PAGE_PERSON_WAIT, self.ask_page(ids))
+            .await
+            .ok()
+            .flatten();
+        if let Some(found) = found {
+            if known.uid.is_empty() {
+                known.uid = found.uid;
+            }
+            if known.name.is_empty() {
+                known.name = found.name;
             }
         }
-        None
+        let person = (!(known.uid.is_empty() && known.name.is_empty())).then_some(known);
+        if let Ok(mut people) = self.page_people.lock() {
+            people.put(ids, person.clone(), std::time::Instant::now());
+        }
+        person
     }
+
+    /// Asks under every alias until both the UID and the name are known: one alias's record can
+    /// lack a field another's has.
+    async fn ask_page(&self, ids: &[String]) -> Option<PagePerson> {
+        let mut person = PagePerson::default();
+        for id in ids {
+            let expression = format!("window.__kumo.personOf({})", Value::String(id.clone()));
+            let Ok(found) = self.dev_tools.evaluate(&expression).await else {
+                continue;
+            };
+            let Ok(found) = serde_json::from_value::<PagePerson>(found) else {
+                continue;
+            };
+            if person.uid.is_empty() {
+                person.uid = found.uid;
+            }
+            if person.name.is_empty() {
+                person.name = found.name;
+            }
+            if !person.uid.is_empty() && !person.name.is_empty() {
+                break;
+            }
+        }
+        (!(person.uid.is_empty() && person.name.is_empty())).then_some(person)
+    }
+}
+
+/// Page lookups by id, misses and timeouts included, each good for `PAGE_PERSON_TTL`.
+#[derive(Default)]
+struct PagePeople {
+    by_id: HashMap<String, (std::time::Instant, Option<PagePerson>)>,
+}
+
+impl PagePeople {
+    /// The unexpired cached fields for these aliases, merged.
+    fn merged(&self, ids: &[String], now: std::time::Instant) -> PagePerson {
+        self.fresh(ids, now).0
+    }
+
+    fn fresh(&self, ids: &[String], now: std::time::Instant) -> (PagePerson, bool) {
+        let mut merged = PagePerson::default();
+        let mut all_asked = !ids.is_empty();
+        for id in ids {
+            match self
+                .by_id
+                .get(id)
+                .filter(|(at, _)| now.duration_since(*at) < PAGE_PERSON_TTL)
+            {
+                Some((_, Some(found))) => {
+                    if merged.uid.is_empty() {
+                        merged.uid = found.uid.clone();
+                    }
+                    if merged.name.is_empty() {
+                        merged.name = found.name.clone();
+                    }
+                }
+                Some((_, None)) => {}
+                None => all_asked = false,
+            }
+        }
+        (merged, all_asked)
+    }
+
+    /// The cached answers for these aliases merged, or `None` when a field is still missing and
+    /// some alias has not been asked yet: a partial hit must not hide another alias's UID.
+    fn get(&self, ids: &[String], now: std::time::Instant) -> Option<Option<PagePerson>> {
+        let (merged, all_asked) = self.fresh(ids, now);
+        let complete = !merged.uid.is_empty() && !merged.name.is_empty();
+        (complete || all_asked)
+            .then(|| (!(merged.uid.is_empty() && merged.name.is_empty())).then_some(merged))
+    }
+
+    fn put(&mut self, ids: &[String], person: Option<PagePerson>, now: std::time::Instant) {
+        if self.by_id.len() + ids.len() > PAGE_PERSON_CACHE_SIZE {
+            self.by_id
+                .retain(|_, (at, _)| now.duration_since(*at) < PAGE_PERSON_TTL);
+        }
+        if self.by_id.len() + ids.len() > PAGE_PERSON_CACHE_SIZE {
+            self.by_id.clear();
+        }
+        for id in ids {
+            self.by_id.insert(id.clone(), (now, person.clone()));
+        }
+    }
+}
+
+/// A person as the Kumospace page knows them: `uid` is their Firebase UID when it has one.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct PagePerson {
+    #[serde(default)]
+    uid: String,
+    #[serde(default)]
+    name: String,
 }
 
 fn token_seconds_left(token: &str) -> i64 {

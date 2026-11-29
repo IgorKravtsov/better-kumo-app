@@ -16,6 +16,7 @@ struct Answer {
 pub struct Replay {
     answers: Mutex<Vec<Answer>>,
     evaluated: Mutex<Vec<String>>,
+    held: Mutex<Vec<String>>,
     page: Mutex<Option<mpsc::UnboundedSender<PageEvent>>>,
     queued: Mutex<Vec<PageEvent>>,
 }
@@ -36,6 +37,13 @@ impl Replay {
                 reply,
                 frames: frames.iter().map(|f| f.to_string()).collect(),
             });
+        }
+    }
+
+    /// Expressions starting with `prefix` never get an answer, like a stuck page.
+    pub fn hold(&self, prefix: &str) {
+        if let Ok(mut held) = self.held.lock() {
+            held.push(prefix.to_string());
         }
     }
 
@@ -99,6 +107,13 @@ impl DevTools for Replay {
         Box::pin(async move {
             if let Ok(mut evaluated) = self.evaluated.lock() {
                 evaluated.push(expression.to_string());
+            }
+            let held = self
+                .held
+                .lock()
+                .is_ok_and(|held| held.iter().any(|p| expression.starts_with(p.as_str())));
+            if held {
+                std::future::pending::<()>().await;
             }
             let (reply, frames) = self
                 .answers
