@@ -48,7 +48,7 @@ Make sure Kumospace desktop is installed and signed in, then download Better Kum
 
 | macOS 13+ (Apple Silicon and Intel) | Windows 10/11 (x64) | Linux (x64) |
 |---|---|---|
-| `brew tap igorkravtsov/tap`<br>`brew trust igorkravtsov/tap`<br>`brew install --cask better-kumo`<br><br>or download `Better-Kumo-macOS-<version>.zip` and move `Better Kumo.app` to `/Applications`. The first time, open it, then allow it in System Settings → Privacy & Security → **Open Anyway** (not notarized). | Download and run `Better-Kumo-Windows-x64-<version>-Setup.exe` (no administrator rights needed; running a newer one updates it). If SmartScreen warns: **More info** → **Run anyway**. Allow the firewall prompt for private networks.<br><br>No installer wanted: `Better-Kumo-Windows-x64-<version>.zip`, unzip to a folder that stays and run `Better Kumo.exe`. | Ubuntu/Debian: add the [APT repository](docs/install.md#61-install-better-kumo) and `sudo apt install better-kumo`, or install the `.deb` from the release.<br><br>Other distributions: `Better-Kumo-Linux-x64-<version>-webkit.tar.gz`. A desktop with a system tray is needed. |
+| `brew tap igorkravtsov/tap`<br>`brew trust igorkravtsov/tap`<br>`brew install --cask better-kumo`<br><br>or download `Better-Kumo-macOS-arm64-<version>.zip` (Apple Silicon) or `Better-Kumo-macOS-x64-<version>.zip` (Intel) and move `Better Kumo.app` to `/Applications`. The first time, open it, then allow it in System Settings → Privacy & Security → **Open Anyway** (not notarized). | Download and run `Better-Kumo-Windows-x64-<version>-Setup.exe` (no administrator rights needed; running a newer one updates it). If SmartScreen warns: **More info** → **Run anyway**. Allow the firewall prompt for private networks.<br><br>No installer wanted: `Better-Kumo-Windows-x64-<version>.zip`, unzip to a folder that stays and run `Better Kumo.exe`. | Ubuntu/Debian: add the [APT repository](docs/install.md#61-install-better-kumo) and `sudo apt install better-kumo`, or install the `.deb` from the release.<br><br>Other distributions: `Better-Kumo-Linux-x64-<version>-webkit.tar.gz`. A desktop with a system tray is needed. |
 
 The [install guide](docs/install.md#61-install-better-kumo) has step-by-step details for each system and how to
 build it yourself. On first start its **Setup guide** walks you through the rest. Better Kumo then:
@@ -168,7 +168,7 @@ Without the pull request, a pushed tag starts the release too:
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-The [Release workflow](.github/workflows/release.yml) builds Better Kumo for macOS (universal), Windows and Linux,
+The [Release workflow](.github/workflows/release.yml) builds Better Kumo for macOS (Apple Silicon and Intel, plus a universal zip that earlier versions update through), Windows and Linux,
 and the signed Android APK, and publishes them as a GitHub Release. It also publishes the `.deb` to the APT repository on GitHub Pages and updates
 the cask in [IgorKravtsov/homebrew-tap](https://github.com/IgorKravtsov/homebrew-tap). Repository secrets:
 `ANDROID_KEYSTORE_B64` and `ANDROID_KEY_PASSWORD` (APK signing), `APT_GPG_PRIVATE_KEY` (APT signing),

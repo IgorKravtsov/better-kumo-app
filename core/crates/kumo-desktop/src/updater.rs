@@ -71,7 +71,8 @@ impl Install {
     fn asset(&self, version: &str) -> Option<String> {
         let arch = std::env::consts::ARCH;
         match self {
-            Self::MacApp { .. } => Some(format!("Better-Kumo-macOS-{version}.zip")),
+            // Versions before the split download the universal `Better-Kumo-macOS-<v>.zip`.
+            Self::MacApp { .. } => Some(format!("Better-Kumo-macOS-{}-{version}.zip", mac_arch())),
             Self::Folder { .. } if cfg!(windows) && arch == "x86_64" => {
                 Some(format!("Better-Kumo-Windows-x64-{version}.zip"))
             }
@@ -610,6 +611,42 @@ fn is_newer(candidate: &str, current: &str) -> bool {
     }
 }
 
+/// The Mac's own processor, not this build's: an Intel build running under Rosetta updates to the
+/// Apple Silicon one.
+fn mac_arch() -> &'static str {
+    mac_arch_for(std::env::consts::ARCH, runs_under_rosetta())
+}
+
+fn mac_arch_for(build_arch: &str, under_rosetta: bool) -> &'static str {
+    if build_arch == "aarch64" || under_rosetta {
+        "arm64"
+    } else {
+        "x64"
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn runs_under_rosetta() -> bool {
+    let mut translated: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated and the output buffer is a c_int of the size given.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"sysctl.proc_translated".as_ptr(),
+            (&mut translated as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    result == 0 && translated == 1
+}
+
+#[cfg(not(target_os = "macos"))]
+fn runs_under_rosetta() -> bool {
+    false
+}
+
 async fn fetch_text(url: &str) -> anyhow::Result<String> {
     Ok(kumo_meetings::model::client()?
         .get(url)
@@ -1056,6 +1093,21 @@ mod tests {
     // Made with: minisign -G -W, then minisign -S -m Better-Kumo-macOS-9.9.9.zip on b"hello".
     const TEST_KEY: &str = "untrusted comment: minisign public key 4B4CCD9D5A105E88\nRWSIXhBanc1MSz8ogsvByfpLh3GmdE/9rkn0ivE9Fl6u0sLq/tNh2EIU\n";
     const TEST_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\nRUSIXhBanc1MS6cbqVTzLBR/X2So/OL+AOq/veIoNZKHCAOgwuuXccnutrmo8todz9x2Hn0OKHdSMREZEKd4EZ2zq+hTsudBkgA=\ntrusted comment: timestamp:1795518136\tfile:Better-Kumo-macOS-9.9.9.zip\thashed\ngbaAyfS4Hnzxb4Tki+7XCXsCsqlI61dnE8fWRl8HQNqWSeBn4upt37ZlTJZwIFGv51BaKVRoUmaH1L6TUn/vCQ==\n";
+
+    #[test]
+    fn a_mac_downloads_the_build_for_its_own_processor() {
+        assert_eq!(mac_arch_for("aarch64", false), "arm64");
+        assert_eq!(mac_arch_for("x86_64", false), "x64");
+        // An Intel build under Rosetta runs on Apple Silicon.
+        assert_eq!(mac_arch_for("x86_64", true), "arm64");
+
+        let mac = Install::MacApp {
+            bundle: "/Applications/Better Kumo.app".into(),
+            homebrew: false,
+        };
+        let asset = mac.asset("1.2.3").unwrap();
+        assert_eq!(asset, format!("Better-Kumo-macOS-{}-1.2.3.zip", mac_arch()));
+    }
 
     #[test]
     fn accepts_only_a_signed_file_with_its_own_name() {

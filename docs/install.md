@@ -406,8 +406,9 @@ Every build is on the **[latest release](https://github.com/IgorKravtsov/better-
      ```
 
      Update with `brew upgrade --cask better-kumo`.
-   - **By hand:** download `Better-Kumo-macOS-<version>.zip`, unzip it and move `Better Kumo.app` to
-     `/Applications`.
+   - **By hand:** download `Better-Kumo-macOS-arm64-<version>.zip` for Apple Silicon (M1 and later) or
+     `Better-Kumo-macOS-x64-<version>.zip` for Intel (Apple menu → **About This Mac** shows the chip), unzip it and move
+     `Better Kumo.app` to `/Applications`. The in-app update downloads the build for your Mac's processor.
 2. **Open it the first time.** The app is not notarized by Apple (no Developer ID).
    Right-click it → **Open** → **Open**. On newer macOS, open it once, then System Settings → Privacy & Security →
    **Open Anyway**. Or run `xattr -dr com.apple.quarantine "/Applications/Better Kumo.app"`.
