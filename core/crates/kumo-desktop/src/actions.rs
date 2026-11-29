@@ -16,8 +16,6 @@ pub enum Action {
     OpenKumospace,
     RestartKumospace,
     InstallMeetings,
-    InstallCli,
-    CheckCli,
     ShowPairing,
     Set {
         setting: Setting,
@@ -112,10 +110,6 @@ mod tests {
             Some(Action::OpenSettings {
                 section: Some(Section::Phones)
             })
-        );
-        assert_eq!(
-            Action::parse(r#"{"action":"install_cli"}"#),
-            Some(Action::InstallCli)
         );
         assert_eq!(
             Action::parse(r#"{"action":"open_settings"}"#),

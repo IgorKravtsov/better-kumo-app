@@ -34,7 +34,6 @@ const STEPS = [
   { id: "phone", name: "Your phone", optional: true },
   { id: "meetings", name: "Meetings", optional: true },
   { id: "extras", name: "Extras", optional: true },
-  { id: "cli", name: "Command line", optional: true },
   { id: "done", name: "Done" },
 ];
 const ui = { step: 0, furthest: 0, visited: {}, skipped: {}, iphone: true, commandsOpen: false, pairing: false };
@@ -46,7 +45,6 @@ function stateIcon(kind) {
   if (kind === "busy") return '<span class="state"><span class="spin"></span></span>';
   return '<span class="state"><span class="idle"></span></span>';
 }
-const command = (text) => `<div class="command"><code>${esc(text)}</code><button data-copy="${esc(text)}">Copy</button></div>`;
 const row = (kind, title, sub) =>
   `<div class="row">${stateIcon(kind)}<div class="grow"><div>${title}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div></div>`;
 
@@ -57,12 +55,11 @@ function stepDone(id) {
     case "phone": return d.phone.paired;
     case "meetings": return d.meetings.module === "ready";
     case "extras": return !!ui.visited.extras && !ui.skipped.extras;
-    case "cli": return d.cli.state === "installed";
     default: return false;
   }
 }
 const reachable = (i) => i <= ui.furthest || stepDone("kumospace");
-const canContinue = () => !["kumospace", "phone", "meetings", "cli"].includes(cur()) || stepDone(cur());
+const canContinue = () => !["kumospace", "phone", "meetings"].includes(cur()) || stepDone(cur());
 
 const VIEWS = {
   welcome: () => `
@@ -75,7 +72,6 @@ const VIEWS = {
       ["📱", "Your phone", "Install Better Kumo on iPhone or Android and pair it", false],
       ["🎙", "Meetings", "Record conversations and transcribe them on this computer", false],
       ["✨", "Extras", "AI agents, start at login, automatic updates", false],
-      ["›_", "Command line", "Run kumo-mcp from your terminal", false],
     ].map(([icon, title, sub, required]) => `
       <div class="card row">
         <div class="icon">${icon}</div>
@@ -218,7 +214,8 @@ const VIEWS = {
     const commands = a.list.map((agent, i) => `
       <div class="row" style="margin-top:12px"><div class="grow title">${esc(agent.agent)}</div>
         <span class="pill ${agent.added ? "ok" : ""}">${agent.added ? "Connected" : "Not connected"}</span></div>
-      ${command(agent.added ? agent.remove : agent.add)}`).join("");
+      <div class="command"><code>${esc(agent.added ? agent.remove : agent.add)}</code>
+        <button data-copy="${i}">Copy</button></div>`).join("");
     const toggle = (setting, title, sub, on) => `
       <div class="row"><label class="grow" for="set-${setting}"><div class="title">${title}</div><div class="sub">${sub}</div></label>
         <input type="checkbox" class="switch" id="set-${setting}" data-setting="${setting}" ${on ? "checked" : ""}></div>`;
@@ -239,45 +236,6 @@ const VIEWS = {
         ${d.settings.auto_update === null ? "" : toggle("auto_update", "Install updates automatically", "Never during a recording or while your phone is in a call.", d.settings.auto_update)}
       </div>
       <p class="note">Notifications are set up from the phone app. More options are in <b>Settings…</b> in the menu bar.</p>`;
-  },
-
-  cli: () => {
-    const c = d.cli;
-    const busy = c.busy || c.state === "checking";
-    const install = (label) => `<button class="primary" data-send='{"action":"install_cli"}' ${busy ? "disabled" : ""}>${label}</button>`;
-    let status;
-    switch (c.state) {
-      case "checking": status = row("busy", "Looking for kumo-mcp in your terminal…"); break;
-      case "unavailable": status = row("", "Can't install here", esc(c.reason)); break;
-      case "installed": status = `<div class="row">${stateIcon("ok")}<div class="grow"><div>kumo-mcp is on your PATH</div>
-        <div class="sub mono">${esc(c.found)}</div></div><span class="pill ok">Installed</span></div>`; break;
-      case "missing": status = `<div class="row">${stateIcon(busy ? "busy" : "")}<div class="grow"><div>Not on your PATH yet</div>
-        <div class="sub">Install links it into <span class="mono">${esc(c.target)}</span>.</div></div>${install("Install")}</div>`; break;
-      case "needs_path": status = row("", "Linked, but your terminal doesn't search its folder",
-        `<span class="mono">${esc(c.target)}</span>`); break;
-      case "other": status = `<div class="row">${stateIcon("")}<div class="grow"><div>Your terminal runs another kumo-mcp first</div>
-        <div class="sub mono">${esc(c.found)}</div>
-        <div class="sub">${c.target ? "It may be an older build. Replace it with a link to Better Kumo's copy, which updates with the app."
-          : "Remove it, or put Better Kumo's folder before it in your PATH."}</div></div>${c.target ? install("Replace") : ""}</div>`; break;
-    }
-    const hint = c.path_hint && (c.state === "needs_path" || c.state === "missing") ? `
-      <p class="sub" style="margin:12px 0 0">${c.state === "missing" ? "That folder isn't on your PATH: after installing, add" : "Add it"} to your shell, then open a new terminal:</p>
-      ${command(c.path_hint)}` : "";
-    return `
-      <div class="eyebrow">Step 5 · Optional</div>
-      <h1>Use Better Kumo from the terminal</h1>
-      <p class="lead">Better Kumo comes with <span class="mono">kumo-mcp</span>, the program AI agents run to read your chat.
-        Put it on your PATH to use it yourself or in scripts.</p>
-      <div class="card">${status}${hint}
-        ${c.error ? `<p class="sub" style="color:var(--danger);margin:12px 0 0">${esc(c.error)}</p>` : ""}
-      </div>
-      <div class="card"><div class="title">Try it</div>
-        ${command("kumo-mcp check")}<div class="sub">Who you are and how many conversations it sees</div>
-        ${command("kumo-mcp watch")}<div class="sub">New messages and office events as they happen</div>
-        ${command("kumo-mcp --help")}<div class="sub">Everything else</div>
-      </div>
-      <p class="note">${["needs_path", "other"].includes(c.state) || c.error
-        ? `<button class="link" data-send='{"action":"check_cli"}' ${busy ? "disabled" : ""}>Check again</button> · ` : ""}Open a new terminal window after installing: one that is already open keeps its old PATH.</p>`;
   },
 
   done: () => {
@@ -311,7 +269,6 @@ function enter(i) {
   ui.visited[cur()] = true;
   clearInterval(pairing);
   if (cur() === "phone" && ui.pairing) startPairing();
-  if (cur() === "cli") send({ action: "check_cli" });
   render();
 }
 
@@ -376,7 +333,8 @@ $("content").addEventListener("click", (e) => {
   if (choice) render();
   const copy = e.target.closest("[data-copy]");
   if (copy) {
-    const text = copy.dataset.copy;
+    const agent = d.agents.list[+copy.dataset.copy];
+    const text = agent.added ? agent.remove : agent.add;
     const failed = () => { copy.textContent = "Select and copy"; getSelection().selectAllChildren(copy.previousElementSibling); };
     try {
       navigator.clipboard.writeText(text).then(() => { copy.textContent = "Copied"; }, failed);

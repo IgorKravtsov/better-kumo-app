@@ -386,7 +386,7 @@ everything the computer side needs:
 **The Setup guide** opens by itself the first time Better Kumo starts on a computer it has not set up yet (no
 signed-in relay). It walks
 through connecting Kumospace (required), then, each optional: pairing a phone, the meetings module, AI agents, start at
-login and automatic updates, and the `kumo-mcp` command in your terminal (§6.6). Every step can be opened from its sidebar once Kumospace is connected, and the guide
+login and automatic updates. Every step can be opened from its sidebar once Kumospace is connected, and the guide
 opens again from the menu: **Setup guide…**. Closing it once Kumospace is connected counts as done. A computer that
 was set up before the guide existed never shows it unasked.
 
@@ -676,12 +676,6 @@ to be running).
 | Windows zip | `kumo-mcp.exe` next to `Better Kumo.exe` |
 | APT, Linux tarball | `/usr/bin/kumo-mcp`, or next to `better-kumo` |
 | From source | `scripts/install-mcp.sh` (builds it into `~/.local/bin/kumo-mcp`) |
-
-To type `kumo-mcp` in a terminal, use the Setup guide's **Command line** step. On macOS and Linux it links the app's
-copy into a folder your shell searches (`~/.local/bin`, `~/bin` or `/usr/local/bin`; it replaces another
-`kumo-mcp` that a terminal would run first, such as an old `cargo install`) and, when that folder is not on your
-`PATH`, gives the line to add to your shell profile. On Windows it adds the app's folder to your user `PATH`. Open a
-new terminal afterwards. Homebrew and APT installs have it on the `PATH` already.
 
 **Sign in.** The first time it starts, it takes the sign-in from Kumospace desktop (started by Better Kumo, with the
 debugging port) or, failing that, from Better Kumo's own session. To do it by hand: `kumo-mcp login`. Check with
