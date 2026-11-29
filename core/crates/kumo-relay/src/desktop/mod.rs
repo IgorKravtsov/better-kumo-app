@@ -30,6 +30,8 @@ use lease::Leases;
 const PAGE_JS: &str = include_str!("page.js");
 pub const BROADCAST_WATCH: Duration = Duration::from_secs(4);
 const BROADCAST_POLL: Duration = Duration::from_millis(400);
+/// How long a logged broadcast waits for the page to name its host; the frame loop is serial.
+const EVENT_NAME_WAIT: Duration = Duration::from_millis(1500);
 const NEARBY_SEND_ATTEMPTS: usize = 3;
 
 pub trait AlertSink: Send + Sync {
@@ -393,7 +395,10 @@ impl Desktop {
                 if host != event.person.user_id {
                     ids.push(host.clone());
                 }
-                let name = self.page_name(&ids).await;
+                let name = tokio::time::timeout(EVENT_NAME_WAIT, self.page_name(&ids))
+                    .await
+                    .ok()
+                    .flatten();
                 event.person.name = name.clone().unwrap_or_default();
                 host_names.insert(host, name);
             }
