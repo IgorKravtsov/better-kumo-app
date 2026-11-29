@@ -303,7 +303,8 @@ struct RelaySection: View {
             topic = ""
             server = ""
             error = nil
-            busy = false
+            // Set now, not when the queued fetch starts, so the scene-activation refresh skips its own.
+            busy = model.relay.isPaired()
             notice = model.relay.isPaired() ? nil : "Relay forgotten"
             if model.relay.isPaired() { Task { await run { try await model.relay.status() } } }
         }
