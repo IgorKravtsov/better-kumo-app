@@ -8,21 +8,33 @@ ICON_SRC="$ROOT/apps/ios/Kumowatch/Assets.xcassets/AppIcon.appiconset/icon-1024.
 VERSION="${KUMO_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/core/Cargo.toml" | head -1)}"
 BUILD="$(git -C "$ROOT" rev-list --count HEAD)"
 
+# KUMO_ARCH: arm64 or x64 (a release has one of each), universal (both in one, for updating versions
+# before the split), or unset for this Mac's own build.
+ARCH="${KUMO_ARCH:-}"
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-if [ "${KUMO_UNIVERSAL:-0}" = 1 ]; then
-  for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-desktop -p kumo-mcp --release --target "$target"
-  done
-  for bin in better-kumo kumo-mcp; do
-    lipo -create -output "$APP/Contents/MacOS/$bin" \
-      "$ROOT/core/target/aarch64-apple-darwin/release/$bin" "$ROOT/core/target/x86_64-apple-darwin/release/$bin"
-    chmod 755 "$APP/Contents/MacOS/$bin"
-  done
-else
-  cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-desktop -p kumo-mcp --release
-  install -m 755 "$ROOT/core/target/release/better-kumo" "$APP/Contents/MacOS/better-kumo"
-  install -m 755 "$ROOT/core/target/release/kumo-mcp" "$APP/Contents/MacOS/kumo-mcp"
-fi
+build() { cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-desktop -p kumo-mcp --release "$@"; }
+case "$ARCH" in
+  arm64 | x64)
+    target=$([ "$ARCH" = arm64 ] && echo aarch64-apple-darwin || echo x86_64-apple-darwin)
+    build --target "$target"
+    for bin in better-kumo kumo-mcp; do
+      install -m 755 "$ROOT/core/target/$target/release/$bin" "$APP/Contents/MacOS/$bin"
+    done
+    ;;
+  universal)
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do build --target "$target"; done
+    for bin in better-kumo kumo-mcp; do
+      lipo -create -output "$APP/Contents/MacOS/$bin" \
+        "$ROOT/core/target/aarch64-apple-darwin/release/$bin" "$ROOT/core/target/x86_64-apple-darwin/release/$bin"
+      chmod 755 "$APP/Contents/MacOS/$bin"
+    done
+    ;;
+  "")
+    build
+    for bin in better-kumo kumo-mcp; do install -m 755 "$ROOT/core/target/release/$bin" "$APP/Contents/MacOS/$bin"; done
+    ;;
+  *) echo "KUMO_ARCH must be arm64, x64 or universal" >&2; exit 2 ;;
+esac
 
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$ICONSET"
@@ -53,7 +65,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 codesign --force --deep --sign - "$APP"
-ZIP="$DIST/Better-Kumo-macOS-$VERSION-$BUILD.zip"
+case "$ARCH" in arm64 | x64) ZIP="$DIST/Better-Kumo-macOS-$ARCH-$VERSION-$BUILD.zip" ;; *) ZIP="$DIST/Better-Kumo-macOS-$VERSION-$BUILD.zip" ;; esac
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 echo "App: $APP"

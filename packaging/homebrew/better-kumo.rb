@@ -1,8 +1,11 @@
 cask "better-kumo" do
-  version "@VERSION@"
-  sha256 "@SHA256@"
+  arch arm: "arm64", intel: "x64"
 
-  url "https://github.com/IgorKravtsov/better-kumo-app/releases/download/v#{version}/Better-Kumo-macOS-#{version}.zip"
+  version "@VERSION@"
+  sha256 arm:   "@SHA256_ARM64@",
+         intel: "@SHA256_X64@"
+
+  url "https://github.com/IgorKravtsov/better-kumo-app/releases/download/v#{version}/Better-Kumo-macOS-#{arch}-#{version}.zip"
   name "Better Kumo"
   desc "Control your Kumospace desktop from your phone"
   homepage "https://github.com/IgorKravtsov/better-kumo-app"
