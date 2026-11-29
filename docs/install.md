@@ -755,6 +755,18 @@ file counts as off.
   `~/.local/share/kumowatch-mcp/` stay readable. To shut an agent out for sure, remove `kumo-mcp` from its MCP
   servers (see Uninstalling).
 
+**After an update, restart your AI agent.** Better Kumo and `kumo-mcp` update together, but an agent keeps the
+`kumo-mcp` it started until the agent (or its MCP server) restarts, and an older `kumo-mcp` can stop seeing office
+events once Better Kumo logs a new kind of event. When an older `kumo-mcp` asks Better Kumo for office events, Better
+Kumo says so: the menu shows *⚠ kumo-mcp x.y.z is out of date · restart your AI agent* (click it to open
+Settings → AI agents), and Settings → AI agents and the Setup guide show *kumo-mcp is out of date (x.y.z, Better Kumo
+a.b.c). Restart your AI agent so it starts the new kumo-mcp.* Quit and reopen the agent (in Claude Code, `/mcp` can
+reconnect the server; in Codex, start a new session). The notice goes away when a current `kumo-mcp` asks for events, or
+ten minutes after the old one last asked. `kumo-mcp` names itself in its `User-Agent` (`kumo-mcp/<version>`). Older
+builds sent `kumowatch/<version>` and are recognized by that on `GET /v1/events`, which nothing else in Better Kumo
+calls. A program of your own that sends such a `User-Agent` to `/v1/events` can raise the notice too. `GET /v1/status`
+carries the old version as `stale_kumo_mcp` (`""` when it sent none), absent otherwise.
+
 **Safety.** Messages are written by other people, and an agent that reads them can be talked into things. So:
 
 - Keep the writing tools (`send_message`, `react`, `mark_read`, `edit_message`, `delete_message`) on *ask every time*

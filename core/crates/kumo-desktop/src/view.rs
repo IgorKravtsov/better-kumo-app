@@ -73,6 +73,8 @@ pub struct MeetingsView {
 pub struct AgentsView {
     pub enabled: bool,
     pub list: Vec<AgentSetup>,
+    /// Set while an AI agent still runs a kumo-mcp older than this app.
+    pub outdated: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -250,6 +252,9 @@ impl Gatherer {
             agents: AgentsView {
                 enabled: agents_enabled,
                 list: self.agents.clone(),
+                outdated: relay
+                    .and_then(|r| r.status().stale_mcp)
+                    .map(|stale| stale.notice()),
             },
             settings,
         })
@@ -275,6 +280,7 @@ mod tests {
             agents: AgentsView {
                 enabled: true,
                 list: Vec::new(),
+                outdated: None,
             },
             settings: SettingsView {
                 start_at_login: true,

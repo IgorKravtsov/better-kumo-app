@@ -312,6 +312,15 @@ Relay knows only webhooks, the Earshot and the call; what a receiver makes of th
   kumo-ffi. It is `null` until a phone reports after the Relay starts (always with older phone apps), and absent from
   older Relays; a reader must not take either as 0. Like `idle_seconds` it stays out of `DesktopState` and webhook
   deliveries; poll `GET /v1/status`. Additive, so `RELAY_API` stays.
+- **Stale kumo-mcp.** An AI agent keeps the kumo-mcp process it started across a Better Kumo update, and that process
+  deserializes `/v1/events` pages and `watch.json` into the event kinds it was built with, so a new kind can stall it.
+  The API has no opt-in for new kinds. Instead kumo-mcp sends `User-Agent: kumo-mcp/<version>` on its relay requests;
+  builds from before that send the shared `kumowatch/<version>` from `kumo_core::http`, and on `GET /v1/events` (which
+  only kumo-mcp calls) that also counts as kumo-mcp. After authorizing, the Relay (`mcp_version.rs`) keeps the last such
+  version if it is older than its own and clears it when a current one asks. The notice lasts ten minutes past the old
+  one's last request. `GET /v1/status` carries it as `stale_kumo_mcp`. The tray, the Setup guide and
+  Settings → AI agents (`/settings/mcp` `outdated`) ask the user to restart their AI agent. Additive, so `RELAY_API`
+  stays.
 - **Status.** `POST /v1/desktop/status` `{availability, message?}`: an omitted `message` keeps the current one, `""`
   clears it. `setUserStatus` always sets both, so the Relay reads the message from the Desktop state just before
   sending; a program that only changes availability no longer resends a stale copy (only an edit landing between that

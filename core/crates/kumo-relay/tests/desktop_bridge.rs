@@ -1569,3 +1569,36 @@ async fn only_the_phone_apps_report_make_the_phone_look_in_use() {
     // The phone's lease calls count, so the call's end is the last use, not the report before it.
     assert_eq!(h.client.status().await.unwrap().phone_idle_seconds, Some(0));
 }
+
+#[tokio::test]
+async fn an_older_kumo_mcp_asking_for_events_shows_in_the_status_until_a_current_one_does() {
+    let h = Harness::start().await;
+    let ask = |agent: &str, secret: &str| {
+        h.http
+            .get(format!("{}/v1/events", h.base))
+            .header("User-Agent", agent)
+            .bearer_auth(secret)
+            .send()
+    };
+    assert_eq!(h.client.status().await.unwrap().stale_kumo_mcp, None);
+
+    ask("kumowatch/0.0.1", "wrong-secret").await.unwrap();
+    ask("curl/8.7.1", SECRET).await.unwrap();
+    assert_eq!(h.client.status().await.unwrap().stale_kumo_mcp, None);
+
+    ask("kumowatch/0.0.1", SECRET).await.unwrap();
+    let status = h.client.status().await.unwrap();
+    assert_eq!(status.stale_kumo_mcp.as_deref(), Some("0.0.1"));
+    assert!(
+        h.relay
+            .status()
+            .stale_mcp
+            .unwrap()
+            .notice()
+            .starts_with("kumo-mcp is out of date (0.0.1, Better Kumo ")
+    );
+
+    let current = format!("kumo-mcp/{}", env!("CARGO_PKG_VERSION"));
+    ask(&current, SECRET).await.unwrap();
+    assert_eq!(h.client.status().await.unwrap().stale_kumo_mcp, None);
+}

@@ -243,6 +243,7 @@
 <h1>AI agents</h1>
 <p class="lead">kumo-mcp gives Claude Code, Codex and other AI agents your Kumospace chat. Run the command in Terminal, then start a new agent session.</p>
 <section class="card" id="mcp">
+  <div class="message error" id="mcp-outdated" hidden></div>
   <div id="mcp-agents"></div>
   <div class="message" id="mcp-message"></div>
   <div class="row">
@@ -693,6 +694,8 @@ async function refreshMcp() {
     const m = await call({ method: "GET", path: "/settings/mcp" });
     $("mcp-agents").replaceChildren(...m.agents.map(agentRow));
     showWatchPrompt(m.watch);
+    $("mcp-outdated").textContent = m.outdated || "";
+    $("mcp-outdated").hidden = !m.outdated;
     $("mcp-message").textContent = "";
   } catch (e) {
     $("mcp-message").textContent = String(e.message || e);
