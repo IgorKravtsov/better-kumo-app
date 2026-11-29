@@ -154,6 +154,7 @@ struct RelaySection: View {
     private enum NtfyField { case server, topic }
     @FocusState private var focus: NtfyField?
     @State private var pickedStatus: MyStatus?
+    @State private var refreshing: UInt64?
 
     var body: some View {
         Section {
@@ -294,19 +295,18 @@ struct RelaySection: View {
         } header: {
             Text("Notifications relay")
         }
-        .task { await run { try await model.relay.status(pairing: $0) } }
+        .task { await refresh() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, !busy { Task { await run { try await model.relay.status(pairing: $0) } } }
+            if phase == .active, !busy { Task { await refresh() } }
         }
         .onChange(of: model.relayRevision) {
             status = nil
             topic = ""
             server = ""
             error = nil
-            // Set now, not when the queued fetch starts, so the scene-activation refresh skips its own.
-            busy = model.relay.isPaired()
+            busy = false
             notice = model.relay.isPaired() ? nil : "Relay forgotten"
-            if model.relay.isPaired() { Task { await run { try await model.relay.status(pairing: $0) } } }
+            if model.relay.isPaired() { Task { await refresh() } }
         }
         .onChange(of: status?.ntfyTopic, initial: true) { _, value in topic = value ?? "" }
         .onChange(of: status?.ntfyServer, initial: true) { _, value in server = ntfyServerField(server: value) }
@@ -376,6 +376,15 @@ struct RelaySection: View {
         if !model.relay.isPaired() {
             error = "That QR code isn't a relay pairing link."
         }
+    }
+
+    /// Decides when the fetch starts, not when it is queued, so triggers that fire together send one request per pairing.
+    private func refresh() async {
+        let revision = model.relayRevision
+        guard refreshing != revision else { return }
+        refreshing = revision
+        await run { try await model.relay.status(pairing: $0) }
+        if refreshing == revision { refreshing = nil }
     }
 
     @discardableResult
