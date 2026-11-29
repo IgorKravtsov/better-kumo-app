@@ -194,16 +194,21 @@ fn launch_now() -> anyhow::Result<()> {
                 let _ = child.wait();
             }
         })?;
-    let child = if cfg!(target_os = "macos") {
-        Command::new("open")
-            .arg("-a")
-            .arg(&app)
-            .arg("--args")
-            .arg(port_flag())
-            .spawn()?
+    let mut command = if cfg!(target_os = "macos") {
+        let mut open = Command::new("open");
+        open.arg("-a").arg(&app).arg("--args").arg(port_flag());
+        open
     } else {
-        Command::new(&app).arg(port_flag()).spawn()?
+        let mut direct = Command::new(&app);
+        direct.arg(port_flag());
+        direct
     };
+    // Not our log: a child holding it would keep writing to a moved or pruned file.
+    let child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
     // The reaper only stops before receiving the child if it panicked, which it can't.
     let _ = send_child.send(child);
     Ok(())

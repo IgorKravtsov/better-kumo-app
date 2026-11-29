@@ -2007,3 +2007,21 @@ async fn an_older_kumo_mcp_asking_for_events_shows_in_the_status_even_beside_a_c
         Some("")
     );
 }
+
+#[tokio::test]
+async fn people_who_left_stay_known_for_redacting_a_report() {
+    let h = Harness::start().await;
+    assert_eq!(h.desktop.seen_names(), (Vec::new(), None));
+    h.desktop.state().await.unwrap();
+    let mut alone = desktop_state();
+    alone["people"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["self"] == true);
+    h.replay.answer("window.__kumo.state()", alone);
+    assert_eq!(h.desktop.state().await.unwrap().people.len(), 1);
+    assert_eq!(
+        h.desktop.seen_names(),
+        (vec!["Amy".to_string()], Some("Me".to_string()))
+    );
+}

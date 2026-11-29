@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
         val data = intent?.dataString ?: return
         if (data.startsWith("kumospace://login")) pendingLink.value = data
         if (data.startsWith("kumowatch://relay")) {
-            val ok = (application as KumoApplication).state.relay.pair(data)
+            val ok = (application as KumoApplication).state.pairRelay(data)
             android.widget.Toast.makeText(this, if (ok) "Relay connected" else "Bad relay link", android.widget.Toast.LENGTH_SHORT).show()
         }
         if (data.startsWith("kumowatch://chat")) {

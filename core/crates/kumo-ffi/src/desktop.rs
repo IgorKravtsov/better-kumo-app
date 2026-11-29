@@ -28,6 +28,14 @@ pub enum Presence {
     Offline,
 }
 
+/// What a problem report says about the computer.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RelayDiagnostics {
+    pub version: String,
+    pub os: String,
+    pub log: String,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct DesktopRect {
     pub x: f64,
@@ -719,6 +727,36 @@ impl RelayClient {
     pub async fn send_nearby(&self, message: String) -> Result<(), RelayError> {
         self.call_relay(move |c| async move { c.send_nearby(&message).await })
             .await
+    }
+
+    /// With the pairing in use now, 8 s for the whole call. When the app stops waiting (the
+    /// form closed), the request is cancelled, also one that has not started yet.
+    pub async fn diagnostics(&self) -> Result<RelayDiagnostics, RelayError> {
+        struct AbortOnDrop(tokio::task::AbortHandle);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let client = self.inner.client()?;
+        let task = self.inner.runtime.spawn(async move {
+            tokio::time::timeout(Duration::from_secs(8), client.diagnostics()).await
+        });
+        let _abort = AbortOnDrop(task.abort_handle());
+        match task.await.map_err(|e| RelayError::Failed(e.to_string()))? {
+            Err(_) => Err(RelayError::Unavailable(
+                "the computer did not answer in time".into(),
+            )),
+            Ok(Err(core::RelayError::NotFound(_))) => Err(RelayError::Rejected(
+                "Better Kumo on the computer is too old to send its log; update it there".into(),
+            )),
+            Ok(Err(e)) => Err(e.into()),
+            Ok(Ok(d)) => Ok(RelayDiagnostics {
+                version: d.version,
+                os: d.os,
+                log: d.log,
+            }),
+        }
     }
 }
 
