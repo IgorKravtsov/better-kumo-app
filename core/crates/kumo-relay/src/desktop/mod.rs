@@ -4,6 +4,7 @@ mod lease;
 mod office_mirror;
 pub mod replay;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,6 +15,7 @@ use kumo_core::chat::notifications::MyStatus;
 use kumo_core::desktop::{
     DesktopCall, DesktopState, Handoff, MediaRequest, NearbyChat, NearbyRoom,
 };
+use kumo_core::events::EventKind;
 use kumo_core::space::SpaceUpdate;
 use kumo_core::ws::{ClientOp, Command, JoinData, Position};
 use serde_json::Value;
@@ -28,6 +30,8 @@ use lease::Leases;
 const PAGE_JS: &str = include_str!("page.js");
 pub const BROADCAST_WATCH: Duration = Duration::from_secs(4);
 const BROADCAST_POLL: Duration = Duration::from_millis(400);
+/// How long a logged broadcast waits for the page to name its host; the frame loop is serial.
+const EVENT_NAME_WAIT: Duration = Duration::from_millis(1500);
 const NEARBY_SEND_ATTEMPTS: usize = 3;
 
 pub trait AlertSink: Send + Sync {
@@ -373,7 +377,31 @@ impl Desktop {
     async fn observe(&self, frame: &str, alerts: &dyn AlertSink) {
         self.changed();
         let observed = self.office.observe(frame);
-        for event in observed.events {
+        // Broadcast events come from the frame's broadcast updates, one each and
+        // in order; the event may carry the census uid instead of the host id.
+        let mut hosts = observed.updates.iter().filter_map(|u| match u {
+            SpaceUpdate::Broadcast { host_id, .. } => Some(host_id.clone()),
+            _ => None,
+        });
+        let mut host_names: HashMap<String, Option<String>> = HashMap::new();
+        for mut event in observed.events {
+            let host = (event.kind == EventKind::Broadcast)
+                .then(|| hosts.next())
+                .flatten();
+            if let Some(host) = host
+                && event.person.name.is_empty()
+            {
+                let mut ids = vec![event.person.user_id.clone()];
+                if host != event.person.user_id {
+                    ids.push(host.clone());
+                }
+                let name = tokio::time::timeout(EVENT_NAME_WAIT, self.page_name(&ids))
+                    .await
+                    .ok()
+                    .flatten();
+                event.person.name = name.clone().unwrap_or_default();
+                host_names.insert(host, name);
+            }
             alerts.event(event);
         }
         for update in observed.updates {
@@ -384,7 +412,18 @@ impl Desktop {
                 eprintln!("desktop: the broadcast is already on screen, no alert");
                 continue;
             }
-            let update = self.named(update).await;
+            let resolved = match &update {
+                SpaceUpdate::Broadcast {
+                    host_id,
+                    sender_name: None,
+                    ..
+                } => host_names.get(host_id).cloned(),
+                _ => None,
+            };
+            let update = match resolved {
+                Some(name) => update.named(name),
+                None => self.named(update).await,
+            };
             if let Some(alert) = space_alert(&update) {
                 eprintln!("desktop: {:?} ({})", alert.kind, alert.title);
                 alerts.alert(alert);

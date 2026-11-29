@@ -135,8 +135,11 @@ Native code renders, and owns the things that only the OS or a vendor SDK can do
   DevTools without changing the user's presence. On every (re)attach it seeds itself from the page's full
   `users.censusMap` (`window.__kumo.census()`, page script v10), so later census deltas are diffed against everyone
   (`office_changes`: `online` / `offline` / `joined_floor` / `entered_room` / `left_room` / `status`; the first census
-  after a reset is never news). `playSound` gives `nudge` / `knock` (the room is the user's own) and session chat gives
-  `nearby_chat`. The Relay keeps the last 1000 in an `EventLog` with sequence numbers and a random boot id, served on
+  after a reset is never news). `playSound` gives `nudge` / `knock` (the room is the user's own), session chat gives
+  `nearby_chat` and `broadcastStarted` gives `broadcast` (`person` is the host, named from the census or else the
+  page's `nameOf`, `room` / `floor` where the host is, `text` `camera` or `screen`). Like `message`, `broadcast` is
+  recorded whatever Mirroring, the Broadcasts switch or the on-screen check say; those only gate the push Alert.
+  The Relay keeps the last 1000 in an `EventLog` with sequence numbers and a random boot id, served on
   `GET /v1/events?boot=&after=&wait=` (Relay secret, `wait` at most 30 s); without `after` it returns nothing, so a
   reader starts from now, and a different `boot` returns everything kept (the Relay restarted).
 - The same log also gets one `message` event for every chat message someone else sends while the Relay's chat engine
