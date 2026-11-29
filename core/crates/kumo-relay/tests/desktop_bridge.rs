@@ -1963,3 +1963,21 @@ async fn only_the_phone_apps_report_make_the_phone_look_in_use() {
     // The phone's lease calls count, so the call's end is the last use, not the report before it.
     assert_eq!(h.client.status().await.unwrap().phone_idle_seconds, Some(0));
 }
+
+#[tokio::test]
+async fn people_who_left_stay_known_for_redacting_a_report() {
+    let h = Harness::start().await;
+    assert_eq!(h.desktop.seen_names(), (Vec::new(), None));
+    h.desktop.state().await.unwrap();
+    let mut alone = desktop_state();
+    alone["people"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| p["self"] == true);
+    h.replay.answer("window.__kumo.state()", alone);
+    assert_eq!(h.desktop.state().await.unwrap().people.len(), 1);
+    assert_eq!(
+        h.desktop.seen_names(),
+        (vec!["Amy".to_string()], Some("Me".to_string()))
+    );
+}

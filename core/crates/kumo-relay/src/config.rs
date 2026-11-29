@@ -18,6 +18,8 @@ pub struct Config {
     pub desktop_cdp: Option<String>,
     #[serde(default)]
     pub meetings: MeetingsConfig,
+    #[serde(default)]
+    pub logs: crate::diagnostics::LogsConfig,
     /// Only Better Kumo's first setup writes it, so older files keep listening on the network.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local_until_paired: bool,
@@ -234,6 +236,7 @@ impl Config {
             apns: None,
             desktop_cdp: default_desktop(),
             meetings: MeetingsConfig::default(),
+            logs: Default::default(),
             local_until_paired: false,
         }
     }

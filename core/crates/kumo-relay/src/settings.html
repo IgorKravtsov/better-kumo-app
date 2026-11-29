@@ -28,6 +28,11 @@
 .message{min-height:20px;margin-top:10px;font-size:13px}
 .message.error{color:var(--danger)}
 .message.ok{color:var(--ok)}
+.report-field{display:block;margin-bottom:14px}
+.report-field span{display:block;font-weight:600;margin-bottom:6px}
+.report-field input,.report-field textarea{width:100%;box-sizing:border-box}
+.report-field textarea{height:120px;resize:vertical}
+.log-preview{width:100%;box-sizing:border-box;height:240px;margin-top:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre;overflow:auto;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px}
 .bar{margin-top:10px}
 .agent{padding:12px 0;border-top:1px solid var(--line)}
 .agent:first-child{border-top:0;padding-top:0}
@@ -81,6 +86,8 @@
     <li class="reach" data-pane="meetings" tabindex="0" role="button">Meetings</li>
     <li class="reach" data-pane="recordings" tabindex="0" role="button">Recordings</li>
     <li class="reach" data-pane="agents" tabindex="0" role="button">AI agents</li>
+    <li class="reach" data-pane="storage" tabindex="0" role="button">Storage</li>
+    <li class="reach" data-pane="report" tabindex="0" role="button">Report a problem</li>
   </ol></nav>
   <div class="side-foot" id="version"></div>
 </aside>
@@ -203,8 +210,16 @@
     <input type="checkbox" class="switch" id="announce">
   </div>
   <div class="row">
-    <label for="keep_audio">Keep the audio<small>Each person's recording stays next to the transcript.</small></label>
+    <label for="keep_audio">Keep the audio<small>Each person's recording stays next to the transcript. When off, the audio of each meeting is deleted once it is transcribed; audio kept before stays until the limit below or Delete audio under Storage.</small></label>
     <input type="checkbox" class="switch" id="keep_audio">
+  </div>
+  <div class="row">
+    <label for="compress_audio">Compress kept audio<small>Stores each newly transcribed meeting's audio as FLAC: the same sound, usually a small fraction of the size.</small></label>
+    <input type="checkbox" class="switch" id="compress_audio">
+  </div>
+  <div class="row">
+    <label for="audio_days">Delete kept audio after<small>The transcript stays. 0 keeps the audio for good.</small></label>
+    <span><input type="number" id="audio_days" min="0" max="3650"> days</span>
   </div>
   <div class="row">
     <div class="folder">
@@ -236,6 +251,48 @@
     <button id="transcribe">Transcribe the rest</button>
   </div>
   <div class="message" id="list-message"></div>
+</section>
+</section>
+
+<section class="pane" id="pane-storage" hidden>
+<h1>Storage</h1>
+<p class="lead">How much room the log and kept meeting audio take.</p>
+<section class="card" id="storage">
+  <div class="row">
+    <label for="log_keep_days">Keep the log for<small id="log-usage"></small></label>
+    <span><input type="number" id="log_keep_days" min="1" max="365"> days</span>
+  </div>
+  <div class="row">
+    <label for="log_max_mb">Log size limit<small>All log files together. The oldest days go first.</small></label>
+    <span><input type="number" id="log_max_mb" min="1" max="1000"> MB</span>
+  </div>
+  <div class="row" id="audio-row" hidden>
+    <label>Meeting audio<small id="audio-usage"></small></label>
+    <button type="button" class="danger" id="delete-audio">Delete audio</button>
+  </div>
+  <div class="message" id="storage-message"></div>
+</section>
+</section>
+
+<section class="pane" id="pane-report" hidden>
+<h1>Report a problem</h1>
+<p class="lead">Describe the problem here. GitHub opens with it filled in: add screenshots there and press Submit. GitHub receives the draft as soon as it opens, before you press Submit.</p>
+<section class="card" id="report-problem">
+  <label class="report-field"><span>Title</span>
+    <input type="text" id="report-title" placeholder="Short summary" maxlength="256" autocomplete="off">
+  </label>
+  <label class="report-field"><span>What happened</span>
+    <textarea id="report-description" placeholder="What did you do, what did you expect, what happened instead?"></textarea>
+  </label>
+  <div class="row">
+    <label for="report-include">Include the recent log<small>The last lines of this computer's log, with the names, ids and paths Better Kumo recognizes removed. Read it below first: anything left in it goes to GitHub. It is also saved as a file to drop onto the issue.</small></label>
+    <input type="checkbox" class="switch" id="report-include">
+  </div>
+  <textarea class="log-preview" id="report-log" readonly hidden aria-label="The log excerpt that will be included"></textarea>
+  <div class="actions" style="margin-top:12px">
+    <button class="primary" id="report">Open GitHub…</button>
+  </div>
+  <div class="message" id="report-message"></div>
 </section>
 </section>
 
@@ -320,8 +377,8 @@
 </div></main>
 <script>
 const $ = (id) => document.getElementById(id);
-const NUMBERS = ["settle_seconds", "alone_stop_seconds", "quiet_stop_seconds", "min_speech_seconds"];
-const SWITCHES = ["announce", "keep_audio"];
+const NUMBERS = ["settle_seconds", "alone_stop_seconds", "quiet_stop_seconds", "min_speech_seconds", "audio_days"];
+const SWITCHES = ["announce", "keep_audio", "compress_audio"];
 const FIELDS = [...NUMBERS, ...SWITCHES, "language", "model", "folder"];
 let config = null;
 let filled = false;
@@ -475,13 +532,16 @@ async function refresh() {
   }
 }
 
-async function save(changes, message) {
+// `only`: an instant switch saves just its own field over the saved settings, so edits still
+// waiting for Save (a shorter audio retention, say) are not applied along with it.
+async function save(changes, message, only = false) {
   message.textContent = "";
   try {
-    await call({ method: "PUT", path: "/settings/meetings", body: { ...form(), ...changes } });
+    const body = only ? { ...config, ...changes } : { ...form(), ...changes };
+    await call({ method: "PUT", path: "/settings/meetings", body });
     message.textContent = "Saved";
     message.className = "message ok";
-    filled = false;
+    if (!only) filled = false;
     await refresh();
   } catch (e) {
     message.textContent = String(e.message || e);
@@ -490,7 +550,7 @@ async function save(changes, message) {
   }
 }
 
-$("auto_start").addEventListener("change", () => save({ auto_start: $("auto_start").checked }, $("save-message")));
+$("auto_start").addEventListener("change", () => save({ auto_start: $("auto_start").checked }, $("save-message"), true));
 $("save").addEventListener("click", () => save({ auto_start: config.auto_start }, $("save-message")));
 $("discard").addEventListener("click", () => {
   $("save-message").textContent = "";
@@ -511,7 +571,7 @@ $("choose-folder").addEventListener("click", async () => {
     const { folder } = await call({ method: "POST", path: "/settings/meetings/folder" });
     if (folder) {
       $("folder").value = folder;
-      await save({ auto_start: config.auto_start }, $("save-message"));
+      await save({ folder }, $("save-message"), true);
     }
   } catch (e) {
     $("save-message").textContent = String(e.message || e);
@@ -815,6 +875,131 @@ peopleSearch({
     saveAiNote();
   },
   onError: showAiNoteError,
+});
+
+function size(bytes) {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}
+
+function showStorage(st, refill) {
+  if (refill) {
+    $("log_keep_days").value = st.logs.keep_days;
+    $("log_max_mb").value = st.logs.max_mb;
+  }
+  $("log-usage").textContent = `${size(st.log_bytes)} now, in ${st.log_folder}`;
+  $("audio-row").hidden = !st.audio;
+  if (st.audio) {
+    const n = st.audio.meetings;
+    $("audio-usage").textContent = n
+      ? `${size(st.audio.bytes)} in ${n} meeting${n === 1 ? "" : "s"}. Deleting keeps every transcript; meetings still waiting to be transcribed keep their audio.`
+      : "No audio is stored.";
+    $("delete-audio").disabled = n === 0;
+  }
+  audioFolder = st.audio_folder;
+}
+let audioFolder = null;
+
+function storageError(e) {
+  $("storage-message").textContent = String(e.message || e);
+  $("storage-message").className = "message error";
+}
+
+async function refreshStorage(refill) {
+  try {
+    showStorage(await call({ method: "GET", path: "/settings/storage" }), refill);
+  } catch (e) {
+    storageError(e);
+  }
+}
+
+let logsEdits = 0;
+async function saveLogs(body, edit) {
+  $("storage-message").textContent = "";
+  try {
+    const st = await call({ method: "PUT", path: "/settings/storage", body });
+    // Not refilled: the other field may have been edited while this save was on its way.
+    showStorage(st, false);
+    $("storage-message").textContent = "Saved. Applies within 10 minutes.";
+    $("storage-message").className = "message ok";
+  } catch (e) {
+    storageError(e);
+    // Back to the saved limits, unless a newer edit is already queued behind this one.
+    try {
+      const st = await call({ method: "GET", path: "/settings/storage" });
+      if (edit === logsEdits) showStorage(st, true);
+    } catch {}
+  }
+}
+
+// One save at a time, in the order of the edits, each with the values of its own edit: a
+// slower earlier save cannot land last.
+let logsSaving = Promise.resolve();
+const queueLogs = () => {
+  const body = { keep_days: Number($("log_keep_days").value) || 0, max_mb: Number($("log_max_mb").value) || 0 };
+  const edit = ++logsEdits;
+  logsSaving = logsSaving.then(() => saveLogs(body, edit));
+};
+$("log_keep_days").addEventListener("change", queueLogs);
+$("log_max_mb").addEventListener("change", queueLogs);
+$("delete-audio").addEventListener("click", async () => {
+  const folder = audioFolder;
+  if (!folder || !confirm(`Delete the audio of every transcribed meeting in ${folder}? The transcripts stay.`)) return;
+  $("storage-message").textContent = "";
+  $("delete-audio").disabled = true;
+  try {
+    const st = await call({ method: "DELETE", path: `/settings/storage/audio?folder=${encodeURIComponent(folder)}` });
+    showStorage(st, false);
+    $("storage-message").textContent = st.deleted
+      ? `Deleted the audio of ${st.deleted} meeting${st.deleted === 1 ? "" : "s"}`
+      : "No transcribed meeting had audio to delete";
+    $("storage-message").className = "message ok";
+  } catch (e) {
+    storageError(e);
+    refreshStorage(false);
+  }
+});
+// The log goes only if switched on, and then exactly as shown here.
+let reportLog = null;
+let reportReads = 0;
+$("report-include").addEventListener("change", async () => {
+  const on = $("report-include").checked;
+  const mine = ++reportReads;
+  $("report-log").hidden = !on;
+  $("report-message").textContent = "";
+  reportLog = null;
+  if (!on) return;
+  $("report-log").value = "Reading the log…";
+  $("report").disabled = true;
+  try {
+    const { log } = await call({ method: "GET", path: "/settings/report/log" });
+    if (mine !== reportReads) return;
+    reportLog = log;
+    $("report-log").value = log || "The log is empty.";
+  } catch (e) {
+    if (mine !== reportReads) return;
+    $("report-include").checked = false;
+    $("report-log").hidden = true;
+    $("report-message").textContent = `Cannot read the log: ${e.message || e}`;
+    $("report-message").className = "message error";
+  } finally {
+    if (mine === reportReads) $("report").disabled = false;
+  }
+});
+$("report").addEventListener("click", async () => {
+  $("report-message").textContent = "";
+  try {
+    const log = $("report-include").checked ? reportLog || "" : "";
+    const title = $("report-title").value;
+    const description = $("report-description").value;
+    await call({ method: "POST", path: "/settings/report", body: { title, description, log } });
+    $("report-message").textContent = "GitHub is open in your browser with your report. Add your screenshots there, then Submit. Your text stays here until you close this window.";
+    $("report-message").className = "message ok";
+  } catch (e) {
+    $("report-message").textContent = String(e.message || e);
+    $("report-message").className = "message error";
+  }
 });
 
 const AUTO_UPDATE_NOTE = $("auto-update-note").textContent;
@@ -1184,6 +1369,8 @@ refresh().then(refreshList);
 refreshMcp();
 refreshAiNote();
 refreshAutoUpdate();
+refreshStorage(true);
+setInterval(() => refreshStorage(false), 30000);
 refreshRules();
 refreshPlaces();
 addEventListener("focus", refreshPlaces);

@@ -51,6 +51,17 @@ class AppState(private val context: Context) : AppListener {
     }
     val relay = core.relayClient()
 
+    private val _pairings = MutableStateFlow(0)
+    /** Goes up on every pairing change, also re-pairing to the same address with a new secret. */
+    val pairings: StateFlow<Int> = _pairings.asStateFlow()
+
+    fun pairRelay(link: String): Boolean = relay.pair(link).also { if (it) _pairings.value++ }
+
+    fun forgetRelay() {
+        relay.forget()
+        _pairings.value++
+    }
+
     private val _delivery = MutableStateFlow(core.notificationDelivery())
     val delivery: StateFlow<NotificationDelivery> = _delivery.asStateFlow()
 

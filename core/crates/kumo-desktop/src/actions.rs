@@ -55,6 +55,7 @@ pub enum Section {
     General,
     Phones,
     Meetings,
+    Report,
 }
 
 impl Section {
@@ -63,6 +64,7 @@ impl Section {
             Self::General => "general",
             Self::Phones => "phones",
             Self::Meetings => "meetings",
+            Self::Report => "report",
         }
     }
 }

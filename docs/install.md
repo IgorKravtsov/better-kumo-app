@@ -514,6 +514,7 @@ The menu:
 | **Setup guide…** | Opens the Setup guide again |
 | **Start at login** | Starts Better Kumo when you log in |
 | **Open log** | Opens the log file (paths below) |
+| **Report a problem…** | Opens Settings → *Report a problem*: write a title and what happened there, and **Open GitHub…** opens a new issue with them filled in. The recent log (names, ids, the space and paths it recognizes removed) goes with it only if you switch it on after reading it there, and is then also saved as a `better-kumo-log-….txt` file to drop onto the issue with screenshots. The phone apps have the same under *You → Report a problem* |
 | **Quit Better Kumo** | If the phone holds the call, it gives the call back to the desktop first |
 
 Where Better Kumo keeps its files (`~` is your home folder, `C:\Users\<you>` on Windows):
@@ -523,6 +524,10 @@ Where Better Kumo keeps its files (`~` is your home folder, `C:\Users\<you>` on 
 | Settings (`relay.toml`, `better-kumo.json`) | `~/.config/kumowatch/` | `C:\Users\<you>\.config\kumowatch\` | `~/.config/kumowatch/` |
 | Relay data (session, phones, notification settings) | `~/.local/share/kumowatch-relay/` | `C:\Users\<you>\.local\share\kumowatch-relay\` | `~/.local/share/kumowatch-relay/` |
 | Log | `~/Library/Logs/kumowatch/better-kumo.log` | `…\kumowatch-relay\better-kumo.log` (relay data folder) | `~/.local/share/kumowatch-relay/better-kumo.log` |
+
+Each day's log moves aside as `better-kumo.<date>.log`. Settings → Storage sets how many days are kept (7) and a
+limit for all log files together (20 MB). Meeting audio has its own switches under Meetings: *Compress kept audio*
+(FLAC) and *Delete kept audio after* (0, the default, keeps it); Storage shows how much it takes and deletes it on request.
 
 A sleeping computer means no relay and no desktop presence.
 
@@ -657,6 +662,9 @@ On a Mac, transcription uses the GPU (Metal). On Windows and Linux it runs on th
 [meetings]
 transcriber = "/path/to/core/target/release/better-kumo-transcriber"
 ```
+
+A transcriber must exit with status 0 only after `transcript.md` is complete. On a non-zero exit Better Kumo deletes
+whatever `transcript.md` it left and keeps the audio.
 
 ### 6.6 Your Kumospace chat in Claude Code, Codex and other AI agents
 

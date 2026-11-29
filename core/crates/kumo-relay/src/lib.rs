@@ -3,6 +3,7 @@ pub const UI_CSS: &str = include_str!("ui.css");
 pub mod config;
 pub mod desktop;
 pub mod devices;
+pub mod diagnostics;
 pub mod events;
 mod folder_picker;
 mod idle;
@@ -39,6 +40,64 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 pub use config::Config;
+
+fn config_literals(path: &Path) -> Vec<(String, String)> {
+    let Ok(config) = Config::load(path) else {
+        return Vec::new();
+    };
+    let mut literals = vec![
+        (config.secret, "<secret>".to_string()),
+        (config.space, "<space>".to_string()),
+    ];
+    if let Some(ntfy) = config.ntfy {
+        literals.push((ntfy.topic, "<topic>".into()));
+    }
+    // Meeting folders are named after rooms; `Redactor` drops the rest of such a path.
+    literals.push((
+        config.meetings.folder().to_string_lossy().into_owned(),
+        diagnostics::MEETINGS.into(),
+    ));
+    literals
+}
+
+/// `title` and `description` are what the person wrote on the form; `log` is the excerpt they
+/// looked at and chose to include, or empty. Fails when no browser opened; a log file that could
+/// not be written is only logged.
+pub fn open_problem_report(title: &str, description: &str, log: &str) -> anyhow::Result<()> {
+    let environment = format!(
+        "- Computer: Better Kumo {} on {}",
+        env!("CARGO_PKG_VERSION"),
+        diagnostics::os()
+    );
+    // Beside the log, not in a shared /tmp; a new file each time, created only if nothing (not even
+    // a planted link) is at that path yet, and readable only by this user.
+    let mut log_file = None;
+    if !log.is_empty() {
+        let file = diagnostics::export_path(&diagnostics::log_path(), std::time::SystemTime::now());
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let written = options
+            .open(&file)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{log}\n").as_bytes()));
+        match written {
+            Ok(()) => {
+                diagnostics::reveal(&file);
+                log_file = file.file_name().map(|n| n.to_string_lossy().into_owned());
+            }
+            Err(e) => eprintln!("report: cannot write {}: {e}", file.display()),
+        }
+    }
+    open::that(diagnostics::issue_url(&diagnostics::IssueDraft {
+        title,
+        description,
+        environment: &environment,
+        log,
+        log_file: log_file.as_deref(),
+    }))
+    .context("cannot open GitHub in the browser")
+}
 use devices::Devices;
 use phone::PhoneActivity;
 use push::{Apns, Ntfy, Outcome};
@@ -55,6 +114,7 @@ pub struct Relay {
     state_path: PathBuf,
     agents_path: PathBuf,
     ai_note_saving: std::sync::Mutex<()>,
+    /// One read-modify-write of relay.toml at a time, so two settings saves never undo each other.
     config_saving: std::sync::Mutex<()>,
     watch_path: PathBuf,
     chat: std::sync::OnceLock<ChatEngine>,
@@ -550,9 +610,100 @@ impl Relay {
         if config.auto_start && !meetings.module_ready() {
             anyhow::bail!("install the meetings module first");
         }
-        self.update_config(|saved| saved.meetings = config.clone())?;
+        // Held through the live update too, so disk and the running service change in one order.
+        let _saving = self.config_saving.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(path) = &self.config_path {
+            let mut saved = Config::load(path)?;
+            saved.meetings = config.clone();
+            saved.save(path)?;
+        }
         meetings.set_config(config);
+        meetings.tidy_soon();
         Ok(())
+    }
+
+    pub fn logs_config(&self) -> diagnostics::LogsConfig {
+        self.config_path
+            .as_deref()
+            .and_then(|p| Config::load(p).ok())
+            .map(|c| c.logs)
+            .unwrap_or_default()
+    }
+
+    /// Saves the log limits; the tray app applies them on its next check.
+    pub fn set_logs_config(&self, logs: diagnostics::LogsConfig) -> anyhow::Result<()> {
+        let logs = logs.validated()?;
+        let path = self
+            .config_path
+            .as_ref()
+            .context("this relay has no config file")?;
+        let _saving = self.config_saving.lock().unwrap_or_else(|e| e.into_inner());
+        let mut saved = Config::load(path)?;
+        saved.logs = logs;
+        saved.save(path)?;
+        Ok(())
+    }
+
+    pub fn meeting_audio_usage(&self) -> Option<kumo_meetings::AudioUsage> {
+        self.meetings.as_ref().map(|m| m.audio_usage())
+    }
+
+    /// `folder` is the one the person saw the usage of; a different current folder is refused.
+    pub async fn delete_meeting_audio(&self, folder: PathBuf) -> anyhow::Result<usize> {
+        self.meetings
+            .as_ref()
+            .context("meeting recording needs the desktop app")?
+            .delete_audio(folder)
+            .await
+    }
+
+    /// The slow parts (the chat store, the files, the patterns) run on the blocking pool.
+    pub async fn redacted_log(self: &Arc<Self>) -> String {
+        // Bounded well under the phones' wait: a hung Kumospace window must not cost the whole log.
+        // Reading the state also remembers who is there now; everyone seen before counts too,
+        // since the log names people who have left or were there while Kumospace was open.
+        let (mut people, mut seen_me) = (Vec::new(), None);
+        if let Some(desktop) = &self.desktop {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), desktop.state()).await;
+            (people, seen_me) = desktop.seen_names();
+        }
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.redact_tail(people, seen_me))
+            .await
+            .unwrap_or_default()
+    }
+
+    fn redact_tail(&self, people: Vec<String>, seen_me: Option<String>) -> String {
+        let mut literals = vec![(self.uid.clone(), "<my-id>".to_string())];
+        if let Some(path) = &self.config_path {
+            literals.extend(config_literals(path));
+        }
+        let (names, me) = match self.chat.get() {
+            Some(engine) => {
+                let me_id = engine.self_id();
+                let mut me = None;
+                let mut names = Vec::new();
+                for user in engine.directory_snapshot().into_values() {
+                    if user.user_id == me_id {
+                        me = Some(user.name);
+                    } else {
+                        names.push(user.name);
+                    }
+                }
+                for channel in engine.channels().unwrap_or_default() {
+                    names.extend(channel.members.into_iter().map(|m| m.nickname));
+                }
+                (names, me)
+            }
+            None => (Vec::new(), None),
+        };
+        let mut names = names;
+        names.extend(people);
+        let me = me.or(seen_me);
+        diagnostics::Redactor::new(literals, names, me).apply(&diagnostics::tail(
+            &diagnostics::log_path(),
+            diagnostics::REPORT_LINES,
+        ))
     }
 
     pub fn install_meetings_module(&self) -> anyhow::Result<()> {
