@@ -1120,6 +1120,7 @@ pub async fn run(
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .with_context(|| format!("cannot listen on {bind}; is another kumo-relay running?"))?;
+    let loopback = own_loopback(&listener).await?;
     let core_config = KumoConfig::default();
     let http = build_http_client()?;
     let auth = Arc::new(Auth::new(
@@ -1201,6 +1202,15 @@ pub async fn run(
             relay.stop_pairing_listeners();
         }
     };
+    // Ends with `relay.stop()` below.
+    let loopback = loopback.map(|listener| {
+        tokio::spawn(serve(
+            listener,
+            relay.clone(),
+            config.clone(),
+            std::future::pending(),
+        ))
+    });
     let served = serve(listener, relay.clone(), config.clone(), shutdown).await;
     relay.close_pairing_listeners().await;
     relay.reclaim_handed_off_call().await;
@@ -1210,8 +1220,36 @@ pub async fn run(
         desktop.stop();
     }
     relay.stop();
+    if let Some(loopback) = loopback {
+        let _ = loopback.await;
+    }
     served?;
     Ok(())
+}
+
+/// The Settings window and the Setup guide open `127.0.0.1:<port>`. On macOS and the BSDs a program
+/// listening on that exact address takes those connections from a Relay that listens on every
+/// address, so the windows would show its pages (or nothing). Holding the address keeps them here,
+/// and a program already on it stops the start with a reason instead.
+async fn own_loopback(
+    main: &tokio::net::TcpListener,
+) -> anyhow::Result<Option<tokio::net::TcpListener>> {
+    let main = main.local_addr()?;
+    if !main.ip().is_unspecified() {
+        return Ok(None);
+    }
+    let loopback = std::net::SocketAddr::from(([127, 0, 0, 1], main.port()));
+    match tokio::net::TcpListener::bind(loopback).await {
+        Ok(listener) => Ok(Some(listener)),
+        // Linux refuses the second bind: there the wildcard socket already gets these.
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && cfg!(target_os = "linux") => {
+            Ok(None)
+        }
+        Err(e) => Err(anyhow::anyhow!(
+            "another program listens on {loopback}, so Settings and the Setup guide would open its \
+             pages: quit it or change `listen` in relay.toml ({e})"
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -1225,6 +1263,35 @@ mod tests {
         result: anyhow::Result<Option<&'static str>>,
     ) -> futures_util::future::BoxFuture<'a, anyhow::Result<Option<String>>> {
         Box::pin(async move { result.map(|s| s.map(String::from)) })
+    }
+
+    #[tokio::test]
+    async fn a_relay_on_every_address_also_holds_loopback() {
+        let main = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let port = main.local_addr().unwrap().port();
+        let loopback = own_loopback(&main).await.unwrap();
+        if !cfg!(target_os = "linux") {
+            assert_eq!(
+                loopback.unwrap().local_addr().unwrap(),
+                std::net::SocketAddr::from(([127, 0, 0, 1], port))
+            );
+        }
+
+        let specific = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        assert!(own_loopback(&specific).await.unwrap().is_none());
+    }
+
+    /// The 0.2.20 case: another program on 127.0.0.1 took the Settings window's connections.
+    #[cfg(target_vendor = "apple")]
+    #[tokio::test]
+    async fn another_program_on_loopback_stops_the_start() {
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = other.local_addr().unwrap().port();
+        let main = tokio::net::TcpListener::bind(("0.0.0.0", port))
+            .await
+            .unwrap();
+        let problem = own_loopback(&main).await.unwrap_err().to_string();
+        assert!(problem.contains(&format!("127.0.0.1:{port}")), "{problem}");
     }
 
     #[tokio::test]
