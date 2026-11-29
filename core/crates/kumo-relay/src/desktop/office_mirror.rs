@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use kumo_core::events::{EventKind, OfficeEvent, Place, PlaceNames, Who, office_changes};
-use kumo_core::space::{CallCredentials, SessionChat, SpaceState, SpaceUpdate, sender_ids};
+use kumo_core::space::{
+    BroadcastKind, CallCredentials, SessionChat, SpaceState, SpaceUpdate, sender_ids,
+};
 use kumo_core::ws::{ClientOp, ServerOp};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -101,6 +103,22 @@ impl Mirror {
                 }
                 .into();
                 event.text = text.clone();
+                Some(event)
+            }
+            SpaceUpdate::Broadcast {
+                kind,
+                host_id,
+                sender_name,
+            } => {
+                let (person, room, floor) = self.who(host_id, sender_name.as_ref());
+                let mut event = OfficeEvent::new(EventKind::Broadcast, at, person);
+                event.room = room;
+                event.floor = floor;
+                event.text = match kind {
+                    BroadcastKind::Camera => "camera",
+                    BroadcastKind::Screen => "screen",
+                }
+                .into();
                 Some(event)
             }
             _ => None,
