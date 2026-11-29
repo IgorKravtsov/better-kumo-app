@@ -45,6 +45,15 @@ pub struct Desktop {
     broadcast_watch: Duration,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     changes: tokio::sync::watch::Sender<u64>,
+    /// Everyone the page has shown since start, so a problem report can still remove their names
+    /// from the log after they leave or Kumospace closes.
+    seen: Mutex<Seen>,
+}
+
+#[derive(Default)]
+struct Seen {
+    me: Option<String>,
+    others: std::collections::BTreeSet<String>,
 }
 
 impl Desktop {
@@ -74,6 +83,7 @@ impl Desktop {
             broadcast_watch,
             tasks: Mutex::new(Vec::new()),
             changes: tokio::sync::watch::Sender::new(0),
+            seen: Mutex::new(Seen::default()),
         })
     }
 
@@ -109,8 +119,23 @@ impl Desktop {
     }
 
     pub async fn state(&self) -> anyhow::Result<DesktopState> {
-        let state = self.dev_tools.evaluate("window.__kumo.state()").await?;
-        Ok(DesktopState::from_page(state)?)
+        let state =
+            DesktopState::from_page(self.dev_tools.evaluate("window.__kumo.state()").await?)?;
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        for person in &state.people {
+            if person.is_self {
+                seen.me = Some(person.name.clone());
+            } else {
+                seen.others.insert(person.name.clone());
+            }
+        }
+        Ok(state)
+    }
+
+    /// The names [`Self::state`] has shown since start: everyone else, then this person's own.
+    pub fn seen_names(&self) -> (Vec<String>, Option<String>) {
+        let seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        (seen.others.iter().cloned().collect(), seen.me.clone())
     }
 
     pub async fn nearby_chat(&self) -> anyhow::Result<NearbyChat> {

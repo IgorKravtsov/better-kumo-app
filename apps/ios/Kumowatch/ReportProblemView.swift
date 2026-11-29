@@ -18,6 +18,10 @@ struct ReportProblemView: View {
     @State private var openFailed = false
     @State private var opened = false
     @State private var attempt = 0
+    /// The keyboard covers the log switch and Open GitHub, so it must be easy to put away.
+    @FocusState private var typing: Field?
+
+    private enum Field { case title, details }
 
     var body: some View {
         let pairedURL = model.relay.pairedUrl()
@@ -33,10 +37,14 @@ struct ReportProblemView: View {
                 }
                 Section("Title") {
                     TextField("Short summary", text: $title)
+                        .focused($typing, equals: .title)
+                        .submitLabel(.next)
+                        .onSubmit { typing = .details }
                 }
                 Section("What happened") {
                     TextField("What did you do, what did you expect, what happened instead?", text: $details, axis: .vertical)
                         .lineLimit(5...12)
+                        .focused($typing, equals: .details)
                 }
                 Section {
                     Toggle("Include the computer's log", isOn: $includeLog)
@@ -99,10 +107,15 @@ struct ReportProblemView: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Report a problem")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(opened ? "Done" : "Cancel") { dismiss() } }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Hide Keyboard") { typing = nil }
+                }
             }
         }
         .sheet(item: $logFile, onDismiss: { LogExport.prune(all: true) }) { file in

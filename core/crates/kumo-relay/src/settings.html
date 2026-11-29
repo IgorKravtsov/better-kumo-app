@@ -28,6 +28,10 @@
 .message{min-height:20px;margin-top:10px;font-size:13px}
 .message.error{color:var(--danger)}
 .message.ok{color:var(--ok)}
+.report-field{display:block;margin-bottom:14px}
+.report-field span{display:block;font-weight:600;margin-bottom:6px}
+.report-field input,.report-field textarea{width:100%;box-sizing:border-box}
+.report-field textarea{height:120px;resize:vertical}
 .log-preview{width:100%;box-sizing:border-box;height:240px;margin-top:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre;overflow:auto;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px}
 .bar{margin-top:10px}
 .agent{padding:12px 0;border-top:1px solid var(--line)}
@@ -272,8 +276,14 @@
 
 <section class="pane" id="pane-report" hidden>
 <h1>Report a problem</h1>
-<p class="lead">Opens a new issue on GitHub for you to describe what happened and add screenshots. GitHub receives the draft as soon as it opens, before you press Submit.</p>
+<p class="lead">Describe the problem here. GitHub opens with it filled in: add screenshots there and press Submit. GitHub receives the draft as soon as it opens, before you press Submit.</p>
 <section class="card" id="report-problem">
+  <label class="report-field"><span>Title</span>
+    <input type="text" id="report-title" placeholder="Short summary" maxlength="256" autocomplete="off">
+  </label>
+  <label class="report-field"><span>What happened</span>
+    <textarea id="report-description" placeholder="What did you do, what did you expect, what happened instead?"></textarea>
+  </label>
   <div class="row">
     <label for="report-include">Include the recent log<small>The last lines of this computer's log, with the names, ids and paths Better Kumo recognizes removed. Read it below first: anything left in it goes to GitHub. It is also saved as a file to drop onto the issue.</small></label>
     <input type="checkbox" class="switch" id="report-include">
@@ -981,8 +991,10 @@ $("report").addEventListener("click", async () => {
   $("report-message").textContent = "";
   try {
     const log = $("report-include").checked ? reportLog || "" : "";
-    await call({ method: "POST", path: "/settings/report", body: { log } });
-    $("report-message").textContent = "GitHub is open in your browser. Add what happened and your screenshots there, then Submit.";
+    const title = $("report-title").value;
+    const description = $("report-description").value;
+    await call({ method: "POST", path: "/settings/report", body: { title, description, log } });
+    $("report-message").textContent = "GitHub is open in your browser with your report. Add your screenshots there, then Submit. Your text stays here until you close this window.";
     $("report-message").className = "message ok";
   } catch (e) {
     $("report-message").textContent = String(e.message || e);

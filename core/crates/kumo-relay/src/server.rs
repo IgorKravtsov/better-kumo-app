@@ -456,6 +456,8 @@ async fn report_log(
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
 struct ReportRequest {
+    title: String,
+    description: String,
     /// Exactly what the page showed and the person chose to include; empty for none.
     log: String,
 }
@@ -476,11 +478,18 @@ async fn report_problem(
     if request.log.len() > 1_000_000 {
         return Err((StatusCode::BAD_REQUEST, "the log is too long".into()));
     }
-    let log = request.log;
-    tokio::task::spawn_blocking(move || crate::open_problem_report(&log))
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    if request.title.len() + request.description.len() > 100_000 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "the description is too long".into(),
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        crate::open_problem_report(&request.title, &request.description, &request.log)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     Ok(StatusCode::NO_CONTENT)
 }
 

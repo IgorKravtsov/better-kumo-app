@@ -507,18 +507,53 @@ fn os_version() -> Option<String> {
     Some(text.trim().to_string())
 }
 
-pub fn issue_url(environment: &str, log: &str) -> String {
-    let lines: Vec<&str> = log.lines().collect();
-    let url = |shown: &[&str]| {
+/// What the person wrote on the report form, and the log excerpt they chose to include.
+pub struct IssueDraft<'a> {
+    pub title: &'a str,
+    pub description: &'a str,
+    pub environment: &'a str,
+    pub log: &'a str,
+    /// The excerpt saved beside the log, to name in the draft.
+    pub log_file: Option<&'a str>,
+}
+
+/// GitHub keeps 256 characters of a title.
+const TITLE_CHARS: usize = 256;
+/// The title's share of the link, in encoded bytes.
+const TITLE_BUDGET: usize = 1_500;
+
+pub fn issue_url(draft: &IssueDraft) -> String {
+    let title = match draft.title.trim() {
+        "" => "Problem: ".to_string(),
+        title => capped_title(title),
+    };
+    let lines: Vec<&str> = draft.log.lines().collect();
+    let url = |description: &str, shown: &[&str]| {
         format!(
             "{ISSUES_NEW}?title={}&body={}",
-            encode("Problem: "),
-            encode(&issue_body(environment, shown))
+            encode(&title),
+            encode(&issue_body(draft, description, shown))
         )
     };
+    let description = draft.description.trim();
+    // The description comes first: when even it does not fit, it is cut and no log goes.
+    if url(description, &[]).len() > MAX_URL {
+        let chars: Vec<char> = description.chars().collect();
+        let (mut low, mut high) = (0, chars.len());
+        while low < high {
+            let mid = (low + high).div_ceil(2);
+            let cut: String = chars[..mid].iter().collect::<String>() + "…";
+            if url(&cut, &[]).len() <= MAX_URL {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        return url(&(chars[..low].iter().collect::<String>() + "…"), &[]);
+    }
     // The newest lines that fit: each costs its encoded length plus an encoded newline, so one
     // long old line drops only itself and what is older.
-    let mut used = url(&lines[lines.len().saturating_sub(1)..]).len();
+    let mut used = url(description, &lines[lines.len().saturating_sub(1)..]).len();
     let mut from = lines.len();
     for (i, line) in lines.iter().enumerate().rev() {
         let cost = if i + 1 == lines.len() {
@@ -534,7 +569,7 @@ pub fn issue_url(environment: &str, log: &str) -> String {
     }
     // The summary's line count can add a digit or two.
     loop {
-        let full = url(&lines[from..]);
+        let full = url(description, &lines[from..]);
         if full.len() <= MAX_URL || from == lines.len() {
             return full;
         }
@@ -542,11 +577,39 @@ pub fn issue_url(environment: &str, log: &str) -> String {
     }
 }
 
-fn issue_body(environment: &str, lines: &[&str]) -> String {
+/// Whole characters, up to GitHub's limit and the title's share of the link.
+fn capped_title(title: &str) -> String {
+    let mut left = TITLE_BUDGET;
+    let mut kept = String::new();
+    for c in title.chars().take(TITLE_CHARS) {
+        let cost = encode(c.encode_utf8(&mut [0; 4])).len();
+        if cost > left {
+            break;
+        }
+        left -= cost;
+        kept.push(c);
+    }
+    kept
+}
+
+fn issue_body(draft: &IssueDraft, description: &str, lines: &[&str]) -> String {
+    let screenshots = match draft.log_file {
+        Some(file) => format!(
+            "Paste or drop screenshots here, and {file} (just shown in the file manager), the same \
+             log excerpt as a file."
+        ),
+        _ => "Paste or drop screenshots here.".to_string(),
+    };
+    let what = if description.is_empty() {
+        format!(
+            "<!-- What did you do, what did you expect, what happened instead? {screenshots} -->"
+        )
+    } else {
+        format!("{description}\n<!-- {screenshots} -->")
+    };
     let mut body = format!(
-        "**What happened**\n<!-- What did you do, what did you expect, what happened instead? \
-         Paste or drop screenshots here, and better-kumo-log.txt (just shown in the file manager), \
-         the same log excerpt as a file. -->\n\n**Environment**\n{environment}\n"
+        "**What happened**\n{what}\n\n**Environment**\n{}\n",
+        draft.environment
     );
     if !lines.is_empty() {
         body.push_str(&format!(
@@ -817,21 +880,88 @@ mod tests {
         );
     }
 
+    fn draft<'a>(title: &'a str, description: &'a str, log: &'a str) -> IssueDraft<'a> {
+        IssueDraft {
+            title,
+            description,
+            environment: "- Computer: Better Kumo 1.0 on macOS",
+            log,
+            log_file: None,
+        }
+    }
+
+    fn decoded(url: &str) -> (String, String) {
+        let query = url.split_once('?').unwrap().1;
+        let field = |name: &str| {
+            let raw = query
+                .split('&')
+                .find_map(|p| p.strip_prefix(&format!("{name}=")))
+                .unwrap();
+            let bytes = raw.as_bytes();
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'%' {
+                    out.push(u8::from_str_radix(&raw[i + 1..i + 3], 16).unwrap());
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            String::from_utf8(out).unwrap()
+        };
+        (field("title"), field("body"))
+    }
+
     #[test]
     fn the_issue_link_fits_by_dropping_the_oldest_lines() {
         let log: String = (0..500).map(|i| format!("log line number {i}\n")).collect();
-        let url = issue_url("- Computer: Better Kumo 1.0 on macOS", &log);
+        let url = issue_url(&draft("", "", &log));
         assert!(url.len() <= MAX_URL, "{}", url.len());
         assert!(url.starts_with(ISSUES_NEW));
         assert!(url.contains("log%20line%20number%20499"));
         assert!(!url.contains("log%20line%20number%2010%0A"));
         let long_first = format!("{}\nrecent one\nrecent two", "x".repeat(10_000));
-        let url = issue_url("env", &long_first);
+        let url = issue_url(&draft("", "", &long_first));
         assert!(url.len() <= MAX_URL);
         assert!(url.contains("recent%20one%0Arecent%20two"));
         assert!(!url.contains("xxxx"));
-        let short = issue_url("env", "");
+        let short = issue_url(&draft("", "", ""));
         assert!(!short.contains("details"));
         assert!(short.contains("%2A%2AWhat%20happened%2A%2A"));
+        assert_eq!(decoded(&short).0, "Problem: ");
+    }
+
+    #[test]
+    fn the_form_text_fills_the_issue_and_names_the_saved_file() {
+        let mut report = draft("  Calls drop  ", "It hung up.\nTwice.", "one\ntwo");
+        report.log_file = Some("better-kumo-log-17.txt");
+        let (title, body) = decoded(&issue_url(&report));
+        assert_eq!(title, "Calls drop");
+        assert!(
+            body.starts_with("**What happened**\nIt hung up.\nTwice.\n<!-- Paste"),
+            "{body}"
+        );
+        assert!(body.contains("better-kumo-log-17.txt"));
+        assert!(!body.contains("better-kumo-log.txt"));
+        assert!(body.contains("```text\none\ntwo\n```"));
+        let (_, plain) = decoded(&issue_url(&draft("", "", "")));
+        assert!(plain.contains("What did you do"));
+        assert!(!plain.contains("better-kumo-log"));
+    }
+
+    #[test]
+    fn a_long_description_is_cut_before_anything_else_overflows() {
+        let long = "é".repeat(5_000);
+        let url = issue_url(&draft(&"t".repeat(400), &long, "a log line"));
+        assert!(url.len() <= MAX_URL, "{}", url.len());
+        let (title, body) = decoded(&url);
+        assert_eq!(title.chars().count(), TITLE_CHARS);
+        assert!(body.contains("é…\n"));
+        assert!(!body.contains("a log line"));
+        let fits = issue_url(&draft("t", &"é".repeat(300), &"line\n".repeat(2_000)));
+        assert!(fits.len() <= MAX_URL);
+        assert!(decoded(&fits).1.contains(&"é".repeat(300)));
     }
 }

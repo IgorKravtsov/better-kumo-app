@@ -514,7 +514,7 @@ The menu:
 | **Setup guide…** | Opens the Setup guide again |
 | **Start at login** | Starts Better Kumo when you log in |
 | **Open log** | Opens the log file (paths below) |
-| **Report a problem…** | Opens Settings → *Report a problem*. It opens a new GitHub issue; the recent log (names, ids, the space and paths it recognizes removed) goes with it only if you switch it on after reading it there, and is then also saved as a `better-kumo-log-….txt` file to drop onto the issue with screenshots. The phone apps have the same under *You → Report a problem* |
+| **Report a problem…** | Opens Settings → *Report a problem*: write a title and what happened there, and **Open GitHub…** opens a new issue with them filled in. The recent log (names, ids, the space and paths it recognizes removed) goes with it only if you switch it on after reading it there, and is then also saved as a `better-kumo-log-….txt` file to drop onto the issue with screenshots. The phone apps have the same under *You → Report a problem* |
 | **Quit Better Kumo** | If the phone holds the call, it gives the call back to the desktop first |
 
 Where Better Kumo keeps its files (`~` is your home folder, `C:\Users\<you>` on Windows):

@@ -60,9 +60,10 @@ fn config_literals(path: &Path) -> Vec<(String, String)> {
     literals
 }
 
-/// `log` is the excerpt the person looked at and chose to include, or empty. Fails when no
-/// browser opened; a log file that could not be written is only logged.
-pub fn open_problem_report(log: &str) -> anyhow::Result<()> {
+/// `title` and `description` are what the person wrote on the form; `log` is the excerpt they
+/// looked at and chose to include, or empty. Fails when no browser opened; a log file that could
+/// not be written is only logged.
+pub fn open_problem_report(title: &str, description: &str, log: &str) -> anyhow::Result<()> {
     let environment = format!(
         "- Computer: Better Kumo {} on {}",
         env!("CARGO_PKG_VERSION"),
@@ -70,17 +71,27 @@ pub fn open_problem_report(log: &str) -> anyhow::Result<()> {
     );
     // Beside the log, not in a shared /tmp where another user could read it or plant a link;
     // a new file each time, created only if it does not exist yet.
+    let mut log_file = None;
     if !log.is_empty() {
         let file = diagnostics::export_path(&diagnostics::log_path(), std::time::SystemTime::now());
         let written = std::fs::File::create_new(&file)
             .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{log}\n").as_bytes()));
         match written {
-            Ok(()) => diagnostics::reveal(&file),
+            Ok(()) => {
+                diagnostics::reveal(&file);
+                log_file = file.file_name().map(|n| n.to_string_lossy().into_owned());
+            }
             Err(e) => eprintln!("report: cannot write {}: {e}", file.display()),
         }
     }
-    open::that(diagnostics::issue_url(&environment, log))
-        .context("cannot open GitHub in the browser")
+    open::that(diagnostics::issue_url(&diagnostics::IssueDraft {
+        title,
+        description,
+        environment: &environment,
+        log,
+        log_file: log_file.as_deref(),
+    }))
+    .context("cannot open GitHub in the browser")
 }
 use devices::Devices;
 use phone::PhoneActivity;
@@ -644,20 +655,20 @@ impl Relay {
     /// The slow parts (the chat store, the files, the patterns) run on the blocking pool.
     pub async fn redacted_log(self: &Arc<Self>) -> String {
         // Bounded well under the phones' wait: a hung Kumospace window must not cost the whole log.
-        let mut people = Vec::new();
-        if let Some(desktop) = &self.desktop
-            && let Ok(Ok(state)) =
-                tokio::time::timeout(std::time::Duration::from_secs(2), desktop.state()).await
-        {
-            people = state.people;
+        // Reading the state also remembers who is there now; everyone seen before counts too,
+        // since the log names people who have left or were there while Kumospace was open.
+        let (mut people, mut seen_me) = (Vec::new(), None);
+        if let Some(desktop) = &self.desktop {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), desktop.state()).await;
+            (people, seen_me) = desktop.seen_names();
         }
         let me = self.clone();
-        tokio::task::spawn_blocking(move || me.redact_tail(people))
+        tokio::task::spawn_blocking(move || me.redact_tail(people, seen_me))
             .await
             .unwrap_or_default()
     }
 
-    fn redact_tail(&self, people: Vec<kumo_core::desktop::DesktopPerson>) -> String {
+    fn redact_tail(&self, people: Vec<String>, seen_me: Option<String>) -> String {
         let mut literals = vec![(self.uid.clone(), "<my-id>".to_string())];
         if let Some(path) = &self.config_path {
             literals.extend(config_literals(path));
@@ -682,14 +693,8 @@ impl Relay {
             None => (Vec::new(), None),
         };
         let mut names = names;
-        let mut me = me;
-        for person in people {
-            if person.is_self {
-                me = me.or(Some(person.name));
-            } else {
-                names.push(person.name);
-            }
-        }
+        names.extend(people);
+        let me = me.or(seen_me);
         diagnostics::Redactor::new(literals, names, me).apply(&diagnostics::tail(
             &diagnostics::log_path(),
             diagnostics::REPORT_LINES,
