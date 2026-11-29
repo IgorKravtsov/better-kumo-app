@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use kumo_core::events::{EventKind, OfficeEvent, Place, PlaceNames, Who, office_changes};
-use kumo_core::space::{CallCredentials, SessionChat, SpaceState, SpaceUpdate, sender_ids};
+use kumo_core::space::{
+    BroadcastKind, CallCredentials, SessionChat, SpaceState, SpaceUpdate, sender_ids,
+};
 use kumo_core::ws::{ClientOp, ServerOp};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -72,8 +74,19 @@ impl Mirror {
                     "doorKnock" => EventKind::Knock,
                     _ => return None,
                 };
-                let id = sender_ids(data).next().unwrap_or_default();
-                let (person, _, _) = self.who(id, sender_name.as_ref());
+                // Prefer the record that carries a UID, so watch rules can match the event.
+                let id = sender_ids(data)
+                    .find(|id| self.office.person(id).is_some_and(|p| !p.uid.is_empty()))
+                    .or_else(|| sender_ids(data).find(|id| self.office.person(id).is_some()))
+                    .or_else(|| sender_ids(data).next())
+                    .unwrap_or_default();
+                let (mut person, _, _) = self.who(id, sender_name.as_ref());
+                // The UID-bearing record may lack the name another alias already gave.
+                if person.name.trim().is_empty()
+                    && let Some(name) = sender_name
+                {
+                    person.name.clone_from(name);
+                }
                 let mut event = OfficeEvent::new(kind, at, person);
                 if kind == EventKind::Knock {
                     event.room = Self::place(&self.zones, self.office.self_zone_id.as_ref());
@@ -100,15 +113,54 @@ impl Mirror {
                 event.text = text.clone();
                 Some(event)
             }
+            SpaceUpdate::Broadcast {
+                kind,
+                host_id,
+                sender_name,
+            } => {
+                let (person, room, floor) = self.who(host_id, sender_name.as_ref());
+                let mut event = OfficeEvent::new(EventKind::Broadcast, at, person);
+                event.room = room;
+                event.floor = floor;
+                event.text = match kind {
+                    BroadcastKind::Camera => "camera",
+                    BroadcastKind::Screen => "screen",
+                }
+                .into();
+                Some(event)
+            }
             _ => None,
         }
     }
+
+    /// The ids an update's person goes by when the census has no UID for them (it lacks them,
+    /// or keeps a record without `firebaseUid`), so the page can be asked for their UID and name.
+    fn stranger(&self, update: &SpaceUpdate) -> Option<Vec<String>> {
+        let ids: Vec<String> = match update {
+            SpaceUpdate::Sound { data, .. } => sender_ids(data).map(String::from).collect(),
+            SpaceUpdate::Broadcast { host_id, .. } => vec![host_id.clone()],
+            SpaceUpdate::SessionMessage { sender_id, .. } => vec![sender_id.clone()],
+            _ => Vec::new(),
+        };
+        let ids: Vec<String> = ids.into_iter().filter(|id| !id.is_empty()).collect();
+        let has_uid = |id: &String| self.office.person(id).is_some_and(|p| !p.uid.is_empty());
+        (!ids.is_empty() && !ids.iter().any(has_uid)).then_some(ids)
+    }
+}
+
+/// An event whose person the census has no UID for: `events[event]` still carries a session id as its
+/// `user_id`, and `ids` are what the page can look them up by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stranger {
+    pub event: usize,
+    pub ids: Vec<String>,
 }
 
 #[derive(Debug, Default)]
 pub struct Observed {
     pub updates: Vec<SpaceUpdate>,
     pub events: Vec<OfficeEvent>,
+    pub strangers: Vec<Stranger>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -142,7 +194,19 @@ impl OfficeMirror {
         let mut events = before
             .map(|before| office_changes(&before, &mirror.office, &mirror.names(), at))
             .unwrap_or_default();
-        events.extend(updates.iter().filter_map(|u| mirror.event(u, at)));
+        let mut strangers = Vec::new();
+        for update in &updates {
+            let Some(event) = mirror.event(update, at) else {
+                continue;
+            };
+            if let Some(ids) = mirror.stranger(update) {
+                strangers.push(Stranger {
+                    event: events.len(),
+                    ids,
+                });
+            }
+            events.push(event);
+        }
         drop(mirror);
         if updates
             .iter()
@@ -150,7 +214,11 @@ impl OfficeMirror {
         {
             self.call_ready.notify_waiters();
         }
-        Observed { updates, events }
+        Observed {
+            updates,
+            events,
+            strangers,
+        }
     }
 
     pub fn seed(&self, page: &Value) {

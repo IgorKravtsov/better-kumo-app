@@ -8,6 +8,7 @@ use kumo_core::desktop::{
     NotificationProfile, NotificationsRequest, RelayClient, RelayError, RelayPairing,
     StatusRequest,
 };
+use kumo_core::events::{EventKind, OfficeEvent, WatchRule, Who};
 use kumo_core::ws::{Availability, ClientOp, Command, Position, SessionChatData, UserStatusChange};
 use kumo_relay::desktop::replay::Replay;
 use kumo_relay::desktop::{AlertSink, Desktop, DevTools, LeaseTiming};
@@ -37,6 +38,10 @@ impl AlertSink for Tee {
     fn alert(&self, alert: Alert) {
         self.0.alert(alert.clone());
         self.1.alert(alert);
+    }
+
+    fn event(&self, event: OfficeEvent) {
+        self.1.event(event);
     }
 }
 
@@ -137,7 +142,8 @@ impl Harness {
     }
 
     async fn until(&self, done: impl Fn(&Self) -> bool) {
-        for _ in 0..200 {
+        // Generous: some events wait out PAGE_PERSON_WAIT (1.5 s) on a slow CI runner.
+        for _ in 0..500 {
             if done(self) {
                 return;
             }
@@ -206,6 +212,26 @@ impl Harness {
         self.until(|h| h.alerts().len() > seen).await;
     }
 
+    async fn logged_json(&self, kind: &str) -> Vec<Value> {
+        let events: Value = self
+            .http
+            .get(format!("{}/v1/events?boot=none&after=0", self.base))
+            .bearer_auth(SECRET)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == kind)
+            .cloned()
+            .collect()
+    }
+
     fn alerts(&self) -> Vec<Alert> {
         self.alerts.0.lock().unwrap().clone()
     }
@@ -255,7 +281,7 @@ impl Harness {
     async fn replay_office_events(&self) {
         let seen = self.alerts().len();
         self.replay
-            .answer(r#"window.__kumo.nameOf("c-sam")"#, json!("Sam Placeholder"));
+            .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
         self.replay.recording(BROADCASTS_AND_SESSION_CHAT);
         self.until(|h| h.alerts().len() >= seen + 7).await;
     }
@@ -269,6 +295,21 @@ impl Harness {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("{title} was not delivered");
+    }
+}
+
+fn sam_on_the_page() -> Value {
+    json!({ "uid": "uid-sam", "name": "Sam Placeholder" })
+}
+
+fn sam_rule(kind: EventKind) -> WatchRule {
+    WatchRule {
+        kinds: vec![kind],
+        people: vec![Who {
+            user_id: "uid-sam".into(),
+            name: "Sam".into(),
+        }],
+        ..WatchRule::default()
     }
 }
 
@@ -489,7 +530,7 @@ async fn call_keeps_a_page_token_that_is_still_fresh() {
 async fn nudge_from_someone_the_mirror_has_not_seen_is_named_by_the_page() {
     let h = Harness::start().await;
     h.replay
-        .answer(r#"window.__kumo.nameOf("c-sam")"#, json!("Sam Placeholder"));
+        .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
     h.replay.recording(NUDGE_FROM_STRANGER);
     h.until(|h| !h.alerts().is_empty()).await;
     assert_eq!(
@@ -502,6 +543,213 @@ async fn nudge_from_someone_the_mirror_has_not_seen_is_named_by_the_page() {
             person_id: Some("c-sam".into()),
         }]
     );
+}
+
+impl Harness {
+    async fn logged(&self, kind: EventKind) -> OfficeEvent {
+        // Generous: some events wait out PAGE_PERSON_WAIT (1.5 s) on a slow CI runner.
+        for _ in 0..500 {
+            let page = self.relay.events(None, Some(0), Duration::ZERO).await;
+            if let Some(event) = page.events.into_iter().find(|e| e.event.kind == kind) {
+                return event.event;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no {kind:?} event was logged");
+    }
+
+    fn page_lookups(&self) -> usize {
+        self.replay
+            .evaluated()
+            .iter()
+            .filter(|e| e.starts_with("window.__kumo.personOf("))
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn nudge_from_someone_only_the_page_knows_carries_their_uid_for_watch_rules() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    let nudge = h.logged(EventKind::Nudge).await;
+    assert_eq!(
+        (nudge.person.user_id.as_str(), nudge.person.name.as_str()),
+        ("uid-sam", "Sam Placeholder")
+    );
+    assert!(sam_rule(EventKind::Nudge).matches(&nudge));
+    h.until(|h| !h.alerts().is_empty()).await;
+    assert_eq!(h.alerts()[0].title, "Sam Placeholder nudged you");
+    assert_eq!(
+        h.page_lookups(),
+        1,
+        "the event and the alert share one lookup"
+    );
+}
+
+#[tokio::test]
+async fn knock_from_someone_only_the_page_knows_carries_their_uid_for_watch_rules() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","fromUserId":"c-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(knock.person.user_id, "uid-sam");
+    assert!(sam_rule(EventKind::Knock).matches(&knock));
+    assert!(!sam_rule(EventKind::Nudge).matches(&knock));
+}
+
+#[tokio::test]
+async fn a_uid_missing_under_one_alias_is_taken_from_the_next() {
+    let h = Harness::start().await;
+    h.replay.answer(
+        r#"window.__kumo.personOf("c-sam")"#,
+        json!({ "uid": "", "name": "Sam Placeholder" }),
+    );
+    h.replay.answer(
+        r#"window.__kumo.personOf("s-sam")"#,
+        json!({ "uid": "uid-sam", "name": "" }),
+    );
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","senderId":"c-sam","fromUserId":"s-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(
+        (knock.person.user_id.as_str(), knock.person.name.as_str()),
+        ("uid-sam", "Sam Placeholder")
+    );
+    assert!(sam_rule(EventKind::Knock).matches(&knock));
+    assert_eq!(h.page_lookups(), 2);
+}
+
+#[tokio::test]
+async fn a_name_only_cache_hit_still_asks_the_other_alias_for_the_uid() {
+    let h = Harness::start().await;
+    h.replay.answer(
+        r#"window.__kumo.personOf("c-sam")"#,
+        json!({ "uid": "", "name": "Sam Placeholder" }),
+    );
+    h.replay.answer(
+        r#"window.__kumo.personOf("s-sam")"#,
+        json!({ "uid": "uid-sam", "name": "" }),
+    );
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    h.logged(EventKind::Nudge).await;
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","senderId":"c-sam","fromUserId":"s-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(
+        (knock.person.user_id.as_str(), knock.person.name.as_str()),
+        ("uid-sam", "Sam Placeholder")
+    );
+}
+
+#[tokio::test]
+async fn a_stuck_lookup_for_a_new_alias_keeps_the_cached_name() {
+    let h = Harness::start().await;
+    h.replay.answer(
+        r#"window.__kumo.personOf("c-sam")"#,
+        json!({ "uid": "", "name": "Sam Placeholder" }),
+    );
+    h.replay.hold(r#"window.__kumo.personOf("s-sam")"#);
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    h.logged(EventKind::Nudge).await;
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","senderId":"c-sam","fromUserId":"s-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(knock.person.name, "Sam Placeholder");
+    h.until(|h| {
+        h.alerts()
+            .iter()
+            .any(|a| a.title == "Sam Placeholder is knocking")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_knock_from_a_uid_record_without_a_name_keeps_the_other_aliases_name() {
+    let h = Harness::start().await;
+    h.replay.frame(
+        r#"{"op":"census","data":{"c-sam":{"name":"Sam","roomName":"floor-1"},"s-sam":{"roomName":"floor-1","firebaseUid":"uid-sam"}}}"#,
+    );
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","senderId":"c-sam","fromUserId":"s-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(
+        (knock.person.user_id.as_str(), knock.person.name.as_str()),
+        ("uid-sam", "Sam")
+    );
+}
+
+#[tokio::test]
+async fn a_knock_prefers_the_census_record_that_has_a_uid() {
+    let h = Harness::start().await;
+    h.replay.frame(
+        r#"{"op":"census","data":{"c-sam":{"name":"Sam","roomName":"floor-1"},"s-sam":{"name":"Sam","roomName":"floor-1","firebaseUid":"uid-sam"}}}"#,
+    );
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","senderId":"c-sam","fromUserId":"s-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(knock.person.user_id, "uid-sam");
+    assert_eq!(h.page_lookups(), 0);
+}
+
+#[tokio::test]
+async fn a_census_record_without_a_uid_still_gets_the_uid_from_the_page() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
+    h.replay
+        .frame(r#"{"op":"census","data":{"c-sam":{"name":"Sam","roomName":"floor-1"}}}"#);
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","fromUserId":"c-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(
+        (knock.person.user_id.as_str(), knock.person.name.as_str()),
+        ("uid-sam", "Sam")
+    );
+    assert!(sam_rule(EventKind::Knock).matches(&knock));
+    assert_eq!(h.page_lookups(), 1);
+}
+
+#[tokio::test]
+async fn a_stranger_seen_again_in_a_later_frame_is_not_looked_up_again() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    h.logged(EventKind::Nudge).await;
+    h.until(|h| !h.alerts().is_empty()).await;
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","fromUserId":"c-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(knock.person.user_id, "uid-sam");
+    assert_eq!(
+        h.alerts().last().unwrap().title,
+        "Sam Placeholder is knocking"
+    );
+    assert_eq!(h.page_lookups(), 1, "the page is asked once per person");
+}
+
+#[tokio::test]
+async fn a_person_the_page_does_not_know_keeps_their_session_id() {
+    let h = Harness::start().await;
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    let nudge = h.logged(EventKind::Nudge).await;
+    assert_eq!(
+        (nudge.person.user_id.as_str(), nudge.person.name.as_str()),
+        ("c-sam", "")
+    );
+    assert!(!sam_rule(EventKind::Nudge).matches(&nudge));
 }
 
 #[tokio::test]
@@ -523,7 +771,71 @@ async fn knock_from_someone_in_the_mirror_needs_no_page_lookup() {
         !h.replay
             .evaluated()
             .iter()
-            .any(|e| e.starts_with("window.__kumo.nameOf("))
+            .any(|e| e.starts_with("window.__kumo.personOf("))
+    );
+}
+
+#[tokio::test]
+async fn a_stuck_page_lookup_does_not_hold_the_frames_behind_it() {
+    let h = Harness::start().await;
+    h.replay.hold(r#"window.__kumo.personOf("c-sam")"#);
+    h.replay
+        .answer("window.__kumo.call()", page_call(&token_expiring_in(30)));
+    let started = std::time::Instant::now();
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    h.replay.recording(REFRESHED_ROOM);
+    h.until(|h| h.page_lookups() == 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let call = h.client.call().await.unwrap();
+    assert_eq!(call.token, last_frame_token(REFRESHED_ROOM));
+    assert!(
+        h.sent().is_empty(),
+        "the room frame was applied without asking for a fresh token"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(1000),
+        "the room frame did not wait for the page lookup"
+    );
+    let logged = h.relay.events(None, Some(0), Duration::ZERO).await;
+    assert!(
+        logged
+            .events
+            .iter()
+            .all(|e| e.event.kind != EventKind::Nudge),
+        "the nudge is still waiting for its lookup"
+    );
+}
+
+#[tokio::test]
+async fn events_behind_a_stuck_page_lookup_are_logged_in_frame_order() {
+    let h = Harness::start().await;
+    h.replay.hold(r#"window.__kumo.personOf("c-sam")"#);
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    h.replay.recording(KNOCK_FROM_KNOWN_PERSON);
+    let mut kinds = Vec::new();
+    for _ in 0..400 {
+        let page = h.relay.events(None, Some(0), Duration::ZERO).await;
+        kinds = page
+            .events
+            .iter()
+            .map(|e| (e.event.kind, e.event.person.user_id.clone()))
+            .filter(|(k, _)| matches!(k, EventKind::Nudge | EventKind::Knock))
+            .collect();
+        if kinds.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        kinds,
+        vec![
+            (EventKind::Nudge, "c-sam".to_string()),
+            (EventKind::Knock, "uid-bo".to_string())
+        ]
+    );
+    assert_eq!(
+        h.alerts().iter().map(|a| a.kind).collect::<Vec<_>>(),
+        vec![AlertKind::Nudge, AlertKind::Knock]
     );
 }
 
@@ -1098,9 +1410,87 @@ async fn broadcasts_and_session_chat_become_alerts() {
 
 const AMY_BROADCASTS: &str = r#"{"op":"broadcastStarted","data":{"id":"bc-9","type":"camera","hostUserId":"c-amy","presenterIds":["c-amy"],"range":"space"}}"#;
 
+fn amy_broadcast(logged: &[Value]) -> Value {
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let mut event = logged[0].clone();
+    assert!(event["at"].as_i64().unwrap() > 0);
+    event.as_object_mut().unwrap().remove("at");
+    event.as_object_mut().unwrap().remove("seq");
+    event
+}
+
+#[tokio::test]
+async fn a_broadcast_is_recorded_in_the_event_log() {
+    let h = Harness::start().await;
+    h.replay.answer(
+        r#"window.__kumo.personOf("c-amy")"#,
+        json!({ "uid": "uid-amy", "name": "Amy" }),
+    );
+    h.replay.frame(AMY_BROADCASTS);
+    h.until(|h| !h.alerts().is_empty()).await;
+    assert_eq!(
+        amy_broadcast(&h.logged_json("broadcast").await),
+        json!({
+            "kind": "broadcast",
+            "person": { "user_id": "uid-amy", "name": "Amy" },
+            "text": "camera",
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_broadcast_from_an_unknown_host_is_named_by_one_page_lookup() {
+    let h = Harness::start().await;
+    h.replay.answer(
+        r#"window.__kumo.personOf("c-amy")"#,
+        json!({ "uid": "uid-amy", "name": "Amy" }),
+    );
+    h.replay.frame(AMY_BROADCASTS);
+    h.until(|h| !h.alerts().is_empty()).await;
+    assert_eq!(h.alerts()[0].title, "Amy started a broadcast");
+    assert_eq!(
+        amy_broadcast(&h.logged_json("broadcast").await)["person"]["name"],
+        "Amy"
+    );
+    let lookups = h
+        .replay
+        .evaluated()
+        .into_iter()
+        .filter(|e| e.starts_with("window.__kumo.personOf("))
+        .count();
+    assert_eq!(lookups, 1);
+}
+
+#[tokio::test]
+async fn a_broadcast_is_recorded_with_pushes_and_broadcast_alerts_off() {
+    let h = Harness::start().await;
+    h.replay.answer(
+        r#"window.__kumo.personOf("c-amy")"#,
+        json!({ "uid": "uid-amy", "name": "Amy" }),
+    );
+    h.client.set_mirroring(false).await.unwrap();
+    h.client
+        .set_notifications(&NotificationsRequest::All(KindsRequest {
+            broadcasts: Some(false),
+            ..KindsRequest::default()
+        }))
+        .await
+        .unwrap();
+    h.replay.frame(AMY_BROADCASTS);
+    h.settle().await;
+    assert_eq!(
+        amy_broadcast(&h.logged_json("broadcast").await)["person"]["name"],
+        "Amy"
+    );
+}
+
 #[tokio::test]
 async fn a_broadcast_already_on_screen_raises_no_alert() {
     let h = Harness::start().await;
+    h.replay.answer(
+        r#"window.__kumo.personOf("c-amy")"#,
+        json!({ "uid": "uid-amy", "name": "Amy" }),
+    );
     h.replay
         .answer("window.__kumo.broadcastShown()", json!(true));
     h.replay.frame(AMY_BROADCASTS);
@@ -1108,6 +1498,10 @@ async fn a_broadcast_already_on_screen_raises_no_alert() {
     assert_eq!(
         h.alerts(),
         vec![alert(AlertKind::Nudge, "Settle nudged you", "Kumospace")]
+    );
+    assert_eq!(
+        amy_broadcast(&h.logged_json("broadcast").await)["text"],
+        "camera"
     );
 }
 
