@@ -142,7 +142,8 @@ impl Harness {
     }
 
     async fn until(&self, done: impl Fn(&Self) -> bool) {
-        for _ in 0..200 {
+        // Generous: some events wait out PAGE_PERSON_WAIT (1.5 s) on a slow CI runner.
+        for _ in 0..500 {
             if done(self) {
                 return;
             }
@@ -546,8 +547,9 @@ async fn nudge_from_someone_the_mirror_has_not_seen_is_named_by_the_page() {
 
 impl Harness {
     async fn logged(&self, kind: EventKind) -> OfficeEvent {
-        for _ in 0..200 {
-            let page = self.relay.events(None, None, Duration::ZERO).await;
+        // Generous: some events wait out PAGE_PERSON_WAIT (1.5 s) on a slow CI runner.
+        for _ in 0..500 {
+            let page = self.relay.events(None, Some(0), Duration::ZERO).await;
             if let Some(event) = page.events.into_iter().find(|e| e.event.kind == kind) {
                 return event.event;
             }
