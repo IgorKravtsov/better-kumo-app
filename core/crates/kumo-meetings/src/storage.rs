@@ -193,6 +193,16 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// A new file at `path`: whatever was there (a leftover, or a link planted to point elsewhere)
+/// is removed first, and `create_new` never follows a link that appears meanwhile.
+fn fresh_file(path: &Path) -> std::io::Result<std::fs::File> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::File::create_new(path)
+}
+
 /// A track name from meeting.json must stay inside the meeting's audio folder.
 fn plain_name(name: &str) -> bool {
     let mut parts = Path::new(name).components();
@@ -261,7 +271,7 @@ pub fn compress(recorded: &RecordedMeeting) -> anyhow::Result<()> {
     let partial = recorded.dir.join(format!("{MEETING_FILE}.part"));
     {
         use std::io::Write;
-        let mut file = std::fs::File::create(&partial)?;
+        let mut file = fresh_file(&partial)?;
         file.write_all(serde_json::to_string_pretty(&meeting)?.as_bytes())?;
         file.sync_all()?;
     }
@@ -316,7 +326,7 @@ fn encode_flac(wav: &Path, partial: &Path) -> anyhow::Result<()> {
         .map_err(|e| flac_err(&e))?;
     info.set_total_samples(reader.len() as usize);
 
-    let file = std::fs::File::create(partial).with_context(|| format!("cannot write {track}"))?;
+    let file = fresh_file(partial).with_context(|| format!("cannot write {track}"))?;
     let mut out = std::io::BufWriter::new(file);
     let mut sink = flacenc::bitsink::ByteSink::new();
     stream.write(&mut sink).map_err(|e| flac_err(&e))?;
@@ -462,6 +472,24 @@ mod tests {
             NOW,
         );
         assert!(flac.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_planted_part_link_is_replaced_not_followed() {
+        let folder = tempfile::tempdir().unwrap();
+        let recorded = meeting(folder.path(), "linked", NOW, true);
+        let outside = folder.path().join("outside.txt");
+        std::fs::write(&outside, "keep me").unwrap();
+        for part in ["audio/01-a.flac.part", "meeting.json.part"] {
+            std::os::unix::fs::symlink(&outside, recorded.dir.join(part)).unwrap();
+        }
+        compress(&recorded).unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep me");
+        assert_eq!(
+            RecordedMeeting::load(&recorded.dir).unwrap().meeting.tracks[0].file,
+            "01-a.flac"
+        );
     }
 
     #[test]
