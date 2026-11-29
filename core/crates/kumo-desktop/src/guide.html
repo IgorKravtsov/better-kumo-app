@@ -272,6 +272,9 @@ function startPairing() {
   pairing = setInterval(() => send({ action: "show_pairing" }), 5000);
 }
 function enter(i) {
+  // An early visit to Extras (before Kumospace connects) remembers where it came from, for Back.
+  if (STEPS[i].id === "extras" && !stepDone("kumospace") && cur() !== "extras") ui.from = ui.step;
+  else if (STEPS[i].id !== "extras") delete ui.from;
   ui.step = i;
   if (stepDone("kumospace") || STEPS[i].id !== "extras") ui.furthest = Math.max(ui.furthest, i);
   ui.visited[cur()] = true;
@@ -284,8 +287,8 @@ function go(delta, skipped) {
   if (skipped) ui.skipped[cur()] = true; else delete ui.skipped[cur()];
   if (cur() === "done" && delta > 0) return send({ action: "finish" });
   let next = Math.max(0, Math.min(STEPS.length - 1, ui.step + delta));
-  // Extras opens before Kumospace connects: leaving it goes back to where the wizard got to, never to Done.
-  if (cur() === "extras" && !stepDone("kumospace")) next = delta < 0 ? ui.furthest : STEPS.findIndex((s) => s.id === "kumospace");
+  if (cur() === "extras" && delta < 0 && ui.from !== undefined) next = ui.from;
+  else if (STEPS[next].id === "done" && !stepDone("kumospace")) next = STEPS.findIndex((s) => s.id === "kumospace");
   enter(next);
 }
 
