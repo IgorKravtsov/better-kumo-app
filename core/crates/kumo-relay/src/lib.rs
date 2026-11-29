@@ -1203,15 +1203,9 @@ pub async fn run(
             relay.stop_pairing_listeners();
         }
     };
-    // Ends with `relay.stop()` below.
-    let loopback = loopback.map(|listener| {
-        tokio::spawn(serve(
-            listener,
-            relay.clone(),
-            config.clone(),
-            std::future::pending(),
-        ))
-    });
+    if let Some(listener) = loopback {
+        relay.serve_beside(listener, &config);
+    }
     let served = serve(listener, relay.clone(), config.clone(), shutdown).await;
     relay.close_pairing_listeners().await;
     relay.reclaim_handed_off_call().await;
@@ -1221,14 +1215,11 @@ pub async fn run(
         desktop.stop();
     }
     relay.stop();
-    if let Some(loopback) = loopback {
-        let _ = loopback.await;
-    }
     served?;
     Ok(())
 }
 
-/// The Settings window and the Setup guide open `127.0.0.1:<port>`. On macOS and the BSDs a program
+/// The Settings window and the Setup guide open `127.0.0.1:<port>`. On macOS a program
 /// listening on that exact address takes those connections from a Relay that listens on every
 /// address, so the windows would show its pages (or nothing). Holding the address keeps them here,
 /// and a program already on it stops the start with a reason instead.
@@ -1236,21 +1227,21 @@ async fn own_loopback(
     main: &tokio::net::TcpListener,
 ) -> anyhow::Result<Option<tokio::net::TcpListener>> {
     let main = main.local_addr()?;
-    if !main.ip().is_unspecified() {
+    // Linux refuses another program's bind to 127.0.0.1 while this socket holds the port, and on
+    // Windows the second bind is refused even to this Relay itself.
+    if !cfg!(target_os = "macos") || !main.ip().is_unspecified() {
         return Ok(None);
     }
     let loopback = std::net::SocketAddr::from(([127, 0, 0, 1], main.port()));
-    match tokio::net::TcpListener::bind(loopback).await {
-        Ok(listener) => Ok(Some(listener)),
-        // Linux refuses the second bind: there the wildcard socket already gets these.
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && cfg!(target_os = "linux") => {
-            Ok(None)
-        }
-        Err(e) => Err(anyhow::anyhow!(
-            "another program listens on {loopback}, so Settings and the Setup guide would open its \
-             pages: quit it or change `listen` in relay.toml ({e})"
-        )),
-    }
+    tokio::net::TcpListener::bind(loopback)
+        .await
+        .map(Some)
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "another program listens on {loopback}, so Settings and the Setup guide would open \
+                 its pages: quit it or change `listen` in relay.toml ({e})"
+            )
+        })
 }
 
 #[cfg(test)]
@@ -1271,11 +1262,13 @@ mod tests {
         let main = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
         let port = main.local_addr().unwrap().port();
         let loopback = own_loopback(&main).await.unwrap();
-        if !cfg!(target_os = "linux") {
+        if cfg!(target_os = "macos") {
             assert_eq!(
                 loopback.unwrap().local_addr().unwrap(),
                 std::net::SocketAddr::from(([127, 0, 0, 1], port))
             );
+        } else {
+            assert!(loopback.is_none());
         }
 
         let specific = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1283,7 +1276,7 @@ mod tests {
     }
 
     /// The 0.2.20 case: another program on 127.0.0.1 took the Settings window's connections.
-    #[cfg(target_vendor = "apple")]
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn another_program_on_loopback_stops_the_start() {
         let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

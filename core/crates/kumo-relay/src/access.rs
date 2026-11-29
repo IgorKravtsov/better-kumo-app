@@ -129,20 +129,7 @@ impl Relay {
             match bound {
                 Ok(listener) => {
                     eprintln!("kumo-relay: listening on {ip}:{port} so a phone can pair");
-                    let relay = self.clone();
-                    let config = config.clone();
-                    let mut closing = self.access.closing.subscribe();
-                    let task = tokio::spawn(async move {
-                        let closed = async move {
-                            let _ = closing.wait_for(|closed| *closed).await;
-                        };
-                        if let Err(e) = crate::serve(listener, relay, config, closed).await {
-                            eprintln!("kumo-relay: stopped listening on {ip}:{port}: {e}");
-                        }
-                    });
-                    if let Ok(mut listeners) = self.access.listeners.lock() {
-                        listeners.push(task);
-                    }
+                    self.serve_beside(listener, config);
                     if let Ok(mut live) = self.access.live.lock() {
                         live.insert(ip);
                     }
@@ -152,6 +139,30 @@ impl Relay {
                     self.access.release(ip);
                 }
             }
+        }
+    }
+
+    /// Serves `listener` next to the main one until the Relay stops, which also stops and waits for
+    /// it (`close_pairing_listeners`) before tearing down what its requests use.
+    pub(crate) fn serve_beside(
+        self: &Arc<Self>,
+        listener: tokio::net::TcpListener,
+        config: &Config,
+    ) {
+        let address = listener.local_addr().ok();
+        let relay = self.clone();
+        let config = config.clone();
+        let mut closing = self.access.closing.subscribe();
+        let task = tokio::spawn(async move {
+            let closed = async move {
+                let _ = closing.wait_for(|closed| *closed).await;
+            };
+            if let Err(e) = crate::serve(listener, relay, config, closed).await {
+                eprintln!("kumo-relay: stopped listening on {address:?}: {e}");
+            }
+        });
+        if let Ok(mut listeners) = self.access.listeners.lock() {
+            listeners.push(task);
         }
     }
 
