@@ -4,6 +4,7 @@ mod lease;
 mod office_mirror;
 pub mod replay;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,12 +17,13 @@ use kumo_core::desktop::{
 };
 use kumo_core::space::SpaceUpdate;
 use kumo_core::ws::{ClientOp, Command, JoinData, Position};
+use serde::Deserialize;
 use serde_json::Value;
 
 pub use cdp::Cdp;
 pub use dev_tools::{DevTools, PageEvent, PageEvents};
 pub use lease::{LeaseTiming, NotInCall, StaleLease};
-pub use office_mirror::{Observed, OfficeMirror, Places};
+pub use office_mirror::{Observed, OfficeMirror, Places, Stranger};
 
 use lease::Leases;
 
@@ -29,6 +31,9 @@ const PAGE_JS: &str = include_str!("page.js");
 pub const BROADCAST_WATCH: Duration = Duration::from_secs(4);
 const BROADCAST_POLL: Duration = Duration::from_millis(400);
 const NEARBY_SEND_ATTEMPTS: usize = 3;
+/// How long one event waits for the page to name a person the census lacks; the frame loop
+/// is serial, so a stuck page must not hold the frames behind it.
+const PAGE_PERSON_WAIT: Duration = Duration::from_millis(1500);
 
 pub trait AlertSink: Send + Sync {
     fn alert(&self, alert: Alert);
@@ -372,11 +377,40 @@ impl Desktop {
 
     async fn observe(&self, frame: &str, alerts: &dyn AlertSink) {
         self.changed();
-        let observed = self.office.observe(frame);
-        for event in observed.events {
+        let Observed {
+            updates,
+            mut events,
+            strangers,
+        } = self.office.observe(frame);
+        // One page lookup per stranger serves both the event (UID and name) and the alert.
+        let mut looked_up: HashMap<String, Option<PagePerson>> = HashMap::new();
+        for Stranger { event, ids } in strangers {
+            let person = match ids.iter().find_map(|id| looked_up.get(id)) {
+                Some(person) => person.clone(),
+                None => {
+                    let person = tokio::time::timeout(PAGE_PERSON_WAIT, self.page_person(&ids))
+                        .await
+                        .ok()
+                        .flatten();
+                    for id in &ids {
+                        looked_up.insert(id.clone(), person.clone());
+                    }
+                    person
+                }
+            };
+            if let (Some(person), Some(event)) = (person, events.get_mut(event)) {
+                if !person.uid.is_empty() {
+                    event.person.user_id = person.uid;
+                }
+                if event.person.name.is_empty() {
+                    event.person.name = person.name;
+                }
+            }
+        }
+        for event in events {
             alerts.event(event);
         }
-        for update in observed.updates {
+        for update in updates {
             if space_alert(&update).is_none() {
                 continue;
             }
@@ -384,7 +418,14 @@ impl Desktop {
                 eprintln!("desktop: the broadcast is already on screen, no alert");
                 continue;
             }
-            let update = self.named(update).await;
+            let known = update
+                .unnamed_sender()
+                .iter()
+                .find_map(|id| looked_up.get(id).cloned());
+            let update = match known {
+                Some(person) => update.named(person.map(|p| p.name).filter(|n| !n.is_empty())),
+                None => self.named(update).await,
+            };
             if let Some(alert) = space_alert(&update) {
                 eprintln!("desktop: {:?} ({})", alert.kind, alert.title);
                 alerts.alert(alert);
@@ -425,14 +466,35 @@ impl Desktop {
     }
 
     async fn page_name(&self, ids: &[String]) -> Option<String> {
+        self.page_person(ids)
+            .await
+            .map(|p| p.name)
+            .filter(|n| !n.is_empty())
+    }
+
+    async fn page_person(&self, ids: &[String]) -> Option<PagePerson> {
         for id in ids {
-            let expression = format!("window.__kumo.nameOf({})", Value::String(id.clone()));
-            if let Ok(Value::String(name)) = self.dev_tools.evaluate(&expression).await {
-                return Some(name);
+            let expression = format!("window.__kumo.personOf({})", Value::String(id.clone()));
+            let Ok(found) = self.dev_tools.evaluate(&expression).await else {
+                continue;
+            };
+            if let Ok(person) = serde_json::from_value::<PagePerson>(found)
+                && !(person.uid.is_empty() && person.name.is_empty())
+            {
+                return Some(person);
             }
         }
         None
     }
+}
+
+/// A person as the Kumospace page knows them: `uid` is their Firebase UID when it has one.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct PagePerson {
+    #[serde(default)]
+    uid: String,
+    #[serde(default)]
+    name: String,
 }
 
 fn token_seconds_left(token: &str) -> i64 {

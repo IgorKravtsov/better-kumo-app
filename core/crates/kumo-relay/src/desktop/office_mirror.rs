@@ -72,7 +72,10 @@ impl Mirror {
                     "doorKnock" => EventKind::Knock,
                     _ => return None,
                 };
-                let id = sender_ids(data).next().unwrap_or_default();
+                let id = sender_ids(data)
+                    .find(|id| self.office.person(id).is_some())
+                    .or_else(|| sender_ids(data).next())
+                    .unwrap_or_default();
                 let (person, _, _) = self.who(id, sender_name.as_ref());
                 let mut event = OfficeEvent::new(kind, at, person);
                 if kind == EventKind::Knock {
@@ -103,12 +106,34 @@ impl Mirror {
             _ => None,
         }
     }
+
+    /// The ids an update's person goes by when the census does not know any of them, so the
+    /// page can be asked for their UID and name.
+    fn stranger(&self, update: &SpaceUpdate) -> Option<Vec<String>> {
+        let ids: Vec<String> = match update {
+            SpaceUpdate::Sound { data, .. } => sender_ids(data).map(String::from).collect(),
+            SpaceUpdate::Broadcast { host_id, .. } => vec![host_id.clone()],
+            SpaceUpdate::SessionMessage { sender_id, .. } => vec![sender_id.clone()],
+            _ => Vec::new(),
+        };
+        let ids: Vec<String> = ids.into_iter().filter(|id| !id.is_empty()).collect();
+        (!ids.is_empty() && !ids.iter().any(|id| self.office.person(id).is_some())).then_some(ids)
+    }
+}
+
+/// An event whose person the census lacks: `events[event]` still carries a session id as its
+/// `user_id`, and `ids` are what the page can look them up by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stranger {
+    pub event: usize,
+    pub ids: Vec<String>,
 }
 
 #[derive(Debug, Default)]
 pub struct Observed {
     pub updates: Vec<SpaceUpdate>,
     pub events: Vec<OfficeEvent>,
+    pub strangers: Vec<Stranger>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -142,7 +167,19 @@ impl OfficeMirror {
         let mut events = before
             .map(|before| office_changes(&before, &mirror.office, &mirror.names(), at))
             .unwrap_or_default();
-        events.extend(updates.iter().filter_map(|u| mirror.event(u, at)));
+        let mut strangers = Vec::new();
+        for update in &updates {
+            let Some(event) = mirror.event(update, at) else {
+                continue;
+            };
+            if let Some(ids) = mirror.stranger(update) {
+                strangers.push(Stranger {
+                    event: events.len(),
+                    ids,
+                });
+            }
+            events.push(event);
+        }
         drop(mirror);
         if updates
             .iter()
@@ -150,7 +187,11 @@ impl OfficeMirror {
         {
             self.call_ready.notify_waiters();
         }
-        Observed { updates, events }
+        Observed {
+            updates,
+            events,
+            strangers,
+        }
     }
 
     pub fn seed(&self, page: &Value) {

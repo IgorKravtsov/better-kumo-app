@@ -1,5 +1,5 @@
 (() => {
-  if (window.__kumo && window.__kumo.v === 10) return true;
+  if (window.__kumo && window.__kumo.v === 11) return true;
   const findStore = () => {
     const root = document.getElementById("root") || document.body.firstElementChild;
     if (!root) return null;
@@ -17,7 +17,7 @@
     return null;
   };
   window.__kumo = {
-    v: 10,
+    v: 11,
     // A reinjected script must keep a handed-off call's credentials: the left Daily call no longer has them.
     creds: (window.__kumo && window.__kumo.creds) || null,
     store: null,
@@ -180,12 +180,15 @@
     broadcastShown() {
       return [...document.querySelectorAll('strong')].some((e) => /^(Broadcasting|Presenting) now$/.test(e.textContent.trim()));
     },
-    nameOf(id) {
+    // Census keys, session ids and Firebase UIDs all name a person; the UID is what watch rules keep.
+    personOf(id) {
       const s = this.s();
       if (!s) return null;
-      const u = (s.users.censusMap || {})[id] || (s.users.usersMap || {})[id] ||
-        Object.values(s.users.censusMap || {}).find((c) => c.firebaseUid === id);
-      return u ? u.name : null;
+      const census = s.users.censusMap || {};
+      const users = s.users.usersMap || {};
+      const byUid = (map) => Object.values(map).find((u) => u && u.firebaseUid === id);
+      const u = census[id] || users[id] || byUid(census) || byUid(users);
+      return u ? { uid: u.firebaseUid || "", name: u.name || "" } : null;
     },
   };
   return true;

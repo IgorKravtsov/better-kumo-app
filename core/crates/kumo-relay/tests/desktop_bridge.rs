@@ -8,6 +8,7 @@ use kumo_core::desktop::{
     NotificationProfile, NotificationsRequest, RelayClient, RelayError, RelayPairing,
     StatusRequest,
 };
+use kumo_core::events::{EventKind, OfficeEvent, WatchRule, Who};
 use kumo_core::ws::{Availability, ClientOp, Command, Position, SessionChatData, UserStatusChange};
 use kumo_relay::desktop::replay::Replay;
 use kumo_relay::desktop::{AlertSink, Desktop, DevTools, LeaseTiming};
@@ -37,6 +38,10 @@ impl AlertSink for Tee {
     fn alert(&self, alert: Alert) {
         self.0.alert(alert.clone());
         self.1.alert(alert);
+    }
+
+    fn event(&self, event: OfficeEvent) {
+        self.1.event(event);
     }
 }
 
@@ -255,7 +260,7 @@ impl Harness {
     async fn replay_office_events(&self) {
         let seen = self.alerts().len();
         self.replay
-            .answer(r#"window.__kumo.nameOf("c-sam")"#, json!("Sam Placeholder"));
+            .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
         self.replay.recording(BROADCASTS_AND_SESSION_CHAT);
         self.until(|h| h.alerts().len() >= seen + 7).await;
     }
@@ -269,6 +274,21 @@ impl Harness {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("{title} was not delivered");
+    }
+}
+
+fn sam_on_the_page() -> Value {
+    json!({ "uid": "uid-sam", "name": "Sam Placeholder" })
+}
+
+fn sam_rule(kind: EventKind) -> WatchRule {
+    WatchRule {
+        kinds: vec![kind],
+        people: vec![Who {
+            user_id: "uid-sam".into(),
+            name: "Sam".into(),
+        }],
+        ..WatchRule::default()
     }
 }
 
@@ -489,7 +509,7 @@ async fn call_keeps_a_page_token_that_is_still_fresh() {
 async fn nudge_from_someone_the_mirror_has_not_seen_is_named_by_the_page() {
     let h = Harness::start().await;
     h.replay
-        .answer(r#"window.__kumo.nameOf("c-sam")"#, json!("Sam Placeholder"));
+        .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
     h.replay.recording(NUDGE_FROM_STRANGER);
     h.until(|h| !h.alerts().is_empty()).await;
     assert_eq!(
@@ -502,6 +522,74 @@ async fn nudge_from_someone_the_mirror_has_not_seen_is_named_by_the_page() {
             person_id: Some("c-sam".into()),
         }]
     );
+}
+
+impl Harness {
+    async fn logged(&self, kind: EventKind) -> OfficeEvent {
+        for _ in 0..200 {
+            let page = self.relay.events(None, None, Duration::ZERO).await;
+            if let Some(event) = page.events.into_iter().find(|e| e.event.kind == kind) {
+                return event.event;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no {kind:?} event was logged");
+    }
+
+    fn page_lookups(&self) -> usize {
+        self.replay
+            .evaluated()
+            .iter()
+            .filter(|e| e.starts_with("window.__kumo.personOf("))
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn nudge_from_someone_only_the_page_knows_carries_their_uid_for_watch_rules() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    let nudge = h.logged(EventKind::Nudge).await;
+    assert_eq!(
+        (nudge.person.user_id.as_str(), nudge.person.name.as_str()),
+        ("uid-sam", "Sam Placeholder")
+    );
+    assert!(sam_rule(EventKind::Nudge).matches(&nudge));
+    h.until(|h| !h.alerts().is_empty()).await;
+    assert_eq!(h.alerts()[0].title, "Sam Placeholder nudged you");
+    assert_eq!(
+        h.page_lookups(),
+        1,
+        "the event and the alert share one lookup"
+    );
+}
+
+#[tokio::test]
+async fn knock_from_someone_only_the_page_knows_carries_their_uid_for_watch_rules() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.personOf("c-sam")"#, sam_on_the_page());
+    h.replay.frame(
+        r#"{"op":"playSound","data":{"id":"snd-9","notificationType":"doorKnock","fromUserId":"c-sam"}}"#,
+    );
+    let knock = h.logged(EventKind::Knock).await;
+    assert_eq!(knock.person.user_id, "uid-sam");
+    assert!(sam_rule(EventKind::Knock).matches(&knock));
+    assert!(!sam_rule(EventKind::Nudge).matches(&knock));
+}
+
+#[tokio::test]
+async fn a_person_the_page_does_not_know_keeps_their_session_id() {
+    let h = Harness::start().await;
+    h.replay.recording(NUDGE_FROM_STRANGER);
+    let nudge = h.logged(EventKind::Nudge).await;
+    assert_eq!(
+        (nudge.person.user_id.as_str(), nudge.person.name.as_str()),
+        ("c-sam", "")
+    );
+    assert!(!sam_rule(EventKind::Nudge).matches(&nudge));
 }
 
 #[tokio::test]
@@ -523,7 +611,7 @@ async fn knock_from_someone_in_the_mirror_needs_no_page_lookup() {
         !h.replay
             .evaluated()
             .iter()
-            .any(|e| e.starts_with("window.__kumo.nameOf("))
+            .any(|e| e.starts_with("window.__kumo.personOf("))
     );
 }
 
