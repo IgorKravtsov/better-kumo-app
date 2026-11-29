@@ -66,6 +66,22 @@ class IssueReportTest {
     }
 
     @Test
+    fun theLinkSaysWhatItLeftOut() {
+        val whole = IssueReport.link("T", "Short", phone, mac, "one\ntwo")
+        assertEquals(false, whole.cut)
+        assertEquals(2, whole.logLines)
+        assertEquals(2, whole.logTotal)
+        val some = IssueReport.link("T", "Short", phone, mac, longLog())
+        assertTrue(some.logLines in 1 until 300)
+        assertEquals(300, some.logTotal)
+        val cut = IssueReport.link("T", "word ".repeat(3000), phone, mac, longLog())
+        assertTrue(cut.cut)
+        assertEquals(0, cut.logLines)
+        val none = IssueReport.link("T", "Short", phone, mac, null)
+        assertEquals(0, none.logTotal)
+    }
+
+    @Test
     fun cutsTheDescriptionOnlyAfterTheWholeLog() {
         val description = "word ".repeat(3000)
         val url = IssueReport.url("Title", description, phone, mac, longLog())

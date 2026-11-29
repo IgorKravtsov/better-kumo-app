@@ -4,6 +4,12 @@ import java.net.URLEncoder
 
 data class Diagnostics(val version: String, val os: String, val log: String)
 
+/**
+ * A new-issue link and what did not fit in it: [cut] when the description lost its end, [logLines]
+ * how many of the log's [logTotal] lines it carries.
+ */
+data class IssueLink(val url: String, val cut: Boolean, val logLines: Int, val logTotal: Int)
+
 object IssueReport {
     const val NEW_ISSUE = "https://github.com/IgorKravtsov/better-kumo-app/issues/new"
     const val MAX_URL = 7000
@@ -24,7 +30,10 @@ object IssueReport {
         }
     }
 
-    fun url(title: String, description: String, phone: String, computer: String, log: String?): String {
+    fun url(title: String, description: String, phone: String, computer: String, log: String?): String =
+        link(title, description, phone, computer, log).url
+
+    fun link(title: String, description: String, phone: String, computer: String, log: String?): IssueLink {
         val phone = capped(phone, MAX_ENVIRONMENT, 1000)
         val computer = capped(computer, MAX_ENVIRONMENT, 1000)
         // 256 is GitHub's title limit.
@@ -33,7 +42,7 @@ object IssueReport {
         val lines = log?.lines()?.dropLastWhile { it.isBlank() }.orEmpty()
         val bare = build(heading, text, phone, computer, null)
         if (bare.length <= MAX_URL) {
-            if (lines.isEmpty()) return bare
+            if (lines.isEmpty()) return IssueLink(bare, cut = false, logLines = 0, logTotal = 0)
             // The newest lines that fit, by a running budget: each line costs its encoded length
             // plus an encoded newline, so every line is encoded once.
             var used = build(heading, text, phone, computer, lines.takeLast(1)).length
@@ -47,10 +56,10 @@ object IssueReport {
             // The summary's line count can add a digit or two.
             while (from < lines.size) {
                 val url = build(heading, text, phone, computer, lines.subList(from, lines.size))
-                if (url.length <= MAX_URL) return url
+                if (url.length <= MAX_URL) return IssueLink(url, cut = false, logLines = lines.size - from, logTotal = lines.size)
                 from++
             }
-            return bare
+            return IssueLink(bare, cut = false, logLines = 0, logTotal = lines.size)
         }
         var low = 0
         var high = text.length
@@ -59,7 +68,7 @@ object IssueReport {
             if (build(heading, text.take(mid) + "…", phone, computer, null).length <= MAX_URL) low = mid else high = mid - 1
         }
         if (low > 0 && text[low - 1].isHighSurrogate()) low--
-        return build(heading, text.take(low) + "…", phone, computer, null)
+        return IssueLink(build(heading, text.take(low) + "…", phone, computer, null), cut = true, logLines = 0, logTotal = lines.size)
     }
 
     private fun build(title: String, description: String, phone: String, computer: String, lines: List<String>?): String {

@@ -208,6 +208,8 @@ fun ReportProblemScreen(relay: RelayClient, onDone: () -> Unit) {
             }
             // Everything else the issue gets, shown before it opens.
             val phone = remember { phoneDescription(context) }
+            @Suppress("DEPRECATION")
+            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
             val computer = when {
                 !paired -> "not paired"
                 diagnostics == null -> "log not available"
@@ -218,10 +220,36 @@ fun ReportProblemScreen(relay: RelayClient, onDone: () -> Unit) {
                 style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
+            val link = IssueReport.link(title, description, phone, computer, log?.takeIf { includeLog })
+            // What the link leaves out, said before it opens.
+            if (link.cut) {
+                Text(
+                    "Your description is too long for the link, so its end will be cut. Copy it first and paste the rest on GitHub.",
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                TextButton(
+                    onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(description)) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                ) { Text("Copy the description") }
+            }
+            if (link.logTotal > link.logLines) {
+                Text(
+                    if (link.logLines == 0) {
+                        "The log doesn't fit in the link. Share or save the log file below and attach it on GitHub."
+                    } else {
+                        "The link carries the newest ${link.logLines} of ${link.logTotal} log lines. " +
+                            "Share or save the log file below to give GitHub all of it."
+                    },
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
             Button(
                 enabled = title.isNotBlank() || description.isNotBlank(),
                 onClick = {
-                    val url = IssueReport.url(title, description, phone, computer, log?.takeIf { includeLog })
+                    val url = link.url
                     // The form stays: GitHub may ask to sign in, and the log file is shared from here.
                     try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
