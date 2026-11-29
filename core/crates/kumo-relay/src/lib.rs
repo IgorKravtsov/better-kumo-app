@@ -69,12 +69,17 @@ pub fn open_problem_report(title: &str, description: &str, log: &str) -> anyhow:
         env!("CARGO_PKG_VERSION"),
         diagnostics::os()
     );
-    // Beside the log, not in a shared /tmp where another user could read it or plant a link;
-    // a new file each time, created only if it does not exist yet.
+    // Beside the log, not in a shared /tmp; a new file each time, created only if nothing (not even
+    // a planted link) is at that path yet, and readable only by this user.
     let mut log_file = None;
     if !log.is_empty() {
         let file = diagnostics::export_path(&diagnostics::log_path(), std::time::SystemTime::now());
-        let written = std::fs::File::create_new(&file)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let written = options
+            .open(&file)
             .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{log}\n").as_bytes()));
         match written {
             Ok(()) => {
