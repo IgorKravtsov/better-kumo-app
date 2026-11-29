@@ -598,6 +598,17 @@ impl Meetings {
     async fn transcribe(self: &Arc<Self>, recorded: RecordedMeeting) -> anyhow::Result<PathBuf> {
         let _job = self.jobs.lock().await;
         self.inner().transcribing = Some(recorded.dir.clone());
+        // Retranscribing compressed audio: the transcriber reads WAV only.
+        let recorded = if recorded
+            .meeting
+            .tracks
+            .iter()
+            .any(|t| t.file.ends_with(".flac"))
+        {
+            tokio::task::spawn_blocking(move || crate::storage::decompress(&recorded)).await??
+        } else {
+            recorded
+        };
         let binary = self
             .module
             .binary()

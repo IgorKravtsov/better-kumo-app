@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::audio::SAMPLE_RATE;
 use crate::config::MeetingsConfig;
-use crate::recording::{AUDIO_DIR, MEETING_FILE, RecordedMeeting};
+use crate::recording::{AUDIO_DIR, MEETING_FILE, MeetingFile, RecordedMeeting};
 use crate::transcript::TRANSCRIPT_FILE;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
@@ -271,6 +271,19 @@ fn finish_compressing(recorded: &RecordedMeeting) {
     }
 }
 
+/// Replaces meeting.json with a synced copy through a fresh `.part` file, never a planted link.
+fn write_meeting(dir: &Path, meeting: &MeetingFile) -> anyhow::Result<()> {
+    use std::io::Write;
+    let partial = dir.join(format!("{MEETING_FILE}.part"));
+    {
+        let mut file = fresh_file(&partial)?;
+        file.write_all(serde_json::to_string_pretty(meeting)?.as_bytes())?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&partial, dir.join(MEETING_FILE))?;
+    Ok(())
+}
+
 pub fn compress(recorded: &RecordedMeeting) -> anyhow::Result<()> {
     let mut meeting = recorded.meeting.clone();
     let mut changed = false;
@@ -297,14 +310,7 @@ pub fn compress(recorded: &RecordedMeeting) -> anyhow::Result<()> {
     }
     // The FLAC names first: meeting.json must never point at names a power loss could undo.
     sync_dir(&recorded.dir.join(AUDIO_DIR))?;
-    let partial = recorded.dir.join(format!("{MEETING_FILE}.part"));
-    {
-        use std::io::Write;
-        let mut file = fresh_file(&partial)?;
-        file.write_all(serde_json::to_string_pretty(&meeting)?.as_bytes())?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&partial, recorded.dir.join(MEETING_FILE))?;
+    write_meeting(&recorded.dir, &meeting)?;
     // The FLAC names and the new meeting.json must survive a power loss before any WAV goes;
     // if that cannot be confirmed the WAVs stay, and a later pass removes them.
     if let Err(e) = sync_dir(&recorded.dir) {
@@ -317,6 +323,79 @@ pub fn compress(recorded: &RecordedMeeting) -> anyhow::Result<()> {
         }
     }
     eprintln!("meetings: compressed the audio of {}", label(&recorded.dir));
+    Ok(())
+}
+
+/// Back to WAV before a transcription: the transcriber reads WAV only, and a module installed
+/// before compression existed must still be able to retranscribe. A failure leaves the FLACs.
+pub fn decompress(recorded: &RecordedMeeting) -> anyhow::Result<RecordedMeeting> {
+    let mut meeting = recorded.meeting.clone();
+    let mut changed = false;
+    for track in &mut meeting.tracks {
+        if !track.file.ends_with(".flac") {
+            continue;
+        }
+        if !plain_name(&track.file) {
+            anyhow::bail!("track {:?} is not a file name", track.file);
+        }
+        let wav_name = format!("{}.wav", track.file.trim_end_matches(".flac"));
+        let wav = recorded.dir.join(AUDIO_DIR).join(&wav_name);
+        // A WAV left beside its FLAC (by a compression that stopped early) is the same audio.
+        if !wav.is_file() {
+            let partial = wav.with_extension("wav.part");
+            let written = decode_flac(&recorded.track_path(track), &partial)
+                .and_then(|()| Ok(std::fs::rename(&partial, &wav)?));
+            if written.is_err() {
+                let _ = std::fs::remove_file(&partial);
+            }
+            written?;
+        }
+        track.file = wav_name;
+        changed = true;
+    }
+    if !changed {
+        return Ok(recorded.clone());
+    }
+    sync_dir(&recorded.dir.join(AUDIO_DIR))?;
+    write_meeting(&recorded.dir, &meeting)?;
+    sync_dir(&recorded.dir)?;
+    for track in &recorded.meeting.tracks {
+        if track.file.ends_with(".flac") && plain_name(&track.file) {
+            let _ = std::fs::remove_file(recorded.track_path(track));
+        }
+    }
+    eprintln!(
+        "meetings: decompressed the audio of {} to transcribe it",
+        label(&recorded.dir)
+    );
+    RecordedMeeting::load(&recorded.dir)
+}
+
+fn decode_flac(flac: &Path, partial: &Path) -> anyhow::Result<()> {
+    let track = flac.file_name().unwrap_or_default().to_string_lossy();
+    let mut reader = claxon::FlacReader::new(std::io::BufReader::new(
+        open_track(flac).with_context(|| format!("cannot open {track}"))?,
+    ))
+    .with_context(|| format!("cannot read {track}"))?;
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let info = reader.streaminfo();
+    if info.channels != 1 || info.bits_per_sample != 16 || info.sample_rate != SAMPLE_RATE {
+        anyhow::bail!("{track} is not a 16 kHz mono 16-bit track");
+    }
+    let file = fresh_file(partial).with_context(|| format!("cannot write {track}"))?;
+    let mut writer = hound::WavWriter::new(std::io::BufWriter::new(file), spec)?;
+    for sample in reader.samples() {
+        let sample = sample.with_context(|| format!("cannot read {track}"))?;
+        writer.write_sample(i16::try_from(sample).context("sample out of range")?)?;
+    }
+    writer.flush()?;
+    writer.finalize()?;
+    std::fs::File::open(partial)?.sync_all()?;
     Ok(())
 }
 
@@ -394,7 +473,7 @@ fn encode_flac(wav: &Path, partial: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recording::{MeetingFile, TrackFile};
+    use crate::recording::TrackFile;
 
     fn meeting(folder: &Path, name: &str, ended_ms: i64, transcribed: bool) -> RecordedMeeting {
         let dir = folder.join(name);
@@ -542,6 +621,32 @@ mod tests {
                 .is_symlink()
         );
         assert!(!recorded.dir.join(AUDIO_DIR).join("01-a.flac").exists());
+    }
+
+    #[test]
+    fn compressed_audio_goes_back_to_wav_for_a_new_transcription() {
+        let folder = tempfile::tempdir().unwrap();
+        let recorded = meeting(folder.path(), "again", NOW, true);
+        let wav = recorded.dir.join(AUDIO_DIR).join("01-a.wav");
+        let original = std::fs::read(&wav).unwrap();
+        let before: Vec<i16> = crate::recording::read_track(&wav).unwrap();
+        compress(&recorded).unwrap();
+        assert!(!wav.exists());
+
+        let back = decompress(&RecordedMeeting::load(&recorded.dir).unwrap()).unwrap();
+        assert_eq!(back.meeting.tracks[0].file, "01-a.wav");
+        assert_eq!(
+            RecordedMeeting::load(&recorded.dir).unwrap().meeting.tracks[0].file,
+            "01-a.wav"
+        );
+        assert!(!recorded.dir.join(AUDIO_DIR).join("01-a.flac").exists());
+        assert_eq!(crate::recording::read_track(&wav).unwrap(), before);
+        assert_eq!(std::fs::read(&wav).unwrap().len(), original.len());
+        // Nothing to do the second time.
+        assert_eq!(
+            decompress(&back).unwrap().meeting.tracks[0].file,
+            "01-a.wav"
+        );
     }
 
     #[test]
