@@ -38,6 +38,10 @@ impl AlertSink for Tee {
         self.0.alert(alert.clone());
         self.1.alert(alert);
     }
+
+    fn event(&self, event: kumo_core::events::OfficeEvent) {
+        self.1.event(event);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -204,6 +208,26 @@ impl Harness {
         self.replay
             .frame(r#"{"op":"notification","data":{"type":"nudge","senderName":"Settle"}}"#);
         self.until(|h| h.alerts().len() > seen).await;
+    }
+
+    async fn logged(&self, kind: &str) -> Vec<Value> {
+        let events: Value = self
+            .http
+            .get(format!("{}/v1/events?boot=none&after=0", self.base))
+            .bearer_auth(SECRET)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == kind)
+            .cloned()
+            .collect()
     }
 
     fn alerts(&self) -> Vec<Alert> {
@@ -1098,9 +1122,58 @@ async fn broadcasts_and_session_chat_become_alerts() {
 
 const AMY_BROADCASTS: &str = r#"{"op":"broadcastStarted","data":{"id":"bc-9","type":"camera","hostUserId":"c-amy","presenterIds":["c-amy"],"range":"space"}}"#;
 
+fn amy_broadcast(logged: &[Value]) -> Value {
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let mut event = logged[0].clone();
+    assert!(event["at"].as_i64().unwrap() > 0);
+    event.as_object_mut().unwrap().remove("at");
+    event.as_object_mut().unwrap().remove("seq");
+    event
+}
+
+#[tokio::test]
+async fn a_broadcast_is_recorded_in_the_event_log() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.nameOf("c-amy")"#, json!("Amy"));
+    h.replay.frame(AMY_BROADCASTS);
+    h.until(|h| !h.alerts().is_empty()).await;
+    assert_eq!(
+        amy_broadcast(&h.logged("broadcast").await),
+        json!({
+            "kind": "broadcast",
+            "person": { "user_id": "c-amy", "name": "Amy" },
+            "text": "camera",
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_broadcast_is_recorded_with_pushes_and_broadcast_alerts_off() {
+    let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.nameOf("c-amy")"#, json!("Amy"));
+    h.client.set_mirroring(false).await.unwrap();
+    h.client
+        .set_notifications(&NotificationsRequest::All(KindsRequest {
+            broadcasts: Some(false),
+            ..KindsRequest::default()
+        }))
+        .await
+        .unwrap();
+    h.replay.frame(AMY_BROADCASTS);
+    h.settle().await;
+    assert_eq!(
+        amy_broadcast(&h.logged("broadcast").await)["person"]["name"],
+        "Amy"
+    );
+}
+
 #[tokio::test]
 async fn a_broadcast_already_on_screen_raises_no_alert() {
     let h = Harness::start().await;
+    h.replay
+        .answer(r#"window.__kumo.nameOf("c-amy")"#, json!("Amy"));
     h.replay
         .answer("window.__kumo.broadcastShown()", json!(true));
     h.replay.frame(AMY_BROADCASTS);
@@ -1108,6 +1181,10 @@ async fn a_broadcast_already_on_screen_raises_no_alert() {
     assert_eq!(
         h.alerts(),
         vec![alert(AlertKind::Nudge, "Settle nudged you", "Kumospace")]
+    );
+    assert_eq!(
+        amy_broadcast(&h.logged("broadcast").await)["text"],
+        "camera"
     );
 }
 

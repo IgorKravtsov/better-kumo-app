@@ -25,10 +25,11 @@ pub enum EventKind {
     Offline,
     Status,
     NearbyChat,
+    Broadcast,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 10] = [
+    pub const ALL: [EventKind; 11] = [
         EventKind::Message,
         EventKind::Nudge,
         EventKind::Knock,
@@ -39,6 +40,7 @@ impl EventKind {
         EventKind::Offline,
         EventKind::Status,
         EventKind::NearbyChat,
+        EventKind::Broadcast,
     ];
 
     pub fn is_office(self) -> bool {
@@ -57,6 +59,7 @@ impl EventKind {
             EventKind::Offline => "offline",
             EventKind::Status => "status",
             EventKind::NearbyChat => "nearby_chat",
+            EventKind::Broadcast => "broadcast",
         }
     }
 

@@ -14,6 +14,7 @@ use kumo_core::chat::notifications::MyStatus;
 use kumo_core::desktop::{
     DesktopCall, DesktopState, Handoff, MediaRequest, NearbyChat, NearbyRoom,
 };
+use kumo_core::events::EventKind;
 use kumo_core::space::SpaceUpdate;
 use kumo_core::ws::{ClientOp, Command, JoinData, Position};
 use serde_json::Value;
@@ -373,7 +374,11 @@ impl Desktop {
     async fn observe(&self, frame: &str, alerts: &dyn AlertSink) {
         self.changed();
         let observed = self.office.observe(frame);
-        for event in observed.events {
+        for mut event in observed.events {
+            if event.kind == EventKind::Broadcast && event.person.name.is_empty() {
+                let ids = [event.person.user_id.clone()];
+                event.person.name = self.page_name(&ids).await.unwrap_or_default();
+            }
             alerts.event(event);
         }
         for update in observed.updates {
