@@ -151,8 +151,10 @@ struct RelaySection: View {
     @State private var scanning = false
     @State private var topic = ""
     @State private var server = ""
-    @FocusState private var serverFocused: Bool
+    private enum NtfyField { case server, topic }
+    @FocusState private var focus: NtfyField?
     @State private var pickedStatus: MyStatus?
+    @State private var refreshing: UInt64?
 
     var body: some View {
         Section {
@@ -169,7 +171,7 @@ struct RelaySection: View {
                 if let status {
                     Toggle("Notifications", isOn: Binding(
                         get: { status.mirroring },
-                        set: { value in Task { await run { try await model.relay.setMirroring(enabled: value) } } }
+                        set: { value in Task { await run { try await model.relay.setMirroring(enabled: value, pairing: $0) } } }
                     ))
                     .disabled(busy)
                     Text("The home screen widget flips this same switch.")
@@ -190,7 +192,7 @@ struct RelaySection: View {
                             set: { value in
                                 var changed = kinds
                                 for kind in Self.kinds { changed[keyPath: kind.key] = value }
-                                Task { await run { try await model.relay.setNotificationKinds(status: selected, kinds: changed) } }
+                                Task { await run { try await model.relay.setNotificationKinds(status: selected, kinds: changed, pairing: $0) } }
                             }
                         ))
                         .bold()
@@ -201,7 +203,7 @@ struct RelaySection: View {
                                 set: { value in
                                     var changed = kinds
                                     changed[keyPath: kind.key] = value
-                                    Task { await run { try await model.relay.setNotificationKinds(status: selected, kinds: changed) } }
+                                    Task { await run { try await model.relay.setNotificationKinds(status: selected, kinds: changed, pairing: $0) } }
                                 }
                             ))
                             .padding(.leading)
@@ -222,31 +224,32 @@ struct RelaySection: View {
                     Text("This phone can't receive notifications on iOS yet, so they come through ntfy.")
                         .font(.footnote).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("ntfy topic").font(.subheadline)
-                        TextField("Enter a topic", text: $topic)
-                            .textFieldStyle(.roundedBorder)
-                            .disabled(busy)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(topicDraft.isEmpty ? .done : .next)
-                            .onSubmit { if topicDraft.isEmpty { saveNtfy() } else { serverFocused = true } }
-                        Text(status.ntfyTopic == nil
-                            ? "Nothing is sent until you enter a topic. Subscribe to the same topic in the ntfy app."
-                            : "Subscribe to this topic in the ntfy app. Clear it to stop ntfy.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
                         Text("ntfy server").font(.subheadline)
                         TextField("ntfy.sh", text: $server)
                             .textFieldStyle(.roundedBorder)
-                            .focused($serverFocused)
-                            .disabled(busy || topicDraft.isEmpty)
+                            .focused($focus, equals: .server)
+                            .disabled(busy)
                             .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.next)
+                            .onSubmit { focus = .topic }
+                        Text("Leave it empty for ntfy.sh. With your own server, add it in the ntfy app too. Turning ntfy off forgets the server.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("ntfy topic").font(.subheadline)
+                        TextField("Enter a topic", text: $topic)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($focus, equals: .topic)
+                            .disabled(busy)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .submitLabel(.done)
                             .onSubmit(saveNtfy)
-                        Text("Leave it empty for ntfy.sh. With your own server, add it in the ntfy app too. Turning ntfy off forgets the server.")
+                        Text(status.ntfyTopic == nil
+                            ? "Nothing is sent until you enter a topic. Subscribe to the same topic in the ntfy app."
+                            : "Subscribe to this topic in the ntfy app. Clear it to stop ntfy.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if ntfyChanged(status) {
@@ -259,7 +262,7 @@ struct RelaySection: View {
                     if let agents = status.agents {
                         Toggle("AI agents can use my chat (MCP)", isOn: Binding(
                             get: { agents },
-                            set: { value in Task { await run { try await model.relay.setAgents(enabled: value) } } }
+                            set: { value in Task { await run { try await model.relay.setAgents(enabled: value, pairing: $0) } } }
                         ))
                         .disabled(busy)
                         Text("Lets Claude Code, Codex and other AI agents on your Mac read your Kumospace chat and send as you, through kumo-mcp. The Better Kumo menu on the Mac has the same switch.")
@@ -269,15 +272,11 @@ struct RelaySection: View {
                 Button("Send test notification") {
                     Task {
                         notice = nil
-                        if await run({ try await model.relay.sendTestAlert() }) { notice = "Test notification sent" }
+                        if await run({ try await model.relay.sendTestAlert(pairing: $0) }) { notice = "Test notification sent" }
                     }
                 }
                 .disabled(busy)
-                Button("Forget relay", role: .destructive) {
-                    model.relay.forget()
-                    status = nil
-                    notice = nil
-                }
+                Button("Forget relay", role: .destructive, action: model.forgetRelay)
             } else {
                 Button {
                     Task { await openScanner() }
@@ -296,9 +295,18 @@ struct RelaySection: View {
         } header: {
             Text("Notifications relay")
         }
-        .task { await run { try await model.relay.status() } }
+        .task { await refresh() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, !busy { Task { await run { try await model.relay.status() } } }
+            if phase == .active, !busy { Task { await refresh() } }
+        }
+        .onChange(of: model.relayRevision) {
+            status = nil
+            topic = ""
+            server = ""
+            error = nil
+            busy = false
+            notice = model.relay.isPaired() ? nil : "Relay forgotten"
+            if model.relay.isPaired() { Task { await refresh() } }
         }
         .onChange(of: status?.ntfyTopic, initial: true) { _, value in topic = value ?? "" }
         .onChange(of: status?.ntfyServer, initial: true) { _, value in server = ntfyServerField(server: value) }
@@ -336,15 +344,16 @@ struct RelaySection: View {
         guard !busy, let status, ntfyChanged(status) else { return }
         let value = topicDraft
         let newServer = serverChanged(status) ? serverDraft : nil
+        let revision = model.relayRevision
         busy = true
         Task {
             notice = nil
-            if await run({ try await model.relay.setNtfy(topic: value.isEmpty ? nil : value, server: newServer) }) {
+            if await run(revision: revision, { try await model.relay.setNtfy(topic: value.isEmpty ? nil : value, server: newServer, pairing: $0) }) {
                 notice = value.isEmpty ? "ntfy turned off" : "ntfy settings saved"
                 topic = self.status?.ntfyTopic ?? ""
                 server = ntfyServerField(server: self.status?.ntfyServer)
             }
-            busy = false
+            if revision == model.relayRevision { busy = false }
         }
     }
 
@@ -364,23 +373,35 @@ struct RelaySection: View {
     private func pair(_ code: String) async {
         guard let url = URL(string: code) else { return }
         await model.handle(url: url)
-        if model.relay.isPaired() {
-            await run { try await model.relay.status() }
-        } else {
+        if !model.relay.isPaired() {
             error = "That QR code isn't a relay pairing link."
         }
     }
 
+    /// Decides when the fetch starts, not when it is queued, so triggers that fire together send one request per pairing.
+    private func refresh() async {
+        let revision = model.relayRevision
+        guard refreshing != revision else { return }
+        refreshing = revision
+        await run { try await model.relay.status(pairing: $0) }
+        if refreshing == revision { refreshing = nil }
+    }
+
     @discardableResult
-    private func run(_ action: () async throws -> RelayStatus?) async -> Bool {
-        guard model.relay.isPaired() else { return false }
+    private func run(revision expected: UInt64? = nil, _ action: (UInt64) async throws -> RelayStatus?) async -> Bool {
+        let revision = model.relayRevision
+        guard model.relay.isPaired(), revision == expected ?? revision else { return false }
         busy = true
-        defer { busy = false }
-        do {
-            if let s = try await action() { status = s }
+        let result: Result<RelayStatus?, Error>
+        do { result = .success(try await action(revision)) } catch { result = .failure(error) }
+        guard revision == model.relayRevision else { return false }
+        busy = false
+        switch result {
+        case .success(let s):
+            if let s { status = s }
             error = nil
             return true
-        } catch {
+        case .failure(let error):
             self.error = describe(error)
             return false
         }

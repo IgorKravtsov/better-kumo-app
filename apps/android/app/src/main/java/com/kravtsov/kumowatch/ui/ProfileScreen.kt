@@ -124,6 +124,7 @@ fun ProfileScreen(state: AppState, onBack: () -> Unit) {
             val officeStatus by state.myStatus.collectAsState()
             var pickedStatus by remember { mutableStateOf<MyStatus?>(null) }
             val paired = state.relay.isPaired()
+            val pairingRevision by state.pairings.collectAsState()
             var status by remember { mutableStateOf<RelayStatus?>(null) }
             var statusFailed by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
@@ -144,7 +145,7 @@ fun ProfileScreen(state: AppState, onBack: () -> Unit) {
                 status = current
             }
             var statusAttempt by remember { mutableStateOf(0) }
-            LaunchedEffect(paired, statusAttempt) {
+            LaunchedEffect(paired, pairingRevision, statusAttempt) {
                 status = null
                 statusFailed = false
                 if (paired) {
@@ -337,6 +338,21 @@ fun ProfileScreen(state: AppState, onBack: () -> Unit) {
                 ListItem(
                     headlineContent = {
                         OutlinedTextField(
+                            value = server,
+                            onValueChange = { server = it },
+                            label = { Text("ntfy server") },
+                            placeholder = { Text("ntfy.sh") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            enabled = status != null && !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                    supportingContent = { Text("Leave it empty for ntfy.sh. With your own server, add it in the ntfy app too. Turning ntfy off forgets the server.") },
+                )
+                ListItem(
+                    headlineContent = {
+                        OutlinedTextField(
                             value = topic,
                             onValueChange = { topic = it },
                             label = { Text("ntfy topic") },
@@ -346,21 +362,6 @@ fun ProfileScreen(state: AppState, onBack: () -> Unit) {
                         )
                     },
                     supportingContent = { Text("Relay alerts are published to this ntfy topic. Leave it empty to turn ntfy off.") },
-                )
-                ListItem(
-                    headlineContent = {
-                        OutlinedTextField(
-                            value = server,
-                            onValueChange = { server = it },
-                            label = { Text("ntfy server") },
-                            placeholder = { Text("ntfy.sh") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                            enabled = status != null && !busy && topic.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    },
-                    supportingContent = { Text("Leave it empty for ntfy.sh. With your own server, add it in the ntfy app too. Turning ntfy off forgets the server.") },
                 )
                 // The relay keeps a server only together with a topic.
                 val serverChanged = server.trim() != ntfyServerField(savedServer)

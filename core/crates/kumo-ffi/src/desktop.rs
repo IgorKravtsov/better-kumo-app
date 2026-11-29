@@ -447,12 +447,19 @@ struct Watch {
     poller: Option<tokio::task::JoinHandle<()>>,
 }
 
+#[derive(Default)]
+struct Paired {
+    /// Goes up on every pair and forget, also re-pairing to the same relay.
+    revision: u64,
+    pairing: Option<core::RelayPairing>,
+}
+
 struct Inner {
     runtime: tokio::runtime::Handle,
     http: HttpClient,
     storage: Arc<dyn RelayStorage>,
     listener: Arc<dyn AppListener>,
-    pairing: Mutex<Option<core::RelayPairing>>,
+    pairing: Mutex<Paired>,
     pairing_changed: tokio::sync::Notify,
     watch: Mutex<Watch>,
 }
@@ -481,7 +488,10 @@ impl RelayClient {
                 http: deps.http,
                 storage: deps.storage,
                 listener: deps.listener,
-                pairing: Mutex::new(pairing),
+                pairing: Mutex::new(Paired {
+                    revision: 0,
+                    pairing,
+                }),
                 pairing_changed: tokio::sync::Notify::new(),
                 watch: Mutex::new(Watch::default()),
             }),
@@ -499,9 +509,7 @@ impl RelayClient {
             url: pairing.url.clone(),
             secret: pairing.secret.clone(),
         });
-        if let Ok(mut current) = self.inner.pairing.lock() {
-            *current = Some(pairing);
-        }
+        self.inner.set_pairing(Some(pairing));
         self.inner.pairing_changed.notify_waiters();
         self.inner.reset_desktop();
         true
@@ -515,36 +523,55 @@ impl RelayClient {
         self.inner.client().ok().map(|c| c.pairing().url.clone())
     }
 
+    /// Pass it as `pairing` to a call so the call fails instead of reaching a relay paired after it.
+    pub fn pairing_revision(&self) -> u64 {
+        self.inner.revision()
+    }
+
     pub fn forget(&self) {
         self.inner.storage.clear();
-        if let Ok(mut current) = self.inner.pairing.lock() {
-            *current = None;
-        }
+        self.inner.set_pairing(None);
         self.inner.pairing_changed.notify_waiters();
         self.inner.reset_desktop();
     }
 
-    pub async fn status(&self) -> Result<RelayStatus, RelayError> {
-        self.mirroring_reply(|c| async move { c.status().await })
+    #[uniffi::method(default(pairing = None))]
+    pub async fn status(&self, pairing: Option<u64>) -> Result<RelayStatus, RelayError> {
+        self.mirroring_reply(pairing, |c| async move { c.status().await })
             .await
     }
 
-    pub async fn set_mirroring(&self, enabled: bool) -> Result<RelayStatus, RelayError> {
-        self.mirroring_reply(move |c| async move { c.set_mirroring(enabled).await })
-            .await
+    #[uniffi::method(default(pairing = None))]
+    pub async fn set_mirroring(
+        &self,
+        enabled: bool,
+        pairing: Option<u64>,
+    ) -> Result<RelayStatus, RelayError> {
+        self.mirroring_reply(
+            pairing,
+            move |c| async move { c.set_mirroring(enabled).await },
+        )
+        .await
     }
 
-    pub async fn set_agents(&self, enabled: bool) -> Result<RelayStatus, RelayError> {
-        self.mirroring_reply(move |c| async move { c.set_agents(enabled).await })
+    #[uniffi::method(default(pairing = None))]
+    pub async fn set_agents(
+        &self,
+        enabled: bool,
+        pairing: Option<u64>,
+    ) -> Result<RelayStatus, RelayError> {
+        self.mirroring_reply(pairing, move |c| async move { c.set_agents(enabled).await })
             .await
     }
 
     /// `server` is `None` unless the person edited it, so a topic-only save
     /// keeps whatever server the relay has, even one this app would not accept.
+    #[uniffi::method(default(pairing = None))]
     pub async fn set_ntfy(
         &self,
         topic: Option<String>,
         server: Option<String>,
+        pairing: Option<u64>,
     ) -> Result<RelayStatus, RelayError> {
         let topic = topic
             .map(|t| t.trim().to_string())
@@ -554,18 +581,26 @@ impl RelayClient {
             (Some(_), Some(server)) => Some(core::ntfy_server_from_input(&server)?),
             _ => None,
         };
-        self.mirroring_reply(move |c| async move { c.set_ntfy(topic, server).await })
-            .await
+        self.mirroring_reply(
+            pairing,
+            move |c| async move { c.set_ntfy(topic, server).await },
+        )
+        .await
     }
 
+    #[uniffi::method(default(pairing = None))]
     pub async fn set_notification_kinds(
         &self,
         status: MyStatus,
         kinds: NotificationKinds,
+        pairing: Option<u64>,
     ) -> Result<RelayStatus, RelayError> {
         let request =
             core::NotificationsRequest::status(status.into(), core::NotificationKinds::from(kinds));
-        self.put_notifications(request).await
+        self.mirroring_reply(pairing, move |c| async move {
+            c.set_notifications(&request).await
+        })
+        .await
     }
 
     pub async fn set_notification_profile(
@@ -576,15 +611,24 @@ impl RelayClient {
         self.put_notifications(request).await
     }
 
-    pub async fn send_test_alert(&self) -> Result<RelayStatus, RelayError> {
-        self.mirroring_reply(|c| async move { c.send_test_alert().await })
+    #[uniffi::method(default(pairing = None))]
+    pub async fn send_test_alert(&self, pairing: Option<u64>) -> Result<RelayStatus, RelayError> {
+        self.mirroring_reply(pairing, |c| async move { c.send_test_alert().await })
             .await
     }
 
-    pub async fn register_device(&self, token: String, name: String) -> Result<(), RelayError> {
-        self.mirroring_reply(move |c| async move { c.register_device(&token, &name).await })
-            .await
-            .map(|_| ())
+    #[uniffi::method(default(pairing = None))]
+    pub async fn register_device(
+        &self,
+        token: String,
+        name: String,
+        pairing: Option<u64>,
+    ) -> Result<(), RelayError> {
+        self.mirroring_reply(pairing, move |c| async move {
+            c.register_device(&token, &name).await
+        })
+        .await
+        .map(|_| ())
     }
 
     pub fn watch_desktop(&self) {
@@ -765,8 +809,11 @@ impl RelayClient {
         &self,
         request: core::NotificationsRequest,
     ) -> Result<RelayStatus, RelayError> {
-        self.mirroring_reply(move |c| async move { c.set_notifications(&request).await })
-            .await
+        self.mirroring_reply(
+            None,
+            move |c| async move { c.set_notifications(&request).await },
+        )
+        .await
     }
 
     pub(crate) fn core_client(&self) -> Option<core::RelayClient> {
@@ -783,24 +830,46 @@ impl RelayClient {
         F: FnOnce(core::RelayClient) -> Fut,
         Fut: std::future::Future<Output = Result<T, core::RelayError>> + Send + 'static,
     {
-        let client = self.inner.client()?;
+        self.call_relay_at(None, f).await.map(|(value, _)| value)
+    }
+
+    /// Also returns the revision of the pairing the call went to.
+    async fn call_relay_at<T, F, Fut>(
+        &self,
+        expected: Option<u64>,
+        f: F,
+    ) -> Result<(T, u64), RelayError>
+    where
+        T: Send + 'static,
+        F: FnOnce(core::RelayClient) -> Fut,
+        Fut: std::future::Future<Output = Result<T, core::RelayError>> + Send + 'static,
+    {
+        let (client, revision) = self.inner.client_at(expected)?;
         self.inner
             .runtime
             .spawn(f(client))
             .await
             .map_err(|e| RelayError::Failed(e.to_string()))?
+            .map(|value| (value, revision))
             .map_err(RelayError::from)
     }
 
-    async fn mirroring_reply<F, Fut>(&self, f: F) -> Result<RelayStatus, RelayError>
+    async fn mirroring_reply<F, Fut>(
+        &self,
+        expected: Option<u64>,
+        f: F,
+    ) -> Result<RelayStatus, RelayError>
     where
         F: FnOnce(core::RelayClient) -> Fut,
         Fut: std::future::Future<Output = Result<core::RelayStatus, core::RelayError>>
             + Send
             + 'static,
     {
-        let status = self.call_relay(f).await?;
-        self.inner.storage.save_mirroring(status.mirroring);
+        let (status, revision) = self.call_relay_at(expected, f).await?;
+        // A late reply from a relay forgotten or replaced meanwhile must not overwrite the switch the widget reads.
+        if self.inner.revision() == revision {
+            self.inner.storage.save_mirroring(status.mirroring);
+        }
         Ok(status.into())
     }
 
@@ -835,13 +904,35 @@ impl RelayClient {
 }
 
 impl Inner {
+    fn set_pairing(&self, pairing: Option<core::RelayPairing>) {
+        if let Ok(mut current) = self.pairing.lock() {
+            current.revision += 1;
+            current.pairing = pairing;
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        self.pairing.lock().map(|p| p.revision).unwrap_or_default()
+    }
+
     fn client(&self) -> Result<core::RelayClient, core::RelayError> {
-        self.pairing
-            .lock()
-            .ok()
-            .and_then(|p| p.clone())
-            .map(|p| core::RelayClient::new(self.http.clone(), p))
-            .ok_or(core::RelayError::NotPaired)
+        self.client_at(None)
+            .map(|(client, _)| client)
+            .map_err(|_| core::RelayError::NotPaired)
+    }
+
+    /// Reads the pairing and its revision under one lock, so a pair or forget cannot fall between them.
+    fn client_at(&self, expected: Option<u64>) -> Result<(core::RelayClient, u64), RelayError> {
+        let not_paired = || RelayError::from(core::RelayError::NotPaired);
+        let current = self.pairing.lock().map_err(|_| not_paired())?;
+        if expected.is_some_and(|e| e != current.revision) {
+            return Err(RelayError::NotPaired("the relay changed; try again".into()));
+        }
+        let pairing = current.pairing.clone().ok_or_else(not_paired)?;
+        Ok((
+            core::RelayClient::new(self.http.clone(), pairing),
+            current.revision,
+        ))
     }
 
     fn reset_desktop(self: &Arc<Self>) {
@@ -948,6 +1039,51 @@ mod tests {
     fn status_messages_are_trimmed_and_capped() {
         assert_eq!(status_message("  hi  "), "hi");
         assert_eq!(status_message(&"x".repeat(150)).len(), STATUS_MESSAGE_LIMIT);
+    }
+
+    struct NoStorage;
+    impl RelayStorage for NoStorage {
+        fn load(&self) -> Option<RelayPairing> {
+            None
+        }
+        fn save(&self, _: RelayPairing) {}
+        fn clear(&self) {}
+        fn save_mirroring(&self, _: bool) {}
+    }
+
+    struct NoListener;
+    impl AppListener for NoListener {
+        fn on_event(&self, _: AppEvent) {}
+    }
+
+    #[tokio::test]
+    async fn a_call_for_an_older_pairing_does_not_reach_the_current_relay() {
+        let relay = RelayClient::new(RelayClientDeps {
+            runtime: tokio::runtime::Handle::current(),
+            http: kumo_core::http::build_http_client().unwrap(),
+            storage: Arc::new(NoStorage),
+            listener: Arc::new(NoListener),
+        });
+        // Port 9 (discard) refuses connections, so a call that goes out fails with a network error.
+        let link = "kumowatch://relay?url=http://127.0.0.1:9&secret=s3cret-s3cret-s3cret";
+        assert!(relay.pair(link.into()));
+        let first = relay.pairing_revision();
+        assert!(relay.pair(link.into()));
+        let second = relay.pairing_revision();
+        assert_ne!(first, second);
+
+        let stale = relay.send_test_alert(Some(first)).await.unwrap_err();
+        assert_eq!(
+            stale,
+            RelayError::NotPaired("the relay changed; try again".into())
+        );
+        let current = relay.send_test_alert(Some(second)).await.unwrap_err();
+        assert!(matches!(current, RelayError::Failed(_)), "{current:?}");
+
+        relay.forget();
+        assert_ne!(relay.pairing_revision(), second);
+        let forgotten = relay.send_test_alert(Some(second)).await.unwrap_err();
+        assert!(matches!(forgotten, RelayError::NotPaired(_)));
     }
 
     #[test]
