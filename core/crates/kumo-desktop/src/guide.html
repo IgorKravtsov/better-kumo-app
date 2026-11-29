@@ -288,7 +288,7 @@ function go(delta, skipped) {
   if (cur() === "done" && delta > 0) return send({ action: "finish" });
   let next = Math.max(0, Math.min(STEPS.length - 1, ui.step + delta));
   if (cur() === "extras" && delta < 0 && ui.from !== undefined) next = ui.from;
-  else if (STEPS[next].id === "done" && !stepDone("kumospace")) next = STEPS.findIndex((s) => s.id === "kumospace");
+  if (STEPS[next].id === "done" && !stepDone("kumospace")) next = STEPS.findIndex((s) => s.id === "kumospace");
   enter(next);
 }
 

@@ -675,6 +675,7 @@ fn main() {
     let mut windows = Windows::new();
     let mut gatherer = Gatherer::new();
     let mut last_view: Option<Instant> = None;
+    let mut open_windows = (false, false);
     // The Relay a Settings window was opened for; a page of another instance is not trusted.
     let mut settings_relay: Option<usize> = None;
     // The Relay instance the last office check was for, and its answer: a late answer about an
@@ -774,9 +775,8 @@ fn main() {
         } else {
             settings_relay = relay_id;
         }
-        if windows.is_empty() {
-            last_view = None;
-        } else if last_view.is_none()
+        let open_now = (windows.has(Kind::Guide), windows.has(Kind::Settings));
+        if (open_now.0 && !open_windows.0 || open_now.1 && !open_windows.1)
             && let Some(auto) = autostart()
         {
             // Start at login can change outside the app; read it again when a window opens.
@@ -784,6 +784,7 @@ fn main() {
                 .login
                 .set(auto.is_enabled().unwrap_or(items.login.get()));
         }
+        open_windows = open_now;
         if !windows.is_empty()
             && last_view.is_none_or(|t| t.elapsed() >= Duration::from_millis(900))
         {
