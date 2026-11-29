@@ -170,7 +170,7 @@ struct RelaySection: View {
                 if let status {
                     Toggle("Notifications", isOn: Binding(
                         get: { status.mirroring },
-                        set: { value in Task { await run { try await model.relay.setMirroring(enabled: value) } } }
+                        set: { value in Task { await run { try await model.relay.setMirroring(enabled: value, pairing: $0) } } }
                     ))
                     .disabled(busy)
                     Text("The home screen widget flips this same switch.")
@@ -191,7 +191,7 @@ struct RelaySection: View {
                             set: { value in
                                 var changed = kinds
                                 for kind in Self.kinds { changed[keyPath: kind.key] = value }
-                                Task { await run { try await model.relay.setNotificationKinds(status: selected, kinds: changed) } }
+                                Task { await run { try await model.relay.setNotificationKinds(status: selected, kinds: changed, pairing: $0) } }
                             }
                         ))
                         .bold()
@@ -202,7 +202,7 @@ struct RelaySection: View {
                                 set: { value in
                                     var changed = kinds
                                     changed[keyPath: kind.key] = value
-                                    Task { await run { try await model.relay.setNotificationKinds(status: selected, kinds: changed) } }
+                                    Task { await run { try await model.relay.setNotificationKinds(status: selected, kinds: changed, pairing: $0) } }
                                 }
                             ))
                             .padding(.leading)
@@ -261,7 +261,7 @@ struct RelaySection: View {
                     if let agents = status.agents {
                         Toggle("AI agents can use my chat (MCP)", isOn: Binding(
                             get: { agents },
-                            set: { value in Task { await run { try await model.relay.setAgents(enabled: value) } } }
+                            set: { value in Task { await run { try await model.relay.setAgents(enabled: value, pairing: $0) } } }
                         ))
                         .disabled(busy)
                         Text("Lets Claude Code, Codex and other AI agents on your Mac read your Kumospace chat and send as you, through kumo-mcp. The Better Kumo menu on the Mac has the same switch.")
@@ -271,7 +271,7 @@ struct RelaySection: View {
                 Button("Send test notification") {
                     Task {
                         notice = nil
-                        if await run({ try await model.relay.sendTestAlert() }) { notice = "Test notification sent" }
+                        if await run({ try await model.relay.sendTestAlert(pairing: $0) }) { notice = "Test notification sent" }
                     }
                 }
                 .disabled(busy)
@@ -294,9 +294,9 @@ struct RelaySection: View {
         } header: {
             Text("Notifications relay")
         }
-        .task { await run { try await model.relay.status() } }
+        .task { await run { try await model.relay.status(pairing: $0) } }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, !busy { Task { await run { try await model.relay.status() } } }
+            if phase == .active, !busy { Task { await run { try await model.relay.status(pairing: $0) } } }
         }
         .onChange(of: model.relayRevision) {
             status = nil
@@ -306,7 +306,7 @@ struct RelaySection: View {
             // Set now, not when the queued fetch starts, so the scene-activation refresh skips its own.
             busy = model.relay.isPaired()
             notice = model.relay.isPaired() ? nil : "Relay forgotten"
-            if model.relay.isPaired() { Task { await run { try await model.relay.status() } } }
+            if model.relay.isPaired() { Task { await run { try await model.relay.status(pairing: $0) } } }
         }
         .onChange(of: status?.ntfyTopic, initial: true) { _, value in topic = value ?? "" }
         .onChange(of: status?.ntfyServer, initial: true) { _, value in server = ntfyServerField(server: value) }
@@ -348,7 +348,7 @@ struct RelaySection: View {
         busy = true
         Task {
             notice = nil
-            if await run(revision: revision, { try await model.relay.setNtfy(topic: value.isEmpty ? nil : value, server: newServer) }) {
+            if await run(revision: revision, { try await model.relay.setNtfy(topic: value.isEmpty ? nil : value, server: newServer, pairing: $0) }) {
                 notice = value.isEmpty ? "ntfy turned off" : "ntfy settings saved"
                 topic = self.status?.ntfyTopic ?? ""
                 server = ntfyServerField(server: self.status?.ntfyServer)
@@ -379,12 +379,12 @@ struct RelaySection: View {
     }
 
     @discardableResult
-    private func run(revision expected: Int? = nil, _ action: () async throws -> RelayStatus?) async -> Bool {
+    private func run(revision expected: UInt64? = nil, _ action: (UInt64) async throws -> RelayStatus?) async -> Bool {
         let revision = model.relayRevision
         guard model.relay.isPaired(), revision == expected ?? revision else { return false }
         busy = true
         let result: Result<RelayStatus?, Error>
-        do { result = .success(try await action()) } catch { result = .failure(error) }
+        do { result = .success(try await action(revision)) } catch { result = .failure(error) }
         guard revision == model.relayRevision else { return false }
         busy = false
         switch result {

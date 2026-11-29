@@ -48,8 +48,8 @@ final class AppModel {
     var pushUnsupported = false
     var desktop = DesktopSnapshot(state: nil, error: nil)
     let relay: RelayClient
-    /// Bumped on every pair and forget: RelayClient isn't observable, and replies from an older pairing must be dropped.
-    var relayRevision = 0
+    /// The core's pairing revision, copied here because RelayClient isn't observable.
+    var relayRevision: UInt64 = 0
     @ObservationIgnored private var lastJoin: RoomItem?
     @ObservationIgnored private(set) var visibleChannel: String?
     let media = DailyMedia()
@@ -246,7 +246,7 @@ final class AppModel {
             }
         case ("kumowatch", "relay"):
             if relay.pair(link: url.absoluteString) {
-                relayRevision += 1
+                relayRevision = relay.pairingRevision()
                 notice = "Relay connected"
                 registerForPush()
             }
@@ -258,7 +258,7 @@ final class AppModel {
     func forgetRelay() {
         relay.forget()
         pushError = nil
-        relayRevision += 1
+        relayRevision = relay.pairingRevision()
     }
 
     func registerForPush() {
@@ -283,7 +283,7 @@ final class AppModel {
             guard relay.isPaired() else { return }
             let revision = relayRevision
             do {
-                try await relay.registerDevice(token: token, name: UIDevice.current.name)
+                try await relay.registerDevice(token: token, name: UIDevice.current.name, pairing: revision)
             } catch where revision == relayRevision {
                 pushError = describe(error)
             } catch {}

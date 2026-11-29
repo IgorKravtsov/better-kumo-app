@@ -15,7 +15,7 @@ pub(crate) trait NotificationsRelay {
 
 impl NotificationsRelay for RelayClient {
     async fn status(&self) -> Result<RelayStatus, RelayError> {
-        RelayClient::status(self).await
+        RelayClient::status(self, None).await
     }
 
     async fn put(&self, request: core::NotificationsRequest) -> Result<RelayStatus, RelayError> {
