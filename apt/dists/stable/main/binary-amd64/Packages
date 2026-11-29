@@ -252,6 +252,24 @@ Description: Control your Kumospace desktop from your phone
 
 Package: better-kumo
 Architecture: amd64
+Version: 0.2.22
+Priority: optional
+Section: net
+Maintainer: Igor Kravtsov <86327720+IgorKravtsov@users.noreply.github.com>
+Depends: libgtk-3-0, libayatana-appindicator3-1, libxdo3, libwebkit2gtk-4.1-0
+Filename: pool/main/b/better-kumo/better-kumo_0.2.22_amd64.deb
+Size: 10244692
+MD5sum: 6539d33370e23a431762cba710edf0fc
+SHA1: 26d45d8818ab27ebd9dc27e26be56b3789fa0ce7
+SHA256: 4cf7de238e88d1613363e2a714f0e9e8126cbfd5fc64c80c7324dc13e00ab7ae
+SHA512: e9d3a74b315815069043875066218d1f551d36d758924b6cd8a6686fe3a42aa3164afe8c2698411653b95b6e0b1e6f0a223681a66a9cb7ee02d48021dcbbdc39
+Homepage: https://github.com/IgorKravtsov/better-kumo-app
+Description: Control your Kumospace desktop from your phone
+ Better Kumo is a tray app that starts Kumospace desktop with phone control,
+ runs the relay the Better Kumo phone app pairs with, and sends notifications.
+
+Package: better-kumo
+Architecture: amd64
 Version: 0.2.2
 Priority: optional
 Section: net
