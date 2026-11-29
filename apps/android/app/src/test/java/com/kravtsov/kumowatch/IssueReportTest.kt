@@ -55,6 +55,17 @@ class IssueReportTest {
     }
 
     @Test
+    fun oneHugeOldLineDropsOnlyItselfAndWhatIsOlder() {
+        val log = "ancient\n" + "x".repeat(200_000) + "\nrecent one\nrecent two"
+        val url = IssueReport.url("Title", "Short", phone, mac, log)
+        assertTrue(url.length <= IssueReport.MAX_URL)
+        val body = body(url)
+        assertTrue(body.contains("```text\nrecent one\nrecent two\n```"))
+        assertFalse(body.contains("xxxx"))
+        assertFalse(body.contains("ancient"))
+    }
+
+    @Test
     fun cutsTheDescriptionOnlyAfterTheWholeLog() {
         val description = "word ".repeat(3000)
         val url = IssueReport.url("Title", description, phone, mac, longLog())

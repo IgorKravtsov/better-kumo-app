@@ -14,6 +14,8 @@ use super::state::{DesktopCall, DesktopState, DesktopTarget};
 use crate::chat::notifications::NotificationsRequest;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// A diagnostics reply is 300 redacted log lines; anything far larger is not one.
+const DIAGNOSTICS_LIMIT: usize = 4 * 1024 * 1024;
 const PAIR_LINK_PREFIX: &str = "kumowatch://relay";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +135,7 @@ impl RelayClient {
     }
 
     pub async fn remove_device(&self, token: &str) -> Result<(), RelayError> {
-        self.request(Method::DELETE, &routes::device(token), None::<&()>)
+        self.request(Method::DELETE, &routes::device(token), None::<&()>, None)
             .await
             .map(|_| ())
     }
@@ -223,7 +225,15 @@ impl RelayClient {
 
     /// The computer's version and redacted recent log, for a problem report.
     pub async fn diagnostics(&self) -> Result<super::api::Diagnostics, RelayError> {
-        self.get(routes::DIAGNOSTICS).await
+        let body = self
+            .request(
+                Method::GET,
+                routes::DIAGNOSTICS,
+                None::<&()>,
+                Some(DIAGNOSTICS_LIMIT),
+            )
+            .await?;
+        decode(&body)
     }
 
     pub async fn send_nearby(&self, message: &str) -> Result<(), RelayError> {
@@ -270,7 +280,7 @@ impl RelayClient {
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, RelayError> {
-        let body = self.request(Method::GET, path, None::<&()>).await?;
+        let body = self.request(Method::GET, path, None::<&()>, None).await?;
         decode(&body)
     }
 
@@ -280,7 +290,7 @@ impl RelayClient {
         path: &str,
         body: &B,
     ) -> Result<T, RelayError> {
-        let body = self.request(method, path, Some(body)).await?;
+        let body = self.request(method, path, Some(body), None).await?;
         decode(&body)
     }
 
@@ -289,6 +299,7 @@ impl RelayClient {
         method: Method,
         path: &str,
         body: Option<&B>,
+        limit: Option<usize>,
     ) -> Result<String, RelayError> {
         let url = format!("{}{path}", self.pairing.url.trim_end_matches('/'));
         let mut request = self
@@ -304,10 +315,27 @@ impl RelayClient {
             .await
             .map_err(|e| RelayError::Network(e.to_string()))?;
         let status = response.status().as_u16();
-        let text = response
-            .text()
-            .await
-            .map_err(|e| RelayError::Network(e.to_string()))?;
+        let text = match limit {
+            None => response
+                .text()
+                .await
+                .map_err(|e| RelayError::Network(e.to_string()))?,
+            Some(limit) => {
+                let mut response = response;
+                let mut bytes = Vec::new();
+                while let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|e| RelayError::Network(e.to_string()))?
+                {
+                    bytes.extend_from_slice(&chunk);
+                    if bytes.len() > limit {
+                        return Err(RelayError::Protocol("the reply is too large".into()));
+                    }
+                }
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+        };
         if (200..300).contains(&status) {
             Ok(text)
         } else {
@@ -323,6 +351,34 @@ fn decode<T: DeserializeOwned>(body: &str) -> Result<T, RelayError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_oversized_diagnostics_reply_is_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+            let _ = socket.write_all(head.as_bytes()).await;
+            let chunk = vec![b' '; 64 * 1024];
+            // Endless, like a relay that keeps sending: only the size cap ends it.
+            while socket.write_all(&chunk).await.is_ok() {}
+        });
+        let client = RelayClient::new(
+            reqwest::Client::new(),
+            RelayPairing {
+                url,
+                secret: "s".into(),
+            },
+        );
+        match client.diagnostics().await {
+            Err(RelayError::Protocol(e)) => assert!(e.contains("too large"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn pair_links_carry_the_relay_address_and_secret() {

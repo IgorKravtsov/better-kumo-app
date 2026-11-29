@@ -30,16 +30,27 @@ object IssueReport {
         // 256 is GitHub's title limit.
         val heading = capped(title.trim(), 256, 2000).ifEmpty { "Problem: " }
         val text = description.trim()
-        var lines = log?.lines()?.dropLastWhile { it.isBlank() }.orEmpty()
-        // Too long without any log: no line can fit, so skip trying each one.
-        if (build(heading, text, phone, computer, null).length > MAX_URL) lines = emptyList()
-        while (lines.isNotEmpty()) {
-            val url = build(heading, text, phone, computer, lines)
-            if (url.length <= MAX_URL) return url
-            lines = lines.drop(1)
-        }
-        if (build(heading, text, phone, computer, null).length <= MAX_URL) {
-            return build(heading, text, phone, computer, null)
+        val lines = log?.lines()?.dropLastWhile { it.isBlank() }.orEmpty()
+        val bare = build(heading, text, phone, computer, null)
+        if (bare.length <= MAX_URL) {
+            if (lines.isEmpty()) return bare
+            // The newest lines that fit, by a running budget: each line costs its encoded length
+            // plus an encoded newline, so every line is encoded once.
+            var used = build(heading, text, phone, computer, lines.takeLast(1)).length
+            var from = lines.size
+            for (i in lines.indices.reversed()) {
+                val cost = if (i == lines.lastIndex) 0 else encode(lines[i]).length + "%0A".length
+                if (used + cost > MAX_URL) break
+                used += cost
+                from = i
+            }
+            // The summary's line count can add a digit or two.
+            while (from < lines.size) {
+                val url = build(heading, text, phone, computer, lines.subList(from, lines.size))
+                if (url.length <= MAX_URL) return url
+                from++
+            }
+            return bare
         }
         var low = 0
         var high = text.length
