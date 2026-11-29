@@ -177,8 +177,13 @@ impl Relay {
             desktop_connected: self.desktop.as_ref().is_some_and(|d| d.connected()),
             phone_in_call: self.desktop.as_ref().is_some_and(|d| d.handed_off()),
             notifications: self.notifications(),
-            stale_mcp: self.mcp_versions.stale(),
+            stale_mcp: self.stale_mcp(),
         }
+    }
+
+    /// Just the stale kumo-mcp notice, for callers that poll it without a whole status snapshot.
+    pub fn stale_mcp(&self) -> Option<mcp_version::StaleMcp> {
+        self.mcp_versions.stale()
     }
 
     /// Called with the `User-Agent` of each authorized `/v1/events` request.

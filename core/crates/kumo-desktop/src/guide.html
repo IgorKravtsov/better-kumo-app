@@ -223,7 +223,7 @@ const VIEWS = {
       <div class="eyebrow">Step 4 · Optional</div>
       <h1>A few more things</h1>
       <p class="lead">You can change all of these later in the menu bar or in Settings.</p>
-      ${a.outdated ? `<div class="card warn"><div class="title">Restart your AI agent</div><div class="sub">${esc(a.outdated)}</div></div>` : ""}
+      <div class="card warn" id="mcp-outdated" hidden><div class="title">Restart kumo-mcp</div><div class="sub"></div></div>
       <div class="card">
         ${toggle("agents", "Let AI agents read my chat", "Claude Code, Codex and other agents get your Kumospace chat over MCP.", a.enabled)}
         ${a.enabled ? `<details id="commands" ${ui.commandsOpen ? "open" : ""}>
@@ -307,6 +307,14 @@ function render() {
       auto_update: d.settings.auto_update, meetings_auto_start: d.meetings.auto_start,
     };
     for (const input of $("content").querySelectorAll("input[data-setting]")) input.checked = !!on[input.dataset.setting];
+    // The notice comes and goes on its own: only this placeholder changes, so the step keeps focus and selection.
+    const outdated = $("mcp-outdated");
+    if (outdated) {
+      const text = d.agents.outdated || "";
+      const sub = outdated.querySelector(".sub");
+      if (sub.textContent !== text) sub.textContent = text;
+      outdated.hidden = !text;
+    }
   }
   $("back").style.visibility = ui.step === 0 || cur() === "done" ? "hidden" : "visible";
   $("skip").hidden = !STEPS[ui.step].optional;

@@ -61,6 +61,7 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
         .route("/settings/meetings/transcribe", post(transcribe_meetings))
         .route("/settings/meetings/open", post(open_meeting))
         .route("/settings/mcp", get(mcp_setup))
+        .route("/settings/mcp/outdated", get(mcp_outdated))
         .route("/settings/pair", get(pair_codes).post(open_pairing))
         .route("/settings/ai-note", get(ai_note).put(put_ai_note))
         .route(
@@ -410,8 +411,20 @@ async fn mcp_setup(
     local_call(&peer, &headers, s.config.port())?;
     Ok(Json(McpSettings {
         setup: crate::mcp_setup::current(),
-        outdated: s.relay.status().stale_mcp.map(|m| m.notice()),
+        outdated: s.relay.stale_mcp().map(|m| m.notice()),
     }))
+}
+
+/// Just the stale kumo-mcp notice, cheap enough for the page to poll while AI agents is open.
+async fn mcp_outdated(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<Json<serde_json::Value>> {
+    local_call(&peer, &headers, s.config.port())?;
+    Ok(Json(serde_json::json!({
+        "outdated": s.relay.stale_mcp().map(|m| m.notice()),
+    })))
 }
 
 #[derive(serde::Serialize)]

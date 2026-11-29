@@ -288,9 +288,10 @@ fn refresh(items: &Items, status: &Status<Arc<Relay>>) {
     items.open_meetings.set_enabled(meetings.is_some());
 }
 
-/// An AI agent can keep an old kumo-mcp running after an update; only restarting the agent helps.
+/// An AI agent, or a standalone `kumo-mcp serve-http`, keeps an old kumo-mcp running after an
+/// update until it restarts.
 fn refresh_mcp(menu: &Menu, items: &Items, status: &Status<Arc<Relay>>) {
-    let stale = status.relay.as_ref().and_then(|r| r.status().stale_mcp);
+    let stale = status.relay.as_ref().and_then(|r| r.stale_mcp());
     let position = menu
         .items()
         .iter()
@@ -298,12 +299,12 @@ fn refresh_mcp(menu: &Menu, items: &Items, status: &Status<Arc<Relay>>) {
     match (stale, position) {
         (Some(stale), position) => {
             let version = if stale.version.is_empty() {
-                "old".into()
+                String::new()
             } else {
-                stale.version
+                format!(" {}", stale.version)
             };
             items.mcp_outdated.set_text(format!(
-                "⚠ kumo-mcp {version} is out of date · restart your AI agent"
+                "⚠ kumo-mcp{version} is out of date · restart agent or server"
             ));
             if position.is_none()
                 && let Some(agents) = menu

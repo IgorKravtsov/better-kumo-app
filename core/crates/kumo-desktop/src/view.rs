@@ -253,7 +253,7 @@ impl Gatherer {
                 enabled: agents_enabled,
                 list: self.agents.clone(),
                 outdated: relay
-                    .and_then(|r| r.status().stale_mcp)
+                    .and_then(|r| r.stale_mcp())
                     .map(|stale| stale.notice()),
             },
             settings,

@@ -503,6 +503,39 @@ async fn events_need_the_secret_and_wait_for_the_next_one() {
 }
 
 #[tokio::test]
+async fn the_page_reads_the_stale_kumo_mcp_notice_on_its_own() {
+    let page = Page::start().await;
+    let outdated = || async {
+        let answer: Value = page
+            .request(reqwest::Method::GET, "/settings/mcp/outdated")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        answer["outdated"].clone()
+    };
+    assert_eq!(outdated().await, Value::Null);
+    let bare = page
+        .http
+        .get(format!("{}/settings/mcp/outdated", page.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bare.status(), 403);
+
+    page.relay.saw_mcp("kumo-mcp/0.0.1");
+    let notice = outdated().await;
+    let notice = notice.as_str().unwrap();
+    assert!(
+        notice.starts_with("kumo-mcp is out of date (0.0.1, Better Kumo "),
+        "{notice}"
+    );
+    assert!(notice.contains("kumo-mcp serve-http"), "{notice}");
+}
+
+#[tokio::test]
 async fn serve_refuses_a_blank_secret() {
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

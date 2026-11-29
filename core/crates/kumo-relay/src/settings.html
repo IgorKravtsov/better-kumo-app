@@ -689,13 +689,26 @@ function agentRow(a) {
   return row;
 }
 
+// The tray app pushes the notice with each update; a browser tab polls for it while AI agents is open.
+function showMcpOutdated(text) {
+  const el = $("mcp-outdated");
+  if (el.textContent !== (text || "")) el.textContent = text || "";
+  el.hidden = !text;
+}
+async function refreshMcpOutdated() {
+  try {
+    showMcpOutdated((await call({ method: "GET", path: "/settings/mcp/outdated" })).outdated);
+  } catch {
+    // refreshMcp shows the error; a missed poll keeps the last notice.
+  }
+}
+
 async function refreshMcp() {
   try {
     const m = await call({ method: "GET", path: "/settings/mcp" });
     $("mcp-agents").replaceChildren(...m.agents.map(agentRow));
     showWatchPrompt(m.watch);
-    $("mcp-outdated").textContent = m.outdated || "";
-    $("mcp-outdated").hidden = !m.outdated;
+    showMcpOutdated(m.outdated);
     $("mcp-message").textContent = "";
   } catch (e) {
     $("mcp-message").textContent = String(e.message || e);
@@ -1046,6 +1059,7 @@ function showPane(id) {
   phonesRun++;
   if (id === "phones") showPhones();
   if (id === "recordings") refreshList();
+  if (id === "agents") refreshMcp();
 }
 $("nav").addEventListener("click", (e) => {
   const li = e.target.closest("li[data-pane]");
@@ -1165,6 +1179,7 @@ window.betterKumo = {
       : d.relay.state === "problem" ? d.relay.problem : "Starts once Kumospace is connected";
     $("start-at-login").checked = d.settings.start_at_login;
     $("keep-kumospace-open").checked = d.settings.keep_kumospace_open;
+    if (d.agents) showMcpOutdated(d.agents.outdated);
   },
 };
 if (app) {
@@ -1192,6 +1207,7 @@ addEventListener("focus", refreshPlaces);
 setInterval(refresh, 1000);
 setInterval(refreshList, 2000);
 addEventListener("focus", refreshMcp);
+setInterval(() => { if (!document.hidden && !$("pane-agents").hidden) refreshMcpOutdated(); }, 5000);
 addEventListener("focus", refreshAutoUpdate);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshMcp(); refreshAutoUpdate(); } });
 </script>

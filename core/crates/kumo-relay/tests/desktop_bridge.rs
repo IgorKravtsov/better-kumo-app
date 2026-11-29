@@ -1571,7 +1571,7 @@ async fn only_the_phone_apps_report_make_the_phone_look_in_use() {
 }
 
 #[tokio::test]
-async fn an_older_kumo_mcp_asking_for_events_shows_in_the_status_until_a_current_one_does() {
+async fn an_older_kumo_mcp_asking_for_events_shows_in_the_status_even_beside_a_current_one() {
     let h = Harness::start().await;
     let ask = |agent: &str, secret: &str| {
         h.http
@@ -1598,7 +1598,18 @@ async fn an_older_kumo_mcp_asking_for_events_shows_in_the_status_until_a_current
             .starts_with("kumo-mcp is out of date (0.0.1, Better Kumo ")
     );
 
+    // A current kumo-mcp may run beside the old one, so only the old one going quiet ends it.
     let current = format!("kumo-mcp/{}", env!("CARGO_PKG_VERSION"));
     ask(&current, SECRET).await.unwrap();
-    assert_eq!(h.client.status().await.unwrap().stale_kumo_mcp, None);
+    assert_eq!(
+        h.client.status().await.unwrap().stale_kumo_mcp.as_deref(),
+        Some("0.0.1")
+    );
+
+    // An unreadable version is reported as unknown, not as sent.
+    ask("kumo-mcp/not-a-version", SECRET).await.unwrap();
+    assert_eq!(
+        h.client.status().await.unwrap().stale_kumo_mcp.as_deref(),
+        Some("")
+    );
 }
