@@ -689,15 +689,25 @@ function agentRow(a) {
   return row;
 }
 
-// The tray app pushes the notice with each update; a browser tab polls for it while AI agents is open.
+// In the tray app its push (betterKumo.update) is the only writer of the notice, so a late reply
+// can't undo it; a browser tab polls instead, and only the latest request may write.
+const mcpPushed = !!window.ipc;
+let mcpOutdatedAsked = 0;
 function showMcpOutdated(text) {
   const el = $("mcp-outdated");
   if (el.textContent !== (text || "")) el.textContent = text || "";
   el.hidden = !text;
 }
+async function fetchMcpOutdated(path, read) {
+  const asked = ++mcpOutdatedAsked;
+  const reply = await call({ method: "GET", path });
+  if (!mcpPushed && asked === mcpOutdatedAsked) showMcpOutdated(read(reply));
+  return reply;
+}
 async function refreshMcpOutdated() {
+  if (mcpPushed) return;
   try {
-    showMcpOutdated((await call({ method: "GET", path: "/settings/mcp/outdated" })).outdated);
+    await fetchMcpOutdated("/settings/mcp/outdated", (r) => r.outdated);
   } catch {
     // refreshMcp shows the error; a missed poll keeps the last notice.
   }
@@ -705,10 +715,9 @@ async function refreshMcpOutdated() {
 
 async function refreshMcp() {
   try {
-    const m = await call({ method: "GET", path: "/settings/mcp" });
+    const m = await fetchMcpOutdated("/settings/mcp", (r) => r.outdated);
     $("mcp-agents").replaceChildren(...m.agents.map(agentRow));
     showWatchPrompt(m.watch);
-    showMcpOutdated(m.outdated);
     $("mcp-message").textContent = "";
   } catch (e) {
     $("mcp-message").textContent = String(e.message || e);

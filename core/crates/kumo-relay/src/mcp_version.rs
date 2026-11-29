@@ -7,8 +7,12 @@
 //! that sent the shared `kumowatch/<version>`, and nothing else built from this repository asks for
 //! `/v1/events`, so those count as kumo-mcp too.
 //!
-//! Wall-clock time, because `Instant` stops while the computer sleeps (macOS and Linux) and would
-//! keep the notice up past its time; `Instant` only stands in when the clock was set back.
+//! Age is the larger of wall-clock and `Instant` time: `Instant` stops while the computer sleeps
+//! (macOS and Linux) and would keep the notice up past its time, and the wall clock can be set
+//! back. An expired observation is cleared, so no later clock change can bring it back.
+//!
+//! Versions are read with the `semver` crate (whole token, build metadata validated) and compared
+//! by SemVer precedence.
 
 use std::cmp::Ordering;
 use std::sync::Mutex;
@@ -29,89 +33,16 @@ pub fn from_user_agent(user_agent: &str) -> Option<&str> {
         .map(|rest| rest.split_whitespace().next().unwrap_or_default())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum Identifier {
-    // Numeric identifiers rank below alphanumeric ones (SemVer 11.4.3); the variant order does it.
-    Number(u64),
-    Text(String),
-}
-
-/// A SemVer version, enough to order two of them. Build metadata is dropped: it has no precedence.
-#[derive(Debug, PartialEq, Eq)]
-struct Version {
-    core: [u64; 3],
-    pre: Vec<Identifier>,
-}
-
-fn number(text: &str) -> Option<u64> {
-    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
-}
-
-impl Version {
-    fn parse(text: &str) -> Option<Self> {
-        let text = text
-            .split_once('+')
-            .map_or(text, |(version, _build)| version);
-        let (core, pre) = match text.split_once('-') {
-            Some((core, pre)) => (core, Some(pre)),
-            None => (text, None),
-        };
-        let mut parts = core.split('.');
-        let core = [
-            number(parts.next()?)?,
-            number(parts.next()?)?,
-            number(parts.next()?)?,
-        ];
-        if parts.next().is_some() {
-            return None;
-        }
-        let pre = match pre {
-            None => Vec::new(),
-            Some(pre) => pre
-                .split('.')
-                .map(|id| {
-                    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    {
-                        None
-                    } else if let Some(n) = number(id) {
-                        Some(Identifier::Number(n))
-                    } else {
-                        Some(Identifier::Text(id.into()))
-                    }
-                })
-                .collect::<Option<_>>()?,
-        };
-        Some(Self { core, pre })
-    }
-}
-
-impl Ord for Version {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.core.cmp(&other.core).then_with(|| {
-            // A release outranks its prereleases; prereleases compare identifier by identifier.
-            match (self.pre.is_empty(), other.pre.is_empty()) {
-                (true, true) => Ordering::Equal,
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => self.pre.cmp(&other.pre),
-            }
-        })
-    }
-}
-
-impl PartialOrd for Version {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
+/// A whole SemVer version, build metadata included; anything else is unreadable.
+fn parse(text: &str) -> Option<semver::Version> {
+    semver::Version::parse(text).ok()
 }
 
 /// `false` when the Relay's own version can't be read; an unreadable kumo-mcp version counts as older.
 fn older(version: &str, than: &str) -> bool {
-    match (Version::parse(version), Version::parse(than)) {
-        (Some(version), Some(than)) => version < than,
+    match (parse(version), parse(than)) {
+        // Precedence ignores build metadata (SemVer 10), unlike `semver::Version`'s `Ord`.
+        (Some(version), Some(than)) => version.cmp_precedence(&than) == Ordering::Less,
         (None, Some(_)) => true,
         _ => false,
     }
@@ -146,8 +77,11 @@ struct Seen {
 
 impl Seen {
     fn age(&self, wall: SystemTime, monotonic: Instant) -> Duration {
+        // The monotonic clock is a floor (it stops while asleep, so the wall clock can be ahead
+        // of it, never legitimately behind): a clock set back can't make the observation younger.
         wall.duration_since(self.wall)
-            .unwrap_or_else(|_| monotonic.saturating_duration_since(self.monotonic))
+            .unwrap_or_default()
+            .max(monotonic.saturating_duration_since(self.monotonic))
     }
 }
 
@@ -187,7 +121,7 @@ impl McpVersions {
             return;
         }
         // Unreadable versions show as unknown, not as sent: a client's claim stays out of the UI.
-        let version = if Version::parse(version).is_some() {
+        let version = if parse(version).is_some() {
             version.into()
         } else {
             String::new()
@@ -206,9 +140,14 @@ impl McpVersions {
     }
 
     fn stale_at(&self, wall: SystemTime, monotonic: Instant) -> Option<StaleMcp> {
-        let stale = self.stale.lock().ok()?;
+        let mut stale = self.stale.lock().ok()?;
         let seen = stale.as_ref()?;
-        (seen.age(wall, monotonic) < self.quiet).then(|| StaleMcp {
+        if seen.age(wall, monotonic) >= self.quiet {
+            // Retired, not hidden: a clock set back later must not bring it back.
+            *stale = None;
+            return None;
+        }
+        Some(StaleMcp {
             version: seen.version.clone(),
             relay_version: self.relay_version.clone(),
         })
@@ -277,10 +216,36 @@ mod tests {
             "1.2.3-a..b",
             "1.2.3-a_b",
             "v1.2.3",
+            "0.2.18+invalid!",
+            "0.2.19+",
+            "0.2.19+a..b",
         ] {
-            assert_eq!(Version::parse(bad), None, "{bad}");
+            assert_eq!(parse(bad), None, "{bad}");
         }
-        assert!(Version::parse("1.2.3-alpha-1.0+exp.sha").is_some());
+        assert!(parse("1.2.3-alpha-1.0+exp.sha").is_some());
+    }
+
+    #[test]
+    fn malformed_build_metadata_is_unreadable_not_equal() {
+        // Once dropped before validation, these read as 0.2.18 and 0.2.19.
+        assert!(older("0.2.19+", "0.2.19"));
+        assert!(older("0.2.18+invalid!", "0.2.19"));
+        let versions = McpVersions::new("0.2.19", QUIET);
+        versions.saw("kumo-mcp/0.2.18+invalid!");
+        assert_eq!(versions.stale().unwrap().version, "");
+        versions.saw("kumo-mcp/0.2.19+");
+        assert_eq!(versions.stale().unwrap().version, "");
+    }
+
+    #[test]
+    fn huge_numeric_prerelease_identifiers_stay_numeric() {
+        // Past u64: still numeric, so below any alphanumeric identifier and ordered by value.
+        let huge = "0.2.19-99999999999999999999999";
+        assert!(older("0.2.19-2", huge));
+        assert!(!older(huge, "0.2.19-2"));
+        assert!(older(huge, "0.2.19-100000000000000000000000"));
+        assert!(older(huge, "0.2.19-a"));
+        assert!(older(huge, "0.2.19"));
     }
 
     #[test]
@@ -351,8 +316,36 @@ mod tests {
             None
         );
         // The clock was set back a day: by the monotonic clock it ends ten minutes on.
+        let versions = McpVersions::new("0.2.19", QUIET);
+        versions.saw_at("kumo-mcp/0.2.18", wall, mono);
         let back = wall - MINUTE * 60 * 24;
         assert!(versions.stale_at(back, mono + MINUTE * 9).is_some());
         assert_eq!(versions.stale_at(back, mono + MINUTE * 11), None);
+    }
+
+    #[test]
+    fn a_clock_set_back_after_the_observation_still_lets_it_expire() {
+        let versions = McpVersions::new("0.2.19", QUIET);
+        let (wall, mono) = (SystemTime::now(), Instant::now());
+        versions.saw_at("kumo-mcp/0.2.18", wall, mono);
+        // Wall clock reads only 5 minutes later, but 11 minutes passed on the monotonic one.
+        assert_eq!(
+            versions.stale_at(wall + MINUTE * 5, mono + MINUTE * 11),
+            None
+        );
+    }
+
+    #[test]
+    fn an_expired_notice_stays_retired_when_the_clock_goes_back() {
+        let versions = McpVersions::new("0.2.19", QUIET);
+        let (wall, mono) = (SystemTime::now(), Instant::now());
+        versions.saw_at("kumo-mcp/0.2.18", wall, mono);
+        assert_eq!(
+            versions.stale_at(wall + MINUTE * 11, mono + MINUTE * 11),
+            None
+        );
+        // Rolled back to just after the observation, monotonic barely moved: still gone.
+        assert_eq!(versions.stale_at(wall + MINUTE, mono), None);
+        assert!(versions.stale.lock().unwrap().is_none());
     }
 }

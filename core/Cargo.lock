@@ -2191,6 +2191,7 @@ dependencies = [
  "open",
  "qrcode",
  "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "subtle",

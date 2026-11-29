@@ -324,15 +324,17 @@ Relay knows only webhooks, the Earshot and the call; what a receiver makes of th
   into the event kinds it was built with, so a new kind can stall it. The API has no opt-in for new kinds. Instead
   kumo-mcp sends `User-Agent: kumo-mcp/<version>` on its relay requests; builds from before that send the shared
   `kumowatch/<version>` from `kumo_core::http`, and on `GET /v1/events` (which only kumo-mcp calls) that also counts as
-  kumo-mcp. After authorizing, the Relay (`mcp_version.rs`) compares the version to its own by SemVer precedence (a
-  prerelease is older than its release; build metadata is ignored). An older or unreadable one is remembered, an
+  kumo-mcp. After authorizing, the Relay (`mcp_version.rs`) parses the whole version with the `semver` crate (build metadata
+  must be valid too) and compares it to its own by SemVer precedence (a prerelease is older than its release; build
+  metadata has no precedence). An older or unreadable one is remembered, an
   unreadable one as `""` (shown as unknown, never verbatim), with the time of its last request. A current kumo-mcp
   doesn't clear it, since an old one may run beside it; the notice ends ten minutes after the old one's last request,
-  measured on the wall clock (an `Instant` stops while the computer sleeps), falling back to the monotonic clock if the
-  wall clock was set back. `GET /v1/status` carries it as `stale_kumo_mcp`. The tray reads `Relay::stale_mcp()` and
+  measured as the larger of wall-clock and monotonic time (an `Instant` stops while the computer sleeps; the wall clock
+  can be set back). An expired one is cleared, so a later clock change can't bring it back. `GET /v1/status` carries it as `stale_kumo_mcp`. The tray reads `Relay::stale_mcp()` and
   shows a short menu item; the Setup guide and the Settings window get it pushed as `agents.outdated` in each desktop
-  update, and the Settings page in a browser polls `GET /settings/mcp/outdated` while AI agents is open
-  (`/settings/mcp` also carries `outdated`). They ask the user to restart the AI agent that starts kumo-mcp, or the
+  update (in the Settings window that push is the only writer; the guide mirrors it into a `role="status"` region for
+  screen readers), and the Settings page in a browser polls `GET /settings/mcp/outdated` while AI agents is open
+  (`/settings/mcp` also carries `outdated`; only the latest request's reply may write the notice). They ask the user to restart the AI agent that starts kumo-mcp, or the
   standalone `serve-http` server. Additive, so `RELAY_API` stays.
 - **Status.** `POST /v1/desktop/status` `{availability, message?}`: an omitted `message` keeps the current one, `""`
   clears it. `setUserStatus` always sets both, so the Relay reads the message from the Desktop state just before
