@@ -896,6 +896,7 @@ fn new_config(space: &str, ntfy_topic: Option<String>) -> anyhow::Result<Config>
     getrandom::fill(&mut secret_bytes).map_err(|e| anyhow::anyhow!("no system randomness: {e}"))?;
     let secret: String = secret_bytes.iter().map(|b| format!("{b:02x}")).collect();
     let mut config = Config::template(&secret, space);
+    config.listen = format!("0.0.0.0:{}", config::free_port());
     config.ntfy = ntfy_topic.map(|topic| config::NtfyConfig {
         server: "https://ntfy.sh".into(),
         topic,
@@ -1120,6 +1121,7 @@ pub async fn run(
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .with_context(|| format!("cannot listen on {bind}; is another kumo-relay running?"))?;
+    let loopback = own_loopback(&listener).await?;
     let core_config = KumoConfig::default();
     let http = build_http_client()?;
     let auth = Arc::new(Auth::new(
@@ -1201,6 +1203,9 @@ pub async fn run(
             relay.stop_pairing_listeners();
         }
     };
+    if let Some(listener) = loopback {
+        relay.serve_beside(listener, &config);
+    }
     let served = serve(listener, relay.clone(), config.clone(), shutdown).await;
     relay.close_pairing_listeners().await;
     relay.reclaim_handed_off_call().await;
@@ -1214,6 +1219,31 @@ pub async fn run(
     Ok(())
 }
 
+/// The Settings window and the Setup guide open `127.0.0.1:<port>`. On macOS a program
+/// listening on that exact address takes those connections from a Relay that listens on every
+/// address, so the windows would show its pages (or nothing). Holding the address keeps them here,
+/// and a program already on it stops the start with a reason instead.
+async fn own_loopback(
+    main: &tokio::net::TcpListener,
+) -> anyhow::Result<Option<tokio::net::TcpListener>> {
+    let main = main.local_addr()?;
+    // Linux refuses another program's bind to 127.0.0.1 while this socket holds the port, and on
+    // Windows the second bind is refused even to this Relay itself.
+    if !cfg!(target_os = "macos") || !main.ip().is_unspecified() {
+        return Ok(None);
+    }
+    let loopback = std::net::SocketAddr::from(([127, 0, 0, 1], main.port()));
+    tokio::net::TcpListener::bind(loopback)
+        .await
+        .map(Some)
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "another program listens on {loopback}, so Settings and the Setup guide would open \
+                 its pages: quit it or change `listen` in relay.toml ({e})"
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1225,6 +1255,37 @@ mod tests {
         result: anyhow::Result<Option<&'static str>>,
     ) -> futures_util::future::BoxFuture<'a, anyhow::Result<Option<String>>> {
         Box::pin(async move { result.map(|s| s.map(String::from)) })
+    }
+
+    #[tokio::test]
+    async fn a_relay_on_every_address_also_holds_loopback() {
+        let main = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let port = main.local_addr().unwrap().port();
+        let loopback = own_loopback(&main).await.unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                loopback.unwrap().local_addr().unwrap(),
+                std::net::SocketAddr::from(([127, 0, 0, 1], port))
+            );
+        } else {
+            assert!(loopback.is_none());
+        }
+
+        let specific = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        assert!(own_loopback(&specific).await.unwrap().is_none());
+    }
+
+    /// The 0.2.20 case: another program on 127.0.0.1 took the Settings window's connections.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn another_program_on_loopback_stops_the_start() {
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = other.local_addr().unwrap().port();
+        let main = tokio::net::TcpListener::bind(("0.0.0.0", port))
+            .await
+            .unwrap();
+        let problem = own_loopback(&main).await.unwrap_err().to_string();
+        assert!(problem.contains(&format!("127.0.0.1:{port}")), "{problem}");
     }
 
     #[tokio::test]
@@ -1298,9 +1359,10 @@ mod tests {
         assert_eq!(created.space, "office");
         assert!(config::has_secret(&created.secret));
         assert!(created.local_until_paired);
+        assert!((config::DEFAULT_PORT..config::DEFAULT_PORT + 50).contains(&created.port()));
         assert_eq!(
             Config::load(&path).unwrap().bind_address(),
-            "127.0.0.1:8787"
+            format!("127.0.0.1:{}", created.port())
         );
 
         for text in [

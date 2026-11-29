@@ -95,7 +95,7 @@ flowchart LR
     end
     subgraph Mac["💻 Computer: macOS, Windows or Linux"]
         KS["Kumospace desktop<br/>--remote-debugging-port=9222"]
-        BK["Better Kumo tray app<br/>(supervisor + relay :8787)"]
+        BK["Better Kumo tray app<br/>(supervisor + relay :8790)"]
         BK -- "DevTools protocol<br/>(localhost)" --> KS
     end
     Cloud["☁️ Kumospace, Sendbird, Daily"]
@@ -109,7 +109,7 @@ flowchart LR
   Swift and Kotlin only draw it.
 - **Better Kumo on the computer** starts Kumospace desktop with a local debugging port and reads it. It sees what the
   desktop sees: floors, rooms, people, nudges, knocks, broadcasts and Public/Nearby Chat. It runs a small **relay**
-  (HTTP on port 8787) that the phone pairs with by QR code.
+  (HTTP on port 8790, or the next free one) that the phone pairs with by QR code.
 - **Notifications** come from the relay, filtered by your current status and your switches. iPhones get them through
   ntfy. Android can show them itself.
 

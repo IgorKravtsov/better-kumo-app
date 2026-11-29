@@ -57,7 +57,7 @@ impl<R> Default for Status<R> {
             config_problem: None,
             relay_problem: None,
             relay: None,
-            port: 8787,
+            port: kumo_relay::config::DEFAULT_PORT,
         }
     }
 }

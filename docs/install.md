@@ -14,7 +14,7 @@ runs Kumospace desktop. The sections are written so you can follow them top to b
  │    (talks to Kumospace,  │  cloud     │        │                                    │
  │     Sendbird, Daily      │            │ Better Kumo tray app (macOS/Windows/Linux)  │
  │     directly)            │            │  · starts and watches Kumospace             │
- │  · Desktop screen  ──────┼──HTTP──────┤  · relay on port 8787: map, move, status,   │
+ │  · Desktop screen  ──────┼──HTTP──────┤  · relay on port 8790: map, move, status,   │
  │  · notifications         │ (Tailscale │    mic/camera, calls, notifications         │
  └──────────────────────────┘  or LAN)   └─────────────────────────────────────────────┘
 ```
@@ -377,7 +377,7 @@ everything the computer side needs:
   without the port (from the Dock, Start menu or launcher), it restarts it: automatically when it was just opened,
   otherwise from the menu. If you close Kumospace, it opens it again, unless *Keep Kumospace open* is off in its menu.
 - **Signs itself in.** Takes the sign-in from Kumospace desktop.
-- **Runs the relay.** The relay is the small HTTP service (port 8787) that the phone talks to. It serves the Desktop
+- **Runs the relay.** The relay is the small HTTP service (port 8790, or the next free one when it is taken) that the phone talks to. It serves the Desktop
   screen, hands calls over and sends notifications.
 - **Pairs phones by QR code.**
 - **Its own windows.** The *Setup guide* and *Settings* open as windows of Better Kumo (the system WebView: WebKit
@@ -549,7 +549,7 @@ join another network after opening the page, open **Pair a phone…** again (or 
 the phone works only on that network.
 - Give the computer a fixed address in the router, or the link breaks when the address changes.
 - The firewall may ask to allow incoming connections for Better Kumo (macOS, Windows): allow it on private
-  networks. On Linux with `ufw`, run `sudo ufw allow 8787/tcp`.
+  networks. On Linux with `ufw`, run `sudo ufw allow 8790/tcp`.
 
 ### 6.3 Pair the phone
 
@@ -604,10 +604,10 @@ kumo-cli login --from-desktop
 kumo-cli transfer-token | cargo run --release -p kumo-relay -- login --token-stdin
 
 scripts/install-relay.sh                            # ~/.local/bin/kumo-relay + launchd agent com.kumowatch.relay
-kumo-relay pair --url http://<tailscale-or-lan-address>:8787   # prints the link to open on the phone
+kumo-relay pair --url http://<tailscale-or-lan-address>:8790   # prints the link to open on the phone
 ```
 
-- `init` writes `~/.config/kumowatch/relay.toml` (mode 600): the listen address `0.0.0.0:8787`, a random `secret`
+- `init` writes `~/.config/kumowatch/relay.toml` (mode 600): the listen address `0.0.0.0:8790` (or the next free port), a random `secret`
   for the phone, the space, ntfy and APNs settings, and `desktop_cdp`.
   It listens there from the start; only a `relay.toml` that Better Kumo creates waits for the first phone
   (`local_until_paired = true`, see §6.2). Remove that line to open it to the network by hand.
@@ -619,10 +619,10 @@ kumo-relay pair --url http://<tailscale-or-lan-address>:8787   # prints the link
 - Logs: `~/Library/Logs/kumowatch/relay.log`. Restart with
   `launchctl kickstart -k gui/$(id -u)/com.kumowatch.relay`; stop with `launchctl bootout gui/$(id -u)/com.kumowatch.relay`.
 - Kumospace started from the Dock has no debugging port; start it with the `open` command above.
-- Run either this service or the Better Kumo app, not both: they would fight over port 8787. Better Kumo reuses the
+- Run either this service or the Better Kumo app, not both: they would fight over the port. Better Kumo reuses the
   same `relay.toml` and data, so paired phones keep working when you switch.
 
-Test from the phone's browser: `http://<address>:8787/v1/status` must answer `401` (reachable, no secret yet).
+Test from the phone's browser: `http://<address>:8790/v1/status` must answer `401` (reachable, no secret yet).
 
 ### 6.5 Record and transcribe meetings (optional module)
 
@@ -630,7 +630,7 @@ Meetings are an optional part of Better Kumo: the app itself stays small, and th
 model are downloaded only if you want them.
 
 1. In the Better Kumo menu, choose **Settings…** → **Meetings**, or install it in the Setup guide's meetings step.
-   (Settings is the relay's page `http://127.0.0.1:8787/settings`; it opens only on this computer, also in a
+   (Settings is the relay's page `http://127.0.0.1:8790/settings`; it opens only on this computer, also in a
    browser.)
 2. Under **Meetings module**, click **Install**. Better Kumo downloads the transcriber for your computer from the
    GitHub release of your version (checked against its SHA-256) and the speech model (about 575 MB), into
@@ -1056,7 +1056,7 @@ Updates keep sign-in, chat cache and settings on all platforms.
 | `build-ios-device.sh`: "No profiles for … were found" / "bundle identifier is not available" | Sign in to Xcode → Settings → Accounts. Use `--bundle-id com.<yourname>.kumowatch`. |
 | `build-ios-device.sh`: "No iPhone found" | Connect and unlock the phone; trust the Mac; check `xcrun devicectl list devices`. |
 | Desktop screen: "Kumospace desktop is not connected" | Kumospace runs without the debugging port: Better Kumo menu → *Restart Kumospace for phone control* (§6.1). With the plain relay (§6.4): restart Kumospace with `--remote-debugging-port=9222`, or check `desktop_cdp` in `relay.toml`. |
-| Desktop screen: connection timeout / "failed to connect" | Wrong URL or the computer is asleep, off Tailscale, or the firewall blocks it. Open `http://<address>:8787/v1/status` on the phone. |
+| Desktop screen: connection timeout / "failed to connect" | Wrong URL or the computer is asleep, off Tailscale, or the firewall blocks it. Open `http://<address>:8790/v1/status` on the phone. |
 | Phone: "Better Kumo on the computer is older than this app" / a notification switch flips back | The relay runs an older Better Kumo. Update it on the computer the phone is paired with (the *Relay* address in the app), then restart it. |
 | Desktop screen: "Wrong relay secret" | The secret changed (new `init`). Pair again: Better Kumo → *Pair a phone…*. |
 | Call from phone: "exp-token" / drops after a while | Fixed automatically: the app asks the desktop for a fresh Daily token. If it repeats, restart Kumospace desktop. |
