@@ -1,3 +1,4 @@
+import AVFoundation
 import ImageIO
 import SwiftUI
 import UIKit
@@ -23,6 +24,7 @@ final class ImageStore {
     private let images = NSCache<NSString, UIImage>()
     private let bytes = NSCache<NSString, NSData>()
     private var loading: [String: Task<UIImage?, Never>] = [:]
+    private var videoFailedAt: [String: Date] = [:]
 
     private init() {
         images.totalCostLimit = 96 * 1024 * 1024
@@ -61,6 +63,29 @@ final class ImageStore {
         loading[key] = nil
         if let image { images.setObject(image, forKey: key as NSString, cost: Self.cost(image)) }
         return image
+    }
+
+    func videoFrame(_ url: String) async -> UIImage? {
+        let key = "v|" + Self.key(url, nil)
+        if let hit = images.object(forKey: key as NSString) { return hit }
+        if let running = loading[key] { return await running.value }
+        if let failed = videoFailedAt[key], Date().timeIntervalSince(failed) < 300 { return nil }
+        guard let target = URL(string: url) else { return nil }
+        let maxPixel = ImageSize.preview.maxPixel
+        let task = Task.detached(priority: .userInitiated) { await Self.firstFrame(target, maxPixel: maxPixel) }
+        loading[key] = task
+        let image = await task.value
+        loading[key] = nil
+        if let image { images.setObject(image, forKey: key as NSString, cost: Self.cost(image)) }
+        videoFailedAt[key] = image == nil ? Date() : nil
+        return image
+    }
+
+    nonisolated static func firstFrame(_ url: URL, maxPixel: CGFloat) async -> UIImage? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxPixel, height: maxPixel)
+        return (try? await generator.image(at: .zero).image).map { UIImage(cgImage: $0) }
     }
 
     static let localScheme = "local:"

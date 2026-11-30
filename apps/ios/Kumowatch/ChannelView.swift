@@ -1,3 +1,4 @@
+import AVFoundation
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -8,6 +9,7 @@ private let limits = attachmentLimits()
 struct PendingAttachment: Identifiable {
     let id = UUID()
     let name: String
+    let mimeType: String
     let data: Data
     let thumbnail: UIImage?
 }
@@ -33,6 +35,7 @@ struct ChannelView: View {
     @State private var initialScrollDone = false
     @State private var initialUnread: Int?
     @State private var viewer: String?
+    @State private var video: String?
     @State private var showDetails = false
     @State private var showGifs = false
     @State private var reactingTo: MessageItem?
@@ -125,6 +128,9 @@ struct ChannelView: View {
         .fullScreenCover(isPresented: Binding(get: { viewer != nil }, set: { if !$0 { viewer = nil } })) {
             if let viewer { ImageViewer(url: viewer) }
         }
+        .fullScreenCover(isPresented: Binding(get: { video != nil }, set: { if !$0 { video = nil } })) {
+            if let video { VideoViewer(url: video) }
+        }
         .task { model.refreshQuickReactions() }
         .sheet(isPresented: $showGifs) {
             GifPicker { gif in sendGif(gif) }
@@ -192,7 +198,8 @@ struct ChannelView: View {
             grouped: isGrouped,
             onReaction: { key in react(message, key) },
             onReplies: { if thread == nil { openThread = message } },
-            onImage: { viewer = $0 }
+            onImage: { viewer = $0 },
+            onVideo: { video = $0 }
         )
         .id(message.id)
         .contentShape(Rectangle())
@@ -292,6 +299,12 @@ struct ChannelView: View {
                             }
                             .frame(width: 64, height: 64)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay {
+                                if attachment.mimeType.hasPrefix("video/") {
+                                    Image(systemName: "play.circle.fill").font(.title2)
+                                        .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.5))
+                                }
+                            }
                             Button {
                                 attachments.removeAll { $0.id == attachment.id }
                             } label: {
@@ -324,7 +337,7 @@ struct ChannelView: View {
                     selection: $picks,
                     maxSelectionCount: max(1, remaining),
                     selectionBehavior: .ordered,
-                    matching: .images
+                    matching: .any(of: [.images, .videos])
                 ) {
                     Image(systemName: "photo.badge.plus").font(.title3)
                 }
@@ -383,7 +396,7 @@ struct ChannelView: View {
                 try? await model.core.sendMessage(
                     channelUrl: channelUrl,
                     text: text,
-                    files: files.map { OutgoingFile(name: $0.name, mimeType: "image/jpeg", data: $0.data) },
+                    files: files.map { OutgoingFile(name: $0.name, mimeType: $0.mimeType, data: $0.data) },
                     parentId: parentId
                 )
             }
@@ -414,13 +427,57 @@ struct ChannelView: View {
     }
 
     private func prepare(_ item: PhotosPickerItem) async -> PendingAttachment? {
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) { return await prepareVideo(item) }
         guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
         let prepared = await Task.detached(priority: .userInitiated) { () -> (Data, UIImage?)? in
             guard let jpeg = ImageStore.jpeg(data, limits: limits) else { return nil }
             return (jpeg, ImageStore.decode(jpeg, maxPixel: ImageSize.preview.maxPixel))
         }.value
         guard let (jpeg, thumbnail) = prepared else { return nil }
-        return PendingAttachment(name: "photo-\(UUID().uuidString.prefix(8).lowercased()).jpg", data: jpeg, thumbnail: thumbnail)
+        return PendingAttachment(
+            name: "photo-\(UUID().uuidString.prefix(8).lowercased()).jpg", mimeType: "image/jpeg", data: jpeg, thumbnail: thumbnail
+        )
+    }
+
+    private func prepareVideo(_ item: PhotosPickerItem) async -> PendingAttachment? {
+        guard let movie = try? await item.loadTransferable(type: PickedMovie.self) else { return nil }
+        defer { try? FileManager.default.removeItem(at: movie.url) }
+        let maxBytes = Int(limits.videoMaxBytes)
+        let maxPixel = ImageSize.preview.maxPixel
+        let encoded = await Task.detached(priority: .userInitiated) {
+            await Self.encodeVideo(movie.url, maxBytes: maxBytes, thumbnailPixels: maxPixel)
+        }.value
+        guard let (data, thumbnail) = encoded else {
+            model.notice = "This video is too long to send (the limit is \(limits.videoMaxBytes / 1_048_576) MB)"
+            return nil
+        }
+        return PendingAttachment(
+            name: "video-\(UUID().uuidString.prefix(8).lowercased()).mp4", mimeType: "video/mp4", data: data, thumbnail: thumbnail
+        )
+    }
+
+    /// Nonisolated so the non-Sendable export session and asset never cross an actor boundary.
+    nonisolated private static func encodeVideo(_ url: URL, maxBytes: Int, thumbnailPixels: CGFloat) async -> (Data, UIImage?)? {
+        let asset = AVURLAsset(url: url)
+        for preset in [AVAssetExportPreset1280x720, AVAssetExportPreset960x540, AVAssetExportPresetMediumQuality] {
+            guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
+            let out = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString).mp4")
+            defer { try? FileManager.default.removeItem(at: out) }
+            session.outputURL = out
+            session.outputFileType = .mp4
+            session.shouldOptimizeForNetworkUse = true
+            await session.export()
+            guard session.status == .completed,
+                  let size = try? out.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxBytes,
+                  let data = try? Data(contentsOf: out)
+            else { continue }
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: thumbnailPixels, height: thumbnailPixels)
+            let thumbnail = (try? await generator.image(at: .zero).image).map { UIImage(cgImage: $0) }
+            return (data, thumbnail)
+        }
+        return nil
     }
 
     private func decodeMentions(_ message: MessageItem) -> (String, [String: String]) {
@@ -469,6 +526,7 @@ struct MessageRowView: View {
     var onReaction: (String) -> Void = { _ in }
     var onReplies: () -> Void = {}
     var onImage: (String) -> Void = { _ in }
+    var onVideo: (String) -> Void = { _ in }
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -531,6 +589,13 @@ struct MessageRowView: View {
             } else {
                 ChatImage(url: message.fileUrl) { onImage(message.fileUrl) }
             }
+        } else if message.fileType.hasPrefix("video/") {
+            if message.fileUrl.isEmpty {
+                ChatImage(url: ImageStore.local(message.fileName))
+                    .overlay { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.9)) }
+            } else {
+                VideoPreview(url: message.fileUrl, name: message.fileName) { onVideo(message.fileUrl) }
+            }
         } else {
             Label(message.fileName.isEmpty ? "File" : message.fileName, systemImage: "paperclip").foregroundStyle(.tint)
         }
@@ -576,5 +641,53 @@ struct UnreadDivider: View {
             Rectangle().fill(.red).frame(height: 1)
         }
         .padding(.vertical, 6)
+    }
+}
+
+/// The picker deletes its source file after the import callback returns.
+struct PickedMovie: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { SentTransferredFile($0.url) } importing: { received in
+            let copy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("pick-\(UUID().uuidString).\(received.file.pathExtension)")
+            try FileManager.default.copyItem(at: received.file, to: copy)
+            return Self(url: copy)
+        }
+    }
+}
+
+struct VideoPreview: View {
+    let url: String
+    let name: String
+    let onTap: () -> Void
+    @State private var frame: UIImage?
+
+    var body: some View {
+        Button(action: onTap) {
+            if let frame {
+                let maxSide: CGFloat = 260
+                let scale = min(1, maxSide / max(frame.size.width, frame.size.height, 1))
+                Image(uiImage: frame).resizable().scaledToFill()
+                    .frame(width: max(40, frame.size.width * scale), height: max(40, frame.size.height * scale))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay {
+                        Image(systemName: "play.circle.fill").font(.largeTitle)
+                            .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.5))
+                    }
+            } else {
+                Label(name.isEmpty ? "Video" : name, systemImage: "play.rectangle.fill")
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(.secondarySystemFill)))
+                    .foregroundStyle(.tint)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name.isEmpty ? "Video" : name)
+        .task(id: url) {
+            frame = nil
+            frame = await ImageStore.shared.videoFrame(url)
+        }
     }
 }

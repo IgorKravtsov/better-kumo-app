@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.LruCache
 import androidx.compose.foundation.Image
@@ -61,6 +62,57 @@ object LocalPreviews {
     }
 
     fun get(url: String): ImageBitmap? = cache.get(url)
+}
+
+object VideoFrames {
+    private val cache = object : LruCache<String, ImageBitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+    }
+
+    // Retrievers block and ignore coroutine cancellation, so cap how many run at once.
+    private val permits = java.util.concurrent.Semaphore(2)
+    private val failedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun cached(url: String): ImageBitmap? = cache.get(stableKey(url))
+
+    /** Blocking. */
+    fun load(url: String): ImageBitmap? {
+        val key = stableKey(url)
+        cached(url)?.let { return it }
+        if (recentlyFailed(key)) return null
+        permits.acquire()
+        try {
+            cached(url)?.let { return it }
+            if (recentlyFailed(key)) return null
+            val frame = runCatching {
+                MediaMetadataRetriever().run {
+                    try {
+                        setDataSource(url, emptyMap())
+                        if (android.os.Build.VERSION.SDK_INT >= 27) {
+                            getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, PREVIEW_PIXELS, PREVIEW_PIXELS)
+                        } else {
+                            getFrameAtTime(0)
+                        }
+                    } finally {
+                        release()
+                    }
+                }
+            }.getOrNull()
+            if (frame == null) {
+                failedAt[key] = System.currentTimeMillis()
+                return null
+            }
+            failedAt.remove(key)
+            return thumbnail(frame).also { cache.put(key, it) }
+        } finally {
+            permits.release()
+        }
+    }
+
+    private fun recentlyFailed(key: String): Boolean =
+        failedAt[key]?.let { System.currentTimeMillis() - it < RETRY_AFTER_MS } ?: false
+
+    private const val RETRY_AFTER_MS = 5 * 60_000L
 }
 
 private fun stableKey(url: String): String {

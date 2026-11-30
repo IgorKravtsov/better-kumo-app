@@ -103,6 +103,10 @@ class AppState(private val context: Context) : AppListener {
 
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val notices: SharedFlow<String> = _notices.asSharedFlow()
+
+    fun notice(text: String) {
+        _notices.tryEmit(text)
+    }
     private val _joinFailed = MutableStateFlow(false)
     /** State, not an event: a call screen that opens after the rejection must still close. */
     val joinFailed: StateFlow<Boolean> = _joinFailed.asStateFlow()

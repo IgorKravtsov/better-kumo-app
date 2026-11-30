@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -30,6 +31,29 @@ struct PeopleList: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
         }
+    }
+}
+
+struct VideoViewer: View {
+    let url: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            VideoPlayer(player: player).ignoresSafeArea()
+            Button { dismiss() } label: {
+                Image(systemName: "xmark.circle.fill").font(.title).foregroundStyle(.white)
+            }
+            .padding()
+        }
+        .onAppear {
+            guard player == nil, let link = URL(string: url) else { return }
+            player = AVPlayer(url: link)
+            player?.play()
+        }
+        .onDisappear { player?.pause() }
     }
 }
 
