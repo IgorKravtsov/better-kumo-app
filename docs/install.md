@@ -718,7 +718,7 @@ from the table above when it isn't on `PATH`), for example in `claude_desktop_co
 | `get_attachment` | the file of a message: images come back for the agent to see; every file is saved to `~/.local/share/kumowatch-mcp/attachments/` |
 | `search_messages` | search what is synced to this computer by text, sender, conversation and time |
 | `check_events` | messages and office events that matched your rules since the last check; answers at once (see below) |
-| `send_message` | send as you: text (Markdown, `<@USER_ID>` mentions), a thread reply, local files |
+| `send_message` | send as you: text (Markdown, `<@USER_ID>` mentions), a thread reply, local files (over HTTP: uploaded files, see below) |
 | `react`, `mark_read`, `edit_message`, `delete_message` | the rest of what you can do with a message; edit and delete only your own |
 
 Reading never marks anything as read.
@@ -824,8 +824,25 @@ codex mcp add kumo --url http://office-mac.local:8788/mcp --bearer-token-env-var
   the token elsewhere.
 - `--read-only` and `--self-only` work as above: `kumo-mcp --read-only serve-http`. The *Let AI agents use my chat*
   switch applies too.
-- Over HTTP `send_message` can't attach files: the paths would be read on the office computer, not the agent's.
-  `get_attachment` and `include_images` return images and text files but not where they were saved.
+- Files of any kind (photos, videos, PDFs, archives, …) travel over the same HTTP server, with the same token, so
+  every computer that uses it can send and receive them:
+  - **Send.** `PUT /files/<file name>` (URL-encoded, up to 25 MB) answers `{"upload": "<id>", "name", "type", "bytes"}`;
+    pass the id in `send_message`'s `uploads` (instead of `files`, whose paths would be read on the office computer).
+    The office computer keeps an upload in memory for at most an hour and loses it on restart. A send uses it up,
+    even one that fails, so upload it again to retry.
+  - **Receive.** `GET /attachment?channel=<channel>&message_id=<id>` returns the file of a message with its type and
+    name; `get_attachment` gives this path in its `download`. Images and text files also come back in the tool's
+    answer, as before.
+  - The agent learns both from the tools' descriptions and does it with curl, for example:
+
+    ```bash
+    printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
+      curl -fsS -K - -T ./report.pdf 'http://HOST:8788/files/report.pdf'          # → {"upload":"…",…}
+    printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
+      curl -fsS -K - -o photo.jpg 'http://HOST:8788/attachment?channel=<channel>&message_id=<id>'
+    ```
+
+  - `--read-only` refuses uploads (403); `--self-only` still sends them only to your notes channel.
 - One `serve-http` serves every agent that connects; keep it running (e.g. in a terminal or as a login item). Stop it
   with Ctrl-C. AI note settings (and their exceptions) apply to the next message without a restart.
 - As a launchd agent in `~/Library/LaunchAgents` that runs `kumo-mcp` from `Better Kumo.app` (directly or through the

@@ -299,11 +299,16 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
     let address = listener.local_addr()?;
     let connection = start_connection(options.connect);
     let shutdown = CancellationToken::new();
-    let router = http::router(
-        KumoServer::new(connection.clone(), options.server),
-        token,
-        shutdown.clone(),
-    );
+    let server = KumoServer::new(connection.clone(), options.server);
+    let sweeper = server.clone();
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(5 * 60));
+        loop {
+            every.tick().await;
+            sweeper.uploads().prune();
+        }
+    });
+    let router = http::router(server, token, shutdown.clone());
     eprintln!(
         "kumo-mcp: serving MCP on http://{address}{}; bearer token in {} (print it with `kumo-mcp token`)",
         http::MCP_PATH,
