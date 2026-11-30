@@ -30,6 +30,10 @@ pub fn pair_ips() -> Vec<IpAddr> {
     labelled_ips().map(|(_, ip)| IpAddr::V4(ip)).collect()
 }
 
+pub fn agent_address() -> Option<(&'static str, Ipv4Addr)> {
+    labelled_ips().min_by_key(|(label, _)| *label != "Tailscale")
+}
+
 fn labelled_ips() -> impl Iterator<Item = (&'static str, Ipv4Addr)> {
     if_addrs::get_if_addrs()
         .unwrap_or_default()

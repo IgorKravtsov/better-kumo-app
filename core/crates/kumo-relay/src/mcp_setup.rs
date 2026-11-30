@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 const SERVER: &str = "kumo";
+const HTTP_PORT: u16 = 8788;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct AgentSetup {
@@ -14,11 +15,23 @@ pub struct AgentSetup {
     pub remove: String,
 }
 
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct RemoteSetup {
+    pub network: Option<&'static str>,
+    pub serve: String,
+    pub token: String,
+    pub rotate: String,
+    pub url: String,
+    pub claude: String,
+    pub codex: String,
+}
+
 #[derive(Serialize, Debug)]
 pub struct McpSetup {
     pub binary: String,
     pub watch: String,
     pub agents: Vec<AgentSetup>,
+    pub remote: RemoteSetup,
 }
 
 pub fn current() -> McpSetup {
@@ -48,7 +61,39 @@ pub fn current() -> McpSetup {
             },
         ],
         watch: format!("{} watch", posix_quote(&binary)),
+        remote: remote(
+            &invocation(&quoted, cfg!(windows)),
+            crate::network::agent_address(),
+        ),
         binary,
+    }
+}
+
+fn remote(program: &str, address: Option<(&'static str, std::net::Ipv4Addr)>) -> RemoteSetup {
+    let (network, host, listen) = match address {
+        Some((label, ip)) => (Some(label), ip.to_string(), ip.to_string()),
+        None => (None, "<this-computer>".into(), "0.0.0.0".into()),
+    };
+    let url = format!("http://{host}:{HTTP_PORT}/mcp");
+    RemoteSetup {
+        network,
+        serve: format!("{program} serve-http --listen {listen}:{HTTP_PORT}"),
+        token: format!("{program} token"),
+        rotate: format!("{program} token --rotate"),
+        claude: format!(
+            "claude mcp add --scope user --transport http {SERVER} {url} --header \"Authorization: Bearer <token>\""
+        ),
+        codex: format!("codex mcp add {SERVER} --url {url} --bearer-token-env-var KUMO_MCP_TOKEN"),
+        url,
+    }
+}
+
+/// PowerShell reads a quoted path as a string, not a program to run, unless it follows `&`.
+fn invocation(quoted: &str, windows: bool) -> String {
+    if windows && quoted.starts_with('"') {
+        format!("& {quoted}")
+    } else {
+        quoted.into()
     }
 }
 
@@ -191,6 +236,57 @@ mod tests {
             posix_quote(r"C:\kumo\kumo-mcp.exe"),
             r"'C:\kumo\kumo-mcp.exe'"
         );
+    }
+
+    #[test]
+    fn remote_agents_use_the_tailscale_address() {
+        let r = remote(
+            "/usr/bin/kumo-mcp",
+            Some(("Tailscale", std::net::Ipv4Addr::new(100, 84, 12, 7))),
+        );
+        assert_eq!(r.network, Some("Tailscale"));
+        assert_eq!(
+            r.serve,
+            "/usr/bin/kumo-mcp serve-http --listen 100.84.12.7:8788"
+        );
+        assert_eq!(r.token, "/usr/bin/kumo-mcp token");
+        assert_eq!(r.url, "http://100.84.12.7:8788/mcp");
+        assert!(
+            r.claude
+                .contains("--transport http kumo http://100.84.12.7:8788/mcp"),
+            "{}",
+            r.claude
+        );
+        assert!(
+            r.codex.contains("--url http://100.84.12.7:8788/mcp"),
+            "{}",
+            r.codex
+        );
+    }
+
+    #[test]
+    fn a_quoted_windows_program_is_run_with_the_call_operator() {
+        let program = invocation(r#""C:\Program Files\Better Kumo\kumo-mcp.exe""#, true);
+        let r = remote(&program, None);
+        assert_eq!(
+            r.serve,
+            r#"& "C:\Program Files\Better Kumo\kumo-mcp.exe" serve-http --listen 0.0.0.0:8788"#
+        );
+        assert!(r.token.starts_with("& \""), "{}", r.token);
+        assert!(r.rotate.starts_with("& \""), "{}", r.rotate);
+        assert_eq!(
+            invocation(r"C:\kumo\kumo-mcp.exe", true),
+            r"C:\kumo\kumo-mcp.exe"
+        );
+        assert_eq!(invocation("'/A B/kumo-mcp'", false), "'/A B/kumo-mcp'");
+    }
+
+    #[test]
+    fn without_a_network_address_remote_agents_get_a_placeholder() {
+        let r = remote("kumo-mcp", None);
+        assert_eq!(r.network, None);
+        assert_eq!(r.serve, "kumo-mcp serve-http --listen 0.0.0.0:8788");
+        assert_eq!(r.url, "http://<this-computer>:8788/mcp");
     }
 
     #[test]
