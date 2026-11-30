@@ -93,11 +93,13 @@ pub fn declared_type(message: &MessageRow) -> String {
     }
 }
 
-/// Whether `get_attachment` can return the file's content itself; over HTTP other files are only downloaded
-/// when the agent fetches them, so they don't cross the network twice.
+/// Whether `get_attachment` may be able to return the file's content itself; over HTTP other files are only
+/// downloaded when the agent fetches them, so they don't cross the network twice. An unknown type might turn
+/// out to be text once the server's `Content-Type` is seen.
 pub fn shown_inline(message: &MessageRow) -> bool {
     let mime_type = declared_type(message);
-    mime_type.starts_with("image/")
+    mime_type == "application/octet-stream" && message.file_type.is_empty()
+        || mime_type.starts_with("image/")
         || mime_type.starts_with("text/")
         || mime_type == "application/json"
 }

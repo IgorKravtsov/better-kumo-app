@@ -695,9 +695,11 @@ impl KumoServer {
         if let Some(data) = file.inline_image {
             content.push(ContentBlock::image(data, file.mime_type));
         } else if file.mime_type.starts_with("text/") || file.mime_type == "application/json" {
-            let text = String::from_utf8_lossy(&file.data);
+            const PREVIEW_CHARS: usize = 100_000;
+            let prefix = &file.data[..file.data.len().min(4 * PREVIEW_CHARS)];
+            let text = String::from_utf8_lossy(prefix);
             content.push(ContentBlock::text(
-                text.chars().take(100_000).collect::<String>(),
+                text.chars().take(PREVIEW_CHARS).collect::<String>(),
             ));
         }
         Ok(content)
