@@ -9,10 +9,17 @@ struct ChatListView: View {
     @State private var filter = ChatFilter.all
     @State private var path: [String] = []
     @State private var picking = false
+    @State private var query = ""
+
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
 
     private var visible: [ChannelItem] {
-        model.channels.filter {
-            switch filter {
+        let q = trimmedQuery
+        return model.channels.filter {
+            if !q.isEmpty {
+                return $0.title.localizedStandardContains(q) || $0.lastMessageText.localizedStandardContains(q)
+            }
+            return switch filter {
             case .all: true
             case .unread: $0.unread > 0
             case .channels: $0.channelType == .channel
@@ -27,11 +34,17 @@ struct ChatListView: View {
                 NavigationLink(value: channel.url) { ChannelRowView(channel: channel) }
             }
             .listStyle(.plain)
+            .overlay {
+                if !trimmedQuery.isEmpty && visible.isEmpty { ContentUnavailableView.search(text: query) }
+            }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search chats")
             .safeAreaInset(edge: .top) {
-                Picker("Filter", selection: $filter) {
-                    ForEach(ChatFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                if trimmedQuery.isEmpty {
+                    Picker("Filter", selection: $filter) {
+                        ForEach(ChatFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6).background(.bar)
                 }
-                .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6).background(.bar)
             }
             .navigationTitle(model.space?.displayName ?? "Chat")
             .navigationBarTitleDisplayMode(.inline)
