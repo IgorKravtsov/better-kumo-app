@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -81,6 +82,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -649,20 +651,41 @@ private fun FileContent(message: MessageItem, onImage: (String) -> Unit) {
             }
         } else {
             val context = LocalContext.current
-            Row(
-                Modifier.padding(vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable {
-                        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(message.fileUrl), message.fileType)
-                        runCatching { context.startActivity(intent) }.onFailure {
-                            android.widget.Toast.makeText(context, "No app on this phone can play this video", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.PlayCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(message.fileName.ifBlank { "Video" }, color = MaterialTheme.colorScheme.primary)
+            val play = {
+                val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(message.fileUrl), message.fileType)
+                runCatching { context.startActivity(intent) }.onFailure {
+                    android.widget.Toast.makeText(context, "No app on this phone can play this video", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                Unit
+            }
+            val frame by produceState(VideoFrames.cached(message.fileUrl), message.fileUrl) {
+                value = VideoFrames.cached(message.fileUrl)
+                if (value == null) value = withContext(Dispatchers.IO) { VideoFrames.load(message.fileUrl) }
+            }
+            val shown = frame
+            if (shown != null) {
+                val pixelsPerDp = LocalDensity.current.density
+                val scale = minOf(1f, 260f / (maxOf(shown.width, shown.height, 1) / pixelsPerDp))
+                Box(
+                    Modifier.padding(vertical = 4.dp)
+                        .size((shown.width / pixelsPerDp * scale).coerceAtLeast(40f).dp, (shown.height / pixelsPerDp * scale).coerceAtLeast(40f).dp)
+                        .clip(RoundedCornerShape(8.dp)).clickable(onClick = play),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(shown, message.fileName.ifBlank { "Video" }, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    Icon(Icons.Filled.PlayCircle, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(48.dp))
+                }
+            } else {
+                Row(
+                    Modifier.padding(vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable(onClick = play)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.PlayCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(message.fileName.ifBlank { "Video" }, color = MaterialTheme.colorScheme.primary)
+                }
             }
         }
     } else {

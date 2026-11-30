@@ -594,12 +594,7 @@ struct MessageRowView: View {
                 ChatImage(url: ImageStore.local(message.fileName))
                     .overlay { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.9)) }
             } else {
-                Button { onVideo(message.fileUrl) } label: {
-                    Label(message.fileName.isEmpty ? "Video" : message.fileName, systemImage: "play.rectangle.fill")
-                        .padding(.horizontal, 12).padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(.secondarySystemFill)))
-                }
-                .buttonStyle(.plain).foregroundStyle(.tint)
+                VideoPreview(url: message.fileUrl, name: message.fileName) { onVideo(message.fileUrl) }
             }
         } else {
             Label(message.fileName.isEmpty ? "File" : message.fileName, systemImage: "paperclip").foregroundStyle(.tint)
@@ -659,6 +654,40 @@ struct PickedMovie: Transferable {
                 .appendingPathComponent("pick-\(UUID().uuidString).\(received.file.pathExtension)")
             try FileManager.default.copyItem(at: received.file, to: copy)
             return Self(url: copy)
+        }
+    }
+}
+
+struct VideoPreview: View {
+    let url: String
+    let name: String
+    let onTap: () -> Void
+    @State private var frame: UIImage?
+
+    var body: some View {
+        Button(action: onTap) {
+            if let frame {
+                let maxSide: CGFloat = 260
+                let scale = min(1, maxSide / max(frame.size.width, frame.size.height, 1))
+                Image(uiImage: frame).resizable().scaledToFill()
+                    .frame(width: max(40, frame.size.width * scale), height: max(40, frame.size.height * scale))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay {
+                        Image(systemName: "play.circle.fill").font(.largeTitle)
+                            .symbolRenderingMode(.palette).foregroundStyle(.white, .black.opacity(0.5))
+                    }
+            } else {
+                Label(name.isEmpty ? "Video" : name, systemImage: "play.rectangle.fill")
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(.secondarySystemFill)))
+                    .foregroundStyle(.tint)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name.isEmpty ? "Video" : name)
+        .task(id: url) {
+            frame = nil
+            frame = await ImageStore.shared.videoFrame(url)
         }
     }
 }
