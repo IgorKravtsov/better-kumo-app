@@ -95,13 +95,13 @@
 
 <section class="pane" id="pane-general" hidden>
   <h1>General</h1>
-  <p class="lead browser-only">Kumospace, start at login and the setup guide are in Better Kumo's Settings window: its menu → <b>Settings…</b></p>
+  <p class="lead browser-only">The Kumospace status and the setup guide are in Better Kumo's Settings window: its menu → <b>Settings…</b></p>
   <div class="card app-only">
     <div class="row"><span class="state" id="kumospace-state"></span><div class="grow"><div class="title">Kumospace</div><div class="sub" id="kumospace-text">Checking…</div></div>
       <button class="small" id="restart-kumospace" hidden>Restart Kumospace</button></div>
     <div class="row"><span class="state" id="relay-state"></span><div class="grow"><div class="title">Better Kumo</div><div class="sub" id="relay-text">Checking…</div></div></div>
   </div>
-  <div class="card app-only">
+  <div class="card" id="desktop-switches" hidden>
     <div class="row">
       <label for="start-at-login">Start Better Kumo at login<small>So your phone and agents find it when you open your computer.</small></label>
       <input type="checkbox" class="switch" id="start-at-login">
@@ -110,6 +110,7 @@
       <label for="keep-kumospace-open">Keep Kumospace open<small>Opens Kumospace again if it quits, so your phone stays connected.</small></label>
       <input type="checkbox" class="switch" id="keep-kumospace-open">
     </div>
+    <div class="message" id="desktop-message"></div>
   </div>
   <section class="card" id="updates" hidden>
     <div class="row">
@@ -227,6 +228,7 @@
       <div class="picker">
         <input type="text" id="folder" spellcheck="false">
         <button type="button" class="secondary" id="choose-folder">Choose…</button>
+        <button type="button" class="secondary" id="open-folder">Open</button>
       </div>
     </div>
   </div>
@@ -299,6 +301,13 @@
 <section class="pane" id="pane-agents" hidden>
 <h1>AI agents</h1>
 <p class="lead">kumo-mcp gives Claude Code, Codex and other AI agents your Kumospace chat. Run the command in Terminal, then start a new agent session.</p>
+<section class="card">
+  <div class="row">
+    <label for="agents-on">Let AI agents use my chat<small>Claude Code, Codex and other agents can read your Kumospace chat and send messages as you over MCP.</small></label>
+    <input type="checkbox" class="switch" id="agents-on" disabled>
+  </div>
+  <div class="message" id="agents-message"></div>
+</section>
 <section class="card" id="mcp">
   <div class="message error" id="mcp-outdated" hidden></div>
   <div id="mcp-agents"></div>
@@ -392,7 +401,7 @@ async function call({ method, path, body }) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
-  if (!res.ok) throw new Error(text || res.statusText);
+  if (!res.ok) throw Object.assign(new Error(text || res.statusText), { status: res.status });
   return text ? JSON.parse(text) : null;
 }
 
@@ -478,6 +487,8 @@ function showDirty() {
   $("save-bar").classList.toggle("dirty", dirty);
   $("unsaved").hidden = !dirty;
   $("discard").hidden = !dirty;
+  // Open goes to the saved folder, not to a path still being typed.
+  $("open-folder").disabled = changed.includes("folder");
   $("save").disabled = !dirty;
   if (dirty && $("save-message").classList.contains("ok")) $("save-message").textContent = "";
 }
@@ -1027,6 +1038,107 @@ $("report").addEventListener("click", async () => {
   }
 });
 
+// Switches saved over HTTP. While a save runs the switch stays disabled and refreshes leave it alone;
+// a failed save goes back to the last value the relay confirmed.
+function showSaved(message, error) {
+  message.textContent = error === "saving" ? "Saving…" : error ? String(error.message || error) : "Saved";
+  message.className = error && error !== "saving" ? "message error" : error ? "message" : "message ok";
+}
+
+const confirmed = {};
+let desktopSaving = false;
+let agentsSaving = false;
+// Bumped by every read and save, so a read that started before a save cannot land after it.
+let desktopSeq = 0;
+let agentsSeq = 0;
+
+function showDesktop(d) {
+  confirmed.start_at_login = d.start_at_login;
+  confirmed.keep_kumospace_open = d.keep_kumospace_open;
+  $("start-at-login").checked = d.start_at_login;
+  $("keep-kumospace-open").checked = d.keep_kumospace_open;
+}
+
+async function refreshDesktopSwitches(tries = 1) {
+  try {
+    const mine = ++desktopSeq;
+    const d = await call({ method: "GET", path: "/settings/desktop" });
+    if (desktopSaving || mine !== desktopSeq) return;
+    $("desktop-switches").hidden = false;
+    showDesktop(d);
+  } catch (e) {
+    // A relay running without the app has none of these; a relay that just started gets them within a second.
+    if (e.status !== 404) showSaved($("desktop-message"), e);
+    else if (tries > 1) setTimeout(() => refreshDesktopSwitches(tries - 1), 1000);
+  }
+}
+
+for (const [id, key] of [["start-at-login", "start_at_login"], ["keep-kumospace-open", "keep_kumospace_open"]]) {
+  $(id).addEventListener("change", async (e) => {
+    desktopSaving = true;
+    desktopSeq++;
+    for (const other of ["start-at-login", "keep-kumospace-open"]) $(other).disabled = true;
+    showSaved($("desktop-message"), "saving");
+    try {
+      showDesktop(await call({ method: "PUT", path: "/settings/desktop", body: { [key]: e.target.checked } }));
+      showSaved($("desktop-message"));
+    } catch (err) {
+      e.target.checked = confirmed[key];
+      showSaved($("desktop-message"), err);
+    } finally {
+      desktopSaving = false;
+      for (const other of ["start-at-login", "keep-kumospace-open"]) $(other).disabled = false;
+    }
+  });
+}
+
+let agentsReading = false;
+async function refreshAgents() {
+  if (agentsReading) return;
+  agentsReading = true;
+  try {
+    const mine = ++agentsSeq;
+    const a = await call({ method: "GET", path: "/settings/agents" });
+    if (agentsSaving || mine !== agentsSeq) return;
+    confirmed.agents = a.enabled;
+    $("agents-on").checked = a.enabled;
+    $("agents-on").disabled = false;
+  } catch (e) {
+    showSaved($("agents-message"), e);
+  } finally {
+    agentsReading = false;
+  }
+}
+
+$("agents-on").addEventListener("change", async () => {
+  const input = $("agents-on");
+  agentsSaving = true;
+  agentsSeq++;
+  input.disabled = true;
+  showSaved($("agents-message"), "saving");
+  try {
+    const a = await call({ method: "PUT", path: "/settings/agents", body: { enabled: input.checked } });
+    confirmed.agents = a.enabled;
+    input.checked = a.enabled;
+    showSaved($("agents-message"));
+  } catch (e) {
+    input.checked = confirmed.agents;
+    showSaved($("agents-message"), e);
+  } finally {
+    agentsSaving = false;
+    input.disabled = false;
+  }
+});
+
+$("open-folder").addEventListener("click", async () => {
+  $("save-message").textContent = "";
+  try {
+    await call({ method: "POST", path: "/settings/meetings/folder/open" });
+  } catch (e) {
+    showSaved($("save-message"), e);
+  }
+});
+
 const AUTO_UPDATE_NOTE = $("auto-update-note").textContent;
 const AUTO_UPDATE_CANNOT = "This copy of Better Kumo cannot update itself: installs from APT update with apt upgrade or Update in Terminal, and builds from source with git pull.";
 
@@ -1372,14 +1484,10 @@ window.betterKumo = {
     $("relay-text").textContent = d.relay.state === "on"
       ? "Running"
       : d.relay.state === "problem" ? d.relay.problem : "Starts once Kumospace is connected";
-    $("start-at-login").checked = d.settings.start_at_login;
-    $("keep-kumospace-open").checked = d.settings.keep_kumospace_open;
     if (d.agents) showMcpOutdated(d.agents.outdated);
   },
 };
 if (app) {
-  $("start-at-login").addEventListener("change", (e) => app.send({ action: "set", setting: "start_at_login", on: e.target.checked }));
-  $("keep-kumospace-open").addEventListener("change", (e) => app.send({ action: "set", setting: "keep_kumospace_open", on: e.target.checked }));
   $("restart-kumospace").addEventListener("click", () => app.send({ action: "restart_kumospace" }));
   $("open-guide").addEventListener("click", () => app.send({ action: "open_guide" }));
   $("open-log").addEventListener("click", () => app.send({ action: "open", link: "log" }));
@@ -1396,6 +1504,8 @@ refresh().then(refreshList);
 refreshMcp();
 refreshAiNote();
 refreshAutoUpdate();
+refreshDesktopSwitches(5);
+refreshAgents();
 refreshStorage(true);
 setInterval(() => refreshStorage(false), 30000);
 refreshRules();
@@ -1404,9 +1514,12 @@ addEventListener("focus", refreshPlaces);
 setInterval(refresh, 1000);
 setInterval(refreshList, 2000);
 addEventListener("focus", refreshMcp);
-setInterval(() => { if (!document.hidden && !$("pane-agents").hidden) refreshMcpOutdated(); }, 5000);
-addEventListener("focus", refreshAutoUpdate);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { refreshMcp(); refreshAutoUpdate(); } });
+// A paired phone can switch agent access too.
+setInterval(() => { if (!document.hidden && !$("pane-agents").hidden) { refreshMcpOutdated(); refreshAgents(); } }, 5000);
+for (const f of [refreshAutoUpdate, refreshDesktopSwitches, refreshAgents]) addEventListener("focus", () => f());
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { refreshMcp(); refreshAutoUpdate(); refreshDesktopSwitches(); refreshAgents(); }
+});
 </script>
 </body>
 </html>

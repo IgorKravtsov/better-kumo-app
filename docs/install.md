@@ -375,19 +375,20 @@ everything the computer side needs:
 
 - **Kumospace with phone control.** Starts Kumospace desktop with a local debugging port. If Kumospace was opened
   without the port (from the Dock, Start menu or launcher), it restarts it: automatically when it was just opened,
-  otherwise from the menu. If you close Kumospace, it opens it again, unless *Keep Kumospace open* is off in its menu.
+  otherwise from the menu. If you close Kumospace, it opens it again, unless *Keep Kumospace open* is off in Settings →
+  General.
 - **Signs itself in.** Takes the sign-in from Kumospace desktop.
 - **Runs the relay.** The relay is the small HTTP service (port 8790, or the next free one when it is taken) that the phone talks to. It serves the Desktop
   screen, hands calls over and sends notifications.
 - **Pairs phones by QR code.**
 - **Its own windows.** The *Setup guide* and *Settings* open as windows of Better Kumo (the system WebView: WebKit
-  on macOS and Linux, WebView2 on Windows). Without WebView2 (an older Windows 10), Settings opens in the browser.
+  on macOS and Linux, WebView2 on Windows). Without WebView2 (an older Windows 10), Settings opens in the browser, with the same switches.
 
 **The Setup guide** opens by itself the first time Better Kumo starts on a computer it has not set up yet (no
 signed-in relay). It walks
 through connecting Kumospace (required), then, each optional: pairing a phone, the meetings module, AI agents, start at
-login and automatic updates. Every step can be opened from its sidebar once Kumospace is connected, and the guide
-opens again from the menu: **Setup guide…**. Closing it once Kumospace is connected counts as done. A computer that
+login, keeping Kumospace open and automatic updates. Every step can be opened from its sidebar once Kumospace is connected, and the guide
+opens again from the menu: **Help → Setup guide…**. Closing it once Kumospace is connected counts as done. A computer that
 was set up before the guide existed never shows it unasked.
 
 First **install Kumospace desktop** from kumospace.com, open it and sign in. Then install Better Kumo for your system.
@@ -413,7 +414,7 @@ Every build is on the **[latest release](https://github.com/IgorKravtsov/better-
    Right-click it → **Open** → **Open**. On newer macOS, open it once, then System Settings → Privacy & Security →
    **Open Anyway**. Or run `xattr -dr com.apple.quarantine "/Applications/Better Kumo.app"`.
 3. **Start it.** A person icon appears in the menu bar. Kumospace restarts once so the phone can control it.
-4. **Turn on *Start at login*** in its menu.
+4. **Turn on *Start at login*** in its menu → **Settings…** → General.
 5. **Keep the Mac awake** while you rely on it: System Settings → Energy → *Prevent automatic sleeping when the
    display is off*.
 
@@ -440,7 +441,7 @@ scripts/build-desktop-macos.sh          # → dist/Better Kumo.app and a zip nex
 4. A person icon appears in the notification area; click **^** next to the clock if it is hidden, and drag it out to
    keep it visible. Kumospace restarts once so the phone can control it.
 5. **Allow the firewall prompt** for *private networks*, so the phone can reach the relay.
-6. **Check that *Start at login*** is on in its menu (the installer turns it on unless you unticked it).
+6. **Check that *Start at login*** is on in Settings → General (the installer turns it on unless you unticked it).
 7. **Keep the PC awake:** Settings → System → Power → *Screen and sleep* → *When plugged in, put my device to sleep
    after*: **Never**.
 
@@ -484,7 +485,7 @@ installer and the zip into `dist\`.
    Ubuntu).
 3. **Start it** from the app menu (*Better Kumo*), or run `better-kumo &`.
 4. A person icon appears in the tray. Kumospace restarts once so the phone can control it.
-5. **Turn on *Start at login*** in its menu (it writes `~/.config/autostart/better-kumo.desktop`).
+5. **Turn on *Start at login*** in its menu → **Settings…** → General (it writes `~/.config/autostart/better-kumo.desktop`).
 6. **Keep the computer awake** while you rely on it: Settings → Power → *Automatic Suspend*: off.
 
 Better Kumo's windows need WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), which the APT package installs. The tarball with
@@ -504,17 +505,16 @@ The menu:
 
 | Item | Meaning |
 |---|---|
-| **Kumospace: running** | `starting…`, `closed` (when *Keep Kumospace open* is off), `not installed`, or `opened without phone control` (then use *Restart Kumospace for phone control*) |
+| **Kumospace: running** | `starting…`, `closed` (when *Keep Kumospace open* is off), `not installed`, or `opened without phone control` (then *Restart Kumospace for phone control* appears below *Open Kumospace*) |
 | **Phone control: desktop connected · 1 phone** | The relay sees Kumospace, and how many phones are paired. `phone is in the call` while the phone holds the call |
-| **Pair a phone…** | Opens Settings → Phones with the pairing codes (§6.3) |
+| **Meetings: listening** | What meeting recording is doing (§6.5) |
 | **Open Kumospace** | Brings Kumospace to the front |
-| **Restart Kumospace for phone control** | Enabled when Kumospace runs without the debugging port |
-| **Keep Kumospace open** | On (default): opens Kumospace again whenever it is closed. Off: a closed Kumospace stays closed; use *Open Kumospace*. Kumospace opened without phone control is still restarted once with it if it was just opened. Saved in `~/.config/kumowatch/better-kumo.json` |
-| **Settings…** | Opens the Settings window: General, Phones, Meetings, Recordings, AI agents |
-| **Setup guide…** | Opens the Setup guide again |
-| **Start at login** | Starts Better Kumo when you log in |
-| **Open log** | Opens the log file (paths below) |
-| **Report a problem…** | Opens Settings → *Report a problem*: write a title and what happened there, and **Open GitHub…** opens a new issue with them filled in. The recent log (names, ids, the space and paths it recognizes removed) goes with it only if you switch it on after reading it there, and is then also saved as a `better-kumo-log-….txt` file to drop onto the issue with screenshots. The phone apps have the same under *You → Report a problem* |
+| **Start recording now** | Records until you click **Stop recording**; enabled once the meetings module is installed |
+| **Settings…** | Opens the Settings window: General, Phones (pairing codes, §6.3), Meetings, Recordings, AI agents. Every switch is here: *Start at login*, *Keep Kumospace open* (on by default: opens Kumospace again whenever it is closed; saved in `~/.config/kumowatch/better-kumo.json`), *Install updates automatically*, *Start recording automatically*, *Let AI agents use my chat* |
+| **Help → Setup guide…** | Opens the Setup guide again |
+| **Help → Report a problem…** | Opens Settings → *Report a problem*: write a title and what happened there, and **Open GitHub…** opens a new issue with them filled in. The recent log (names, ids, the space and paths it recognizes removed) goes with it only if you switch it on after reading it there, and is then also saved as a `better-kumo-log-….txt` file to drop onto the issue with screenshots. The phone apps have the same under *You → Report a problem* |
+| **Help → Open log** | Opens the log file (paths below). The Help menu also shows the version |
+| **Check for updates** | Becomes **Update to 0.x.y and restart** when there is one (§8) |
 | **Quit Better Kumo** | If the phone holds the call, it gives the call back to the desktop first |
 
 Where Better Kumo keeps its files (`~` is your home folder, `C:\Users\<you>` on Windows):
@@ -541,9 +541,9 @@ A sleeping computer means no relay and no desktop presence.
 3. Nothing else: the pairing codes list the computer's Tailscale address first.
 
 Until you pair the first phone, Better Kumo answers only this computer: other devices on the network can't
-reach it. Opening **Pair a phone…** (or the guide's phone step) opens it to the network until Better Kumo quits; once a phone (or another app
+reach it. Opening Settings → **Phones** (or the guide's phone step) opens it to the network until Better Kumo quits; once a phone (or another app
 with the link, §6.7) has connected with the secret, it stays open, also after restarts. If you turn on Tailscale or
-join another network after opening the page, open **Pair a phone…** again (or restart Better Kumo) before you scan.
+join another network after opening the page, open Settings → **Phones** again (or restart Better Kumo) before you scan.
 
 **Same Wi-Fi only:** there is also a code for the computer's LAN address. Without Tailscale it is the only one, and
 the phone works only on that network.
@@ -553,7 +553,7 @@ the phone works only on that network.
 
 ### 6.3 Pair the phone
 
-1. In the Better Kumo menu, choose **Pair a phone…** (or use the Setup guide's phone step). Settings → Phones shows
+1. In the Better Kumo menu, choose **Settings…** → **Phones** (or use the Setup guide's phone step). It shows
    one QR code per address Better Kumo listens on, Tailscale first. In Settings opened in a browser, click **Show the
    pairing codes** first. The phone app itself: [iPhone](install-iphone.md),
    [Android](install-android.md).
@@ -635,15 +635,15 @@ model are downloaded only if you want them.
 2. Under **Meetings module**, click **Install**. Better Kumo downloads the transcriber for your computer from the
    GitHub release of your version (checked against its SHA-256) and the speech model (about 575 MB), into
    `~/.local/share/kumowatch-relay/`.
-3. Record by hand or automatically, both on the page and in the menu:
+3. Record by hand (on the page or from the menu) or automatically (switch it on in Settings → Meetings):
    - **Start recording now** records from that moment until you click **Stop recording**, whoever is around.
    - **Start recording automatically**: once the same people stay in earshot for 5 seconds, Better Kumo records the
      conversation (from the moment that group formed). It stops 5 seconds after you are alone or after 3 minutes of
      silence. A conversation with less than 20 seconds of speech is thrown away, also when you stop it by hand. After you
      stop it by hand, it does not start again until the people around you change.
 
-Each recording is transcribed on this computer when it ends. The menu shows what it is doing; **Open meetings folder**
-opens `~/Documents/Better Kumo/Meetings/`, one folder per meeting with `transcript.md`.
+Each recording is transcribed on this computer when it ends. The menu shows what it is doing; **Open** next to the
+folder in Settings → Meetings opens `~/Documents/Better Kumo/Meetings/`, one folder per meeting with `transcript.md`.
 
 When a recording starts, Better Kumo posts a short notice to Nearby Chat, so the people you're talking to know. Record
 people only with their consent.
@@ -749,7 +749,7 @@ Amy, answer messages from Bo and tell you when Cy comes to the floor. A rule is 
   the agent session (see Safety).
   The session has to stay open; nothing happens once it ends.
 
-**Turn it on or off.** The switch *AI agents can use my chat (MCP)* is in the Better Kumo menu on the computer and in the
+**Turn it on or off.** The switch *Let AI agents use my chat* is in Better Kumo's Settings → AI agents on the computer and in the
 phone app (You → Notifications relay; it appears once Better Kumo on the computer is updated to a version that has it).
 Both show the same setting, stored in `~/.config/kumowatch/agents.json`. It is on until you turn it off; a damaged
 file counts as off.
@@ -822,7 +822,7 @@ codex mcp add kumo --url http://office-mac.local:8788/mcp --bearer-token-env-var
   computer's Tailscale address) or `--listen 127.0.0.1:8788` behind an SSH tunnel.
 - New token: `kumo-mcp token --rotate`, then restart `serve-http` and update the agents. `--token-file <file>` keeps
   the token elsewhere.
-- `--read-only` and `--self-only` work as above: `kumo-mcp --read-only serve-http`. The *AI agents can use my chat (MCP)*
+- `--read-only` and `--self-only` work as above: `kumo-mcp --read-only serve-http`. The *Let AI agents use my chat*
   switch applies too.
 - Over HTTP `send_message` can't attach files: the paths would be read on the office computer, not the agent's.
   `get_attachment` and `include_images` return images and text files but not where they were saved.
@@ -1006,7 +1006,7 @@ Updates keep sign-in, chat cache and settings on all platforms.
 
 **In-app updates.** Better Kumo looks for a new release shortly after it starts and then a few times a day; **Check for updates** in its menu looks right away. When there is one, the menu shows **Update to 0.x.y and restart**: Better Kumo downloads the file for your computer, checks its minisign signature against the release key built into the app (`packaging/release-minisign.pub`), puts the new version in place and starts it again.
 
-- **Automatic updates**: turn on **Install updates automatically** in the menu or in Settings → Updates (off by default). Better Kumo then installs a new version as soon as it finds one while no meeting is being recorded or transcribed, no speech model is downloading and your phone is not in the call (with Kumospace closed it counts as free), and restarts. If one of those starts during the download, it waits until it ends before restarting; click the menu item to restart now, which also brings a call on the phone back to the computer. If an automatic install fails, it is not retried for that version: the menu offers **try again**. Turning the switch off does not stop a download already running. After an unattended update on macOS the next recording may ask for the microphone again. Installs from APT do not offer it, because the update would open a password prompt unasked: they update with `apt upgrade` or **Update in Terminal**. A build made with `scripts/build-desktop-macos.sh` counts as a release install and is replaced by the release.
+- **Automatic updates**: turn on **Install updates automatically** in Settings → General (off by default). Better Kumo then installs a new version as soon as it finds one while no meeting is being recorded or transcribed, no speech model is downloading and your phone is not in the call (with Kumospace closed it counts as free), and restarts. If one of those starts during the download, it waits until it ends before restarting; click the menu item to restart now, which also brings a call on the phone back to the computer. If an automatic install fails, it is not retried for that version: the menu offers **try again**. Turning the switch off does not stop a download already running. After an unattended update on macOS the next recording may ask for the microphone again. Installs from APT do not offer it, because the update would open a password prompt unasked: they update with `apt upgrade` or **Update in Terminal**. A build made with `scripts/build-desktop-macos.sh` counts as a release install and is replaced by the release.
 - **macOS**: it replaces `Better Kumo.app` where it is, so that folder must be writable (it is for `/Applications` on an admin account), and the app must not run straight from the downloaded zip (move it to Applications first). There is no "Open Anyway" step this time, because the app downloaded the file itself, not a browser. If macOS asks, allow Better Kumo under System Settings → Privacy & Security → App Management. The app has no Apple certificate, so macOS may ask again for permissions such as the microphone after an update.
 - **Windows**: it replaces `Better Kumo.exe` and `kumo-mcp.exe` in their folder; the old files are cleaned up by a later start once they are a day old.
 - **Linux, APT**: it installs the `.deb` with `apt-get`, asking for your password in a system prompt.
@@ -1058,13 +1058,13 @@ Updates keep sign-in, chat cache and settings on all platforms.
 | Desktop screen: "Kumospace desktop is not connected" | Kumospace runs without the debugging port: Better Kumo menu → *Restart Kumospace for phone control* (§6.1). With the plain relay (§6.4): restart Kumospace with `--remote-debugging-port=9222`, or check `desktop_cdp` in `relay.toml`. |
 | Desktop screen: connection timeout / "failed to connect" | Wrong URL or the computer is asleep, off Tailscale, or the firewall blocks it. Open `http://<address>:8790/v1/status` on the phone. |
 | Phone: "Better Kumo on the computer is older than this app" / a notification switch flips back | The relay runs an older Better Kumo. Update it on the computer the phone is paired with (the *Relay* address in the app), then restart it. |
-| Desktop screen: "Wrong relay secret" | The secret changed (new `init`). Pair again: Better Kumo → *Pair a phone…*. |
+| Desktop screen: "Wrong relay secret" | The secret changed (new `init`). Pair again: Better Kumo → *Settings…* → *Phones*. |
 | Call from phone: "exp-token" / drops after a while | Fixed automatically: the app asks the desktop for a fresh Daily token. If it repeats, restart Kumospace desktop. |
-| Better Kumo menu: "Problem: …" | Open the log from the menu. Sign-in problems usually mean Kumospace desktop is signed out: sign in there and restart Better Kumo. |
+| Better Kumo menu: "Problem: …" | Open the log from the menu: **Help → Open log**. Sign-in problems usually mean Kumospace desktop is signed out: sign in there and restart Better Kumo. |
 | Relay log (§6.4): "not signed in" / 401 from Kumospace | `kumo-cli login --from-desktop && kumo-cli transfer-token \| kumo-relay login --token-stdin`, then restart the relay. |
 | Sign-in link says expired | Tokens live a few minutes and work once. Create a new one. |
 | AI agent: "not signed in to Kumospace" (kumo-mcp) | Start Kumospace desktop through Better Kumo, then `kumo-mcp login`. `kumo-mcp check` must print your name. |
-| AI agent: "Access for AI agents is turned off" | Turn on *AI agents can use my chat (MCP)* in the Better Kumo menu or the phone app (§6.6). |
+| AI agent: "Access for AI agents is turned off" | Turn on *Let AI agents use my chat* in Better Kumo's Settings → AI agents or the phone app (§6.6). |
 | AI agent: "runs with --self-only" | The server was added with `--self-only`; add it again without the flag to write to others (§6.6). |
 | AI agent on another computer: 401 or can't connect (kumo-mcp serve-http) | Check that `serve-http` runs on the office computer and the agent sends `kumo-mcp token`'s current value; allow incoming connections for `kumo-mcp` in the macOS firewall (§6.6). |
 | Duplicate notifications | Android with *This phone* while also subscribed to the topic in ntfy: unsubscribe there. Or two relays run (Better Kumo and the §6.4 service, or the old Node watcher `com.kumowatch.service`): keep one. |
@@ -1084,8 +1084,8 @@ Updates keep sign-in, chat cache and settings on all platforms.
 | `~/.config/kumowatch/session.json` | kumo-cli and kumo-mcp session | wherever kumo-cli or kumo-mcp runs |
 | `~/.local/share/kumowatch-mcp/` | kumo-mcp chat cache and downloaded attachments | wherever kumo-mcp runs |
 | `~/.config/kumowatch/mcp-token` | bearer token of `kumo-mcp serve-http` | office computer |
-| `~/.config/kumowatch/auto-update.json` | the *Install updates automatically* switch (Better Kumo menu, Settings page) | office computer |
-| `~/.config/kumowatch/agents.json` | the *AI agents can use my chat (MCP)* switch (Better Kumo menu, phone app, kumo-mcp) | office computer |
+| `~/.config/kumowatch/auto-update.json` | the *Install updates automatically* switch (Settings → General) | office computer |
+| `~/.config/kumowatch/agents.json` | the *Let AI agents use my chat* switch (Settings → AI agents, phone app, kumo-mcp) | office computer |
 | Phone | session in Keystore (Android) / Keychain (iOS); relay URL and secret (iOS: shared with the widget through the keychain) | phone |
 
 None of these are in git. Never commit them or paste them into chats.

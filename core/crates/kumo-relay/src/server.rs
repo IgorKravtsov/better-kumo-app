@@ -57,6 +57,7 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
             post(start_meeting).delete(stop_meeting),
         )
         .route("/settings/meetings/folder", post(choose_meetings_folder))
+        .route("/settings/meetings/folder/open", post(open_meetings_folder))
         .route("/settings/meetings/list", get(meeting_list))
         .route("/settings/meetings/transcribe", post(transcribe_meetings))
         .route("/settings/meetings/open", post(open_meeting))
@@ -75,6 +76,11 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
         .route(
             "/settings/auto-update",
             get(auto_update).put(put_auto_update),
+        )
+        .route("/settings/agents", get(agents).put(put_agents))
+        .route(
+            "/settings/desktop",
+            get(desktop_switches).put(put_desktop_switches),
         )
         .route("/settings/watch", get(watch_list).put(put_watch_list))
         .route("/settings/watch/people", get(watch_people))
@@ -562,6 +568,31 @@ async fn open_meeting(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn open_meetings_folder(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<StatusCode> {
+    local_call(&peer, &headers, s.config.port())?;
+    let folder = s.relay.meetings_folder().ok_or((
+        StatusCode::CONFLICT,
+        "meetings need the Kumospace desktop app".into(),
+    ))?;
+    // The folder can be on a network drive that stalls.
+    tokio::task::spawn_blocking(move || {
+        use anyhow::Context;
+        std::fs::create_dir_all(&folder)
+            .with_context(|| format!("cannot create {}", folder.display()))?;
+        // The folder setting takes any path: never open a file that sits there.
+        anyhow::ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+        open::that_detached(&folder).with_context(|| format!("cannot open {}", folder.display()))
+    })
+    .await
+    .map_err(|e| rejected(anyhow::anyhow!("{e}")))?
+    .map_err(rejected)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn mcp_setup(
     State(s): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
@@ -715,6 +746,125 @@ async fn put_auto_update(
         )
     })?;
     Ok(auto_update_body(&s.relay))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AgentsSetting {
+    enabled: bool,
+}
+
+async fn agents(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<Json<AgentsSetting>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let relay = s.relay.clone();
+    // The file can be on a home directory mounted over the network.
+    let enabled = tokio::task::spawn_blocking(move || relay.agents_enabled())
+        .await
+        .map_err(|e| rejected(anyhow::anyhow!("{e}")))?;
+    Ok(Json(AgentsSetting { enabled }))
+}
+
+async fn put_agents(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> LocalResult<Json<AgentsSetting>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let setting: AgentsSetting = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad agents setting: {e}")))?;
+    let relay = s.relay.clone();
+    let enabled = tokio::task::spawn_blocking(move || {
+        relay.set_agents(setting.enabled)?;
+        kumo_core::Result::Ok(relay.agents_enabled())
+    })
+    .await
+    .map_err(|e| rejected(anyhow::anyhow!("{e}")))?
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot save the agents setting: {e}"),
+        )
+    })?;
+    Ok(Json(AgentsSetting { enabled }))
+}
+
+#[derive(serde::Serialize)]
+struct DesktopSwitchesBody {
+    start_at_login: bool,
+    keep_kumospace_open: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct DesktopSwitchesUpdate {
+    start_at_login: Option<bool>,
+    keep_kumospace_open: Option<bool>,
+}
+
+fn desktop_switches_of(relay: &Relay) -> LocalResult<std::sync::Arc<dyn crate::DesktopSwitches>> {
+    relay.desktop_switches().cloned().ok_or((
+        StatusCode::NOT_FOUND,
+        "these settings belong to the Better Kumo app".into(),
+    ))
+}
+
+/// Start at login asks the system (AppleScript on macOS), so it runs off the async workers.
+async fn apply_desktop_switches(
+    switches: std::sync::Arc<dyn crate::DesktopSwitches>,
+    update: DesktopSwitchesUpdate,
+) -> LocalResult<Json<DesktopSwitchesBody>> {
+    tokio::task::spawn_blocking(move || {
+        let failed = |what: &str, e: anyhow::Error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("cannot change {what}: {e:#}"),
+            )
+        };
+        if let Some(on) = update.start_at_login {
+            switches
+                .set_start_at_login(on)
+                .map_err(|e| failed("Start at login", e))?;
+        }
+        if let Some(on) = update.keep_kumospace_open {
+            switches
+                .set_keep_kumospace_open(on)
+                .map_err(|e| failed("Keep Kumospace open", e))?;
+        }
+        Ok(Json(DesktopSwitchesBody {
+            start_at_login: switches.start_at_login(),
+            keep_kumospace_open: switches.keep_kumospace_open(),
+        }))
+    })
+    .await
+    .map_err(|e| rejected(anyhow::anyhow!("{e}")))?
+}
+
+async fn desktop_switches(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<Json<DesktopSwitchesBody>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let no_change = DesktopSwitchesUpdate {
+        start_at_login: None,
+        keep_kumospace_open: None,
+    };
+    apply_desktop_switches(desktop_switches_of(&s.relay)?, no_change).await
+}
+
+async fn put_desktop_switches(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> LocalResult<Json<DesktopSwitchesBody>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let update: DesktopSwitchesUpdate = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad setting: {e}")))?;
+    apply_desktop_switches(desktop_switches_of(&s.relay)?, update).await
 }
 
 async fn watch_list(

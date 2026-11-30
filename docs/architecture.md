@@ -82,9 +82,12 @@ Native code renders, and owns the things that only the OS or a vendor SDK can do
     the config the running Relay started with (`Relay::config`), not relay.toml as it is now. Actions: `ready`, `set`
   with a fixed `Setting`, `open` with a fixed `Link`, `restart_kumospace` (one at a time, `kumospace::restarting`),
   `install_meetings`, `show_pairing`, `open_settings`, `finish`, `drag`, `zoom`, …; anything else is ignored.
-  Settings uses the bridge only for what the Relay does not own (Kumospace state, start at login, keep Kumospace
-  open); the rest of the page talks to the Relay's local `/settings/*` routes as in a browser, where General shows
-  only Updates. Settings opens only when the Relay listens on loopback or the wildcard (it is served at
+  Settings uses the bridge only for the Kumospace state, the guide, the log and dragging the window; the rest of the
+  page talks to the Relay's local `/settings/*` routes, the same in a browser. Start at login and keep Kumospace open
+  belong to the app: it registers them on each Relay as `kumo_relay::DesktopSwitches`, served at `GET` / `PUT
+  /settings/desktop` (404 on a Relay running without the app). Agent access is `/settings/agents`, and
+  `POST /settings/meetings/folder/open` opens the meetings folder (only if it is a folder). So when the WebView cannot
+  start, the browser page still has every switch. Settings opens only when the Relay listens on loopback or the wildcard (it is served at
   `127.0.0.1`), and in the browser if the WebView cannot start (WebView2 missing on an older Windows 10).
 - Only the app's pages load in its windows (`windows::may_navigate`): Settings may load only `/settings` (with a
   hash or query), and the guide only its initial built-in document, until it reports `ready`. IPC from the Settings
@@ -275,7 +278,7 @@ one-time Whisper model download.
   without a transcript (the app quit) is transcribed on the next start.
 - **Relay.** `kumo-relay` owns one `Meetings` per Desktop bridge (`meetings.rs` adapts `Desktop` to `MeetingPage`).
   The Settings page (`GET /settings`, JSON under `/settings/meetings`) installs or removes the module and edits
-  `[meetings]` in `relay.toml`; the tray's *Start recording automatically* switch flips `auto_start`, and *Start recording now* / *Stop recording*
+  `[meetings]` in `relay.toml`; the Settings window's *Start recording automatically* switch flips `auto_start`, and *Start recording now* / *Stop recording*
   (also `POST` / `DELETE /settings/meetings/recording`) record by hand. The page and its JSON
   answer only on loopback with a local `Host`, and the calls also need the page's `x-better-kumo` header and a local
   (or no) `Origin`, so another website open in the browser can't read or change them. When a Meeting

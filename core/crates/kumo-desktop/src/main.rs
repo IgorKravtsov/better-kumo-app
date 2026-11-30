@@ -20,7 +20,7 @@ use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::window::WindowId;
 use tokio::sync::watch;
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
 use actions::{Action, Link, Section, Setting};
@@ -39,25 +39,34 @@ const APP_NAME: &str = "Better Kumo";
 struct Items {
     kumospace: MenuItem,
     relay: MenuItem,
-    pair: MenuItem,
+    meetings: MenuItem,
     open_kumospace: MenuItem,
     restart: MenuItem,
-    keep_open: CheckMenuItem,
-    agents: CheckMenuItem,
-    mcp_outdated: MenuItem,
-    meetings: MenuItem,
     record_now: MenuItem,
-    auto_start: CheckMenuItem,
-    open_meetings: MenuItem,
+    mcp_outdated: MenuItem,
     settings: MenuItem,
     guide: MenuItem,
-    login: CheckMenuItem,
     log: MenuItem,
     report: MenuItem,
     update: MenuItem,
     update_in_terminal: MenuItem,
-    auto_update: CheckMenuItem,
     quit: MenuItem,
+}
+
+fn place(menu: &Menu, item: &MenuItem, anchor: &MenuId, before: bool, shown: bool) {
+    let entries = menu.items();
+    let at = |id: &MenuId| entries.iter().position(|e| e.id() == id);
+    match (shown, at(item.id())) {
+        (true, None) => {
+            if let Some(anchor) = at(anchor) {
+                let _ = menu.insert(item, if before { anchor } else { anchor + 1 });
+            }
+        }
+        (false, Some(_)) => {
+            let _ = menu.remove(item);
+        }
+        _ => {}
+    }
 }
 
 /// Runs after the previous instance has quit, so it never moves a log that process still writes.
@@ -179,35 +188,65 @@ fn autostart() -> Option<AutoLaunch> {
         .ok()
 }
 
-fn build_menu(keep_open: bool, updater: &Updater) -> (Menu, Items) {
+/// The switches the app owns, shared by its windows and the Settings page in a browser.
+struct Switches {
+    keep_open: Arc<AtomicBool>,
+    /// Cached: asking the system on every refresh can be slow.
+    login: AtomicBool,
+    settings_path: std::path::PathBuf,
+    /// Saving and the live value change together, so two calls cannot leave them disagreeing.
+    keep_open_write: Mutex<()>,
+}
+
+impl Switches {
+    fn login(&self) -> bool {
+        self.login.load(Ordering::Relaxed)
+    }
+}
+
+impl kumo_relay::DesktopSwitches for Switches {
+    fn start_at_login(&self) -> bool {
+        let on = autostart()
+            .and_then(|a| a.is_enabled().ok())
+            .unwrap_or(self.login());
+        self.login.store(on, Ordering::Relaxed);
+        on
+    }
+
+    fn set_start_at_login(&self, on: bool) -> anyhow::Result<()> {
+        let auto = autostart().ok_or_else(|| anyhow::anyhow!("not available on this system"))?;
+        let result = if on { auto.enable() } else { auto.disable() };
+        self.login
+            .store(auto.is_enabled().unwrap_or(self.login()), Ordering::Relaxed);
+        Ok(result?)
+    }
+
+    fn keep_kumospace_open(&self) -> bool {
+        self.keep_open.load(Ordering::Relaxed)
+    }
+
+    fn set_keep_kumospace_open(&self, on: bool) -> anyhow::Result<()> {
+        let _write = self
+            .keep_open_write
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        settings::set_keep_kumospace_open(&self.settings_path, on)?;
+        self.keep_open.store(on, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+fn build_menu(updater: &Updater) -> (Menu, Items) {
     let items = Items {
         kumospace: MenuItem::new("Kumospace: starting…", false, None),
         relay: MenuItem::new("Phone control: starting…", false, None),
-        pair: MenuItem::new("Pair a phone…", true, None),
-        open_kumospace: MenuItem::new("Open Kumospace", true, None),
-        restart: MenuItem::new("Restart Kumospace for phone control", false, None),
-        keep_open: CheckMenuItem::new("Keep Kumospace open", true, keep_open, None),
-        agents: CheckMenuItem::new(
-            "AI agents can use my chat (MCP)",
-            true,
-            AgentAccess::load(&AgentAccess::default_path()).enabled,
-            None,
-        ),
-        mcp_outdated: MenuItem::new("", true, None),
         meetings: MenuItem::new("Meetings: starting…", false, None),
+        open_kumospace: MenuItem::new("Open Kumospace", true, None),
+        restart: MenuItem::new("Restart Kumospace for phone control", true, None),
         record_now: MenuItem::new("Start recording now", false, None),
-        auto_start: CheckMenuItem::new("Start recording automatically", false, false, None),
-        open_meetings: MenuItem::new("Open meetings folder", false, None),
+        mcp_outdated: MenuItem::new("", true, None),
         settings: MenuItem::new("Settings…", true, None),
         guide: MenuItem::new("Setup guide…", true, None),
-        login: CheckMenuItem::new(
-            "Start at login",
-            true,
-            autostart()
-                .and_then(|a| a.is_enabled().ok())
-                .unwrap_or(false),
-            None,
-        ),
         log: MenuItem::new("Open log", true, None),
         report: MenuItem::new("Report a problem…", true, None),
         update: MenuItem::new("Check for updates", true, None),
@@ -224,63 +263,61 @@ fn build_menu(keep_open: bool, updater: &Updater) -> (Menu, Items) {
             true,
             None,
         ),
-        auto_update: CheckMenuItem::new(
-            "Install updates automatically",
-            updater.install.installs_by_itself(),
-            AutoUpdate::load(&AutoUpdate::default_path()).enabled,
-            None,
-        ),
         quit: MenuItem::new(format!("Quit {APP_NAME}"), true, None),
     };
+    let help = Submenu::with_items(
+        "Help",
+        true,
+        &[
+            &items.guide,
+            &items.report,
+            &items.log,
+            &PredefinedMenuItem::separator(),
+            &MenuItem::new(
+                format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")),
+                false,
+                None,
+            ),
+        ],
+    )
+    .expect("help submenu");
     let menu = Menu::new();
     let _ = menu.append_items(&[
         &items.kumospace,
         &items.relay,
-        &PredefinedMenuItem::separator(),
-        &items.pair,
-        &items.open_kumospace,
-        &items.restart,
-        &items.keep_open,
-        &PredefinedMenuItem::separator(),
         &items.meetings,
-        &items.record_now,
-        &items.auto_start,
-        &items.open_meetings,
         &PredefinedMenuItem::separator(),
-        &items.agents,
+        &items.open_kumospace,
+        &items.record_now,
+        &PredefinedMenuItem::separator(),
         &items.settings,
-        &items.guide,
-        &items.login,
-        &items.log,
-        &items.report,
+        &help,
         &PredefinedMenuItem::separator(),
         &items.update,
-        &items.auto_update,
-        &PredefinedMenuItem::separator(),
         &items.quit,
-        &PredefinedMenuItem::separator(),
-        &MenuItem::new(
-            format!("Version {}", env!("CARGO_PKG_VERSION")),
-            false,
-            None,
-        ),
     ]);
     (menu, items)
 }
 
-fn refresh(items: &Items, status: &Status<Arc<Relay>>) {
+fn refresh(menu: &Menu, items: &Items, status: &Status<Arc<Relay>>, keep_open: bool) {
     let kumospace = match status.desktop_app {
         DesktopAppState::NotInstalled => "Kumospace: not installed",
-        DesktopAppState::NotRunning if items.keep_open.is_checked() => "Kumospace: starting…",
+        DesktopAppState::NotRunning if keep_open => "Kumospace: starting…",
         DesktopAppState::NotRunning => "Kumospace: closed",
         DesktopAppState::RunningWithoutPort { .. } => "Kumospace: opened without phone control",
         DesktopAppState::Running => "Kumospace: running",
     };
     items.kumospace.set_text(kumospace);
-    items.restart.set_enabled(matches!(
-        status.desktop_app,
-        DesktopAppState::RunningWithoutPort { .. }
-    ));
+    place(
+        menu,
+        &items.restart,
+        items.open_kumospace.id(),
+        false,
+        matches!(
+            status.desktop_app,
+            DesktopAppState::RunningWithoutPort { .. }
+        ),
+    );
     let relay = match (&status.relay, &status.problem) {
         (Some(relay), _) => {
             let relay = relay.status();
@@ -305,11 +342,6 @@ fn refresh(items: &Items, status: &Status<Arc<Relay>>) {
         (None, None) => "Phone control: starting…".into(),
     };
     items.relay.set_text(relay);
-    items.pair.set_enabled(status.relay.is_some());
-    let agents = AgentAccess::load(&AgentAccess::default_path()).enabled;
-    if items.agents.is_checked() != agents {
-        items.agents.set_checked(agents);
-    }
 
     let meetings = status.relay.as_ref().and_then(|r| r.meetings());
     let now_ms = std::time::SystemTime::now()
@@ -328,48 +360,29 @@ fn refresh(items: &Items, status: &Status<Arc<Relay>>) {
     } else {
         "Start recording now"
     });
-    items.auto_start.set_enabled(ready);
-    items.auto_start.set_checked(
-        status
-            .relay
-            .as_ref()
-            .is_some_and(|r| r.meetings_auto_start()),
-    );
-    items.open_meetings.set_enabled(meetings.is_some());
 }
 
 /// An AI agent, or a standalone `kumo-mcp serve-http`, keeps an old kumo-mcp running after an
 /// update until it restarts.
 fn refresh_mcp(menu: &Menu, items: &Items, status: &Status<Arc<Relay>>) {
     let stale = status.relay.as_ref().and_then(|r| r.stale_mcp());
-    let position = menu
-        .items()
-        .iter()
-        .position(|item| item.id() == items.mcp_outdated.id());
-    match (stale, position) {
-        (Some(stale), position) => {
-            let version = if stale.version.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", stale.version)
-            };
-            items.mcp_outdated.set_text(format!(
-                "⚠ kumo-mcp{version} is out of date · restart agent or server"
-            ));
-            if position.is_none()
-                && let Some(agents) = menu
-                    .items()
-                    .iter()
-                    .position(|i| i.id() == items.agents.id())
-            {
-                let _ = menu.insert(&items.mcp_outdated, agents + 1);
-            }
-        }
-        (None, Some(_)) => {
-            let _ = menu.remove(&items.mcp_outdated);
-        }
-        (None, None) => {}
+    if let Some(stale) = &stale {
+        let version = if stale.version.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", stale.version)
+        };
+        items.mcp_outdated.set_text(format!(
+            "⚠ kumo-mcp{version} is out of date · restart agent or server"
+        ));
     }
+    place(
+        menu,
+        &items.mcp_outdated,
+        items.settings.id(),
+        true,
+        stale.is_some(),
+    );
 }
 
 fn refresh_update(
@@ -408,25 +421,13 @@ fn refresh_update(
     items.update.set_enabled(enabled);
 
     let in_terminal = state.offered().is_some() && updater.install.terminal_command().is_some();
-    let position = menu
-        .items()
-        .iter()
-        .position(|item| item.id() == items.update_in_terminal.id());
-    match (in_terminal, position) {
-        (true, None) => {
-            if let Some(update) = menu
-                .items()
-                .iter()
-                .position(|i| i.id() == items.update.id())
-            {
-                let _ = menu.insert(&items.update_in_terminal, update + 1);
-            }
-        }
-        (false, Some(_)) => {
-            let _ = menu.remove(&items.update_in_terminal);
-        }
-        _ => {}
-    }
+    place(
+        menu,
+        &items.update_in_terminal,
+        items.update.id(),
+        false,
+        in_terminal,
+    );
 }
 
 struct WindowContext<'a> {
@@ -518,13 +519,7 @@ impl WindowContext<'_> {
     }
 }
 
-fn apply(
-    action: Action,
-    from: WindowId,
-    cx: &mut WindowContext,
-    items: &Items,
-    keep_open: &AtomicBool,
-) {
+fn apply(action: Action, from: WindowId, cx: &mut WindowContext, switches: &Switches) {
     let relay = cx.status.relay.clone();
     match action {
         Action::Ready => {
@@ -545,10 +540,14 @@ fn apply(
                     let _ = open::that(url);
                 }
                 (None, Some(path)) => {
-                    if link == Link::MeetingsFolder {
-                        let _ = std::fs::create_dir_all(&path);
+                    // The folder setting takes any path: never open a file that sits there.
+                    if link == Link::MeetingsFolder
+                        && (std::fs::create_dir_all(&path).is_err() || !path.is_dir())
+                    {
+                        eprintln!("meetings: {} is not a folder", path.display());
+                    } else {
+                        let _ = open::that(path);
                     }
-                    let _ = open::that(path);
                 }
                 (None, None) => {}
             }
@@ -582,14 +581,7 @@ fn apply(
             cx.gatherer.refresh_soon();
         }
         Action::Set { setting, on } => {
-            set(
-                setting,
-                on,
-                relay.as_deref(),
-                items,
-                keep_open,
-                cx.settings_path,
-            );
+            set(setting, on, relay.as_deref(), switches);
             // The page flipped its switch already; the state it gets back shows what really happened.
             cx.windows.resend_all();
             cx.gatherer.refresh_soon();
@@ -599,35 +591,22 @@ fn apply(
     }
 }
 
-fn set(
-    setting: Setting,
-    on: bool,
-    relay: Option<&Relay>,
-    items: &Items,
-    keep_open: &AtomicBool,
-    settings_path: &std::path::Path,
-) {
+fn set(setting: Setting, on: bool, relay: Option<&Relay>, switches: &Switches) {
+    use kumo_relay::DesktopSwitches;
     match setting {
         Setting::Agents => {
             let path = AgentAccess::default_path();
             if let Err(e) = (AgentAccess { enabled: on }).save(&path) {
                 eprintln!("agents setting: {e}");
             }
-            items.agents.set_checked(AgentAccess::load(&path).enabled);
         }
         Setting::StartAtLogin => {
-            if let Some(auto) = autostart() {
-                let result = if on { auto.enable() } else { auto.disable() };
-                if let Err(e) = result {
-                    eprintln!("autostart: {e}");
-                }
-                items.login.set_checked(auto.is_enabled().unwrap_or(false));
+            if let Err(e) = switches.set_start_at_login(on) {
+                eprintln!("autostart: {e:#}");
             }
         }
         Setting::KeepKumospaceOpen => {
-            keep_open.store(on, Ordering::Relaxed);
-            items.keep_open.set_checked(on);
-            if let Err(e) = settings::set_keep_kumospace_open(settings_path, on) {
+            if let Err(e) = switches.set_keep_kumospace_open(on) {
                 eprintln!("settings: {e:#}");
             }
         }
@@ -636,16 +615,12 @@ fn set(
             if let Err(e) = (AutoUpdate { enabled: on }).save(&path) {
                 eprintln!("auto-update setting: {e}");
             }
-            items
-                .auto_update
-                .set_checked(AutoUpdate::load(&path).enabled);
         }
         Setting::MeetingsAutoStart => {
-            if let Some(relay) = relay {
-                if let Err(e) = relay.set_meetings_auto_start(on) {
-                    eprintln!("meetings: {e:#}");
-                }
-                items.auto_start.set_checked(relay.meetings_auto_start());
+            if let Some(relay) = relay
+                && let Err(e) = relay.set_meetings_auto_start(on)
+            {
+                eprintln!("meetings: {e:#}");
             }
         }
     }
@@ -678,6 +653,16 @@ fn main() {
     let keep_open = Arc::new(AtomicBool::new(settings::keep_kumospace_open(
         &settings_path,
     )));
+    let switches = Arc::new(Switches {
+        keep_open: keep_open.clone(),
+        login: AtomicBool::new(
+            autostart()
+                .and_then(|a| a.is_enabled().ok())
+                .unwrap_or(false),
+        ),
+        settings_path: settings_path.clone(),
+        keep_open_write: Mutex::new(()),
+    });
     let status: Shared<Arc<Relay>> = Arc::new(Mutex::new(Status::default()));
     let (stop_tx, stop_rx) = watch::channel(false);
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -716,6 +701,7 @@ fn main() {
     let mut windows = Windows::new();
     let mut gatherer = Gatherer::new();
     let mut last_view: Option<Instant> = None;
+    let mut open_windows = (false, false);
     // The Relay a Settings window was opened for; a page of another instance is not trusted.
     let mut settings_relay: Option<usize> = None;
     // The Relay instance the last office check was for, and its answer: a late answer about an
@@ -739,7 +725,7 @@ fn main() {
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
         if let Event::NewEvents(StartCause::Init) = event {
-            let (menu, built) = build_menu(keep_open.load(Ordering::Relaxed), &updater);
+            let (menu, built) = build_menu(&updater);
             tray_menu = Some(menu.clone());
             let builder = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
@@ -780,8 +766,8 @@ fn main() {
 
         let Some(items) = items.as_ref() else { return };
         let snapshot = status.lock().map(|s| s.clone()).unwrap_or_default();
-        refresh(items, &snapshot);
         if let Some(menu) = &tray_menu {
+            refresh(menu, items, &snapshot, keep_open.load(Ordering::Relaxed));
             refresh_mcp(menu, items, &snapshot);
         }
 
@@ -797,7 +783,7 @@ fn main() {
         };
         match event {
             Event::UserEvent(UserEvent::Message { window, text }) => match Action::parse(&text) {
-                Some(action) => apply(action, window, &mut cx, items, &keep_open),
+                Some(action) => apply(action, window, &mut cx, &switches),
                 None => eprintln!("window: ignored a message it does not know"),
             },
             Event::WindowEvent {
@@ -815,6 +801,12 @@ fn main() {
         } else {
             settings_relay = relay_id;
         }
+        let open_now = (windows.has(Kind::Guide), windows.has(Kind::Settings));
+        if open_now.0 && !open_windows.0 || open_now.1 && !open_windows.1 {
+            // Start at login can change outside the app; read it again when a window opens.
+            kumo_relay::DesktopSwitches::start_at_login(&*switches);
+        }
+        open_windows = open_now;
         if !windows.is_empty()
             && last_view.is_none_or(|t| t.elapsed() >= Duration::from_millis(900))
         {
@@ -837,9 +829,9 @@ fn main() {
                 &snapshot,
                 office_of(&in_office, &snapshot),
                 windows.has(Kind::Guide),
-                items.agents.is_checked(),
+                AgentAccess::load(&AgentAccess::default_path()).enabled,
                 SettingsView {
-                    start_at_login: items.login.is_checked(),
+                    start_at_login: switches.login(),
                     keep_kumospace_open: keep_open.load(Ordering::Relaxed),
                     auto_update: updater
                         .install
@@ -869,11 +861,9 @@ fn main() {
         let supported = updater.install.installs_by_itself();
         if let Some(relay) = &snapshot.relay {
             relay.set_auto_update_support(supported);
+            relay.set_desktop_switches(switches.clone());
         }
         let auto = supported && AutoUpdate::load(&AutoUpdate::default_path()).enabled;
-        if items.auto_update.is_checked() != auto {
-            items.auto_update.set_checked(auto);
-        }
         let busy = snapshot
             .relay
             .as_ref()
@@ -916,9 +906,7 @@ fn main() {
                 settings_path: &settings_path,
                 in_office: office_of(&in_office, &snapshot),
             };
-            if id == items.pair.id() {
-                cx.show(Kind::Settings, Some(Section::Phones));
-            } else if id == items.guide.id() {
+            if id == items.guide.id() {
                 cx.show(Kind::Guide, None);
             } else if id == items.open_kumospace.id() {
                 if snapshot.desktop_app == DesktopAppState::NotRunning {
@@ -934,13 +922,6 @@ fn main() {
                         eprintln!("kumospace: restart failed: {e:#}");
                     }
                 });
-            } else if id == items.agents.id() {
-                let path = AgentAccess::default_path();
-                let enabled = !AgentAccess::load(&path).enabled;
-                if let Err(e) = (AgentAccess { enabled }).save(&path) {
-                    eprintln!("agents setting: {e}");
-                }
-                items.agents.set_checked(AgentAccess::load(&path).enabled);
             } else if id == items.record_now.id() {
                 if let Some(relay) = &snapshot.relay {
                     if relay.meeting_recording() {
@@ -949,42 +930,10 @@ fn main() {
                         eprintln!("meetings: {e:#}");
                     }
                 }
-            } else if id == items.auto_start.id() {
-                if let Some(relay) = &snapshot.relay {
-                    let auto_start = !relay.meetings_auto_start();
-                    if let Err(e) = relay.set_meetings_auto_start(auto_start) {
-                        eprintln!("meetings: {e:#}");
-                    }
-                    items.auto_start.set_checked(relay.meetings_auto_start());
-                }
             } else if id == items.settings.id() {
                 cx.show(Kind::Settings, None);
             } else if id == items.mcp_outdated.id() {
                 cx.show(Kind::Settings, Some(Section::Agents));
-            } else if id == items.open_meetings.id() {
-                if let Some(folder) = snapshot.relay.as_ref().and_then(|r| r.meetings_folder()) {
-                    let _ = std::fs::create_dir_all(&folder);
-                    let _ = open::that(folder);
-                }
-            } else if id == items.keep_open.id() {
-                let keep = items.keep_open.is_checked();
-                keep_open.store(keep, Ordering::Relaxed);
-                if let Err(e) = settings::set_keep_kumospace_open(&settings_path, keep) {
-                    eprintln!("settings: {e:#}");
-                }
-            } else if id == items.login.id() {
-                if let Some(auto) = autostart() {
-                    let enabled = auto.is_enabled().unwrap_or(false);
-                    let result = if enabled {
-                        auto.disable()
-                    } else {
-                        auto.enable()
-                    };
-                    if let Err(e) = result {
-                        eprintln!("autostart: {e}");
-                    }
-                    items.login.set_checked(auto.is_enabled().unwrap_or(false));
-                }
             } else if id == items.log.id() {
                 let _ = open::that(log_path());
             } else if id == items.report.id() {
@@ -1016,15 +965,6 @@ fn main() {
                 if let Some(version) = update.offered() {
                     updater.update_in_terminal(version.into());
                 }
-            } else if id == items.auto_update.id() {
-                let path = AutoUpdate::default_path();
-                let enabled = !AutoUpdate::load(&path).enabled;
-                if let Err(e) = (AutoUpdate { enabled }).save(&path) {
-                    eprintln!("auto-update setting: {e}");
-                }
-                items
-                    .auto_update
-                    .set_checked(AutoUpdate::load(&path).enabled);
             } else if id == items.quit.id() {
                 let _ = stop_tx.send(true);
                 quitting = Some(Instant::now());
