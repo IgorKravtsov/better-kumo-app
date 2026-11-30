@@ -5,11 +5,12 @@ use std::sync::Arc;
 use anyhow::{Context, bail};
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Query, Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use kumo_core::events::WatchRules;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
@@ -17,8 +18,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::attachments::MAX_UPLOAD_BYTES;
 use crate::kumo::ACCESS_OFF;
-use crate::server::{KumoServer, RuleParams, rules_from};
+use crate::server::{KumoServer, RuleParams, rules_from, url_encode};
 
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:8788";
 pub const MCP_PATH: &str = "/mcp";
@@ -152,6 +154,11 @@ pub fn router(server: KumoServer, token: String, shutdown: CancellationToken) ->
     Router::new()
         .nest_service(MCP_PATH, service)
         .route("/events", get(events))
+        .route(
+            "/files/{name}",
+            put(upload).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES as usize)),
+        )
+        .route("/attachment", get(attachment))
         .with_state((events_server, shutdown))
         .layer(middleware::from_fn_with_state(
             Arc::new(token),
@@ -279,6 +286,80 @@ async fn events(
         Body::from_stream(stream),
     )
         .into_response()
+}
+
+type AppState = State<(KumoServer, CancellationToken)>;
+
+async fn upload(
+    State((server, _)): AppState,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !server.access_allowed() {
+        return (StatusCode::FORBIDDEN, format!("{ACCESS_OFF}\n")).into_response();
+    }
+    if server.read_only() {
+        return (
+            StatusCode::FORBIDDEN,
+            "kumo-mcp runs with --read-only: it sends nothing\n",
+        )
+            .into_response();
+    }
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    match server.uploads().add(&name, content_type, body.to_vec()) {
+        Ok(answer) => (StatusCode::CREATED, axum::Json(answer)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}\n")).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentQuery {
+    channel: String,
+    message_id: i64,
+}
+
+async fn attachment(
+    State((server, _)): AppState,
+    Query(query): Query<AttachmentQuery>,
+) -> Response {
+    if !server.access_allowed() {
+        return (StatusCode::FORBIDDEN, format!("{ACCESS_OFF}\n")).into_response();
+    }
+    match server
+        .attachment_file(&query.channel, query.message_id)
+        .await
+    {
+        Ok((name, mime_type, bytes)) => {
+            let ascii: String = name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let disposition = format!(
+                "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
+                url_encode(&name)
+            );
+            let mut response = Body::from(bytes).into_response();
+            let headers = response.headers_mut();
+            if let Ok(value) = HeaderValue::from_str(&mime_type) {
+                headers.insert(header::CONTENT_TYPE, value);
+            }
+            if let Ok(value) = HeaderValue::from_str(&disposition) {
+                headers.insert(header::CONTENT_DISPOSITION, value);
+            }
+            response
+        }
+        Err(e) => (StatusCode::NOT_FOUND, format!("{e:#}\n")).into_response(),
+    }
 }
 
 async fn require_token(State(token): State<Arc<String>>, request: Request, next: Next) -> Response {
@@ -694,6 +775,56 @@ mod tests {
         assert_eq!(Arc::strong_count(&f.connection), idle);
         f.turn_access_off();
         f.until_connection_count(idle - 1).await;
+    }
+
+    #[tokio::test]
+    async fn files_can_be_uploaded_for_send_message_with_the_token_only() {
+        let f = Fixture::start().await;
+        let base = f.url.trim_end_matches("/events").to_string();
+        let put = |name: &str, body: Vec<u8>| {
+            f.client
+                .put(format!("{base}/files/{name}"))
+                .bearer_auth(&f.token)
+                .body(body)
+        };
+        let anonymous = f
+            .client
+            .put(format!("{base}/files/a.pdf"))
+            .body("x")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let ok = put("Q3%20report.pdf", b"%PDF-1.7".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::CREATED);
+        let answer: Value = ok.json().await.unwrap();
+        assert_eq!(answer["name"], "Q3 report.pdf");
+        assert_eq!(answer["type"], "application/pdf");
+        assert_eq!(answer["bytes"], 8);
+        let id = answer["upload"].as_str().unwrap().to_string();
+        let held = f.session.uploads().take(&[id], 10).unwrap();
+        assert_eq!(held[0].data, b"%PDF-1.7");
+
+        let too_big = put("big.mp4", vec![0; MAX_UPLOAD_BYTES as usize + 1])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(too_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let no_query = f
+            .client
+            .get(format!("{base}/attachment"))
+            .bearer_auth(&f.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_query.status(), StatusCode::BAD_REQUEST);
+        f.turn_access_off();
+        let off = put("a.pdf", b"x".to_vec()).send().await.unwrap();
+        assert_eq!(off.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]

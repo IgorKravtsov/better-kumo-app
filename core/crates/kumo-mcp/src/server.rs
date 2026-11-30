@@ -64,6 +64,7 @@ pub struct KumoServer {
     cursor: Arc<std::sync::Mutex<u64>>,
     office_cursor: Arc<std::sync::Mutex<Option<(String, u64)>>>,
     watch_command: Arc<str>,
+    uploads: Arc<attachments::Uploads>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -192,6 +193,10 @@ pub struct SendMessageParams {
     pub reply_to: Option<i64>,
     #[schemars(description = "Absolute paths of local files to attach (up to 10)")]
     pub files: Option<Vec<String>>,
+    #[schemars(
+        description = "Ids of files uploaded to this server with PUT /files/<name> (the `upload` of each answer) to attach (up to 10)"
+    )]
+    pub uploads: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -241,6 +246,8 @@ impl KumoServer {
         }
         if options.remote {
             describe_for_remote(&mut tool_router);
+        } else {
+            remove_property(&mut tool_router, "send_message", "uploads");
         }
         let cursor = Arc::new(std::sync::Mutex::new(connection.arrivals().latest()));
         Self {
@@ -250,6 +257,7 @@ impl KumoServer {
             cursor,
             office_cursor: Arc::default(),
             watch_command: "kumo-mcp watch".into(),
+            uploads: Arc::default(),
         }
     }
 
@@ -667,7 +675,9 @@ impl KumoServer {
             "type": file.mime_type,
             "bytes": file.size,
         });
-        if !self.options.remote {
+        if self.options.remote {
+            details["download"] = json!(download_how(&kumo.channel(&p.channel), message.id));
+        } else {
             details["saved_to"] = json!(file.path);
         }
         let mut content = vec![json_block(&details)];
@@ -754,12 +764,14 @@ impl KumoServer {
             bail!("unknown channel {url}; use list_channels or find_people");
         }
         let text = encode_mentions(p.text.as_deref().unwrap_or_default().trim());
-        let files = p
+        let mut files = p
             .files
             .unwrap_or_default()
             .iter()
             .map(|path| attachments::load_local(path))
             .collect::<anyhow::Result<Vec<_>>>()?;
+        let room = kumo_core::chat::MAX_ATTACHMENTS.saturating_sub(files.len());
+        files.extend(self.uploads.take(&p.uploads.unwrap_or_default(), room)?);
         if text.is_empty() && files.is_empty() {
             bail!("nothing to send: pass text or files");
         }
@@ -826,6 +838,34 @@ impl KumoServer {
         if let Ok(mut slot) = self.office_cursor.lock() {
             *slot = None;
         }
+    }
+
+    pub(crate) fn read_only(&self) -> bool {
+        self.options.read_only
+    }
+
+    pub(crate) fn uploads(&self) -> &attachments::Uploads {
+        &self.uploads
+    }
+
+    pub(crate) async fn attachment_file(
+        &self,
+        channel: &str,
+        message_id: i64,
+    ) -> anyhow::Result<(String, String, Vec<u8>)> {
+        let kumo = self.kumo().await?;
+        let url = kumo.channel(channel);
+        let message = match cached_message(&kumo, &url, message_id) {
+            Ok(message) => message,
+            Err(_) => {
+                let _ = refresh_latest(&kumo, &url).await;
+                cached_message(&kumo, &url, message_id)?
+            }
+        };
+        let file = attachments::download(&kumo, &message).await?;
+        let bytes = std::fs::read(&file.path)
+            .with_context(|| format!("cannot read {}", file.path.display()))?;
+        Ok((message.file_name, file.mime_type, bytes))
     }
 
     pub(crate) fn access_allowed(&self) -> bool {
@@ -1207,33 +1247,48 @@ async fn inline_images(kumo: &Kumo, messages: &[&MessageRow], remote: bool) -> V
 
 /// The `/events` query for one rule. The label is always sent: an empty query would mean the saved rules.
 fn events_query(index: usize, rule: &RuleParams) -> String {
-    fn encode(text: &str) -> String {
-        text.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                    (b as char).to_string()
-                }
-                _ => format!("%{b:02X}"),
-            })
-            .collect()
-    }
     let label = rule
         .label
         .clone()
         .filter(|l| !l.trim().is_empty())
         .unwrap_or_else(|| format!("rule {}", index + 1));
-    let mut parts = vec![format!("label={}", encode(&label))];
+    let mut parts = vec![format!("label={}", url_encode(&label))];
     for (name, list) in [
         ("people", &rule.people),
         ("kinds", &rule.kinds),
         ("places", &rule.places),
     ] {
         if let Some(list) = list.as_ref().filter(|l| !l.is_empty()) {
-            let values: Vec<String> = list.iter().map(|v| encode(v)).collect();
+            let values: Vec<String> = list.iter().map(|v| url_encode(v)).collect();
             parts.push(format!("{name}={}", values.join(",")));
         }
     }
     format!("?{}", parts.join("&"))
+}
+
+pub(crate) fn url_encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The curl config on stdin keeps the bearer token out of the process list.
+const CURL_TOKEN: &str =
+    r#"printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -fsS -K -"#;
+
+const SERVER_URL: &str =
+    "this MCP server's configured URL (same scheme, host, port and prefix) with /mcp replaced by";
+
+fn download_how(channel: &str, message_id: i64) -> String {
+    format!(
+        "To save the file on your computer, GET /attachment?channel={}&message_id={message_id} from {SERVER_URL} that path, with the bearer token from your MCP configuration (POSIX shell): `{CURL_TOKEN} -o FILE 'URL'`",
+        url_encode(channel)
+    )
 }
 
 pub(crate) fn shell_quote(text: &str) -> String {
@@ -1343,22 +1398,29 @@ fn arrived(kumo: &Kumo, m: &kumo_core::chat::IncomingMessage) -> Value {
     v
 }
 
-fn describe_for_remote(router: &mut ToolRouter<KumoServer>) {
-    if let Some(route) = router.map.get_mut("get_attachment") {
-        route.attr.description = Some(
-            "Download the file of a message. Images are returned so you can see them, text files as text.".into(),
-        );
-    }
-    if let Some(route) = router.map.get_mut("send_message") {
-        route.attr.description = Some(
-            "Send a message as the user, optionally as a thread reply. Visible to the recipients immediately. Files can't be attached over HTTP.".into(),
-        );
+fn remove_property(router: &mut ToolRouter<KumoServer>, tool: &str, property: &str) {
+    if let Some(route) = router.map.get_mut(tool) {
         let mut schema = (*route.attr.input_schema).clone();
         if let Some(Value::Object(properties)) = schema.get_mut("properties") {
-            properties.remove("files");
+            properties.remove(property);
         }
         route.attr.input_schema = Arc::new(schema);
     }
+}
+
+fn describe_for_remote(router: &mut ToolRouter<KumoServer>) {
+    if let Some(route) = router.map.get_mut("get_attachment") {
+        route.attr.description = Some(
+            "Download the file of a message. Images are returned so you can see them, text files as text; the answer's `download` says how to save any file (PDF, video, …) on your computer.".into(),
+        );
+    }
+    if let Some(route) = router.map.get_mut("send_message") {
+        route.attr.description = Some(format!(
+            "Send a message as the user, optionally as a thread reply and with files. Visible to the recipients immediately. To attach a file from your computer (any kind, up to {} MB), first PUT it to /files/<URL-encoded file name> on {SERVER_URL} that path, with the bearer token from your MCP configuration (POSIX shell): `{CURL_TOKEN} -T ./report.pdf 'URL'` with URL ending in /files/report.pdf; then pass the `upload` id from its answer in `uploads`. An upload is kept for an hour or until a send uses it.",
+            attachments::MAX_UPLOAD_BYTES / 1024 / 1024
+        ).into());
+    }
+    remove_property(router, "send_message", "files");
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -1367,7 +1429,9 @@ impl ServerHandler for KumoServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("kumo-mcp", env!("CARGO_PKG_VERSION")))
             .with_instructions(if self.options.remote {
-                format!("{INSTRUCTIONS} Background watchers can use streaming HTTP GET /events.")
+                format!(
+                    "{INSTRUCTIONS} Background watchers can use streaming HTTP GET /events. Files move between your computer and this server over HTTP: PUT /files/<name> to attach them with `send_message`, GET /attachment to save one (see those tools)."
+                )
             } else {
                 INSTRUCTIONS.to_string()
             })
@@ -1681,9 +1745,17 @@ mod tests {
 
     #[test]
     fn remote_mode_does_not_offer_local_files() {
+        let has = |server: &KumoServer, name: &str| {
+            server.tool_router.get("send_message").unwrap().input_schema["properties"]
+                .as_object()
+                .unwrap()
+                .contains_key(name)
+        };
         assert!(send_has_files(&server(false)));
+        assert!(!has(&server(false), "uploads"));
         let remote = server(true);
         assert!(!send_has_files(&remote));
+        assert!(has(&remote, "uploads"));
         for name in ["send_message", "get_attachment"] {
             let description = remote.tool_router.get(name).unwrap().description.clone();
             assert!(!description.unwrap().contains("local"), "{name}");
