@@ -1134,6 +1134,7 @@ pub struct AttachmentLimits {
     pub max_count: u32,
     pub image_max_side: u32,
     pub jpeg_quality: u8,
+    pub video_max_bytes: u64,
 }
 
 #[uniffi::export]
@@ -1142,6 +1143,7 @@ pub fn attachment_limits() -> AttachmentLimits {
         max_count: chat::MAX_ATTACHMENTS as u32,
         image_max_side: chat::IMAGE_MAX_SIDE,
         jpeg_quality: chat::IMAGE_JPEG_QUALITY,
+        video_max_bytes: chat::VIDEO_MAX_BYTES,
     }
 }
 

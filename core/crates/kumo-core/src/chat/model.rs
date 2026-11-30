@@ -155,6 +155,8 @@ pub struct Attachment {
 pub const MAX_ATTACHMENTS: usize = 10;
 pub const IMAGE_MAX_SIDE: u32 = 1600;
 pub const IMAGE_JPEG_QUALITY: u8 = 85;
+/// Sendbird's default per-file upload limit; Kumospace's own setting is not known.
+pub const VIDEO_MAX_BYTES: u64 = 25 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextSpan {

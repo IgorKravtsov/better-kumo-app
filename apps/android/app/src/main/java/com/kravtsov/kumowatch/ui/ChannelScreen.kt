@@ -2,6 +2,12 @@ package com.kravtsov.kumowatch.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,6 +45,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Gif
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -99,12 +106,48 @@ import uniffi.kumo_ffi.MemberItem
 import uniffi.kumo_ffi.MessageItem
 import uniffi.kumo_ffi.OutgoingFile
 import uniffi.kumo_ffi.SendState
+import uniffi.kumo_ffi.AttachmentLimits
 import uniffi.kumo_ffi.attachmentLimits
 
 private const val PAGE = 50
 private val LIMITS = attachmentLimits()
 
-private class PendingAttachment(val name: String, val bytes: ByteArray, val preview: ImageBitmap)
+private class PendingAttachment(val name: String, val mimeType: String, val bytes: ByteArray, val preview: ImageBitmap)
+
+private class VideoTooLarge : Exception()
+
+private fun prepareVideo(context: Context, uri: Uri, mimeType: String, limits: AttachmentLimits): PendingAttachment? {
+    val max = limits.videoMaxBytes.toInt()
+    val size = context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+        if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null
+    }
+    if (size != null && size > max) throw VideoTooLarge()
+    // SIZE may be missing or wrong, so the read itself is bounded.
+    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (out.size() <= max) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            out.write(buffer, 0, n)
+        }
+        out.toByteArray()
+    } ?: return null
+    if (bytes.size > max) throw VideoTooLarge()
+    val frame = runCatching {
+        MediaMetadataRetriever().run {
+            try {
+                setDataSource(context, uri)
+                getFrameAtTime(0)
+            } finally {
+                release()
+            }
+        }
+    }.getOrNull()
+    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "mp4"
+    val preview = frame?.let(::thumbnail) ?: ImageBitmap(64, 64)
+    return PendingAttachment("video-${UUID.randomUUID().toString().take(8)}.$ext", mimeType, bytes, preview)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -177,9 +220,16 @@ fun ChannelScreen(
             accepted.forEach { uri ->
                 val prepared = withContext(Dispatchers.IO) {
                     runCatching {
-                        compressImage(context, uri, LIMITS)?.let { bitmap ->
-                            PendingAttachment("photo-${UUID.randomUUID().toString().take(8)}.jpg", jpegBytes(bitmap, LIMITS), thumbnail(bitmap))
+                        val mimeType = context.contentResolver.getType(uri).orEmpty()
+                        if (mimeType.startsWith("video/")) {
+                            prepareVideo(context, uri, mimeType, LIMITS)
+                        } else {
+                            compressImage(context, uri, LIMITS)?.let { bitmap ->
+                                PendingAttachment("photo-${UUID.randomUUID().toString().take(8)}.jpg", "image/jpeg", jpegBytes(bitmap, LIMITS), thumbnail(bitmap))
+                            }
                         }
+                    }.onFailure {
+                        if (it is VideoTooLarge) state.notice("This video is too large to send (the limit is ${LIMITS.videoMaxBytes / 1_048_576uL} MB)")
                     }.getOrNull()
                 }
                 preparing -= 1
@@ -321,7 +371,7 @@ fun ChannelScreen(
                     draft = it
                     if (wasEmpty != it.text.isEmpty()) scope.launch { state.core.setTyping(channelUrl, it.text.isNotEmpty()) }
                 },
-                onAttach = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onAttach = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                 canGif = editing == null,
                 onGif = { showGifs = true },
                 onSend = {
@@ -339,7 +389,7 @@ fun ChannelScreen(
                             runCatching { state.core.editMessage(channelUrl, target.id, text) }
                         } else {
                             runCatching {
-                                state.core.sendMessage(channelUrl, text, files.map { OutgoingFile(it.name, "image/jpeg", it.bytes) }, parentId)
+                                state.core.sendMessage(channelUrl, text, files.map { OutgoingFile(it.name, it.mimeType, it.bytes) }, parentId)
                             }
                         }
                     }
@@ -591,6 +641,30 @@ private fun FileContent(message: MessageItem, onImage: (String) -> Unit) {
         } else {
             ChatImage(message.fileUrl) { onImage(message.fileUrl) }
         }
+    } else if (message.fileType.startsWith("video/")) {
+        if (message.fileUrl.isBlank()) {
+            Box(contentAlignment = Alignment.Center) {
+                ChatImage(LocalPreviews.key(message.fileName))
+                Icon(Icons.Filled.PlayCircle, null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(48.dp))
+            }
+        } else {
+            val context = LocalContext.current
+            Row(
+                Modifier.padding(vertical = 4.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable {
+                        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(message.fileUrl), message.fileType)
+                        runCatching { context.startActivity(intent) }.onFailure {
+                            android.widget.Toast.makeText(context, "No app on this phone can play this video", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.PlayCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(message.fileName.ifBlank { "Video" }, color = MaterialTheme.colorScheme.primary)
+            }
+        }
     } else {
         Text("📎 ${message.fileName.ifBlank { "File" }}", color = MaterialTheme.colorScheme.primary)
     }
@@ -640,6 +714,9 @@ private fun AttachmentStrip(attachments: List<PendingAttachment>, preparing: Int
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
                 )
+                if (attachment.mimeType.startsWith("video/")) {
+                    Icon(Icons.Filled.PlayCircle, null, tint = Color.White, modifier = Modifier.align(Alignment.Center).size(28.dp))
+                }
                 Box(
                     Modifier.align(Alignment.TopEnd).padding(2.dp).size(22.dp).clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.6f)).clickable { onRemove(attachment) },
@@ -671,7 +748,7 @@ private fun Composer(
 ) {
     Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), verticalAlignment = Alignment.Bottom) {
         IconButton(onClick = onAttach, enabled = enabled && canAttach) {
-            Icon(Icons.Filled.AddPhotoAlternate, "Attach images")
+            Icon(Icons.Filled.AddPhotoAlternate, "Attach photos or videos")
         }
         IconButton(onClick = onGif, enabled = enabled && canGif) {
             Icon(Icons.Filled.Gif, "Send a GIF")
