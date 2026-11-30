@@ -668,6 +668,17 @@ impl KumoServer {
     async fn get_attachment_impl(&self, p: MessageRefParams) -> anyhow::Result<Vec<ContentBlock>> {
         let kumo = self.kumo().await?;
         let message = cached_message(&kumo, &kumo.channel(&p.channel), p.message_id)?;
+        if self.options.remote && !attachments::shown_inline(&message) {
+            if message.file_url.is_empty() {
+                bail!("message {} has no file", message.id);
+            }
+            return Ok(vec![json_block(&json!({
+                "message_id": message.id,
+                "name": message.file_name,
+                "type": attachments::declared_type(&message),
+                "download": download_how(&kumo.channel(&p.channel), message.id),
+            }))]);
+        }
         let file = attachments::download(&kumo, &message).await?;
         let mut details = json!({
             "message_id": message.id,
@@ -684,7 +695,7 @@ impl KumoServer {
         if let Some(data) = file.inline_image {
             content.push(ContentBlock::image(data, file.mime_type));
         } else if file.mime_type.starts_with("text/") || file.mime_type == "application/json" {
-            let text = std::fs::read_to_string(&file.path).unwrap_or_default();
+            let text = String::from_utf8_lossy(&file.data);
             content.push(ContentBlock::text(
                 text.chars().take(100_000).collect::<String>(),
             ));
@@ -855,17 +866,22 @@ impl KumoServer {
     ) -> anyhow::Result<(String, String, Vec<u8>)> {
         let kumo = self.kumo().await?;
         let url = kumo.channel(channel);
-        let message = match cached_message(&kumo, &url, message_id) {
-            Ok(message) => message,
-            Err(_) => {
-                let _ = refresh_latest(&kumo, &url).await;
-                cached_message(&kumo, &url, message_id)?
+        let message = match kumo.engine.store().message(&url, message_id)? {
+            Some(message) => message,
+            None => {
+                refresh_latest(&kumo, &url)
+                    .await
+                    .context("could not load the conversation")?;
+                kumo.engine.store().message(&url, message_id)?.ok_or(NotFound(format!(
+                    "message {message_id} is not among the latest messages of {url}; read the conversation (or thread) first"
+                )))?
             }
         };
+        if message.file_url.is_empty() {
+            return Err(NotFound(format!("message {message_id} has no file")).into());
+        }
         let file = attachments::download(&kumo, &message).await?;
-        let bytes = std::fs::read(&file.path)
-            .with_context(|| format!("cannot read {}", file.path.display()))?;
-        Ok((message.file_name, file.mime_type, bytes))
+        Ok((message.file_name, file.mime_type, file.data))
     }
 
     pub(crate) fn access_allowed(&self) -> bool {
@@ -1181,6 +1197,17 @@ fn resolve_existing(
     }
     Ok(url)
 }
+
+#[derive(Debug)]
+pub(crate) struct NotFound(String);
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotFound {}
 
 fn cached_message(kumo: &Kumo, channel: &str, id: i64) -> anyhow::Result<MessageRow> {
     kumo.engine.store().message(channel, id)?.ok_or_else(|| {

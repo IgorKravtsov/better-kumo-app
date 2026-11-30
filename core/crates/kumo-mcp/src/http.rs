@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::attachments::MAX_UPLOAD_BYTES;
 use crate::kumo::ACCESS_OFF;
-use crate::server::{KumoServer, RuleParams, rules_from, url_encode};
+use crate::server::{KumoServer, NotFound, RuleParams, rules_from, url_encode};
 
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:8788";
 pub const MCP_PATH: &str = "/mcp";
@@ -309,7 +309,7 @@ async fn upload(
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
-    match server.uploads().add(&name, content_type, body.to_vec()) {
+    match server.uploads().add(&name, content_type, Vec::from(body)) {
         Ok(answer) => (StatusCode::CREATED, axum::Json(answer)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, format!("{e:#}\n")).into_response(),
     }
@@ -358,7 +358,8 @@ async fn attachment(
             }
             response
         }
-        Err(e) => (StatusCode::NOT_FOUND, format!("{e:#}\n")).into_response(),
+        Err(e) if e.is::<NotFound>() => (StatusCode::NOT_FOUND, format!("{e:#}\n")).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}\n")).into_response(),
     }
 }
 
