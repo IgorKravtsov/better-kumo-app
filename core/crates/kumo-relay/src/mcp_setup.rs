@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 const SERVER: &str = "kumo";
+const HTTP_PORT: u16 = 8788;
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct AgentSetup {
@@ -14,11 +15,23 @@ pub struct AgentSetup {
     pub remove: String,
 }
 
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct RemoteSetup {
+    pub network: Option<&'static str>,
+    pub serve: String,
+    pub token: String,
+    pub rotate: String,
+    pub url: String,
+    pub claude: String,
+    pub codex: String,
+}
+
 #[derive(Serialize, Debug)]
 pub struct McpSetup {
     pub binary: String,
     pub watch: String,
     pub agents: Vec<AgentSetup>,
+    pub remote: RemoteSetup,
 }
 
 pub fn current() -> McpSetup {
@@ -48,7 +61,46 @@ pub fn current() -> McpSetup {
             },
         ],
         watch: format!("{} watch", posix_quote(&binary)),
+        remote: remote(
+            &invocation(&binary, cfg!(windows)),
+            crate::network::agent_address(),
+        ),
         binary,
+    }
+}
+
+fn remote(program: &str, address: Option<(&'static str, std::net::Ipv4Addr)>) -> RemoteSetup {
+    let (network, host) = match address {
+        Some((label, ip)) => (Some(label), ip.to_string()),
+        None => (None, "<this-computer>".into()),
+    };
+    let url = format!("http://{host}:{HTTP_PORT}/mcp");
+    RemoteSetup {
+        network,
+        serve: format!("{program} serve-http --listen {host}:{HTTP_PORT}"),
+        token: format!("{program} token"),
+        rotate: format!("{program} token --rotate"),
+        claude: format!(
+            "claude mcp add --scope user --transport http {SERVER} {url} --header \"Authorization: Bearer <token>\""
+        ),
+        codex: format!("codex mcp add {SERVER} --url {url} --bearer-token-env-var KUMO_MCP_TOKEN"),
+        url,
+    }
+}
+
+/// The program as PowerShell runs it on Windows: a quoted path needs `&`, and single quotes keep
+/// `$` and backticks literal.
+fn invocation(path: &str, windows: bool) -> String {
+    if !windows {
+        posix_quote(path)
+    } else if !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-:\\".contains(c))
+    {
+        path.into()
+    } else {
+        format!("& '{}'", path.replace('\'', "''"))
     }
 }
 
@@ -191,6 +243,59 @@ mod tests {
             posix_quote(r"C:\kumo\kumo-mcp.exe"),
             r"'C:\kumo\kumo-mcp.exe'"
         );
+    }
+
+    #[test]
+    fn remote_agents_use_the_tailscale_address() {
+        let r = remote(
+            "/usr/bin/kumo-mcp",
+            Some(("Tailscale", std::net::Ipv4Addr::new(100, 84, 12, 7))),
+        );
+        assert_eq!(r.network, Some("Tailscale"));
+        assert_eq!(
+            r.serve,
+            "/usr/bin/kumo-mcp serve-http --listen 100.84.12.7:8788"
+        );
+        assert_eq!(r.token, "/usr/bin/kumo-mcp token");
+        assert_eq!(r.url, "http://100.84.12.7:8788/mcp");
+        assert!(
+            r.claude
+                .contains("--transport http kumo http://100.84.12.7:8788/mcp"),
+            "{}",
+            r.claude
+        );
+        assert!(
+            r.codex.contains("--url http://100.84.12.7:8788/mcp"),
+            "{}",
+            r.codex
+        );
+    }
+
+    #[test]
+    fn a_windows_program_with_spaces_is_run_with_the_call_operator() {
+        let program = invocation(r"C:\Users\a$b\Better Kumo\kumo-mcp.exe", true);
+        assert_eq!(program, r"& 'C:\Users\a$b\Better Kumo\kumo-mcp.exe'");
+        let r = remote(&program, None);
+        assert!(r.serve.starts_with("& 'C:"), "{}", r.serve);
+        assert!(r.token.starts_with("& 'C:"), "{}", r.token);
+        assert!(r.rotate.starts_with("& 'C:"), "{}", r.rotate);
+        assert_eq!(
+            invocation(r"C:\kumo\kumo-mcp.exe", true),
+            r"C:\kumo\kumo-mcp.exe"
+        );
+        assert_eq!(
+            invocation(r"C:\it's\kumo-mcp.exe", true),
+            r"& 'C:\it''s\kumo-mcp.exe'"
+        );
+        assert_eq!(invocation(r"/a\b/kumo-mcp", false), r"'/a\b/kumo-mcp'");
+    }
+
+    #[test]
+    fn without_a_network_address_remote_agents_get_a_placeholder() {
+        let r = remote("kumo-mcp", None);
+        assert_eq!(r.network, None);
+        assert_eq!(r.serve, "kumo-mcp serve-http --listen <this-computer>:8788");
+        assert_eq!(r.url, "http://<this-computer>:8788/mcp");
     }
 
     #[test]
