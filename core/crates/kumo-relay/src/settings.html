@@ -343,7 +343,7 @@
   <p class="sub" id="mcp-remote-sub">Give an agent on your laptop or another machine this computer's chat over your network, e.g. Tailscale. The chat and the token travel as plain HTTP, so use Tailscale or a network you trust.</p>
   <div class="agent">
     <span class="agent-name">1. On this computer</span>
-    <small>Start the server once Tailscale (or the Wi-Fi) is connected and keep it running. It listens only on the address below, so restart it if that address changes. If macOS asks, allow incoming connections for kumo-mcp.</small>
+    <small>Start the server once Tailscale (or the Wi-Fi) is connected and keep it running. It listens only on the address below. If that address changes, reopen this page and run the new commands on both computers. If macOS asks, allow incoming connections for kumo-mcp.</small>
     <div id="mcp-remote-serve"></div>
     <small>Print the token the other computer sends:</small>
     <div id="mcp-remote-token"></div>
@@ -358,7 +358,7 @@
     <div id="mcp-remote-codex-token-windows"></div>
     <div id="mcp-remote-codex"></div>
   </div>
-  <p class="sub">Over HTTP agents can't attach files to messages. New token: <code id="mcp-remote-rotate">kumo-mcp token --rotate</code>, then restart the server.</p>
+  <p class="sub">Over HTTP agents can't attach files to messages. New token: <code id="mcp-remote-rotate">kumo-mcp token --rotate</code>, then restart the server, put the new token on the other computer (add Claude Code again, change <code>KUMO_MCP_TOKEN</code>) and restart its agents.</p>
 </section>
 
 <section class="card" id="watch">
@@ -819,17 +819,21 @@ function showRemote(r) {
     ? `The server listens only on this computer's Tailscale address, ${r.url}. The other computer must be on the same tailnet.`
     : r.network
       ? `The server listens only on this computer's Wi-Fi address, ${r.url}. Turn on Tailscale here to reach it from anywhere, then reopen this page.`
-      : "This computer has no Wi-Fi or Tailscale address. Connect it, reopen this page, or replace <this-computer> with its address.";
+      : "This computer has no Wi-Fi or Tailscale address. Connect it and reopen this page, or replace <this-computer> with its address in the commands on both computers.";
 }
 
+let mcpSetupAsked = 0;
 async function refreshMcp() {
+  const asked = ++mcpSetupAsked;
   try {
     const m = await fetchMcpOutdated("/settings/mcp", (r) => r.outdated);
+    if (asked !== mcpSetupAsked) return;
     $("mcp-agents").replaceChildren(...m.agents.map(agentRow));
     showRemote(m.remote);
     showWatchPrompt(m.watch);
     $("mcp-message").textContent = "";
   } catch (e) {
+    if (asked !== mcpSetupAsked) return;
     $("mcp-message").textContent = String(e.message || e);
     $("mcp-message").className = "message error";
   }
