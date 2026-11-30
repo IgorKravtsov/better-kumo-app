@@ -442,35 +442,42 @@ struct ChannelView: View {
     private func prepareVideo(_ item: PhotosPickerItem) async -> PendingAttachment? {
         guard let movie = try? await item.loadTransferable(type: PickedMovie.self) else { return nil }
         defer { try? FileManager.default.removeItem(at: movie.url) }
-        let asset = AVURLAsset(url: movie.url)
-        for preset in [AVAssetExportPreset1280x720, AVAssetExportPreset960x540, AVAssetExportPresetMediumQuality] {
-            if let data = await export(asset, preset: preset) {
-                let generator = AVAssetImageGenerator(asset: asset)
-                generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: ImageSize.preview.maxPixel, height: ImageSize.preview.maxPixel)
-                let thumbnail = (try? await generator.image(at: .zero).image).map { UIImage(cgImage: $0) }
-                return PendingAttachment(
-                    name: "video-\(UUID().uuidString.prefix(8).lowercased()).mp4", mimeType: "video/mp4", data: data, thumbnail: thumbnail
-                )
-            }
+        let maxBytes = Int(limits.videoMaxBytes)
+        let maxPixel = ImageSize.preview.maxPixel
+        let encoded = await Task.detached(priority: .userInitiated) {
+            await Self.encodeVideo(movie.url, maxBytes: maxBytes, thumbnailPixels: maxPixel)
+        }.value
+        guard let (data, thumbnail) = encoded else {
+            model.notice = "This video is too long to send (the limit is \(limits.videoMaxBytes / 1_048_576) MB)"
+            return nil
         }
-        model.notice = "This video is too long to send (the limit is \(limits.videoMaxBytes / 1_048_576) MB)"
-        return nil
+        return PendingAttachment(
+            name: "video-\(UUID().uuidString.prefix(8).lowercased()).mp4", mimeType: "video/mp4", data: data, thumbnail: thumbnail
+        )
     }
 
-    private func export(_ asset: AVAsset, preset: String) async -> Data? {
-        guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { return nil }
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString).mp4")
-        defer { try? FileManager.default.removeItem(at: out) }
-        session.outputURL = out
-        session.outputFileType = .mp4
-        session.shouldOptimizeForNetworkUse = true
-        await session.export()
-        guard session.status == .completed,
-              let size = try? out.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-              size <= Int(limits.videoMaxBytes)
-        else { return nil }
-        return await Task.detached(priority: .userInitiated) { try? Data(contentsOf: out) }.value
+    /// Nonisolated so the non-Sendable export session and asset never cross an actor boundary.
+    nonisolated private static func encodeVideo(_ url: URL, maxBytes: Int, thumbnailPixels: CGFloat) async -> (Data, UIImage?)? {
+        let asset = AVURLAsset(url: url)
+        for preset in [AVAssetExportPreset1280x720, AVAssetExportPreset960x540, AVAssetExportPresetMediumQuality] {
+            guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { continue }
+            let out = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString).mp4")
+            defer { try? FileManager.default.removeItem(at: out) }
+            session.outputURL = out
+            session.outputFileType = .mp4
+            session.shouldOptimizeForNetworkUse = true
+            await session.export()
+            guard session.status == .completed,
+                  let size = try? out.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxBytes,
+                  let data = try? Data(contentsOf: out)
+            else { continue }
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: thumbnailPixels, height: thumbnailPixels)
+            let thumbnail = (try? await generator.image(at: .zero).image).map { UIImage(cgImage: $0) }
+            return (data, thumbnail)
+        }
+        return nil
     }
 
     private func decodeMentions(_ message: MessageItem) -> (String, [String: String]) {
