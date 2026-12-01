@@ -505,7 +505,7 @@ The menu (clicking a status line does what *Open Kumospace*, *Settings → Phone
 
 | Item | Meaning |
 |---|---|
-| **Kumospace: running** | `starting…`, `closed` (when *Keep Kumospace open* is off), `not installed`, or `opened without phone control` (then *Restart Kumospace for phone control* appears below *Open Kumospace*) |
+| **Kumospace: running** | `starting…`, `closed` (when *Keep Kumospace open* is off), `not installed` (then *Open Kumospace* opens its download page), or `opened without phone control` (then *Restart Kumospace for phone control* appears below *Open Kumospace*) |
 | **Phone control: desktop connected · 1 phone** | The relay sees Kumospace, and how many phones are paired. `phone is in the call` while the phone holds the call |
 | **Meetings: listening** | What meeting recording is doing (§6.5) |
 | **Open Kumospace** | Brings Kumospace to the front |

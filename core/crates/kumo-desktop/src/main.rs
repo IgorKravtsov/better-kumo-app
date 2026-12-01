@@ -914,7 +914,11 @@ fn main() {
                     eprintln!("release notes: cannot open the browser: {e}");
                 }
             } else if id == items.open_kumospace.id() || id == items.kumospace.id() {
-                if snapshot.desktop_app == DesktopAppState::NotRunning {
+                if snapshot.desktop_app == DesktopAppState::NotInstalled {
+                    if let Err(e) = open::that_detached("https://www.kumospace.com/download") {
+                        eprintln!("kumospace: cannot open the download page: {e}");
+                    }
+                } else if snapshot.desktop_app == DesktopAppState::NotRunning {
                     let _ = kumospace::launch();
                 } else if cfg!(target_os = "macos") && !kumospace::restarting() {
                     let _ = std::process::Command::new("open")
