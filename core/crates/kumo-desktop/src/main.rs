@@ -907,10 +907,12 @@ fn main() {
             } else if id == items.meetings.id() {
                 cx.show(Kind::Settings, Some(Section::Meetings));
             } else if id == items.version.id() {
-                let _ = open::that(concat!(
+                if let Err(e) = open::that_detached(concat!(
                     "https://github.com/IgorKravtsov/better-kumo-app/releases/tag/v",
                     env!("CARGO_PKG_VERSION")
-                ));
+                )) {
+                    eprintln!("release notes: cannot open the browser: {e}");
+                }
             } else if id == items.open_kumospace.id() || id == items.kumospace.id() {
                 if snapshot.desktop_app == DesktopAppState::NotRunning {
                     let _ = kumospace::launch();

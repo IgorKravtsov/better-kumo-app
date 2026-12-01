@@ -501,7 +501,7 @@ rustup.rs, then `cargo build --release -p kumo-desktop` in `core/`. The program 
 > Windows and Linux builds are new: they are built and checked by CI on every release, but have had little use so
 > far. Please open an issue if something doesn't work.
 
-The menu (click a status line to open where that part is managed: Kumospace, Settings → Phones, Settings → Meetings):
+The menu (clicking a status line does what *Open Kumospace*, *Settings → Phones* or *Settings → Meetings* does):
 
 | Item | Meaning |
 |---|---|
