@@ -61,9 +61,63 @@ pub fn relay_config_path() -> PathBuf {
 pub struct Bundled {
     relay: Mutex<Option<Arc<Relay>>>,
     error: Mutex<Option<String>>,
+    run: Mutex<Option<Run>>,
+    /// A Relay asked to stop; the next one waits for it to let go of the port and relay.toml.
+    stopping: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+/// The running (or starting) Relay, and whom it was started for: its phones may only ever see
+/// that account in that space.
+pub struct Run {
+    pub space: String,
+    pub uid: String,
+    pub stop: tokio::sync::oneshot::Sender<()>,
+    pub task: tokio::task::JoinHandle<()>,
 }
 
 impl Bundled {
+    /// Whether a Relay runs or is starting for this space and account.
+    pub fn runs_for(&self, space: &str, uid: &str) -> bool {
+        self.run.lock().is_ok_and(|r| {
+            r.as_ref()
+                .is_some_and(|r| r.space.eq_ignore_ascii_case(space) && r.uid == uid)
+        })
+    }
+
+    pub fn started(&self, run: Run) {
+        if let Ok(mut slot) = self.run.lock() {
+            *slot = Some(run);
+        }
+    }
+
+    /// Asks the Relay to stop (sign-out, another space or account); it does not wait.
+    pub fn stop(&self) {
+        let run = self.run.lock().ok().and_then(|mut r| r.take());
+        if let Some(run) = run {
+            let _ = run.stop.send(());
+            if let Ok(mut stopping) = self.stopping.lock() {
+                *stopping = Some(run.task);
+            }
+        }
+        if let Ok(mut r) = self.relay.lock() {
+            *r = None;
+        }
+        if let Ok(mut e) = self.error.lock() {
+            *e = None;
+        }
+    }
+
+    /// The Relay last asked to stop, for the next one to wait for.
+    pub fn take_stopping(&self) -> Option<tokio::task::JoinHandle<()>> {
+        self.stopping.lock().ok()?.take()
+    }
+
+    pub fn clear_relay(&self) {
+        if let Ok(mut r) = self.relay.lock() {
+            *r = None;
+        }
+    }
+
     pub fn set_relay(&self, relay: Arc<Relay>) {
         if let Ok(mut r) = self.relay.lock() {
             *r = Some(relay);
@@ -89,10 +143,6 @@ impl Bundled {
         let relay = self.relay.lock().ok()?.clone()?;
         let port = relay.config()?.port();
         Some(format!("http://127.0.0.1:{port}/settings"))
-    }
-
-    pub fn running(&self) -> bool {
-        self.relay.lock().is_ok_and(|r| r.is_some())
     }
 }
 
@@ -125,6 +175,40 @@ pub fn set_start_at_login(on: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_relay_is_stopped_for_another_account_or_space() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let bundled = Bundled::default();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = rt.spawn(async move {
+            let _ = stopped.await;
+        });
+        bundled.started(Run {
+            space: "acme".into(),
+            uid: "u1".into(),
+            stop,
+            task,
+        });
+        assert!(bundled.runs_for("ACME", "u1"));
+        assert!(!bundled.runs_for("acme", "u2"), "another account");
+        assert!(!bundled.runs_for("other", "u1"), "another space");
+
+        bundled.stop();
+        assert!(!bundled.runs_for("acme", "u1"));
+        let previous = bundled
+            .take_stopping()
+            .expect("the next Relay waits for it");
+        rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), previous)
+                .await
+                .expect("the stop signal ends it")
+                .unwrap();
+        });
+    }
 
     #[test]
     fn recognises_better_kumo_by_process_name() {

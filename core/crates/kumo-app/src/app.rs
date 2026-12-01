@@ -700,6 +700,18 @@ pub enum SettingKey {
     SoundEnter,
 }
 
+fn office_image_keys(m: &Main) -> Vec<ImageKey> {
+    let mut keys = ui::map::wanted_images(&m.office.map);
+    keys.extend(m.build.wanted_images());
+    keys.extend(
+        m.office
+            .people
+            .values()
+            .map(|p| ui::map::avatar_key(&p.avatar_url)),
+    );
+    keys
+}
+
 impl App {
     pub fn boot() -> (Self, Task<Message>) {
         let data_dir = crate::paths::data_dir();
@@ -1160,14 +1172,7 @@ impl App {
         let Screen::Main(m) = &self.screen else {
             return Task::none();
         };
-        let mut keys = ui::map::wanted_images(&m.office.map);
-        keys.extend(m.build.wanted_images());
-        keys.extend(
-            m.office
-                .people
-                .values()
-                .map(|p| ui::map::avatar_key(&p.avatar_url)),
-        );
+        let keys = office_image_keys(m);
         self.load_images(keys)
     }
 
@@ -1175,7 +1180,9 @@ impl App {
         let Screen::Main(m) = &self.screen else {
             return Task::none();
         };
-        let mut keys: Vec<ImageKey> = Vec::new();
+        // The office's too: the Floor is drawn from a cache that does not mark its sprites as
+        // used, so a chat-only request could evict sprites that are on screen.
+        let mut keys: Vec<ImageKey> = office_image_keys(m);
         for c in &m.channels {
             for member in c.members.iter().filter(|x| x.user_id != m.self_id).take(1) {
                 keys.push(ui::map::avatar_key(&member.profile_url));

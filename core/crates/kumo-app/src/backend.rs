@@ -252,6 +252,8 @@ impl Backend {
 
     pub fn stop(&self) {
         let _rt = self.rt.enter();
+        // Its phones must not reach whoever signs in or whichever space opens next.
+        self.bundled.stop();
         self.calls.leave();
         if let Some(space) = self.space.lock().ok().and_then(|mut s| s.take()) {
             space.stop();
@@ -277,12 +279,13 @@ impl Backend {
     /// Starts Better Kumo's Relay in this process (phones, AI agents, webhooks), set up from
     /// this session on first use. Errors are kept for Settings to show.
     pub fn start_relay(self: &Arc<Self>, space: &SpaceRef) {
-        if self.bundled.running() {
-            return;
-        }
         let Some(session) = self.session() else {
             return;
         };
+        if self.bundled.runs_for(&space.name, &session.uid) {
+            return;
+        }
+        self.bundled.stop();
         if session.is_anonymous() {
             // It would sign the Relay in as the guest and keep that for later launches.
             self.bundled
@@ -300,15 +303,24 @@ impl Backend {
                 Arc::new(crate::meetings::KumoMeetings::new(Arc::downgrade(self)))
                     as Arc<dyn kumo_relay::MeetingPage>
             });
-        self.rt.spawn(async move {
+        let previous = self.bundled.take_stopping();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (owner_space, uid) = (space.clone(), session.uid.clone());
+        let task = self.rt.spawn(async move {
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
             if let Err(e) = kumo_relay::setup_from_session(&path, session, &space).await {
                 bundled.set_error(format!("{e:#}"));
                 return;
             }
             let ready = bundled.clone();
+            let done = bundled.clone();
             if let Err(e) = kumo_relay::run_with_page(
                 &path,
-                std::future::pending(),
+                async move {
+                    let _ = stopped.await;
+                },
                 move |r| ready.set_relay(r),
                 page,
                 meetings,
@@ -317,6 +329,13 @@ impl Backend {
             {
                 bundled.set_error(format!("{e:#}"));
             }
+            done.clear_relay();
+        });
+        self.bundled.started(crate::bundled::Run {
+            space: owner_space,
+            uid,
+            stop,
+            task,
         });
     }
 
