@@ -3485,6 +3485,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "url",
+ "winresource",
 ]
 
 [[package]]
