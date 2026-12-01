@@ -30,6 +30,9 @@ pub enum Event {
     /// The call changed; read `calls.view()`.
     #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     CallChanged,
+    /// Something in the call the user should hear about (no camera, no permission).
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    CallProblem(String),
 }
 
 static EVENTS: Mutex<Option<UnboundedReceiver<Event>>> = Mutex::new(None);

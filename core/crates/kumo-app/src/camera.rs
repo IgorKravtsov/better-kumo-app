@@ -1,0 +1,111 @@
+//! The camera for calls. libwebrtc (in `kumo-daily`) has no capture of its own, so a thread reads
+//! the camera with `nokhwa` and pushes RGBA frames into the call's camera track while it is on.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+
+use kumo_daily::media::WebRtcEngine;
+use nokhwa::Camera;
+use nokhwa::pixel_format::RgbAFormat;
+use nokhwa::utils::{
+    CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType, Resolution,
+};
+
+/// What Kumospace's tiles show at most; more costs CPU and memory for nothing.
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 720;
+
+pub struct Capture {
+    running: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Capture {
+    /// Starts reading the first camera. `on_error` hears why it could not (no camera, no
+    /// permission) from the capture thread.
+    pub fn start(engine: Arc<WebRtcEngine>, on_error: impl Fn(String) + Send + 'static) -> Self {
+        let running = Arc::new(AtomicBool::new(true));
+        let flag = running.clone();
+        let thread = std::thread::Builder::new()
+            .name("kumo-camera".into())
+            .spawn(move || {
+                if let Err(e) = run(&engine, &flag) {
+                    on_error(e);
+                }
+            })
+            .ok();
+        Self { running, thread }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn open() -> Result<Camera, String> {
+    let wanted = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(
+        CameraFormat::new(Resolution::new(WIDTH, HEIGHT), FrameFormat::MJPEG, 30),
+    ));
+    Camera::new(CameraIndex::Index(0), wanted)
+        .or_else(|_| {
+            Camera::new(
+                CameraIndex::Index(0),
+                RequestedFormat::new::<RgbAFormat>(RequestedFormatType::AbsoluteHighestFrameRate),
+            )
+        })
+        .map_err(|e| format!("No camera: {e}"))
+}
+
+fn run(engine: &WebRtcEngine, running: &AtomicBool) -> Result<(), String> {
+    permission()?;
+    let mut camera = open()?;
+    camera
+        .open_stream()
+        .map_err(|e| format!("The camera did not start: {e}"))?;
+    while running.load(Ordering::SeqCst) {
+        let frame = match camera.frame() {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = camera.stop_stream();
+                return Err(format!("The camera stopped: {e}"));
+            }
+        };
+        let Ok(image) = frame.decode_image::<RgbAFormat>() else {
+            continue;
+        };
+        engine.push_camera_frame(image.width(), image.height(), image.as_raw());
+    }
+    let _ = camera.stop_stream();
+    Ok(())
+}
+
+/// macOS asks the user once; the answer comes back on another thread.
+#[cfg(target_os = "macos")]
+fn permission() -> Result<(), String> {
+    if nokhwa::nokhwa_check() {
+        return Ok(());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    nokhwa::nokhwa_initialize(move |granted| {
+        let _ = tx.send(granted);
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+        Ok(true) => Ok(()),
+        _ => Err(
+            "Kumo may not use the camera: allow it in System Settings → Privacy & \
+                  Security → Camera"
+                .into(),
+        ),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn permission() -> Result<(), String> {
+    Ok(())
+}

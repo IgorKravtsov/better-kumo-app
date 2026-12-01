@@ -13,7 +13,7 @@ path = "src/main.rs"
 default = ["calls"]
 # Calls through Kumo's own Daily client (kumo-daily) and LiveKit's prebuilt libwebrtc, which the
 # build downloads. Without it Kumo is the office and chat only.
-calls = ["dep:kumo-daily", "kumo-daily/media"]
+calls = ["dep:kumo-daily", "kumo-daily/media", "dep:nokhwa"]
 
 [dependencies]
 bytes = "1.12.1"
@@ -30,6 +30,8 @@ kumo-daily = { path = "../kumo-daily", optional = true }
 kumo-relay = { path = "../kumo-relay" }
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 mimalloc = { version = "0.1.52", default-features = false }
+# The camera for calls (libwebrtc has no capture): AVFoundation, Media Foundation, V4L2.
+nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
 notify-rust = "4.19.0"
 open = "5.4.5"
 serde.workspace = true

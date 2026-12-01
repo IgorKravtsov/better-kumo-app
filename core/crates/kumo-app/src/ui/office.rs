@@ -102,6 +102,20 @@ fn mic_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
     )
 }
 
+fn camera_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+    let hint = call_hint(app);
+    let on = hint.is_none() && app.backend.calls.camera_on();
+    dock_item(
+        if on { Icon::Video } else { Icon::VideoOff },
+        "Camera",
+        if on { t().foreground } else { t().destructive },
+        hint.is_none().then_some(Message::ToggleCamera),
+        false,
+        hint,
+        compact,
+    )
+}
+
 fn present_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
     let hint = call_hint(app);
     let on = hint.is_none() && app.backend.calls.sharing_screen();
@@ -355,19 +369,10 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
         ))
         .on_press(Message::ToggleStatus(Anchor::Dock));
     let reactions_open = m.map_menu == Some(MapMenu::Reactions);
-    let red = t().destructive;
     let off = t().subtle;
     let dock = card(
         row![
-            dock_item(
-                Icon::VideoOff,
-                "Camera",
-                red,
-                None,
-                false,
-                Some(SOON),
-                compact
-            ),
+            camera_item(app, compact),
             mic_item(app, compact),
             status_item,
             dock_item(

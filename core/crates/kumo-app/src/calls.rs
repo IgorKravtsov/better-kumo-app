@@ -27,6 +27,10 @@ pub struct Calls {
     session: Mutex<Option<CallSession>>,
     #[cfg(feature = "calls")]
     media: Mutex<Option<Arc<Media>>>,
+    #[cfg(feature = "calls")]
+    engine: Mutex<Option<Arc<kumo_daily::media::WebRtcEngine>>>,
+    #[cfg(feature = "calls")]
+    camera: Mutex<Option<crate::camera::Capture>>,
     screen: std::sync::atomic::AtomicBool,
     /// A phone took the call over (the Relay's handoff); Kumo stays out until it gives it back.
     handed_off: std::sync::atomic::AtomicBool,
@@ -89,10 +93,14 @@ impl Calls {
         let media = media
             .get_or_insert_with(|| {
                 let handle = backend.handle();
+                let engine = kumo_daily::media::WebRtcEngine::new(handle.clone());
+                if let Ok(mut e) = self.engine.lock() {
+                    *e = Some(engine.clone());
+                }
                 Arc::new(kumo_daily::port::DailyMedia::new(
-                    handle.clone(),
+                    handle,
                     backend.http.clone(),
-                    Some(kumo_daily::media::WebRtcEngine::new(handle)),
+                    Some(engine),
                 ))
             })
             .clone();
@@ -114,6 +122,10 @@ impl Calls {
     pub fn leave(&self) {
         self.screen
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(feature = "calls")]
+        if let Ok(mut c) = self.camera.lock() {
+            *c = None;
+        }
         if let Some(session) = self.session.lock().ok().and_then(|mut s| s.take()) {
             session.leave();
         }
@@ -125,6 +137,37 @@ impl Calls {
         {
             s.set_mic(on);
         }
+    }
+
+    /// The camera on or off: its track in the call, and the capture that feeds it.
+    pub fn set_camera(&self, backend: &Arc<Backend>, on: bool) {
+        #[cfg(not(feature = "calls"))]
+        let _ = backend;
+        if let Ok(s) = self.session.lock()
+            && let Some(s) = s.as_ref()
+        {
+            s.set_camera(on);
+        }
+        #[cfg(feature = "calls")]
+        if let Ok(mut capture) = self.camera.lock() {
+            *capture = None;
+            let engine = self.engine.lock().ok().and_then(|e| e.clone());
+            if on && let Some(engine) = engine {
+                let weak = Arc::downgrade(backend);
+                *capture = Some(crate::camera::Capture::start(engine, move |problem| {
+                    if let Some(b) = weak.upgrade() {
+                        b.notify(Event::CallProblem(problem));
+                    }
+                }));
+            }
+        }
+    }
+
+    pub fn camera_on(&self) -> bool {
+        #[cfg(feature = "calls")]
+        return self.camera.lock().is_ok_and(|c| c.is_some());
+        #[cfg(not(feature = "calls"))]
+        false
     }
 
     pub fn set_screen_share(&self, on: bool) {

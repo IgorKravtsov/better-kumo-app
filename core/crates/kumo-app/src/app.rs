@@ -323,6 +323,7 @@ pub enum Message {
     BetterKumoGone,
     ToggleStartAtLogin,
     ToggleMic,
+    ToggleCamera,
     ToggleScreenShare,
     /// Opens one of the Relay's pages (Settings, pairing) in the browser.
     OpenRelayPage(&'static str),
@@ -810,6 +811,10 @@ impl App {
             }
             Message::KeepBetterKumo => self.better_kumo_conflict = false,
             Message::ToggleMic => self.backend.calls.set_mic(!self.call.mic_on),
+            Message::ToggleCamera => {
+                let on = !self.backend.calls.camera_on();
+                self.backend.calls.set_camera(&self.backend, on);
+            }
             Message::ToggleScreenShare => {
                 let on = !self.backend.calls.sharing_screen();
                 self.backend.calls.set_screen_share(on);
@@ -1083,6 +1088,10 @@ impl App {
                 return self.want_office_images();
             }
             Event::CallChanged => self.call = self.backend.calls.view(),
+            Event::CallProblem(problem) => {
+                self.notify("Camera".into(), problem, false);
+                self.call = self.backend.calls.view();
+            }
             Event::Space(update) => self.on_space(update),
             Event::Chat(event) => return self.on_chat(event),
         }

@@ -10,6 +10,8 @@ mod backend;
 mod bridge;
 mod bundled;
 mod calls;
+#[cfg(feature = "calls")]
+mod camera;
 mod demo;
 mod icons;
 mod images;
