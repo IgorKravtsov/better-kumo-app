@@ -202,6 +202,8 @@ jobs:
         with:
           workspaces: core
           key: kumo
+      - name: Build dependencies
+        run: scripts/install-kumo-linux-build-deps.sh
       - name: Build
         run: scripts/build-kumo-linux.sh "${VERSION#v}"
       - name: The package installs and its program loads on a clean system

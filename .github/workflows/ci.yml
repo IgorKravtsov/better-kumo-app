@@ -61,6 +61,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+      - name: Build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          scripts/install-kumo-linux-build-deps.sh
+          printf 'CC=clang\nCXX=clang++\n' >> "$GITHUB_ENV"
       - run: cargo clippy -p kumo-app --all-targets -- -D warnings
         working-directory: core
       - run: cargo test -p kumo-app
