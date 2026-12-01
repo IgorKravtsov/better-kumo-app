@@ -296,3 +296,54 @@ async fn signalling_joins_requests_keeps_alive_reconnects_and_leaves() {
     client.leave().await;
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn move_meeting_rejoins_the_new_worker_at_once() {
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("ws://{}/w-1", first.local_addr().unwrap());
+    let moved = format!("ws://{}/w-2", second.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&first).await;
+        recv_msg(&mut ws, "join-for-sig").await;
+        send(
+            &mut ws,
+            json!({"msgStr": "sig-ack", "topology": "sfu", "mtgSession": {"id": "m1"}}),
+        )
+        .await;
+        send(
+            &mut ws,
+            json!({"msgStr": "move-meeting", "moveMeeting": {"wssUri": moved, "workerId": "w-2"}}),
+        )
+        .await;
+        let mut ws2 = accept(&second).await;
+        let join = recv_msg(&mut ws2, "join-for-sig").await;
+        assert_eq!(join["msgData"]["mtgSession"]["id"], "m1");
+        send(
+            &mut ws2,
+            json!({"msgStr": "sig-ack", "topology": "sfu", "mtgSession": {"id": "m1"}}),
+        )
+        .await;
+        recv_msg(&mut ws2, "close-connection").await;
+        drop(ws);
+    });
+    let config = SignalConfig {
+        wss_uri: uri,
+        mtg_str: "kumospace/Room1".into(),
+        session_id: "me".into(),
+        sig_authz: "authz-1".into(),
+        presence: proto::local_presence("me", Some("Ada"), None, false, false),
+    };
+    let (client, mut events) = SignalClient::connect(config).await.unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        SignalEvent::Joined(_)
+    ));
+    assert_eq!(next_event(&mut events).await, SignalEvent::Reconnecting);
+    assert!(matches!(
+        next_event(&mut events).await,
+        SignalEvent::Reconnected(_)
+    ));
+    client.leave().await;
+    server.await.unwrap();
+}

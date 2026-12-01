@@ -24,6 +24,8 @@ pub struct Script {
     /// Packets per stats read: every read adds 100 received and this many lost.
     pub loss_per_read: Option<i64>,
     pub reads: u64,
+    /// Where `remove_sender` is noted, if anywhere.
+    pub log: Option<std::sync::Arc<Mutex<Vec<String>>>>,
 }
 
 #[derive(Default)]
@@ -108,7 +110,10 @@ impl PeerConnection for FakePc {
     fn set_direction(&self, _: &str, _: Direction) -> Result<()> {
         Ok(())
     }
-    fn remove_sender(&self, _: &str) -> Result<()> {
+    fn remove_sender(&self, mid: &str) -> Result<()> {
+        if let Some(log) = &self.0.lock().unwrap().log {
+            log.lock().unwrap().push(format!("remove sender {mid}"));
+        }
         Ok(())
     }
     fn stop_transceiver(&self, _: &str) -> Result<()> {

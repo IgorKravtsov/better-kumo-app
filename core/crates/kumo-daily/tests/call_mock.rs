@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Default)]
 struct FakeEngine {
-    log: Mutex<Vec<String>>,
+    log: Arc<Mutex<Vec<String>>>,
 }
 
 impl MediaEngine for FakeEngine {
@@ -44,6 +45,7 @@ impl MediaEngine for FakeEngine {
             s.answers
                 .push_back(input["recvAnswers"][0].as_str().unwrap().to_string());
             s.loss_per_read = Some(0);
+            s.log = Some(self.log.clone());
         }
         Ok(pc)
     }
@@ -99,101 +101,168 @@ async fn send(ws: &mut WebSocketStream<TcpStream>, v: Value) {
     ws.send(Message::text(v.to_string())).await.unwrap();
 }
 
+/// How the mock Daily behaves.
+#[derive(Default)]
+struct Script {
+    /// Requests (by `msgStr`) answered with an error this many times first.
+    fail: HashMap<&'static str, usize>,
+    /// The `sig-ack` presences of each connection (the last one repeats).
+    acks: Vec<Value>,
+    /// From this connection on, `join-for-sig` gets no answer.
+    hang_from: Option<usize>,
+}
+
+fn two_peers() -> Value {
+    json!([{"id": "p1", "name": "Bo", "user_id": "entity-2", "audioState": ""},
+           {"id": "p2", "name": "Cy", "user_id": "entity-3"}])
+}
+
 /// The mock SFU: answers requests and reports every frame it got on `seen`.
 async fn serve_daily(listener: TcpListener, seen: mpsc::UnboundedSender<Value>) {
+    let (_drop, drops) = mpsc::unbounded_channel();
+    serve_scripted(listener, Script::default(), seen, drops).await;
+}
+
+/// [`serve_daily`] following `script`; a message on `drops` drops the socket, and the client's
+/// next connection is served the same way.
+async fn serve_scripted(
+    listener: TcpListener,
+    mut script: Script,
+    seen: mpsc::UnboundedSender<Value>,
+    mut drops: mpsc::UnboundedReceiver<()>,
+) {
     let input = data("mediasoup-inputs.json");
-    let (sock, _) = listener.accept().await.unwrap();
-    let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
-    while let Some(Ok(msg)) = ws.next().await {
-        let Message::Text(text) = msg else { continue };
-        let v: Value = serde_json::from_str(&text).unwrap();
-        let ts = v["msgData"]["_sendTs"].clone();
-        let answer = |data: Value| {
-            let mut data = data;
-            data["_kTs"] = ts.clone();
-            json!({"tag": "soup", "msgData": data})
-        };
-        match v["msgStr"].as_str().unwrap() {
-            "join-for-sig" => {
-                send(&mut ws, json!({"msgStr": "sig-ack", "topology": "sfu", "mtgSession": {"id": "m1"},
-                    "presences": [{"id": "p1", "name": "Bo", "user_id": "entity-2", "audioState": ""},
-                                  {"id": "p2", "name": "Cy", "user_id": "entity-3"}]})).await;
-            }
-            "join-as-new-peer" => {
+    for connection in 0.. {
+        let (sock, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+        loop {
+            let msg = tokio::select! {
+                msg = ws.next() => msg,
+                Some(()) = drops.recv() => break,
+            };
+            let Some(Ok(msg)) = msg else { break };
+            let Message::Text(text) = msg else { continue };
+            let v: Value = serde_json::from_str(&text).unwrap();
+            let msg_str = v["msgStr"].as_str().unwrap().to_string();
+            let ts = v["msgData"]["_sendTs"].clone();
+            let answer = |data: Value| {
+                let mut data = data;
+                data["_kTs"] = ts.clone();
+                json!({"tag": "soup", "msgData": data})
+            };
+            let failing = script.fail.get_mut(msg_str.as_str()).filter(|n| **n > 0);
+            if let Some(n) = failing {
+                *n -= 1;
                 send(
                     &mut ws,
-                    answer(json!({"routerRtpCapabilities": input["routerRtpCapabilities"]})),
+                    answer(json!({"error": {"message": "scripted failure"}})),
                 )
                 .await;
-                send(&mut ws, json!({"tag": "soup", "msgData": {"tracks": [["p1", "cam-audio"], ["p2", "cam-audio"]]}})).await;
+                let _ = seen.send(v);
+                continue;
             }
-            "create-transport" => {
-                let mut options = input["transport"].clone();
-                options["id"] = json!(format!("t-{}", v["msgData"]["direction"].as_str().unwrap()));
-                send(&mut ws, answer(json!({"transportOptions": options}))).await;
+            match msg_str.as_str() {
+                // Any frame keeps the socket fresh.
+                "sig-ack" => send(&mut ws, json!({"msgStr": "pong"})).await,
+                "join-for-sig" if script.hang_from.is_some_and(|h| connection >= h) => {}
+                "join-for-sig" => {
+                    let presences = script
+                        .acks
+                        .get(connection)
+                        .or(script.acks.last())
+                        .cloned()
+                        .unwrap_or_else(two_peers);
+                    send(
+                        &mut ws,
+                        json!({"msgStr": "sig-ack", "topology": "sfu", "mtgSession": {"id": "m1"},
+                        "presences": presences}),
+                    )
+                    .await;
+                }
+                "join-as-new-peer" => {
+                    send(
+                        &mut ws,
+                        answer(json!({"routerRtpCapabilities": input["routerRtpCapabilities"]})),
+                    )
+                    .await;
+                    send(&mut ws, json!({"tag": "soup", "msgData": {"tracks": [["p1", "cam-audio"], ["p2", "cam-audio"]]}})).await;
+                }
+                "create-transport" => {
+                    let mut options = input["transport"].clone();
+                    options["id"] =
+                        json!(format!("t-{}", v["msgData"]["direction"].as_str().unwrap()));
+                    send(&mut ws, answer(json!({"transportOptions": options}))).await;
+                }
+                "connect-transport" | "resume-consumer" => send(&mut ws, answer(json!({}))).await,
+                "send-track" => {
+                    send(&mut ws, answer(json!({"producerInfo": {"id": "prod-1"}}))).await
+                }
+                "start-cloud-recording" => {
+                    let d = &v["msgData"];
+                    send(&mut ws, answer(json!({}))).await;
+                    send(
+                        &mut ws,
+                        json!({"tag": "soup", "msgData": {"action": "start-cloud-recording",
+                        "recordingId": "rec-1", "instanceId": d["instanceId"], "startedBy": v["from"],
+                        "layout": d["layout"]}}),
+                    )
+                    .await;
+                }
+                "stop-cloud-recording" => {
+                    send(&mut ws, answer(json!({}))).await;
+                    send(
+                        &mut ws,
+                        json!({"tag": "soup", "msgData": {"action": "stop-cloud-recording",
+                        "instanceId": v["msgData"]["instanceId"]}}),
+                    )
+                    .await;
+                }
+                "recv-track" => {
+                    let mut c = input["consumerAudio"].clone();
+                    c["id"] = json!("cons-p1");
+                    send(&mut ws, answer(json!({"consumerParameters": c}))).await;
+                }
+                _ => {}
             }
-            "connect-transport" | "resume-consumer" => send(&mut ws, answer(json!({}))).await,
-            "send-track" => send(&mut ws, answer(json!({"producerInfo": {"id": "prod-1"}}))).await,
-            "start-cloud-recording" => {
-                let d = &v["msgData"];
-                send(&mut ws, answer(json!({}))).await;
-                send(
-                    &mut ws,
-                    json!({"tag": "soup", "msgData": {"action": "start-cloud-recording",
-                    "recordingId": "rec-1", "instanceId": d["instanceId"], "startedBy": v["from"],
-                    "layout": d["layout"]}}),
-                )
-                .await;
+            let done = v["msgStr"] == "sig-presence" && v["msgData"] == "sig-disconnect";
+            let _ = seen.send(v);
+            if done {
+                return;
             }
-            "stop-cloud-recording" => {
-                send(&mut ws, answer(json!({}))).await;
-                send(
-                    &mut ws,
-                    json!({"tag": "soup", "msgData": {"action": "stop-cloud-recording",
-                    "instanceId": v["msgData"]["instanceId"]}}),
-                )
-                .await;
-            }
-            "recv-track" => {
-                let mut c = input["consumerAudio"].clone();
-                c["id"] = json!("cons-p1");
-                send(&mut ws, answer(json!({"consumerParameters": c}))).await;
-            }
-            _ => {}
-        }
-        let done = v["msgStr"] == "sig-presence" && v["msgData"] == "sig-disconnect";
-        let _ = seen.send(v);
-        if done {
-            break;
         }
     }
 }
 
+/// Waits up to 10 s for a frame (keep-alives keep coming, so the whole wait is bounded).
 async fn expect_msg(seen: &mut mpsc::UnboundedReceiver<Value>, msg_str: &str) -> Value {
-    loop {
-        let v = tokio::time::timeout(Duration::from_secs(5), seen.recv())
-            .await
-            .expect(msg_str)
-            .expect("frame");
-        if v["msgStr"] == msg_str {
-            return v;
+    let wait = async {
+        loop {
+            let v = seen.recv().await.expect("frame");
+            if v["msgStr"] == msg_str {
+                return v;
+            }
         }
-    }
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect(msg_str)
 }
 
 async fn expect_event(
     events: &mut mpsc::UnboundedReceiver<CallEvent>,
     f: impl Fn(&CallEvent) -> bool,
 ) -> CallEvent {
-    loop {
-        let e = tokio::time::timeout(Duration::from_secs(5), events.recv())
-            .await
-            .expect("event")
-            .expect("event");
-        if f(&e) {
-            return e;
+    let wait = async {
+        loop {
+            let e = events.recv().await.expect("event");
+            if f(&e) {
+                return e;
+            }
         }
-    }
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("event")
 }
 
 #[tokio::test]
@@ -350,4 +419,185 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
             "close track-mic",
         ]
     );
+}
+
+struct Harness {
+    call: DailyCall,
+    events: mpsc::UnboundedReceiver<CallEvent>,
+    seen: mpsc::UnboundedReceiver<Value>,
+    drops: mpsc::UnboundedSender<()>,
+    engine: Arc<FakeEngine>,
+}
+
+async fn start(script: Script) -> Harness {
+    let lookup = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lookup_base = format!("http://{}", lookup.local_addr().unwrap());
+    let daily = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let wss = format!("ws://{}/w-1", daily.local_addr().unwrap());
+    tokio::spawn(serve_lookup(lookup, wss));
+    let (seen_tx, seen) = mpsc::unbounded_channel();
+    let (drops, drops_rx) = mpsc::unbounded_channel();
+    tokio::spawn(serve_scripted(daily, script, seen_tx, drops_rx));
+    let engine = Arc::new(FakeEngine::default());
+    let options = JoinOptions {
+        url: "https://kumospace.daily.co/Room1".into(),
+        token: "token".into(),
+        mic: true,
+        camera: false,
+        lookup_base: Some(lookup_base),
+    };
+    let (call, events) = DailyCall::join(options, Some(engine.clone()), reqwest::Client::new())
+        .await
+        .unwrap();
+    Harness {
+        call,
+        events,
+        seen,
+        drops,
+        engine,
+    }
+}
+
+fn logged(engine: &FakeEngine) -> Vec<String> {
+    engine.log.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn a_failed_sfu_join_starts_clean_and_is_retried() {
+    let mut h = start(Script {
+        fail: HashMap::from([("create-transport", 2)]),
+        ..Default::default()
+    })
+    .await;
+    // Neither transport can be made: the SFU state is dropped and the whole join tried
+    // again two seconds later.
+    expect_msg(&mut h.seen, "join-as-new-peer").await;
+    expect_event(
+        &mut h.events,
+        |e| matches!(e, CallEvent::Error(m) if m.starts_with("joining the SFU")),
+    )
+    .await;
+    let failed = tokio::time::Instant::now();
+    expect_msg(&mut h.seen, "join-as-new-peer").await;
+    assert!(failed.elapsed() >= Duration::from_millis(1500));
+    assert!(
+        !h.events
+            .try_recv()
+            .is_ok_and(|e| matches!(e, CallEvent::Reconnecting))
+    );
+
+    expect_msg(&mut h.seen, "send-track").await;
+    expect_msg(&mut h.seen, "create-transport").await;
+    // Once in, it receives as usual.
+    h.call.subscribe(vec!["p1".into()]);
+    expect_msg(&mut h.seen, "resume-consumer").await;
+    h.call.leave();
+    expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
+}
+
+#[tokio::test]
+async fn an_sfu_that_never_takes_us_ends_the_call() {
+    let mut h = start(Script {
+        fail: HashMap::from([("join-as-new-peer", 4)]),
+        ..Default::default()
+    })
+    .await;
+    let started = tokio::time::Instant::now();
+    for _ in 0..4 {
+        expect_msg(&mut h.seen, "join-as-new-peer").await;
+    }
+    let left = tokio::time::timeout(Duration::from_secs(5), async {
+        expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await
+    })
+    .await
+    .unwrap();
+    assert!(matches!(left, CallEvent::Left { reason: Some(r) } if r.contains("SFU")));
+    // 2 + 4 + 8 s apart.
+    assert!(started.elapsed() >= Duration::from_secs(13));
+    expect_msg(&mut h.seen, "close-connection").await;
+}
+
+#[tokio::test]
+async fn a_rejoin_drops_who_left_meanwhile() {
+    let mut h = start(Script {
+        acks: vec![
+            two_peers(),
+            json!([{"id": "p1", "name": "Bo", "user_id": "entity-2", "audioState": ""}]),
+        ],
+        ..Default::default()
+    })
+    .await;
+    expect_event(
+        &mut h.events,
+        |e| matches!(e, CallEvent::Participants(p) if p.len() == 3),
+    )
+    .await;
+    expect_msg(&mut h.seen, "create-transport").await;
+    h.drops.send(()).unwrap();
+    expect_event(&mut h.events, |e| matches!(e, CallEvent::Reconnected)).await;
+    let CallEvent::Participants(ps) =
+        expect_event(&mut h.events, |e| matches!(e, CallEvent::Participants(_))).await
+    else {
+        unreachable!()
+    };
+    let ids: Vec<_> = ps.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids[1..], ["p1"]);
+    h.call.leave();
+    expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
+}
+
+#[tokio::test]
+async fn leaving_while_reconnecting_does_not_rejoin_first() {
+    let mut h = start(Script {
+        hang_from: Some(1),
+        ..Default::default()
+    })
+    .await;
+    expect_msg(&mut h.seen, "create-transport").await;
+    h.drops.send(()).unwrap();
+    expect_event(&mut h.events, |e| matches!(e, CallEvent::Reconnecting)).await;
+    h.call.leave();
+    let left = tokio::time::timeout(Duration::from_secs(2), async {
+        expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await
+    })
+    .await
+    .expect("left without waiting for the rejoin");
+    assert_eq!(left, CallEvent::Left { reason: None });
+}
+
+#[tokio::test]
+async fn a_refused_track_is_taken_out_and_a_failed_resume_retried() {
+    let mut h = start(Script {
+        fail: HashMap::from([("send-track", 1), ("resume-consumer", 1)]),
+        ..Default::default()
+    })
+    .await;
+    // send-track refused: the sender comes out again and the track is closed.
+    expect_msg(&mut h.seen, "send-track").await;
+    expect_event(
+        &mut h.events,
+        |e| matches!(e, CallEvent::Error(m) if m.starts_with("sending cam-audio")),
+    )
+    .await;
+    let log = logged(&h.engine);
+    assert_eq!(
+        log,
+        ["open Microphone", "remove sender 0", "close track-mic"]
+    );
+
+    // resume-consumer fails: the consumer is closed, and tried again after a pause.
+    h.call.subscribe(vec!["p1".into()]);
+    expect_msg(&mut h.seen, "resume-consumer").await;
+    assert_eq!(
+        expect_msg(&mut h.seen, "close-consumer").await["msgData"]["consumerId"],
+        "cons-p1"
+    );
+    // Track news in between does not retry it early.
+    let retried = tokio::time::Instant::now();
+    expect_msg(&mut h.seen, "recv-track").await;
+    assert!(retried.elapsed() >= Duration::from_millis(1500));
+    expect_msg(&mut h.seen, "resume-consumer").await;
+    h.call.leave();
+    expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
+    assert!(logged(&h.engine).contains(&"added p1 cam-audio track-0".to_string()));
 }
