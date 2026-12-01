@@ -112,6 +112,8 @@ struct Script {
     hang_from: Option<usize>,
     /// The socket is dropped, unanswered, on the n-th (from 1) request of this name.
     drop_at: Option<(&'static str, usize)>,
+    /// Requests of these names are never answered.
+    hang: Vec<&'static str>,
 }
 
 fn two_peers() -> Value {
@@ -161,6 +163,10 @@ async fn serve_scripted(
             {
                 let _ = seen.send(v);
                 break;
+            }
+            if script.hang.contains(&msg_str.as_str()) {
+                let _ = seen.send(v);
+                continue;
             }
             let failing = script.fail.get_mut(msg_str.as_str()).filter(|n| **n > 0);
             if let Some(n) = failing {
@@ -670,4 +676,37 @@ async fn a_socket_lost_during_the_last_sfu_join_reconnects() {
     h.call.leave();
     let left = expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
     assert_eq!(left, CallEvent::Left { reason: None });
+}
+
+#[tokio::test]
+async fn a_leave_does_not_wait_behind_every_pending_consumer() {
+    let mut h = start(Script {
+        hang: vec!["recv-track"],
+        ..Default::default()
+    })
+    .await;
+    expect_msg(&mut h.seen, "send-track").await;
+    expect_msg(&mut h.seen, "create-transport").await;
+    // Two consumers to make, and the SFU never answers: the leave comes after the first.
+    h.call.subscribe(vec!["p1".into(), "p2".into()]);
+    expect_msg(&mut h.seen, "recv-track").await;
+    h.call.leave();
+    let mut recv_tracks = 1;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let v = h.seen.recv().await.expect("frame");
+            match v["msgStr"].as_str() {
+                Some("recv-track") => recv_tracks += 1,
+                Some("close-connection") => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("left");
+    assert_eq!(recv_tracks, 1);
+    expect_event(&mut h.events, |e| {
+        matches!(e, CallEvent::Left { reason: None })
+    })
+    .await;
 }

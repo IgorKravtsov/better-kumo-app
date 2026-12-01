@@ -470,11 +470,18 @@ struct Sfu<P: PeerConnection> {
     consumers: HashMap<(String, String), Consumer>,
     /// Consumers that failed: how often, and not before when to try again.
     failed: HashMap<(String, String), (u32, tokio::time::Instant)>,
+    /// A consumer pass left consumers to make: the next pass is due at once, after whatever
+    /// commands came meanwhile.
+    more: bool,
 }
 
 impl<P: PeerConnection> Sfu<P> {
-    /// When the first failed consumer may be tried again.
+    /// When consumers are next to be made: at once after a partial pass, else when the first
+    /// failed one may be tried again.
     fn next_retry(&self) -> Option<tokio::time::Instant> {
+        if self.more {
+            return Some(tokio::time::Instant::now());
+        }
         self.failed.values().map(|(_, at)| *at).min()
     }
 }
@@ -568,15 +575,42 @@ impl<E: MediaEngine> CallTask<E> {
         stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut sfu_retry = SfuRetry::default();
         let reason = loop {
+            // Commands first: a leave or a mute does not wait behind retries.
             tokio::select! {
-                _ = stats.tick() => self.sample_network().await,
-                _ = sleep_until(self.sfu.as_ref().and_then(Sfu::next_retry)) => self.sync_consumers().await,
-                _ = sleep_until(sfu_retry.at) => {
-                    if let Some(reason) = self.try_join_sfu(&mut sfu_retry).await {
-                        self.signal.leave().await;
-                        break Some(reason);
+                biased;
+                cmd = commands.recv() => match cmd {
+                    Some(Command::SetInputs { mic, camera }) => {
+                        (self.mic, self.camera) = (mic, camera);
+                        self.update_presence();
+                        self.sync_producers().await;
                     }
-                }
+                    Some(Command::SetScreen(on)) => {
+                        self.screen = on;
+                        self.update_presence();
+                        self.sync_producers().await;
+                    }
+                    Some(Command::Subscribe(ids)) => {
+                        self.wanted = ids.into_iter().collect();
+                        self.sync_consumers().await;
+                    }
+                    Some(Command::StartRecording(instance)) => self.start_recording(&instance).await,
+                    Some(Command::StopRecording(instance)) => {
+                        if let Err(e) = self
+                            .request(
+                                crate::recording::STOP_CLOUD_RECORDING,
+                                crate::recording::stop_request(&instance),
+                            )
+                            .await
+                        {
+                            let _ = self.events.send(CallEvent::Error(format!("stopping the recording: {e}")));
+                        }
+                    }
+                    Some(Command::Leave) | None => {
+                        self.close_sfu();
+                        self.signal.leave().await;
+                        break None;
+                    }
+                },
                 ev = signal_events.recv() => match ev {
                     Some(SignalEvent::Joined(ack)) => {
                         if let Some(authz) = ack.sig_authz {
@@ -639,39 +673,14 @@ impl<E: MediaEngine> CallTask<E> {
                     Some(SignalEvent::Ended(reason)) => break Some(reason),
                     None => break Some("signalling ended".into()),
                 },
-                cmd = commands.recv() => match cmd {
-                    Some(Command::SetInputs { mic, camera }) => {
-                        (self.mic, self.camera) = (mic, camera);
-                        self.update_presence();
-                        self.sync_producers().await;
-                    }
-                    Some(Command::SetScreen(on)) => {
-                        self.screen = on;
-                        self.update_presence();
-                        self.sync_producers().await;
-                    }
-                    Some(Command::Subscribe(ids)) => {
-                        self.wanted = ids.into_iter().collect();
-                        self.sync_consumers().await;
-                    }
-                    Some(Command::StartRecording(instance)) => self.start_recording(&instance).await,
-                    Some(Command::StopRecording(instance)) => {
-                        if let Err(e) = self
-                            .request(
-                                crate::recording::STOP_CLOUD_RECORDING,
-                                crate::recording::stop_request(&instance),
-                            )
-                            .await
-                        {
-                            let _ = self.events.send(CallEvent::Error(format!("stopping the recording: {e}")));
-                        }
-                    }
-                    Some(Command::Leave) | None => {
-                        self.close_sfu();
+                _ = sleep_until(sfu_retry.at) => {
+                    if let Some(reason) = self.try_join_sfu(&mut sfu_retry).await {
                         self.signal.leave().await;
-                        break None;
+                        break Some(reason);
                     }
-                },
+                }
+                _ = sleep_until(self.sfu.as_ref().and_then(Sfu::next_retry)) => self.sync_consumers().await,
+                _ = stats.tick() => self.sample_network().await,
             }
         };
         self.close_sfu();
@@ -819,6 +828,7 @@ impl<E: MediaEngine> CallTask<E> {
             producers: HashMap::new(),
             consumers: HashMap::new(),
             failed: HashMap::new(),
+            more: false,
         });
         self.sync_producers().await;
         let options = self.create_transport("recv").await?;
@@ -1094,19 +1104,24 @@ impl<E: MediaEngine> CallTask<E> {
             .cloned()
             .collect();
         let now = tokio::time::Instant::now();
-        let missing: Vec<(String, String)> = desired
+        // New ones first, then failed ones that are due.
+        let mut missing: Vec<(String, String)> = desired
             .iter()
             .filter(|k| !sfu.consumers.contains_key(*k))
             .filter(|k| sfu.failed.get(*k).is_none_or(|(_, at)| *at <= now))
             .cloned()
             .collect();
+        missing.sort_by_key(|k| sfu.failed.contains_key(k));
         if let Some(sfu) = self.sfu.as_mut() {
             sfu.failed.retain(|k, _| desired.contains(k));
+            // One consumer per pass (each may wait out request timeouts): the call loop
+            // handles a leave or a mute before the next one.
+            sfu.more = missing.len() > 1;
         }
         for key in stale {
             self.close_consumer(&engine, &key).await;
         }
-        for key in missing {
+        for key in missing.into_iter().take(1) {
             let result = self.consume(&engine, &key.0, &key.1).await;
             let Some(sfu) = self.sfu.as_mut() else {
                 return;
