@@ -147,7 +147,7 @@ pub fn save(path: &Path, url: &str) -> anyhow::Result<()> {
 pub fn load(path: &Path) -> anyhow::Result<Remote> {
     let text = http::read_private(path)?.with_context(|| {
         format!(
-            "{} does not exist; ask the user to run `kumo-mcp save-remote --url <the MCP server's URL>` once (Better Kumo → Settings → AI agents → Agents on another computer)",
+            "{} does not exist; ask the user to run `kumo-mcp save-remote --url <the MCP server's URL>` once (Better Kumo → Settings → AI agents (MCP) → Agents on another computer)",
             path.display()
         )
     })?;

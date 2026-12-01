@@ -11,6 +11,9 @@ pub struct AgentSetup {
     pub agent: &'static str,
     pub added: bool,
     pub runs: Option<String>,
+    /// How the agent reaches kumo: "command" (it starts it), "url" (it connects to a server) or
+    /// "missing" (it starts a program that is no longer there).
+    pub how: Option<&'static str>,
     pub add: String,
     pub remove: String,
 }
@@ -25,6 +28,9 @@ pub struct RemoteSetup {
     pub claude: String,
     pub codex: String,
     pub save: String,
+    pub serving: bool,
+    #[serde(skip)]
+    pub listen: Option<std::net::SocketAddrV4>,
 }
 
 #[derive(Serialize, Debug)]
@@ -42,14 +48,19 @@ pub fn current() -> McpSetup {
         .unwrap_or_else(|| home.join(".codex"));
     let binary = binary_path();
     let quoted = shell_quote(&binary);
-    let claude = claude_server(&read(&home.join(".claude.json")));
-    let codex = codex_server(&read(&codex_home.join("config.toml")));
+    let claude_config = read(&home.join(".claude.json"));
+    let codex_config = read(&codex_home.join("config.toml"));
+    let claude = claude_server(&claude_config);
+    let codex = codex_server(&codex_config);
+    let claude_how = how(claude.as_deref(), claude_command(&claude_config).as_deref());
+    let codex_how = how(codex.as_deref(), codex_command(&codex_config).as_deref());
     McpSetup {
         agents: vec![
             AgentSetup {
                 agent: "Claude Code",
                 added: claude.is_some(),
                 runs: claude,
+                how: claude_how,
                 add: format!("claude mcp add --scope user {SERVER} -- {quoted}"),
                 remove: format!("claude mcp remove --scope user {SERVER}"),
             },
@@ -57,6 +68,7 @@ pub fn current() -> McpSetup {
                 agent: "Codex",
                 added: codex.is_some(),
                 runs: codex,
+                how: codex_how,
                 add: format!("codex mcp add {SERVER} -- {quoted}"),
                 remove: format!("codex mcp remove {SERVER}"),
             },
@@ -71,9 +83,13 @@ pub fn current() -> McpSetup {
 }
 
 fn remote(program: &str, address: Option<(&'static str, std::net::Ipv4Addr)>) -> RemoteSetup {
-    let (network, host) = match address {
-        Some((label, ip)) => (Some(label), ip.to_string()),
-        None => (None, "<this-computer>".into()),
+    let (network, host, listen) = match address {
+        Some((label, ip)) => (
+            Some(label),
+            ip.to_string(),
+            Some(std::net::SocketAddrV4::new(ip, HTTP_PORT)),
+        ),
+        None => (None, "<this-computer>".into(), None),
     };
     let url = format!("http://{host}:{HTTP_PORT}/mcp");
     RemoteSetup {
@@ -87,7 +103,70 @@ fn remote(program: &str, address: Option<(&'static str, std::net::Ipv4Addr)>) ->
         codex: format!("codex mcp add {SERVER} --url {url} --bearer-token-env-var KUMO_MCP_TOKEN"),
         save: format!("kumo-mcp save-remote --url {url}"),
         url,
+        serving: false,
+        listen,
     }
+}
+
+/// Call it off the async workers: it can block for up to a second.
+pub fn probe(remote: &mut RemoteSetup) {
+    remote.serving = remote.listen.is_some_and(answers_as_kumo_mcp);
+}
+
+/// Another program may hold the port, so only kumo-mcp's own refusal of a request without its
+/// token counts.
+fn answers_as_kumo_mcp(addr: std::net::SocketAddrV4) -> bool {
+    use std::io::{Read, Write};
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(900);
+    let left = || {
+        deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+    };
+    let Some(Ok(mut stream)) =
+        left().map(|t| std::net::TcpStream::connect_timeout(&addr.into(), t))
+    else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(left());
+    if stream
+        .write_all(format!("GET /mcp HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes())
+        .is_err()
+    {
+        return false;
+    }
+    let mut reply = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while reply.len() < 4096 {
+        let Some(t) = left() else { break };
+        if stream.set_read_timeout(Some(t)).is_err() {
+            break;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => reply.extend_from_slice(&chunk[..n]),
+        }
+        if is_kumo_refusal(&reply) {
+            return true;
+        }
+    }
+    is_kumo_refusal(&reply)
+}
+
+fn is_kumo_refusal(reply: &[u8]) -> bool {
+    let reply = String::from_utf8_lossy(reply);
+    reply.starts_with("HTTP/1.") && reply.contains(" 401 ") && reply.contains(KUMO_MCP_REFUSAL)
+}
+
+const KUMO_MCP_REFUSAL: &str = "missing or wrong bearer token";
+
+fn how(runs: Option<&str>, command: Option<&str>) -> Option<&'static str> {
+    runs?;
+    Some(match command {
+        None => "url",
+        Some(c) if Path::new(c).is_absolute() && !Path::new(c).exists() => "missing",
+        Some(_) => "command",
+    })
 }
 
 /// The program as PowerShell runs it on Windows: a quoted path needs `&`, and single quotes keep
@@ -175,6 +254,18 @@ fn claude_server(config: &str) -> Option<String> {
         .unwrap_or_default();
     command_line(server.get("command").and_then(Value::as_str), &args)
         .or_else(|| server.get("url").and_then(Value::as_str).map(String::from))
+}
+
+fn claude_command(config: &str) -> Option<String> {
+    let config: Value = serde_json::from_str(config).ok()?;
+    let server = config.get("mcpServers")?.get(SERVER)?;
+    server.get("command")?.as_str().map(String::from)
+}
+
+fn codex_command(config: &str) -> Option<String> {
+    let config: toml::Table = toml::from_str(config).ok()?;
+    let server = config.get("mcp_servers")?.get(SERVER)?;
+    server.get("command")?.as_str().map(String::from)
 }
 
 fn codex_server(config: &str) -> Option<String> {
@@ -302,6 +393,100 @@ mod tests {
         assert_eq!(r.network, None);
         assert_eq!(r.serve, "kumo-mcp serve-http --listen <this-computer>:8788");
         assert_eq!(r.url, "http://<this-computer>:8788/mcp");
+        assert_eq!(r.listen, None);
+    }
+
+    fn answering(reply: &'static str) -> (std::net::SocketAddrV4, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 512];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(reply.as_bytes());
+        });
+        (
+            std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port),
+            thread,
+        )
+    }
+
+    #[test]
+    fn only_kumo_mcp_counts_as_the_running_server() {
+        let mut r = remote(
+            "kumo-mcp",
+            Some(("Same Wi-Fi", std::net::Ipv4Addr::LOCALHOST)),
+        );
+        let (addr, thread) = answering(
+            "HTTP/1.0 401 Unauthorized\r\nwww-authenticate: Bearer\r\n\r\nmissing or wrong bearer token\n",
+        );
+        r.listen = Some(addr);
+        probe(&mut r);
+        thread.join().unwrap();
+        assert!(r.serving);
+
+        let (addr, thread) = answering("HTTP/1.0 200 OK\r\n\r\nsomething else\n");
+        r.listen = Some(addr);
+        probe(&mut r);
+        thread.join().unwrap();
+        assert!(!r.serving, "another program on the port");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        r.listen = Some(match listener.local_addr().unwrap() {
+            std::net::SocketAddr::V4(a) => a,
+            _ => unreachable!(),
+        });
+        let drip = std::thread::spawn(move || {
+            use std::io::Write;
+            let (mut stream, _) = listener.accept().unwrap();
+            for _ in 0..40 {
+                if stream.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        let started = std::time::Instant::now();
+        probe(&mut r);
+        assert!(!r.serving, "a program that answers slowly");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        drip.join().unwrap();
+
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        r.listen = Some(match free.local_addr().unwrap() {
+            std::net::SocketAddr::V4(a) => a,
+            _ => unreachable!(),
+        });
+        drop(free);
+        probe(&mut r);
+        assert!(!r.serving, "nothing listening");
+
+        let mut none = remote("kumo-mcp", None);
+        probe(&mut none);
+        assert!(!none.serving);
+    }
+
+    #[test]
+    fn tells_how_an_agent_reaches_kumo() {
+        assert_eq!(how(None, None), None);
+        assert_eq!(how(Some("http://x:8788/mcp"), None), Some("url"));
+        assert_eq!(how(Some("kumo-mcp"), Some("kumo-mcp")), Some("command"));
+        let gone = std::env::temp_dir()
+            .join("better-kumo-no-such-dir")
+            .join("kumo-mcp");
+        let gone = gone.to_str().unwrap();
+        assert_eq!(how(Some(gone), Some(gone)), Some("missing"));
+        let here = std::env::current_exe().unwrap();
+        let here = here.to_str().unwrap();
+        assert_eq!(how(Some(here), Some(here)), Some("command"));
+        let config = r#"{"mcpServers":{"kumo":{"type":"http","url":"http://x:8788/mcp"}}}"#;
+        assert_eq!(claude_command(config), None);
+        assert_eq!(claude_server(config).as_deref(), Some("http://x:8788/mcp"));
+        assert_eq!(
+            codex_command("[mcp_servers.kumo]\ncommand = \"/usr/bin/kumo-mcp\"\n").as_deref(),
+            Some("/usr/bin/kumo-mcp")
+        );
     }
 
     #[test]

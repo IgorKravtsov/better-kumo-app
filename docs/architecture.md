@@ -339,8 +339,8 @@ Relay knows only webhooks, the Earshot and the call; what a receiver makes of th
   can be set back). An expired one is cleared, so a later clock change can't bring it back. `GET /v1/status` carries it as `stale_kumo_mcp`. The tray reads `Relay::stale_mcp()` and
   shows a short menu item; the Setup guide and the Settings window get it pushed as `agents.outdated` in each desktop
   update (in the Settings window that push is the only writer; the guide mirrors it into a `role="status"` region for
-  screen readers), and the Settings page in a browser polls `GET /settings/mcp/outdated` while AI agents is open
-  (`/settings/mcp` also carries `outdated`; only the latest request's reply may write the notice). They ask the user to restart the AI agent that starts kumo-mcp, or the
+  screen readers), and the Settings page in a browser polls `GET /settings/mcp` (which also carries `outdated`; `GET /settings/mcp/outdated`
+  has only the notice) while AI agents (MCP) is open; only the latest request's reply may write the notice. They ask the user to restart the AI agent that starts kumo-mcp, or the
   standalone `serve-http` server. Additive, so `RELAY_API` stays.
 - **Status.** `POST /v1/desktop/status` `{availability, message?}`: an omitted `message` keeps the current one, `""`
   clears it. `setUserStatus` always sets both, so the Relay reads the message from the Desktop state just before

@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 const KEEP_KUMOSPACE_OPEN: &str = "keep_kumospace_open";
 const SETUP_GUIDE_DONE: &str = "setup_guide_done";
+const SETTINGS_WINDOW_SIZE: &str = "settings_window_size";
 
 pub fn path() -> PathBuf {
     std::env::home_dir()
@@ -29,11 +30,29 @@ pub fn keep_kumospace_open(path: &Path) -> bool {
 }
 
 pub fn set_keep_kumospace_open(path: &Path, keep: bool) -> anyhow::Result<()> {
-    set(path, KEEP_KUMOSPACE_OPEN, keep)
+    set(path, KEEP_KUMOSPACE_OPEN, Value::Bool(keep))
 }
 
 pub fn set_setup_guide_done(path: &Path) -> anyhow::Result<()> {
-    set(path, SETUP_GUIDE_DONE, true)
+    set(path, SETUP_GUIDE_DONE, Value::Bool(true))
+}
+
+/// The Settings window's last size in logical pixels, as it was closed.
+pub fn settings_window_size(path: &Path) -> Option<(f64, f64)> {
+    let size = read(path);
+    let size = size.get(SETTINGS_WINDOW_SIZE)?;
+    let width = size.get("width")?.as_f64()?;
+    let height = size.get("height")?.as_f64()?;
+    (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
+        .then_some((width, height))
+}
+
+pub fn set_settings_window_size(path: &Path, width: f64, height: f64) -> anyhow::Result<()> {
+    set(
+        path,
+        SETTINGS_WINDOW_SIZE,
+        json!({ "width": width.round(), "height": height.round() }),
+    )
 }
 
 /// Whether the Setup guide opens by itself. The first run writes `false`, so the relay.toml that
@@ -41,8 +60,8 @@ pub fn set_setup_guide_done(path: &Path) -> anyhow::Result<()> {
 pub fn guide_at_start(path: &Path, relay_configured: bool) -> anyhow::Result<bool> {
     match read(path).get(SETUP_GUIDE_DONE).and_then(Value::as_bool) {
         Some(done) => Ok(!done),
-        None if relay_configured => set(path, SETUP_GUIDE_DONE, true).map(|()| false),
-        None => set(path, SETUP_GUIDE_DONE, false).map(|()| true),
+        None if relay_configured => set(path, SETUP_GUIDE_DONE, Value::Bool(true)).map(|()| false),
+        None => set(path, SETUP_GUIDE_DONE, Value::Bool(false)).map(|()| true),
     }
 }
 
@@ -50,10 +69,10 @@ pub fn guide_at_start(path: &Path, relay_configured: bool) -> anyhow::Result<boo
 /// renames the same temporary file over it.
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn set(path: &Path, key: &str, value: bool) -> anyhow::Result<()> {
+fn set(path: &Path, key: &str, value: Value) -> anyhow::Result<()> {
     let _write = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut settings = read(path);
-    settings[key] = Value::Bool(value);
+    settings[key] = value;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -110,6 +129,20 @@ mod tests {
             !guide_at_start(&older, false).unwrap(),
             "remembered, even if relay.toml goes away"
         );
+    }
+
+    #[test]
+    fn remembers_the_settings_window_size() {
+        let path = temp_path("window");
+        assert_eq!(settings_window_size(&path), None);
+        set_settings_window_size(&path, 1000.4, 720.0).unwrap();
+        assert_eq!(settings_window_size(&path), Some((1000.0, 720.0)));
+        std::fs::write(
+            &path,
+            r#"{"settings_window_size": {"width": -1, "height": 5}}"#,
+        )
+        .unwrap();
+        assert_eq!(settings_window_size(&path), None);
     }
 
     #[test]

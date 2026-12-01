@@ -396,6 +396,8 @@ async fn require_token(State(token): State<Arc<String>>, request: Request, next:
         }
         return next.run(request).await;
     }
+    // Better Kumo's Settings tells this server from another program on the port by this text
+    // (kumo-relay's mcp_setup.rs).
     let mut response =
         (StatusCode::UNAUTHORIZED, "missing or wrong bearer token\n").into_response();
     response

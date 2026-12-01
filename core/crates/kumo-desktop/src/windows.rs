@@ -14,6 +14,8 @@ use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 use crate::actions;
 
 const GUIDE: &str = include_str!("guide.html");
+const MIN_WIDTH: f64 = 720.0;
+const MIN_HEIGHT: f64 = 480.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -37,6 +39,7 @@ struct Open {
 pub struct Windows {
     open: HashMap<WindowId, Open>,
     context: WebContext,
+    settings_path: PathBuf,
 }
 
 pub fn guide_page() -> String {
@@ -84,10 +87,11 @@ fn data_dir() -> PathBuf {
 }
 
 impl Windows {
-    pub fn new() -> Self {
+    pub fn new(settings_path: PathBuf) -> Self {
         Self {
             open: HashMap::new(),
             context: WebContext::new(Some(data_dir())),
+            settings_path,
         }
     }
 
@@ -122,12 +126,19 @@ impl Windows {
         let first = self.open.is_empty();
         let (title, width, height) = match kind {
             Kind::Guide => ("Set up Better Kumo", 880.0, 620.0),
-            Kind::Settings => ("Better Kumo Settings", 880.0, 640.0),
+            Kind::Settings => {
+                let (width, height) = crate::settings::settings_window_size(&self.settings_path)
+                    .unwrap_or((880.0, 640.0));
+                ("Better Kumo Settings", width, height)
+            }
         };
         let builder = WindowBuilder::new()
             .with_title(title)
-            .with_inner_size(LogicalSize::new(width, height))
-            .with_min_inner_size(LogicalSize::new(720.0, 480.0));
+            .with_inner_size(LogicalSize::new(
+                width.max(MIN_WIDTH),
+                height.max(MIN_HEIGHT),
+            ))
+            .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT));
         #[cfg(target_os = "macos")]
         let builder = {
             use tao::platform::macos::WindowBuilderExtMacOS;
@@ -212,7 +223,38 @@ impl Windows {
         webview.context("cannot start the system WebView")
     }
 
+    /// A maximized, full-screen or minimized window leaves the last ordinary size saved.
+    pub fn remember_size(&self, id: WindowId) {
+        let Some(open) = self.open.get(&id) else {
+            return;
+        };
+        let window = &open.window;
+        if open.kind != Kind::Settings
+            || window.is_maximized()
+            || window.is_minimized()
+            || window.fullscreen().is_some()
+        {
+            return;
+        }
+        let size: LogicalSize<f64> = open
+            .window
+            .inner_size()
+            .to_logical(open.window.scale_factor());
+        if let Err(e) =
+            crate::settings::set_settings_window_size(&self.settings_path, size.width, size.height)
+        {
+            eprintln!("settings: {e:#}");
+        }
+    }
+
+    pub fn remember_sizes(&self) {
+        for id in self.open.keys() {
+            self.remember_size(*id);
+        }
+    }
+
     pub fn close(&mut self, id: WindowId, target: &EventLoopWindowTarget<UserEvent>) {
+        self.remember_size(id);
         self.open.remove(&id);
         if self.open.is_empty() {
             #[cfg(target_os = "macos")]
