@@ -630,6 +630,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && vars.KUMO_WEB_PAGES == 'true'
     needs: release
     runs-on: ubuntu-24.04
+    # One publish at a time; a second release waits rather than racing this one for kumo/.
+    concurrency:
+      group: kumo-web-pages
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -658,7 +662,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           repo="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          git clone --quiet --branch gh-pages --depth 1 "$repo" site || { mkdir site && git -C site init -q -b gh-pages; }
+          # A clone that fails must not start an empty branch that would replace the site.
+          if git ls-remote --exit-code --heads "$repo" gh-pages > /dev/null; then
+            git clone --quiet --branch gh-pages --depth 1 "$repo" site
+          else
+            mkdir site && git -C site init -q -b gh-pages
+          fi
           git -C site config user.name "github-actions[bot]"
           git -C site config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           rm -rf site/kumo

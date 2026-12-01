@@ -312,7 +312,6 @@ fn call_args(expression: &str, function: &str) -> Option<Vec<Value>> {
     serde_json::from_str::<Vec<Value>>(&format!("[{inner}]")).ok()
 }
 
-/// Kumo as "the desktop app" for the Relay.
 /// The space and account a bundled Relay was started for.
 #[derive(Clone)]
 pub struct RelayOwner {
@@ -333,6 +332,7 @@ impl RelayOwner {
     }
 }
 
+/// Kumo as "the desktop app" for the Relay.
 pub struct KumoPage {
     backend: Weak<Backend>,
     owner: RelayOwner,
@@ -474,6 +474,7 @@ impl DevTools for KumoPage {
                 .backend
                 .upgrade()
                 .ok_or_else(|| anyhow::anyhow!("Kumo is closing"))?;
+            self.owner.check(&backend)?;
             let mut frames = backend
                 .tap_office()
                 .ok_or_else(|| anyhow::anyhow!("Kumo is not in a space yet"))?;

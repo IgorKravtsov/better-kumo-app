@@ -51,7 +51,7 @@ pub fn events() -> impl Stream<Item = Event> {
     })
 }
 
-/// Where the session is saved: a file natively, `localStorage` in the browser.
+/// Where the session is saved: a file natively, web storage in the browser.
 #[cfg(not(target_arch = "wasm32"))]
 fn session_store(data_dir: &std::path::Path) -> kumo_core::FileSessionStore {
     kumo_core::FileSessionStore::new(data_dir.join("session.json"))

@@ -1,5 +1,5 @@
 //! What differs between a native build (tokio, rustls, SQLite on disk) and the browser
-//! (`wasm32-unknown-unknown`: `fetch`, `WebSocket`, `setTimeout`, `localStorage`).
+//! (`wasm32-unknown-unknown`: `fetch`, `WebSocket`, `setTimeout`, web storage).
 //!
 //! The rest of kumo-core spawns tasks, sleeps, reads the clock and opens WebSockets only
 //! through this module, so the same protocol code runs in both. Native builds use exactly
@@ -97,5 +97,24 @@ mod tests {
         });
         task.abort();
         assert!(rx.await.is_err());
+    }
+}
+
+/// Hosts whose web storage other sites share: every GitHub Pages project site of one owner is
+/// the same origin.
+pub fn shared_origin(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host.ends_with(".github.io") || host == "github.io"
+}
+
+#[cfg(test)]
+mod shared_origin_tests {
+    #[test]
+    fn github_pages_hosts_are_shared() {
+        assert!(super::shared_origin("igorkravtsov.github.io"));
+        assert!(super::shared_origin("IgorKravtsov.GitHub.io"));
+        assert!(!super::shared_origin("kumo.example.com"));
+        assert!(!super::shared_origin("github.io.example.com"));
+        assert!(!super::shared_origin("localhost"));
     }
 }

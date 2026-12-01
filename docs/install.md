@@ -1044,7 +1044,8 @@ syncs again on reload.
 **GitHub Pages:** with the repository variable `KUMO_WEB_PAGES` = `true`, each release puts the browser build
 under `/kumo/` of the `gh-pages` branch, next to `apt/`, `sidestore/` and `kumo-mcp.sh` (keep Settings → Pages →
 Source on that branch). On `*.github.io`, which every Pages site of the same owner shares, Kumo keeps your sign-in only
-for the tab (`sessionStorage`), so another site on that origin cannot read it; on its own domain it stays signed in
+for the tab (`sessionStorage`); that does not hide it from the owner's other sites on that origin (they can frame the
+page), so serve Kumo from a domain of its own before using it with a real account. There it stays signed in
 (`localStorage`). The page allows only its own script and wasm (a Content-Security-Policy in `index.html`).
 
 ## 7. Notifications
