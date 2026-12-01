@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Kumo's app icon: the source of every icon file next to it (scripts/generate-kumo-icons.sh). -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#346bf1"/>
+  <g stroke="#ffffff" stroke-width="100" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M382 318 V706"/>
+    <path d="M632 318 L410 540"/>
+    <path d="M490 462 L642 706"/>
+  </g>
+</svg>
