@@ -10,6 +10,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use kumo_core::call::{NETWORK_SAMPLE_EVERY, NetworkMeter, NetworkQuality, PacketCounts};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -245,6 +246,8 @@ pub enum CallEvent {
     },
     Reconnecting,
     Reconnected,
+    /// Your connection's quality changed (sampled every 2 s from the transports' stats).
+    Network(kumo_core::call::NetworkQuality),
     /// A non-fatal problem (a track could not be sent or received).
     Error(String),
     /// The call ended (left, or the connection could not be kept).
@@ -348,6 +351,8 @@ impl DailyCall {
             sig_authz: info.sig_authz.clone().unwrap_or_default(),
             sfu: None,
             events,
+            meter: NetworkMeter::new(),
+            network: None,
         };
         tokio::spawn(task.run(signal_events, commands_rx));
         Ok((
@@ -436,6 +441,8 @@ struct CallTask<E: MediaEngine> {
     sig_authz: String,
     sfu: Option<Sfu<E::Pc>>,
     events: mpsc::UnboundedSender<CallEvent>,
+    meter: NetworkMeter,
+    network: Option<NetworkQuality>,
 }
 
 fn sig_err(e: SignalError) -> String {
@@ -448,8 +455,14 @@ impl<E: MediaEngine> CallTask<E> {
         mut signal_events: mpsc::UnboundedReceiver<SignalEvent>,
         mut commands: mpsc::UnboundedReceiver<Command>,
     ) {
+        let mut stats = tokio::time::interval_at(
+            tokio::time::Instant::now() + NETWORK_SAMPLE_EVERY,
+            NETWORK_SAMPLE_EVERY,
+        );
+        stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let reason = loop {
             tokio::select! {
+                _ = stats.tick() => self.sample_network().await,
                 ev = signal_events.recv() => match ev {
                     Some(SignalEvent::Joined(ack)) => {
                         if let Some(authz) = ack.sig_authz {
@@ -528,6 +541,35 @@ impl<E: MediaEngine> CallTask<E> {
         };
         self.close_sfu();
         let _ = self.events.send(CallEvent::Left { reason });
+    }
+
+    /// Reads the transports' counters and reports the quality when it changes.
+    async fn sample_network(&mut self) {
+        let Some(sfu) = &self.sfu else {
+            return;
+        };
+        let send = match &sfu.send {
+            Some(t) => t.pc().packet_counts().await,
+            None => None,
+        };
+        let recv = match &sfu.recv {
+            Some(t) => t.pc().packet_counts().await,
+            None => None,
+        };
+        if send.is_none() && recv.is_none() {
+            return;
+        }
+        let (send, recv) = (send.unwrap_or_default(), recv.unwrap_or_default());
+        let quality = self.meter.sample(PacketCounts {
+            received: send.received + recv.received,
+            lost: send.lost + recv.lost,
+            sent: send.sent + recv.sent,
+            remote_lost: send.remote_lost + recv.remote_lost,
+        });
+        if self.network != Some(quality) {
+            self.network = Some(quality);
+            let _ = self.events.send(CallEvent::Network(quality));
+        }
     }
 
     fn emit_participants(&self) {
@@ -614,6 +656,8 @@ impl<E: MediaEngine> CallTask<E> {
     }
 
     fn close_sfu(&mut self) {
+        // New transports count from zero.
+        self.meter = NetworkMeter::new();
         if let Some(sfu) = self.sfu.take() {
             if let Some(engine) = &self.engine {
                 for (peer, tag) in sfu.consumers.keys() {

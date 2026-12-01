@@ -21,6 +21,9 @@ pub struct Script {
     pub remote: Vec<String>,
     pub local: Option<String>,
     pub transceivers: Vec<Option<String>>,
+    /// Packets per stats read: every read adds 100 received and this many lost.
+    pub loss_per_read: Option<i64>,
+    pub reads: u64,
 }
 
 #[derive(Default)]
@@ -112,4 +115,14 @@ impl PeerConnection for FakePc {
         Ok(())
     }
     fn close(&self) {}
+    async fn packet_counts(&self) -> Option<kumo_daily::transport::PacketCounts> {
+        let mut s = self.0.lock().unwrap();
+        let loss = s.loss_per_read?;
+        s.reads += 1;
+        Some(kumo_daily::transport::PacketCounts {
+            received: 100 * s.reads,
+            lost: loss * s.reads as i64,
+            ..Default::default()
+        })
+    }
 }

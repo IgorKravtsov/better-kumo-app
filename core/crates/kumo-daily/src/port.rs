@@ -114,6 +114,7 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
                             })
                             .collect(),
                     ),
+                    CallEvent::Network(quality) => sink.network(quality),
                     CallEvent::Error(message) => sink.error(message),
                     CallEvent::Reconnecting | CallEvent::Reconnected => {}
                     CallEvent::Left { .. } => {

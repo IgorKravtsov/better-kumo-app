@@ -86,7 +86,14 @@ pub trait PeerConnection: Send + Sync {
     fn remove_sender(&self, mid: &str) -> Result<()>;
     fn stop_transceiver(&self, mid: &str) -> Result<()>;
     fn close(&self);
+    /// RTP counters summed over the connection's streams (`getStats()`), for the network
+    /// quality; `None` when the engine has none.
+    fn packet_counts(&self) -> impl Future<Output = Option<PacketCounts>> + Send {
+        async { None }
+    }
 }
+
+pub use kumo_core::call::PacketCounts;
 
 /// `connect-transport`: sends our DTLS parameters to the SFU.
 pub trait Connector: Send + Sync {

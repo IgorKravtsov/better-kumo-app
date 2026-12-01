@@ -13,12 +13,13 @@
 
 mod listen;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use libwebrtc::audio_track::RtcAudioTrack;
 use libwebrtc::desktop_capturer::{
     DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
 };
@@ -33,6 +34,7 @@ use libwebrtc::peer_connection_factory::{
 use libwebrtc::rtp_parameters::RtpEncodingParameters as RtcEncoding;
 use libwebrtc::rtp_transceiver::{RtpTransceiver, RtpTransceiverDirection, RtpTransceiverInit};
 use libwebrtc::session_description::{SdpType as RtcSdpType, SessionDescription};
+use libwebrtc::stats::RtcStats;
 use libwebrtc::video_frame::{I420Buffer, VideoFormatType, VideoFrame, VideoRotation};
 use libwebrtc::video_source::VideoResolution;
 use libwebrtc::video_source::native::NativeVideoSource;
@@ -65,6 +67,24 @@ pub struct RgbaFrame {
     pub data: Arc<Vec<u8>>,
 }
 
+/// Something on the computer that can be shared: a whole screen or one window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenSource {
+    pub window: bool,
+    /// libwebrtc's source id (a display or window id).
+    pub id: u64,
+    pub title: String,
+}
+
+/// What Present shares.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ScreenChoice {
+    /// The system's own picker where there is one (macOS ScreenCaptureKit), else the main screen.
+    #[default]
+    System,
+    Source(ScreenSource),
+}
+
 /// Called when a new frame is available for `(peer_id, media_tag)`.
 pub type FrameListener = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
@@ -86,6 +106,23 @@ pub struct WebRtcEngine {
     remote_video: Mutex<HashMap<(String, String), RemoteVideo>>,
     listener: Mutex<Option<FrameListener>>,
     heard: listen::Listener,
+    screen_choice: Mutex<ScreenChoice>,
+    /// Remote audio tracks by `(peer, media tag)`, to turn people up or down.
+    remote_audio: Mutex<HashMap<(String, String), RtcAudioTrack>>,
+    audio_rules: Mutex<AudioRules>,
+}
+
+/// Whom you hear among the people you are subscribed to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct AudioRules {
+    deafened: bool,
+    silenced: HashSet<String>,
+}
+
+impl AudioRules {
+    fn audible(&self, peer: &str) -> bool {
+        !self.deafened && !self.silenced.contains(peer)
+    }
 }
 
 impl WebRtcEngine {
@@ -104,7 +141,57 @@ impl WebRtcEngine {
             remote_video: Mutex::default(),
             listener: Mutex::default(),
             heard: listen::Listener::new(runtime.clone()),
+            screen_choice: Mutex::default(),
+            remote_audio: Mutex::default(),
+            audio_rules: Mutex::default(),
         })
+    }
+
+    /// The screens and windows that can be shared, screens first. Empty where the system
+    /// lists none (macOS lists screens only through its own picker: use [`ScreenChoice::System`]).
+    pub fn screen_sources(&self) -> Vec<ScreenSource> {
+        let mut out = Vec::new();
+        for window in [false, true] {
+            let Some(capturer) = DesktopCapturer::new(capturer_options(window)) else {
+                continue;
+            };
+            for (n, source) in capturer.get_source_list().into_iter().enumerate() {
+                let title = source.title();
+                let title = if !title.trim().is_empty() {
+                    title
+                } else if window {
+                    continue;
+                } else {
+                    format!("Screen {}", n + 1)
+                };
+                out.push(ScreenSource {
+                    window,
+                    id: source.id(),
+                    title,
+                });
+            }
+        }
+        out
+    }
+
+    /// What the next screen share captures.
+    pub fn set_screen_choice(&self, choice: ScreenChoice) {
+        *self.screen_choice.lock().expect("screen choice") = choice;
+    }
+
+    /// Hear nobody (`deafened`, the dock's Sound off) or not these people (Daily session
+    /// ids: the camera presenters of a Broadcast, whose voice comes with it). Applies to the
+    /// tracks you are subscribed to now and later.
+    pub fn set_audio_rules(&self, deafened: bool, silenced: HashSet<String>) {
+        let rules = AudioRules { deafened, silenced };
+        let mut current = self.audio_rules.lock().expect("audio rules");
+        if *current == rules {
+            return;
+        }
+        for ((peer, _), track) in self.remote_audio.lock().expect("remote audio").iter() {
+            track.set_enabled(rules.audible(peer));
+        }
+        *current = rules;
     }
 
     pub fn recording_devices(&self) -> Vec<AudioDevice> {
@@ -185,10 +272,28 @@ impl WebRtcEngine {
     }
 
     fn open_screen(&self) -> Result<LocalTrack> {
-        let mut options = DesktopCapturerOptions::new(DesktopCaptureSourceType::Screen);
-        options.set_include_cursor(true);
-        let mut capturer = DesktopCapturer::new(options)
-            .ok_or_else(|| TransportError::Engine("no screen capturer".into()))?;
+        let choice = self.screen_choice.lock().expect("screen choice").clone();
+        let (mut capturer, picked) = match &choice {
+            ScreenChoice::System => {
+                let mut options = DesktopCapturerOptions::new(DesktopCaptureSourceType::Screen);
+                options.set_include_cursor(true);
+                let capturer = DesktopCapturer::new(options)
+                    .ok_or_else(|| TransportError::Engine("no screen capturer".into()))?;
+                (capturer, None)
+            }
+            ScreenChoice::Source(wanted) => {
+                let capturer = DesktopCapturer::new(capturer_options(wanted.window))
+                    .ok_or_else(|| TransportError::Engine("no screen capturer".into()))?;
+                let source = capturer
+                    .get_source_list()
+                    .into_iter()
+                    .find(|s| s.id() == wanted.id)
+                    .ok_or_else(|| {
+                        TransportError::Engine(format!("{} is no longer there", wanted.title))
+                    })?;
+                (capturer, Some(source))
+            }
+        };
         let source = NativeVideoSource::new(
             VideoResolution {
                 width: 1920,
@@ -204,7 +309,7 @@ impl WebRtcEngine {
             .name("kumo-screen-capture".into())
             .spawn(move || {
                 let target = frame_source.clone();
-                capturer.start_capture(None, move |frame| {
+                capturer.start_capture(picked, move |frame| {
                     if let Ok(frame) = frame {
                         // Desktop frames are 32-bit BGRA in memory (libyuv's "ARGB").
                         let (w, h) = (frame.width().max(0) as u32, frame.height().max(0) as u32);
@@ -230,6 +335,19 @@ impl WebRtcEngine {
             stop: Some(stop),
         })
     }
+}
+
+/// A capturer that lists its sources (no system picker), with the cursor for screens.
+fn capturer_options(window: bool) -> DesktopCapturerOptions {
+    let mut options = DesktopCapturerOptions::new(if window {
+        DesktopCaptureSourceType::Window
+    } else {
+        DesktopCaptureSourceType::Screen
+    });
+    options.set_include_cursor(!window);
+    #[cfg(target_os = "macos")]
+    options.set_sck_system_picker(false);
+    options
 }
 
 /// Converts a 32-bit frame to I420 and hands it to a video source.
@@ -419,6 +537,16 @@ impl MediaEngine for WebRtcEngine {
         let video = match track {
             MediaStreamTrack::Video(video) => video,
             MediaStreamTrack::Audio(audio) => {
+                audio.set_enabled(
+                    self.audio_rules
+                        .lock()
+                        .expect("audio rules")
+                        .audible(peer_id),
+                );
+                self.remote_audio
+                    .lock()
+                    .expect("remote audio")
+                    .insert((peer_id.to_string(), media_tag.to_string()), audio.clone());
                 if media_tag == "cam-audio" {
                     self.heard.remote_added(peer_id, audio);
                 }
@@ -459,6 +587,10 @@ impl MediaEngine for WebRtcEngine {
     }
 
     fn remote_track_removed(&self, peer_id: &str, media_tag: &str) {
+        self.remote_audio
+            .lock()
+            .expect("remote audio")
+            .remove(&(peer_id.to_string(), media_tag.to_string()));
         if media_tag == "cam-audio" {
             self.heard.remote_removed(peer_id);
         }
@@ -616,6 +748,29 @@ impl PeerConnection for WebRtcPc {
     fn close(&self) {
         self.pc.close();
     }
+
+    async fn packet_counts(&self) -> Option<crate::transport::PacketCounts> {
+        let stats = self.pc.get_stats().await.ok()?;
+        Some(sum_packets(&stats))
+    }
+}
+
+/// What the network quality needs from `getStats()`: what reached us and was lost on the way,
+/// what we sent and what the far end says it lost.
+fn sum_packets(stats: &[RtcStats]) -> crate::transport::PacketCounts {
+    let mut c = crate::transport::PacketCounts::default();
+    for s in stats {
+        match s {
+            RtcStats::InboundRtp(s) => {
+                c.received += s.received.packets_received;
+                c.lost += s.received.packets_lost;
+            }
+            RtcStats::OutboundRtp(s) => c.sent += s.sent.packets_sent,
+            RtcStats::RemoteInboundRtp(s) => c.remote_lost += s.received.packets_lost,
+            _ => {}
+        }
+    }
+    c
 }
 
 /// `MediaKind` of a libwebrtc track.
@@ -623,5 +778,43 @@ pub fn track_kind(track: &MediaStreamTrack) -> MediaKind {
     match track {
         MediaStreamTrack::Audio(_) => MediaKind::Audio,
         MediaStreamTrack::Video(_) => MediaKind::Video,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libwebrtc::stats::{InboundRtpStats, OutboundRtpStats, RemoteInboundRtpStats};
+
+    #[test]
+    fn packet_counts_add_up_every_stream() {
+        let mut inbound = InboundRtpStats::default();
+        inbound.received.packets_received = 90;
+        inbound.received.packets_lost = 10;
+        let mut outbound = OutboundRtpStats::default();
+        outbound.sent.packets_sent = 50;
+        let mut remote = RemoteInboundRtpStats::default();
+        remote.received.packets_lost = 5;
+        let stats = vec![
+            RtcStats::InboundRtp(inbound.clone()),
+            RtcStats::InboundRtp(inbound),
+            RtcStats::OutboundRtp(outbound),
+            RtcStats::RemoteInboundRtp(remote),
+        ];
+        let c = sum_packets(&stats);
+        assert_eq!(
+            (c.received, c.lost, c.sent, c.remote_lost),
+            (180, 20, 50, 5)
+        );
+    }
+
+    #[test]
+    fn audio_rules_silence_presenters_and_everyone_when_deafened() {
+        let mut rules = AudioRules::default();
+        assert!(rules.audible("p1"));
+        rules.silenced.insert("p1".into());
+        assert!(!rules.audible("p1") && rules.audible("p2"));
+        rules.deafened = true;
+        assert!(!rules.audible("p2"));
     }
 }

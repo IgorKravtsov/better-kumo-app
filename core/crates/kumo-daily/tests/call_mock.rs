@@ -43,6 +43,7 @@ impl MediaEngine for FakeEngine {
                 .push_back(input["sendOfferAudio"].as_str().unwrap().to_string());
             s.answers
                 .push_back(input["recvAnswers"][0].as_str().unwrap().to_string());
+            s.loss_per_read = Some(0);
         }
         Ok(pc)
     }
@@ -260,6 +261,12 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
         expect_msg(&mut seen, "resume-consumer").await["msgData"]["consumerId"],
         "cons-p1"
     );
+
+    // Two seconds in, the transports' stats are read: a clean line is good.
+    expect_event(&mut events, |e| {
+        matches!(e, CallEvent::Network(kumo_core::call::NetworkQuality::Good))
+    })
+    .await;
 
     // Mute: the producer is paused, not closed.
     call.set_inputs(false, false);
