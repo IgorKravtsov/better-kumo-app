@@ -1,0 +1,8 @@
+# Windows: the static C runtime everywhere, not only in release builds. Kumo's calls link LiveKit's
+# prebuilt libwebrtc, which is built /MT; mixing it with /MD objects fails to link (LNK2038), and a
+# clean Windows has no VCRUNTIME140.dll anyway. (RUSTFLAGS, when set, replaces this.)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

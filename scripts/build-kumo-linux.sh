@@ -45,7 +45,7 @@ Package: kumo
 Version: $VERSION
 Architecture: $DEB_ARCH
 Maintainer: Igor Kravtsov <86327720+IgorKravtsov@users.noreply.github.com>
-Depends: libc6, libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6
+Depends: libc6, libgcc-s1, libglib2.0-0, libasound2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6
 Recommends: libvulkan1, libegl1, libwayland-egl1, mesa-vulkan-drivers, libegl-mesa0
 Section: net
 Priority: optional

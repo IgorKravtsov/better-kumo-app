@@ -7,6 +7,15 @@ fn main() {
     {
         println!("cargo:rustc-link-arg-bins=-ObjC");
     }
+    // webrtc-sys compiles libwebrtc's screen-share portal code against GLib/GIO but leaves
+    // linking them to the program.
+    if std::env::var_os("CARGO_FEATURE_CALLS").is_some()
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+    {
+        for lib in ["gio-2.0", "gobject-2.0", "glib-2.0"] {
+            println!("cargo:rustc-link-lib=dylib={lib}");
+        }
+    }
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
