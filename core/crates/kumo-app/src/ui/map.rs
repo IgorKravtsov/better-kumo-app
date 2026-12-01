@@ -158,14 +158,17 @@ pub struct FloorView<'a> {
     pub layer: Layer,
 }
 
-/// The Floor is drawn as three stacked canvases, because iced draws all meshes of a layer
+/// The Floor is drawn as four stacked canvases, because iced draws all meshes of a layer
 /// before its images: circles and labels must sit in a layer above the furniture sprites.
-/// Only the top one (`Overhead`) handles input.
+/// Only the top one (`Labels`) handles input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     Floor,
     People,
     Overhead,
+    /// Name plates, emoji, room names and the hover ring, above everything: text on a dark
+    /// plate must not share a layer with the photos it sits over.
+    Labels,
 }
 
 #[derive(Default)]
@@ -441,16 +444,32 @@ impl FloorView<'_> {
                     });
                 }
             }
-            let highlighted = self.selected == Some(a.id.as_str());
-            if highlighted {
+            if self.selected == Some(a.id.as_str()) {
                 outline(frame, center, d, 4.0, theme::t().primary);
             }
+        }
+    }
+
+    /// Everything written over people: badges and name plates, in the people's order.
+    fn draw_labels(&self, frame: &mut Frame, size: Size) {
+        let cam = self.camera;
+        let full = Rectangle::new(Point::ORIGIN, size);
+        let d = (AVATAR_SIZE * cam.zoom).max(16.0);
+        let mut people: Vec<&Avatar> = self.map.avatars_here().collect();
+        people.sort_by(|a, b| self.position(a).y.total_cmp(&self.position(b).y));
+        for a in people {
+            let center = cam.to_screen(size, self.position(a));
+            if !full.expand(d).contains(center) {
+                continue;
+            }
+            let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
             if a.hand_raised {
                 badge(frame, top_left, "✋");
             }
             if let Some(e) = &a.emoji {
                 badge(frame, Point::new(center.x + d / 2.0, top_left.y), e);
             }
+            let highlighted = self.selected == Some(a.id.as_str());
             if (self.show_names && cam.zoom > 0.15) || highlighted || a.is_self {
                 name_plate(frame, a, center, d, cam.zoom);
             }
@@ -475,7 +494,7 @@ fn outline(frame: &mut Frame, center: Point, d: f32, gap: f32, color: Color) {
 /// availability dot in front of the name.
 fn name_plate(frame: &mut Frame, a: &Avatar, center: Point, d: f32, zoom: f32) {
     let name = if a.is_self { "You" } else { a.name.as_str() };
-    let size = (13.0 * zoom).clamp(11.5, 15.0);
+    let size = (13.0 * zoom).clamp(12.0, 15.0);
     let h = size + 10.0;
     let dot = size * 0.55;
     let w = (name.chars().count() as f32 * size * 0.6 + dot + 24.0).min(d * 1.8);
@@ -605,7 +624,7 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<MapEvent>> {
-        if self.layer != Layer::Overhead {
+        if self.layer != Layer::Labels {
             return None;
         }
         let iced::Event::Mouse(event) = event else {
@@ -696,15 +715,17 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
             ],
             Layer::People => {
                 let mut frame = Frame::new(renderer, size);
-                self.draw_room_names(&mut frame, size);
                 self.draw_avatars(&mut frame, size);
                 vec![frame.into_geometry()]
             }
-            Layer::Overhead => {
-                let overhead = self
-                    .overhead_cache
-                    .draw(renderer, size, |frame| self.draw_overhead(frame, size));
+            Layer::Overhead => vec![
+                self.overhead_cache
+                    .draw(renderer, size, |frame| self.draw_overhead(frame, size)),
+            ],
+            Layer::Labels => {
                 let mut frame = Frame::new(renderer, size);
+                self.draw_room_names(&mut frame, size);
+                self.draw_labels(&mut frame, size);
                 if let Some(a) = state
                     .hovered
                     .as_deref()
@@ -712,7 +733,7 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 {
                     self.draw_highlight(&mut frame, size, a);
                 }
-                vec![overhead, frame.into_geometry()]
+                vec![frame.into_geometry()]
             }
         }
     }
@@ -723,7 +744,7 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> mouse::Interaction {
-        if self.layer != Layer::Overhead {
+        if self.layer != Layer::Labels {
             return mouse::Interaction::default();
         }
         if state.dragging {

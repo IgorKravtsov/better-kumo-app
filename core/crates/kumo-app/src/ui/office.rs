@@ -157,7 +157,8 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
     let canvas = stack![
         layer(Layer::Floor),
         layer(Layer::People),
-        layer(Layer::Overhead)
+        layer(Layer::Overhead),
+        layer(Layer::Labels)
     ];
 
     // Top left: where you are.
