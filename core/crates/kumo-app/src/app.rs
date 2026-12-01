@@ -58,6 +58,10 @@ pub struct App {
     pub audio_devices: (Vec<String>, Vec<String>),
     /// Census keys of the people speaking in the call.
     pub speaking: Vec<String>,
+    /// Kumo's window, once open: the tray and links show it.
+    window: Option<window::Id>,
+    /// Apple Event handlers that must wait for the running app are in (macOS).
+    launched: bool,
 }
 
 /// The four colours of a theme under edit, as typed (hex).
@@ -469,6 +473,10 @@ impl Main {
 #[derive(Debug, Clone)]
 pub enum Message {
     Backend(Event),
+    /// The tray, a second launch or a `kumospace://` link (see `desktop`).
+    Desktop(crate::desktop::DesktopEvent),
+    WindowOpened(window::Id),
+    CloseRequested(window::Id),
     ImageLoaded(ImageKey, Result<Loaded, String>),
     // Sign-in
     Email(String),
@@ -639,6 +647,8 @@ impl App {
             call: Default::default(),
             audio_devices: Default::default(),
             speaking: Vec::new(),
+            window: None,
+            launched: false,
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
@@ -953,6 +963,15 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Backend(event) => return self.on_backend(event),
+            Message::Desktop(event) => return self.on_desktop(event),
+            Message::WindowOpened(id) => {
+                self.window.get_or_insert(id);
+                #[cfg(target_os = "macos")]
+                if !std::mem::replace(&mut self.launched, true) {
+                    crate::macos::after_launch();
+                }
+            }
+            Message::CloseRequested(_) => return iced::exit(),
             Message::ImageLoaded(key, result) => {
                 let sprite = matches!(key.shape, Shape::Fit { .. });
                 self.images.finish(key, result);
@@ -1291,6 +1310,56 @@ impl App {
             message => return self.update_main(message),
         }
         Task::none()
+    }
+
+    fn on_desktop(&mut self, event: crate::desktop::DesktopEvent) -> Task<Message> {
+        use crate::desktop::{DesktopEvent, LinkAction};
+        match event {
+            DesktopEvent::Show => return self.show_window(),
+            DesktopEvent::Quit => return iced::exit(),
+            DesktopEvent::SetStatus(availability) => {
+                if matches!(self.screen, Screen::Main(_)) {
+                    return self.update_main(Message::SetStatus(availability));
+                }
+            }
+            DesktopEvent::Link(link) => match crate::desktop::link_action(&link) {
+                LinkAction::SignIn => {
+                    // Never the link itself: it carries a sign-in token.
+                    eprintln!("kumo: sign-in link received");
+                    if crate::demo::dir().is_some() {
+                        // Demo mode never signs in: the link only proves the hand-off works.
+                        self.toast("Sign-in link received", "Demo mode: not signing in.");
+                    } else if let Screen::SignIn(f) = &mut self.screen {
+                        f.link = link;
+                        return self.update(Message::SignInWithLink);
+                    } else {
+                        self.toast(
+                            "Already signed in",
+                            "Sign out first to use another account.",
+                        );
+                    }
+                }
+                LinkAction::OpenChannel(url) => {
+                    if matches!(self.screen, Screen::Main(_)) {
+                        return self.update_main(Message::OpenChannel(url));
+                    }
+                }
+                LinkAction::Show => {}
+            },
+        }
+        Task::none()
+    }
+
+    /// Brings the window back from the tray, the Dock or behind other windows.
+    fn show_window(&self) -> Task<Message> {
+        let Some(id) = self.window else {
+            return Task::none();
+        };
+        Task::batch([
+            window::set_mode(id, window::Mode::Windowed),
+            window::minimize(id, false),
+            window::gain_focus(id),
+        ])
     }
 
     fn wants_video(&self) -> bool {
@@ -1781,6 +1850,9 @@ impl App {
         let now = Instant::now();
         let mut subs = vec![
             Subscription::run(backend::events).map(Message::Backend),
+            Subscription::run(crate::desktop::events).map(Message::Desktop),
+            window::open_events().map(Message::WindowOpened),
+            window::close_requests().map(Message::CloseRequested),
             iced::system::theme_changes().map(Message::SystemTheme),
             iced::event::listen_with(|event, _status, _id| match event {
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),

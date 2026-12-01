@@ -42,6 +42,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSMicrophoneUsageDescription</key><string>Talk with people in your Kumospace office.</string>
     <key>NSCameraUsageDescription</key><string>Show your video to people in your Kumospace office.</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+    <!-- kumospace:// links (the browser sign-in hand-off): Kumo receives them as Apple Events (macos.rs). -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>com.igorkravtsov.kumo.kumospace</string>
+            <key>CFBundleURLSchemes</key><array><string>kumospace</string></array>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
