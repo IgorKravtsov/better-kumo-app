@@ -215,6 +215,8 @@ impl Backend {
                 nearby: self.nearby.clone(),
                 calls: Arc::downgrade(&self.calls),
             }),
+            invite_token: space.guest.as_ref().and_then(|g| g.invite_token.clone()),
+            guest_name: space.guest.as_ref().and_then(|g| g.name.clone()),
         });
         if let Ok(mut slot) = self.space.lock() {
             *slot = Some(session);
@@ -431,12 +433,13 @@ impl Backend {
         &self,
         space: String,
         emails: Vec<String>,
+        used_csv: bool,
     ) -> impl Future<Output = Result<usize, String>> + Send + 'static + use<> {
         let api = self.api.clone();
         let demo = self.is_demo();
         self.run(async move {
             if !demo {
-                api.invite_by_email(&space, &emails)
+                api.invite_by_email(&space, &emails, used_csv)
                     .await
                     .map_err(|e| e.to_string())?;
             }

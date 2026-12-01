@@ -240,12 +240,62 @@ impl KumoApi {
         }))
     }
 
-    /// `POST /v1/userInvitations/bulk`.
-    pub async fn invite_by_email(&self, space_name: &str, emails: &[String]) -> Result<()> {
+    /// `POST /v1/userInvitations/bulk`; `used_csv` when the list came from a CSV file.
+    pub async fn invite_by_email(
+        &self,
+        space_name: &str,
+        emails: &[String],
+        used_csv: bool,
+    ) -> Result<()> {
         let _: Value = self
             .send(
                 &Endpoint::BulkInvite,
-                &crate::admin::bulk_invite_body(space_name, emails),
+                &crate::admin::bulk_invite_body(space_name, emails, used_csv),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `GET /v1/invitations/{id}`: where an invite link leads.
+    pub async fn invitation(&self, id: &str) -> Result<crate::invite::Invitation> {
+        self.get(&Endpoint::Invitation { id: id.into() }).await
+    }
+
+    /// The space's recordings you may see (`GET /v1/recordings/spaces/{space}`).
+    pub async fn recordings(&self, space_name: &str) -> Result<Vec<crate::recording::Recording>> {
+        let v: Value = self
+            .get(&Endpoint::SpaceRecordings {
+                space_name: space_name.into(),
+            })
+            .await?;
+        Ok(crate::recording::parse_list(v))
+    }
+
+    /// A download link for a recording, good for a few seconds.
+    pub async fn recording_link(&self, recording_id: &str) -> Result<String> {
+        let v: Value = self
+            .get(&Endpoint::RecordingAccessLink {
+                recording_id: recording_id.into(),
+            })
+            .await?;
+        crate::recording::access_link(&v)
+            .ok_or_else(|| CoreError::Decode("no accessLink in the answer".into()))
+    }
+
+    /// Registers a recording you started (`POST /v1/recordings`).
+    pub async fn register_recording(&self, body: &Value) -> Result<()> {
+        let _: Value = self.send(&Endpoint::CreateRecording, body).await?;
+        Ok(())
+    }
+
+    /// Ends a recording you started (`POST /v1/recordings/{id}/stop`).
+    pub async fn stop_recording(&self, recording_id: &str) -> Result<()> {
+        let _: Value = self
+            .request(
+                &Endpoint::StopRecording {
+                    recording_id: recording_id.into(),
+                },
+                None,
             )
             .await?;
         Ok(())

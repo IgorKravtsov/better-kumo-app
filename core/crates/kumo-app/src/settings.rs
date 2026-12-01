@@ -8,6 +8,19 @@ pub struct SpaceRef {
     pub name: String,
     pub uid: String,
     pub display_name: String,
+    /// Joined through an invite link: its invitation and the guest's name (never saved).
+    #[serde(skip)]
+    pub guest: Option<GuestJoin>,
+}
+
+/// How a guest came in: the invitation (`inviteToken`) and the name they gave.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GuestJoin {
+    pub invite_token: Option<String>,
+    pub name: Option<String>,
+    /// The Floor and room the link leads to.
+    pub floor_id: Option<String>,
+    pub zone_id: Option<String>,
 }
 
 impl SpaceRef {
@@ -20,6 +33,7 @@ impl SpaceRef {
                 .or_else(|| v["name"].as_str())
                 .unwrap_or_default()
                 .to_string(),
+            guest: None,
         })
     }
 }
@@ -144,6 +158,7 @@ mod tests {
                 name: "acme".into(),
                 uid: "u1".into(),
                 display_name: "Acme".into(),
+                guest: None,
             }),
             zoom: 0.8,
             ..Settings::default()

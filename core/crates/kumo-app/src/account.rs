@@ -473,7 +473,8 @@ impl App {
             Msg::DesktopOnly(on) => a.admin.settings.require_desktop_app = on,
             Msg::SaveSpace => {
                 let d = &mut a.admin;
-                match d.settings.body(d.was, &d.password) {
+                let email = backend.session().and_then(|s| s.email);
+                match d.settings.body(&d.loaded, &d.password, email.as_deref()) {
                     Ok(body) => {
                         d.busy = true;
                         d.error = None;
@@ -482,7 +483,7 @@ impl App {
                             |r| Msg::SpaceSaved(r).into(),
                         );
                     }
-                    Err(e) => d.error = Some(e.into()),
+                    Err(e) => d.error = Some(e),
                 }
             }
             Msg::SpaceSaved(Ok(())) => {
@@ -512,9 +513,10 @@ impl App {
                     Ok(list) => {
                         d.inviting = true;
                         d.invite_error = None;
-                        return Task::perform(backend.invite(m.space.name.clone(), list), |r| {
-                            Msg::InvitesSent(r).into()
-                        });
+                        return Task::perform(
+                            backend.invite(m.space.name.clone(), list, false),
+                            |r| Msg::InvitesSent(r).into(),
+                        );
                     }
                     Err(bad) => {
                         d.invite_error =

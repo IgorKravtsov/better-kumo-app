@@ -31,6 +31,10 @@ pub struct ConnectParams {
     pub time_zone: String,
     pub platform: Platform,
     pub reconnect_as: Option<String>,
+    /// An invitation's id when joining through an invite link (`inviteToken`).
+    pub invite_token: Option<String>,
+    /// A guest's name (`name`), from the invite link's `firstname` and `lastname`.
+    pub name: Option<String>,
 }
 
 impl ConnectParams {
@@ -48,8 +52,14 @@ impl ConnectParams {
             if self.platform != Platform::Web {
                 query.append_pair("platform", self.platform.as_str());
             }
+            if let Some(token) = &self.invite_token {
+                query.append_pair("inviteToken", token);
+            }
             if let Some(entity) = &self.reconnect_as {
                 query.append_pair("reconnectAs", entity);
+            }
+            if let Some(name) = &self.name {
+                query.append_pair("name", name);
             }
         }
         Ok(url)
@@ -253,6 +263,9 @@ pub struct JoinData {
     pub destination: Option<Position>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// The invitation you came in with, on every `join` (the web client sends it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invite_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -368,6 +381,28 @@ pub enum ClientOp {
         #[serde(rename = "userId")]
         user_id: String,
     },
+    /// You started presenting (`presenterId`: your census id); the web client sends it once
+    /// its screen share runs.
+    StartScreenshare(Presenter),
+    /// You stopped presenting.
+    StopScreenshare(Presenter),
+    /// You opened someone's presentation (or turned your pointer on in it): the server sends
+    /// you the pointers in it (`cursorPositionV2`, `stampEmoji`).
+    JoinScreenshare(Presenter),
+    /// You closed someone's presentation.
+    LeaveScreenshare(Presenter),
+    /// Your pointer on a presentation, as fractions of its width and height; without `x`/`y`
+    /// when it left the presentation.
+    CursorPosition(crate::space::pointer::CursorData),
+    /// An emoji stamped on a presentation.
+    StampEmoji(crate::space::pointer::StampData),
+}
+
+/// Whose presentation: the presenter's census id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Presenter {
+    pub presenter_id: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -575,6 +610,10 @@ pub enum ServerOp {
     OpenApp {
         furniture_id: String,
     },
+    /// Pointers on presentations you joined: `[{presenterId, userId, cursorPositions}]`.
+    CursorPositionV2(Vec<crate::space::pointer::CursorUpdate>),
+    /// An emoji stamped on a presentation you joined.
+    StampEmoji(crate::space::pointer::Stamp),
     #[serde(skip)]
     Unknown {
         op: String,
@@ -601,6 +640,8 @@ const KNOWN_SERVER_OPS: &[&str] = &[
     "userProfiles",
     "updateUserProfile",
     "openApp",
+    "cursorPositionV2",
+    "stampEmoji",
 ];
 
 #[derive(Deserialize)]
@@ -632,10 +673,22 @@ mod tests {
             time_zone: "Europe/Kyiv".into(),
             platform: Platform::Ios,
             reconnect_as: None,
+            invite_token: None,
+            name: None,
         };
         assert_eq!(
             params.url().unwrap().as_str(),
             "wss://ws.kumospace.com/acme-office?timeZone=Europe%2FKyiv&idToken=tok&platform=ios"
+        );
+        let guest = ConnectParams {
+            platform: Platform::Web,
+            invite_token: Some("inv1".into()),
+            name: Some("Amy Lee".into()),
+            ..params
+        };
+        assert_eq!(
+            guest.url().unwrap().as_str(),
+            "wss://ws.kumospace.com/acme-office?timeZone=Europe%2FKyiv&idToken=tok&inviteToken=inv1&name=Amy+Lee"
         );
     }
 
@@ -648,10 +701,11 @@ mod tests {
             }),
             destination: None,
             password: None,
+            invite_token: Some("inv1".into()),
         });
         assert_eq!(
             join.to_frame(),
-            r#"{"op":"join","data":{"roomName":"floor-1","teleportTarget":{"type":"zone","zoneId":"z1"}}}"#
+            r#"{"op":"join","data":{"roomName":"floor-1","teleportTarget":{"type":"zone","zoneId":"z1"},"inviteToken":"inv1"}}"#
         );
         assert_eq!(ClientOp::leave().to_frame(), r#"{"op":"join","data":{}}"#);
         assert_eq!(
@@ -852,6 +906,8 @@ mod tests {
             time_zone: "UTC".into(),
             platform: Platform::Web,
             reconnect_as: None,
+            invite_token: None,
+            name: None,
         };
         assert_eq!(
             params.url().unwrap().as_str(),
@@ -899,9 +955,9 @@ mod tests {
         assert!(list[0].is_self);
 
         assert_eq!(
-            ServerOp::parse(r#"{"op":"cursorPositionV2","data":{}}"#).unwrap(),
+            ServerOp::parse(r#"{"op":"confetti"}"#).unwrap(),
             ServerOp::Unknown {
-                op: "cursorPositionV2".into()
+                op: "confetti".into()
             }
         );
         assert!(matches!(

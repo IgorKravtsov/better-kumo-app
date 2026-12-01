@@ -805,6 +805,7 @@ impl App {
                 name: "demo".into(),
                 uid: "demo".into(),
                 display_name: "Demo floor".into(),
+                guest: None,
             };
             let mut office = crate::demo::load(&dir);
             if std::env::var("KUMO_DEMO_SHOW").is_ok_and(|s| s.contains("extras")) {

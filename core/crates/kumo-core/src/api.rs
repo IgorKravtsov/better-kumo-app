@@ -27,6 +27,26 @@ pub enum Endpoint {
     Recording {
         recording_id: String,
     },
+    /// `GET /v1/recordings/spaces/{space}`: the space's recordings you may see.
+    SpaceRecordings {
+        space_name: String,
+    },
+    /// `GET /v1/recordings/{id}/accessLink?valid_for_secs=5`: `{accessLink}`, a short-lived
+    /// download link.
+    RecordingAccessLink {
+        recording_id: String,
+    },
+    /// `POST /v1/recordings {id, spaceName, roomId, recordingGroupId?}`: tells Kumospace about
+    /// a recording you started, once Daily reports its id.
+    CreateRecording,
+    /// `POST /v1/recordings/{id}/stop`: the recording you started ended.
+    StopRecording {
+        recording_id: String,
+    },
+    /// `GET /v1/invitations/{id}`: an invite link's space, Floor, room and expiry.
+    Invitation {
+        id: String,
+    },
     CreateChatChannel,
     SoftDeleteFileMessage {
         channel_url: String,
@@ -132,6 +152,8 @@ impl Endpoint {
             | Endpoint::DesktopLoginToken
             | Endpoint::BulkInvite
             | Endpoint::CreateInvitation
+            | Endpoint::CreateRecording
+            | Endpoint::StopRecording { .. }
             | Endpoint::CreateFurniture { .. }
             | Endpoint::CreateZone { .. } => HttpMethod::Post,
             Endpoint::UpdateMe
@@ -158,6 +180,13 @@ impl Endpoint {
             Endpoint::SpaceChatConfig { space_name } => s(&["spaces", space_name, "chatConfig"]),
             Endpoint::SpaceUserRoles { space_name, .. } => s(&["spaces", space_name, "userRoles"]),
             Endpoint::Recording { recording_id } => s(&["recordings", recording_id]),
+            Endpoint::SpaceRecordings { space_name } => s(&["recordings", "spaces", space_name]),
+            Endpoint::RecordingAccessLink { recording_id } => {
+                s(&["recordings", recording_id, "accessLink"])
+            }
+            Endpoint::CreateRecording => s(&["recordings"]),
+            Endpoint::StopRecording { recording_id } => s(&["recordings", recording_id, "stop"]),
+            Endpoint::Invitation { id } => s(&["invitations", id]),
             Endpoint::CreateChatChannel => s(&["chat", "channel"]),
             Endpoint::SoftDeleteFileMessage {
                 channel_url,
@@ -231,6 +260,7 @@ impl Endpoint {
         };
         match self {
             Endpoint::RecentSpaces => q(&[("excludeDemo", "true")]),
+            Endpoint::RecordingAccessLink { .. } => q(&[("valid_for_secs", "5")]),
             Endpoint::SelfSpaces => q(&[("members", "true"), ("excludeDemo", "true")]),
             Endpoint::SpaceUserRoles { next, .. } => {
                 let mut params = q(&[("includeSpaceMetadata", "true")]);

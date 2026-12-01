@@ -59,9 +59,83 @@ pub fn parse_emails(input: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-pub fn bulk_invite_body(space_name: &str, emails: &[String]) -> Value {
-    json!({ "emails": emails, "spaceName": space_name, "usedCsv": false })
+/// The addresses in a CSV file for "Upload .csv": the official app takes "a new line
+/// delimited list of email addresses" or "a spreadsheet with email address as its only
+/// column". Kumo reads the first cell of each row (`,`, `;` or tab separated, quotes
+/// dropped), skips a header row that is not an address and blank rows, and de-duplicates.
+/// `Err` names the first cell that is not an address; an empty file is an error too.
+pub fn parse_csv_emails(csv: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for (i, line) in csv.trim_start_matches('\u{feff}').lines().enumerate() {
+        let cell = line
+            .split([',', ';', '\t'])
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches('"')
+            .trim();
+        if cell.is_empty() {
+            continue;
+        }
+        match parse_emails(cell) {
+            Ok(found) if found.len() == 1 => {
+                if !out.iter().any(|x| x.eq_ignore_ascii_case(&found[0])) {
+                    out.extend(found);
+                }
+            }
+            _ if i == 0 => {}
+            _ => return Err(cell.to_string()),
+        }
+    }
+    if out.is_empty() {
+        return Err("This file doesn't look valid".into());
+    }
+    Ok(out)
 }
+
+/// `usedCsv` tells the server the list came from a CSV file.
+pub fn bulk_invite_body(space_name: &str, emails: &[String], used_csv: bool) -> Value {
+    json!({ "emails": emails, "spaceName": space_name, "usedCsv": used_csv })
+}
+
+/// The domain of an address, lower-cased (the web client's `common` helper).
+pub fn email_domain(email: &str) -> Option<String> {
+    email
+        .split_once('@')
+        .map(|(_, d)| d.trim().to_ascii_lowercase())
+        .filter(|d| !d.is_empty())
+}
+
+/// Mail services anyone can sign up to: the web client offers "only my email domain" only for
+/// other domains **(inferred: its check is not in the bundles read; these are the common
+/// ones)**.
+pub fn is_public_email_domain(domain: &str) -> bool {
+    const PUBLIC: &[&str] = &[
+        "gmail.com",
+        "googlemail.com",
+        "yahoo.com",
+        "hotmail.com",
+        "outlook.com",
+        "live.com",
+        "msn.com",
+        "icloud.com",
+        "me.com",
+        "mac.com",
+        "aol.com",
+        "proton.me",
+        "protonmail.com",
+        "gmx.com",
+        "gmx.net",
+        "yandex.ru",
+        "mail.ru",
+        "ukr.net",
+        "zoho.com",
+    ];
+    PUBLIC.contains(&domain)
+}
+
+/// The most addresses a Guest List takes.
+pub const GUEST_LIST_MAX: usize = 2000;
 
 /// How long an invite link works (`expiringTimeSelected`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -239,6 +313,12 @@ pub struct SpaceSettings {
     pub privacy: Option<Privacy>,
     pub allow_guests_present: bool,
     pub require_desktop_app: bool,
+    /// The Guest List (`guestList`), or who may bypass single sign-on (JWT and SAML).
+    pub guest_list: Vec<String>,
+    /// The allowed domains of an `emailDomain` space.
+    pub allowed_domains: Vec<String>,
+    /// A JWT space's `issuerId` or a SAML space's `providerId`, kept as they are.
+    pub sso_id: Option<String>,
 }
 
 impl SpaceSettings {
@@ -251,15 +331,52 @@ impl SpaceSettings {
                 .and_then(Privacy::parse),
             allow_guests_present: !v["disableGuestPresent"].as_bool().unwrap_or(false),
             require_desktop_app: v["requireDesktopApp"].as_bool().unwrap_or(false),
+            guest_list: strings(&v["privacySettings"]["data"]["guestList"]),
+            allowed_domains: strings(&v["privacySettings"]["data"]["allowedDomains"]),
+            sso_id: ["issuerId", "providerId"]
+                .iter()
+                .find_map(|k| v["privacySettings"]["data"][k].as_str())
+                .map(String::from),
         }
     }
 
-    /// The `PUT /v1/spaces/{space}` body. `privacySettings` is sent only for a simple kind the
-    /// admin picked (a password one needs `password`); other kinds stay as they are.
-    pub fn body(&self, was: Option<Privacy>, password: &str) -> Result<Value, &'static str> {
+    /// The kinds an admin can pick, as the web client offers them: the simple ones, "only my
+    /// email domain" for an address that is not a public mail service, the Guest List, and a
+    /// JWT or SAML setup only while the space has it (Kumospace sets those up).
+    pub fn choices(&self, my_email: Option<&str>) -> Vec<Privacy> {
+        let mut out = vec![Privacy::Public, Privacy::RegisteredUsers, Privacy::Password];
+        if my_email
+            .and_then(email_domain)
+            .is_some_and(|d| !is_public_email_domain(&d))
+            || self.privacy == Some(Privacy::EmailDomain)
+        {
+            out.push(Privacy::EmailDomain);
+        }
+        out.push(Privacy::GuestList);
+        if let Some(p @ (Privacy::Jwt | Privacy::Saml)) = self.privacy {
+            out.push(p);
+        }
+        out.push(Privacy::Closed);
+        out
+    }
+
+    /// The `PUT /v1/spaces/{space}` body, as `SettingsAndPrivacyPage` builds it:
+    /// `{type}` for public, registered users and members only; `{type: "password", data:
+    /// {password}}` with a new password; `{type: "emailDomain", data: {allowedDomains:
+    /// [<your domain>]}}`; `{type: "guestList", data: {guestList}}`; and for a JWT or SAML
+    /// space its `issuerId` / `providerId` kept with the new `guestList`. A kind that did not
+    /// change and has nothing new is left out, so the space keeps it as it is. `loaded` is
+    /// what the space had (`from_space`).
+    pub fn body(
+        &self,
+        loaded: &SpaceSettings,
+        password: &str,
+        my_email: Option<&str>,
+    ) -> Result<Value, String> {
+        let was = loaded.privacy;
         let name = self.display_name.trim();
         if name.is_empty() {
-            return Err("The space needs a name");
+            return Err("The space needs a name".into());
         }
         let mut body = json!({
             "displayName": name,
@@ -273,17 +390,61 @@ impl SpaceSettings {
                     json!({ "type": "password", "data": { "password": password } });
             }
             Some(Privacy::Password) if was != Some(Privacy::Password) => {
-                return Err("Enter a password for the space");
+                return Err("Enter a password for the space".into());
             }
             Some(p @ (Privacy::Public | Privacy::RegisteredUsers | Privacy::Closed))
                 if Some(p) != was =>
             {
                 body["privacySettings"] = json!({ "type": p.wire() });
             }
+            Some(Privacy::EmailDomain) if was != Some(Privacy::EmailDomain) => {
+                let domain = my_email
+                    .and_then(email_domain)
+                    .filter(|d| !is_public_email_domain(d))
+                    .ok_or(
+                        "Only an address at your own company's domain can limit the space to it",
+                    )?;
+                body["privacySettings"] =
+                    json!({ "type": "emailDomain", "data": { "allowedDomains": [domain] } });
+            }
+            Some(p @ (Privacy::GuestList | Privacy::Jwt | Privacy::Saml)) => {
+                if self.guest_list.len() > GUEST_LIST_MAX {
+                    return Err("Email list may not exceed 2,000 emails".into());
+                }
+                if let Some(bad) = self
+                    .guest_list
+                    .iter()
+                    .find(|e| parse_emails(e).map(|v| v.len()) != Ok(1))
+                {
+                    return Err(format!("Invalid email: {bad}"));
+                }
+                if Some(p) == was && self.guest_list == loaded.guest_list {
+                    return Ok(body);
+                }
+                body["privacySettings"] = match p {
+                    Privacy::GuestList => {
+                        json!({ "type": "guestList", "data": { "guestList": self.guest_list } })
+                    }
+                    _ if Some(p) != was => return Err("Kumospace sets up single sign-on".into()),
+                    Privacy::Jwt => json!({ "type": "jwt", "data": {
+                        "issuerId": self.sso_id, "guestList": self.guest_list } }),
+                    _ => json!({ "type": "saml", "data": {
+                        "providerId": self.sso_id, "guestList": self.guest_list } }),
+                };
+            }
             _ => {}
         }
         Ok(body)
     }
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(String::from)
+        .collect()
 }
 
 #[cfg(test)]
@@ -300,9 +461,29 @@ mod tests {
         assert_eq!(parse_emails("x@y").unwrap_err(), "x@y");
         assert!(parse_emails("  ").unwrap().is_empty());
         assert_eq!(
-            bulk_invite_body("acme", &["a@x.io".into()]),
+            bulk_invite_body("acme", &["a@x.io".into()], false),
             json!({"emails": ["a@x.io"], "spaceName": "acme", "usedCsv": false})
         );
+        assert_eq!(
+            bulk_invite_body("acme", &["a@x.io".into()], true)["usedCsv"],
+            json!(true)
+        );
+    }
+
+    #[test]
+    fn reads_csv_invites() {
+        assert_eq!(
+            parse_csv_emails("\u{feff}Email,Name\r\n\"a@x.io\",Amy\r\n\r\nb@y.com;Bo\nA@X.io\n")
+                .unwrap(),
+            vec!["a@x.io", "b@y.com"]
+        );
+        assert_eq!(parse_csv_emails("a@x.io\nb@y.com").unwrap().len(), 2);
+        assert_eq!(
+            parse_csv_emails("a@x.io\nnot one\n").unwrap_err(),
+            "not one"
+        );
+        assert!(parse_csv_emails("Email\n").is_err());
+        assert!(parse_csv_emails("").is_err());
     }
 
     #[test]
@@ -345,29 +526,90 @@ mod tests {
             "privacySettings": {"type": "guestList", "data": {"guestList": ["a@x.io"]}},
             "disableGuestPresent": true
         });
-        let mut s = SpaceSettings::from_space(&space);
+        let loaded = SpaceSettings::from_space(&space);
+        let mut s = loaded.clone();
         assert_eq!(s.privacy, Some(Privacy::GuestList));
+        assert_eq!(s.guest_list, vec!["a@x.io"]);
         assert!(!s.allow_guests_present);
-        // An untouched advanced kind is left alone.
+        // An untouched kind is left alone.
         assert_eq!(
-            s.body(s.privacy, "").unwrap(),
+            s.body(&loaded, "", None).unwrap(),
             json!({"displayName": "Acme", "spaceDescription": "HQ", "disableGuestPresent": true, "requireDesktopApp": false})
+        );
+        s.guest_list.push("b@y.com".into());
+        assert_eq!(
+            s.body(&loaded, "", None).unwrap()["privacySettings"],
+            json!({"type": "guestList", "data": {"guestList": ["a@x.io", "b@y.com"]}})
+        );
+        s.guest_list.push("nope".into());
+        assert_eq!(
+            s.body(&loaded, "", None).unwrap_err(),
+            "Invalid email: nope"
         );
         s.privacy = Some(Privacy::Closed);
         assert_eq!(
-            s.body(Some(Privacy::GuestList), "").unwrap()["privacySettings"],
+            s.body(&loaded, "", None).unwrap()["privacySettings"],
             json!({"type": "closed"})
         );
         s.privacy = Some(Privacy::Password);
-        assert!(s.body(Some(Privacy::GuestList), "").is_err());
+        assert!(s.body(&loaded, "", None).is_err());
         assert_eq!(
-            s.body(Some(Privacy::GuestList), "pw").unwrap()["privacySettings"],
+            s.body(&loaded, "pw", None).unwrap()["privacySettings"],
             json!({"type": "password", "data": {"password": "pw"}})
         );
+        s.privacy = Some(Privacy::EmailDomain);
+        assert!(s.body(&loaded, "", Some("me@gmail.com")).is_err());
+        assert_eq!(
+            s.body(&loaded, "", Some("Me@Acme.IO")).unwrap()["privacySettings"],
+            json!({"type": "emailDomain", "data": {"allowedDomains": ["acme.io"]}})
+        );
+        // Single sign-on cannot be picked, only kept.
+        s.privacy = Some(Privacy::Saml);
+        s.guest_list = vec![];
+        assert!(s.body(&loaded, "", None).is_err());
         // Keeping a password space without a new password changes nothing about it.
-        assert!(s.body(Some(Privacy::Password), "").unwrap()["privacySettings"].is_null());
+        let pw = SpaceSettings {
+            privacy: Some(Privacy::Password),
+            ..loaded.clone()
+        };
+        assert!(pw.body(&pw, "", None).unwrap()["privacySettings"].is_null());
         s.display_name = " ".into();
-        assert!(s.body(None, "").is_err());
+        assert!(s.body(&loaded, "", None).is_err());
+    }
+
+    #[test]
+    fn keeps_single_sign_on() {
+        let space = json!({
+            "displayName": "Acme",
+            "privacySettings": {"type": "saml", "data": {"providerId": "saml.okta", "guestList": []}}
+        });
+        let loaded = SpaceSettings::from_space(&space);
+        assert_eq!(loaded.sso_id.as_deref(), Some("saml.okta"));
+        let mut s = loaded.clone();
+        assert!(s.choices(Some("me@gmail.com")).contains(&Privacy::Saml));
+        assert!(
+            !s.choices(Some("me@gmail.com"))
+                .contains(&Privacy::EmailDomain)
+        );
+        assert!(
+            s.choices(Some("me@acme.io"))
+                .contains(&Privacy::EmailDomain)
+        );
+        s.guest_list = vec!["vendor@x.io".into()];
+        assert_eq!(
+            s.body(&loaded, "", None).unwrap()["privacySettings"],
+            json!({"type": "saml", "data": {"providerId": "saml.okta", "guestList": ["vendor@x.io"]}})
+        );
+        let jwt = SpaceSettings::from_space(&json!({
+            "displayName": "Acme",
+            "privacySettings": {"type": "jwt", "data": {"issuerId": "iss-1", "guestList": ["a@x.io"]}}
+        }));
+        let mut j = jwt.clone();
+        j.guest_list.clear();
+        assert_eq!(
+            j.body(&jwt, "", None).unwrap()["privacySettings"],
+            json!({"type": "jwt", "data": {"issuerId": "iss-1", "guestList": []}})
+        );
     }
 
     #[test]

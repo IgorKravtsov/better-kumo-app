@@ -22,6 +22,12 @@ pub struct AuthSession {
 }
 
 impl AuthSession {
+    /// A guest's session: Firebase's anonymous accounts have neither an email nor a name
+    /// (Kumospace's own accounts always have an email).
+    pub fn is_anonymous(&self) -> bool {
+        self.email.is_none() && self.display_name.is_none()
+    }
+
     pub fn needs_refresh(&self, now_ms: u64) -> bool {
         self.id_token.is_none() || self.expires_at_ms <= now_ms + REFRESH_MARGIN_MS
     }
@@ -139,6 +145,25 @@ impl FirebaseAuth {
             email: parsed.email,
             display_name: parsed.display_name,
             api_key: credentials.api_key.to_string(),
+            refresh_token: parsed.refresh_token,
+            id_token: Some(parsed.id_token),
+            expires_at_ms: now_ms() + expires_in_ms(&parsed.expires_in),
+        })
+    }
+
+    /// A new anonymous account, as the Firebase SDK's `signInAnonymously` makes one
+    /// (`accounts:signUp` with no email or password): how a guest without a Kumospace
+    /// account joins through an invite link.
+    pub async fn sign_in_anonymously(&self, api_key: &str) -> Result<AuthSession> {
+        let url = format!("{IDENTITY_TOOLKIT}/accounts:signUp?key={api_key}");
+        let body = serde_json::json!({ "returnSecureToken": true });
+        let res = self.http.post(url).json(&body).send().await?;
+        let parsed: PasswordSignInResponse = parse_firebase(res).await?;
+        Ok(AuthSession {
+            uid: parsed.local_id,
+            email: None,
+            display_name: None,
+            api_key: api_key.to_string(),
             refresh_token: parsed.refresh_token,
             id_token: Some(parsed.id_token),
             expires_at_ms: now_ms() + expires_in_ms(&parsed.expires_in),
@@ -303,6 +328,13 @@ impl Auth {
             .firebase
             .sign_in_with_custom_token(api_key, token)
             .await?;
+        self.set_session(session.clone()).await?;
+        Ok(session)
+    }
+
+    /// Signs in as a guest (a new anonymous Firebase account).
+    pub async fn sign_in_anonymously(&self, api_key: &str) -> Result<AuthSession> {
+        let session = self.firebase.sign_in_anonymously(api_key).await?;
         self.set_session(session.clone()).await?;
         Ok(session)
     }

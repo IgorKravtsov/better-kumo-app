@@ -332,6 +332,8 @@ async fn main() -> anyhow::Result<()> {
                 time_zone: local_time_zone(),
                 platform: Platform::Android,
                 reconnect_as: None,
+                invite_token: None,
+                name: None,
             };
             let mut conn = SpaceConnection::connect(&params).await?;
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -340,6 +342,7 @@ async fn main() -> anyhow::Result<()> {
                 teleport_target: Some(kumo_core::TeleportTarget::Zone { zone_id: zone }),
                 destination: None,
                 password: None,
+                invite_token: None,
             }))
             .await?;
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
@@ -636,6 +639,8 @@ async fn tail_space(
         time_zone: local_time_zone(),
         platform: Platform::Ios,
         reconnect_as: None,
+        invite_token: None,
+        name: None,
     };
     let mut conn = SpaceConnection::connect(&params).await?;
     eprintln!("connected to {space}");
@@ -706,6 +711,9 @@ fn summarize(op: &ServerOp) -> String {
         ServerOp::UserSettings(_) => "userSettings".into(),
         ServerOp::HostMute(_) => "hostMute".into(),
         ServerOp::GuestTimeLimitReached(_) => "guestTimeLimitReached".into(),
+        ServerOp::OpenApp { furniture_id } => format!("openApp {furniture_id}"),
+        ServerOp::CursorPositionV2(list) => format!("cursorPositionV2 {}", list.len()),
+        ServerOp::StampEmoji(s) => format!("stampEmoji {} on {}", s.emoji, s.presenter_id),
         ServerOp::PlaySound(v) => format!("playSound {v}"),
         ServerOp::BroadcastStarted(b) => format!(
             "broadcastStarted {} by {}",

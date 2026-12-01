@@ -1,6 +1,7 @@
 pub mod build;
 pub mod floor;
 pub mod furniture;
+pub mod pointer;
 pub mod session;
 pub mod socket;
 

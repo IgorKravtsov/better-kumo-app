@@ -245,6 +245,10 @@ pub enum SpaceUpdate {
     OpenApp {
         furniture_id: String,
     },
+    /// Pointers on presentations you joined (`cursorPositionV2`).
+    Cursors(Vec<super::pointer::CursorUpdate>),
+    /// An emoji stamped on a presentation you joined.
+    Stamp(super::pointer::Stamp),
     Error {
         code: String,
         message: String,
@@ -308,6 +312,11 @@ pub struct SpaceSessionParams {
     pub platform: Platform,
     pub time_zone: String,
     pub listener: Arc<dyn SpaceListener>,
+    /// Joining through an invite link: the invitation's id, sent on the socket and on every
+    /// `join` ([`crate::invite`]).
+    pub invite_token: Option<String>,
+    /// A guest's name (`name` on the socket).
+    pub guest_name: Option<String>,
 }
 
 type FrameTap = Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>;
@@ -413,6 +422,8 @@ async fn run(
                 },
                 platform: params.platform,
                 reconnect_as: None,
+                invite_token: params.invite_token.clone(),
+                name: params.guest_name.clone(),
             };
             if let Ok(mut conn) = SpaceConnection::connect(&connect).await {
                 conn.tap(tap.lock().ok().and_then(|t| t.clone()));
@@ -445,10 +456,16 @@ async fn run(
                             }
                         }
                         cmd = commands.recv() => {
-                            let Some(cmd) = cmd else {
+                            let Some(mut cmd) = cmd else {
                                 conn.close().await;
                                 return;
                             };
+                            if let ClientOp::Join(join) = &mut cmd
+                                && join.room_name.is_some()
+                                && join.invite_token.is_none()
+                            {
+                                join.invite_token = params.invite_token.clone();
+                            }
                             if conn.send(&cmd).await.is_err() {
                                 break;
                             }
@@ -476,6 +493,7 @@ fn zone_join(floor_id: &str, zone_id: &str, password: Option<&str>) -> ClientOp 
         }),
         destination: None,
         password: password.map(String::from),
+        invite_token: None,
     })
 }
 
@@ -1010,6 +1028,8 @@ impl SpaceState {
             }
             ServerOp::HostMute(_) => vec![SpaceUpdate::HostMuted],
             ServerOp::OpenApp { furniture_id } => vec![SpaceUpdate::OpenApp { furniture_id }],
+            ServerOp::CursorPositionV2(updates) => vec![SpaceUpdate::Cursors(updates)],
+            ServerOp::StampEmoji(stamp) => vec![SpaceUpdate::Stamp(stamp)],
             ServerOp::Error(e) => vec![SpaceUpdate::Error {
                 code: e.code.unwrap_or_default(),
                 message: e.message.unwrap_or_default(),
