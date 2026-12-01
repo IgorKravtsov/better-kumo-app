@@ -3470,8 +3470,10 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 name = "kumo-app"
 version = "0.2.28"
 dependencies = [
+ "anyhow",
  "auto-launch",
  "bytes",
+ "futures-util",
  "iana-time-zone",
  "iced",
  "image",

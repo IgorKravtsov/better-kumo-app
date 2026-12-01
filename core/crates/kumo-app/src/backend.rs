@@ -55,6 +55,8 @@ pub struct Backend {
     demo: Mutex<Option<SpaceState>>,
     /// Better Kumo's Relay, running in this process.
     pub bundled: Arc<crate::bundled::Bundled>,
+    /// Nearby Chat as the phone's Desktop screen shows it.
+    pub nearby: Arc<crate::bridge::NearbyLog>,
 }
 
 impl Backend {
@@ -87,6 +89,7 @@ impl Backend {
             space: Mutex::new(None),
             demo: Mutex::new(None),
             bundled: Arc::new(crate::bundled::Bundled::default()),
+            nearby: Arc::new(crate::bridge::NearbyLog::default()),
         }))
     }
 
@@ -191,6 +194,7 @@ impl Backend {
             listener: Arc::new(SpaceBridge {
                 tx: self.tx.clone(),
                 dirty: self.space_dirty.clone(),
+                nearby: self.nearby.clone(),
             }),
         });
         if let Ok(mut slot) = self.space.lock() {
@@ -247,7 +251,7 @@ impl Backend {
 
     /// Starts Better Kumo's Relay in this process (phones, AI agents, webhooks), set up from
     /// this session on first use. Errors are kept for Settings to show.
-    pub fn start_relay(&self, space: &SpaceRef) {
+    pub fn start_relay(self: &Arc<Self>, space: &SpaceRef) {
         if self.bundled.running() {
             return;
         }
@@ -257,17 +261,21 @@ impl Backend {
         let path = crate::bundled::relay_config_path();
         let bundled = self.bundled.clone();
         let space = space.name.clone();
+        let page: Arc<dyn kumo_relay::desktop::DevTools> =
+            Arc::new(crate::bridge::KumoPage::new(Arc::downgrade(self)));
         self.rt.spawn(async move {
             if let Err(e) = kumo_relay::setup_from_session(&path, session, &space).await {
                 bundled.set_error(format!("{e:#}"));
                 return;
             }
             let ready = bundled.clone();
-            if let Err(e) =
-                kumo_relay::run_without_desktop(&path, std::future::pending(), move |r| {
-                    ready.set_relay(r)
-                })
-                .await
+            if let Err(e) = kumo_relay::run_with_page(
+                &path,
+                std::future::pending(),
+                move |r| ready.set_relay(r),
+                page,
+            )
+            .await
             {
                 bundled.set_error(format!("{e:#}"));
             }
@@ -301,6 +309,27 @@ impl Backend {
         let _ = self.tx.send(Event::SpaceChanged);
     }
 
+    /// The office as it is, without taking the UI's "changed" notice.
+    pub fn space_snapshot_quiet(&self) -> Option<SpaceState> {
+        if let Some(demo) = self.demo.lock().ok()?.clone() {
+            return Some(demo);
+        }
+        self.space.lock().ok()?.as_ref().map(SpaceSession::snapshot)
+    }
+
+    pub fn space_connected(&self) -> bool {
+        self.space_snapshot_quiet().is_some_and(|s| s.connected)
+    }
+
+    pub fn space_name(&self) -> Option<String> {
+        Some(self.space.lock().ok()?.as_ref()?.space_name().to_string())
+    }
+
+    /// The raw Office frames from now on, for the Relay's Desktop bridge.
+    pub fn tap_office(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<String>> {
+        Some(self.space.lock().ok()?.as_ref()?.tap_frames())
+    }
+
     pub fn send(&self, op: ClientOp) {
         if let Ok(space) = self.space.lock()
             && let Some(s) = space.as_ref()
@@ -327,6 +356,7 @@ impl ChatListener for ChatBridge {
 struct SpaceBridge {
     tx: UnboundedSender<Event>,
     dirty: Arc<AtomicBool>,
+    nearby: Arc<crate::bridge::NearbyLog>,
 }
 
 impl SpaceListener for SpaceBridge {
@@ -338,6 +368,16 @@ impl SpaceListener for SpaceBridge {
                 }
             }
             other => {
+                if let SpaceUpdate::SessionMessage {
+                    chat,
+                    sender_id,
+                    sender_name,
+                    text,
+                } = &other
+                {
+                    self.nearby
+                        .record(*chat, sender_id, sender_name.as_deref(), text, None);
+                }
                 let _ = self.tx.send(Event::Space(other));
             }
         }

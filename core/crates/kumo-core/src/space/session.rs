@@ -243,8 +243,11 @@ pub struct SpaceSessionParams {
     pub listener: Arc<dyn SpaceListener>,
 }
 
+type FrameTap = Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>;
+
 pub struct SpaceSession {
     state: Arc<Mutex<SpaceState>>,
+    tap: FrameTap,
     commands: mpsc::UnboundedSender<ClientOp>,
     task: tokio::task::JoinHandle<()>,
     space_name: String,
@@ -255,9 +258,11 @@ impl SpaceSession {
         let state = Arc::new(Mutex::new(SpaceState::default()));
         let (tx, rx) = mpsc::unbounded_channel();
         let space_name = params.space_name.clone();
-        let task = tokio::spawn(run(params, state.clone(), rx));
+        let tap: FrameTap = Arc::default();
+        let task = tokio::spawn(run(params, state.clone(), rx, tap.clone()));
         Self {
             state,
+            tap,
             commands: tx,
             task,
             space_name,
@@ -295,6 +300,16 @@ impl SpaceSession {
         let _ = self.commands.send(ClientOp::RefreshDailyToken);
     }
 
+    /// The raw incoming Office frames from now on (including after reconnects). One tap at a
+    /// time: a new one replaces the old.
+    pub fn tap_frames(&self) -> mpsc::UnboundedReceiver<String> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Ok(mut t) = self.tap.lock() {
+            *t = Some(tx);
+        }
+        rx
+    }
+
     /// Any other op (walking, status, nudge, emote, Nearby Chat). Dropped while disconnected.
     pub fn send(&self, op: ClientOp) {
         let _ = self.commands.send(op);
@@ -314,6 +329,7 @@ async fn run(
     params: SpaceSessionParams,
     state: Arc<Mutex<SpaceState>>,
     mut commands: mpsc::UnboundedReceiver<ClientOp>,
+    tap: FrameTap,
 ) {
     let mut attempt: u32 = 0;
     loop {
@@ -332,6 +348,7 @@ async fn run(
                 reconnect_as: None,
             };
             if let Ok(mut conn) = SpaceConnection::connect(&connect).await {
+                conn.tap(tap.lock().ok().and_then(|t| t.clone()));
                 attempt = 0;
                 update(&state, |s| {
                     *s = SpaceState {

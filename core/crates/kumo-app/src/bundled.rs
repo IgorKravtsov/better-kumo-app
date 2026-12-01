@@ -1,8 +1,9 @@
 //! Better Kumo inside Kumo: the Relay (phones: notifications over ntfy / APNs, pairing; AI
 //! agents over MCP; webhooks; the Settings page) runs in this process, so the tray app is not
 //! needed. It shares `~/.config/kumowatch/relay.toml` with Better Kumo, so phones and agents
-//! set up there keep working. Kumo is the Kumospace client itself, so the Relay runs without
-//! the Desktop bridge over DevTools.
+//! set up there keep working. Kumo is the Kumospace client itself, so the Relay's Desktop
+//! bridge (the phone's Desktop screen) reads and drives Kumo directly (`bridge::KumoPage`)
+//! instead of the official app over DevTools.
 //!
 //! Both apps cannot hold the Relay's port at once, and both would show the user in the office;
 //! Kumo warns while Better Kumo runs and offers to quit it.

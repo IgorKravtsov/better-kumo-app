@@ -1162,7 +1162,7 @@ pub async fn run(
     shutdown: impl Future<Output = ()> + Send + 'static,
     on_ready: impl FnOnce(Arc<Relay>),
 ) -> anyhow::Result<()> {
-    run_with(path, shutdown, on_ready, true).await
+    run_with(path, shutdown, on_ready, DesktopSource::Config).await
 }
 
 /// The Relay inside an app that is itself the Kumospace client (Kumo): no Desktop bridge over
@@ -1172,17 +1172,37 @@ pub async fn run_without_desktop(
     shutdown: impl Future<Output = ()> + Send + 'static,
     on_ready: impl FnOnce(Arc<Relay>),
 ) -> anyhow::Result<()> {
-    run_with(path, shutdown, on_ready, false).await
+    run_with(path, shutdown, on_ready, DesktopSource::None).await
+}
+
+/// The Relay inside an app that is itself the Kumospace client and answers the Desktop
+/// bridge's page calls from its own state (Kumo): phones see and steer that app's avatar.
+pub async fn run_with_page(
+    path: &Path,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    on_ready: impl FnOnce(Arc<Relay>),
+    page: Arc<dyn desktop::DevTools>,
+) -> anyhow::Result<()> {
+    run_with(path, shutdown, on_ready, DesktopSource::Page(page)).await
+}
+
+/// Where the Desktop bridge reads the office from.
+enum DesktopSource {
+    /// relay.toml's `desktop_cdp`: the Kumospace desktop app over DevTools.
+    Config,
+    None,
+    /// An app answering the page calls itself; it has no Daily tracks to record meetings from.
+    Page(Arc<dyn desktop::DevTools>),
 }
 
 async fn run_with(
     path: &Path,
     shutdown: impl Future<Output = ()> + Send + 'static,
     on_ready: impl FnOnce(Arc<Relay>),
-    desktop_bridge: bool,
+    source: DesktopSource,
 ) -> anyhow::Result<()> {
     let mut config = Config::load(path)?;
-    if !desktop_bridge {
+    if !matches!(source, DesktopSource::Config) {
         config.desktop_cdp = None;
     }
     std::fs::create_dir_all(config.data_dir())?;
@@ -1210,10 +1230,18 @@ async fn run_with(
         .context("Kumospace returned the space without a uid")?
         .to_string();
 
-    let desktop = config
-        .desktop_cdp
-        .clone()
-        .map(|cdp| desktop::Desktop::new(cdp, config.space.clone()));
+    let page = match source {
+        DesktopSource::Page(page) => Some(page),
+        _ => None,
+    };
+    let from_page = page.is_some();
+    let desktop = match page {
+        Some(page) => Some(desktop::Desktop::with_dev_tools(page)),
+        None => config
+            .desktop_cdp
+            .clone()
+            .map(|cdp| desktop::Desktop::new(cdp, config.space.clone())),
+    };
     let relay = Relay::new(RelayParts {
         uid,
         data_dir: config.data_dir(),
@@ -1225,7 +1253,10 @@ async fn run_with(
         config_path: Some(path.to_path_buf()),
         agents_path: kumo_core::desktop::AgentAccess::default_path(),
         watch_path: WatchRules::default_path(),
-        meetings: desktop.as_ref().map(|d| meetings::for_desktop(&config, d)),
+        meetings: desktop
+            .as_ref()
+            .filter(|_| !from_page)
+            .map(|d| meetings::for_desktop(&config, d)),
         desktop,
     });
     relay.access.wait_for_phone(config.waiting_for_phone());

@@ -1478,7 +1478,7 @@ impl App {
                 let mut participants: Vec<String> = map
                     .in_earshot()
                     .iter()
-                    .map(|a| a.uid.clone())
+                    .map(|a| crate::bridge::uid_of(&m.office, a))
                     .filter(|u| !u.is_empty())
                     .collect();
                 participants.sort();

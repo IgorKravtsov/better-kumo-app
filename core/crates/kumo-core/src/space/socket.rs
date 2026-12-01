@@ -16,13 +16,20 @@ pub enum SpaceEvent {
 
 pub struct SpaceConnection {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    tap: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl SpaceConnection {
     pub async fn connect(params: &ConnectParams) -> Result<Self> {
         let url = params.url().map_err(|e| CoreError::Socket(e.to_string()))?;
         let (socket, _) = tokio_tungstenite::connect_async(url.as_str()).await?;
-        Ok(Self { socket })
+        Ok(Self { socket, tap: None })
+    }
+
+    /// Every incoming text frame is also sent here, as received (for Better Kumo's Desktop
+    /// bridge, which reads the raw Office frames).
+    pub fn tap(&mut self, tap: Option<tokio::sync::mpsc::UnboundedSender<String>>) {
+        self.tap = tap;
     }
 
     pub async fn send(&mut self, op: &ClientOp) -> Result<()> {
@@ -43,6 +50,11 @@ impl SpaceConnection {
             };
             match msg {
                 Message::Text(text) => {
+                    if let Some(tap) = &self.tap
+                        && tap.send(text.to_string()).is_err()
+                    {
+                        self.tap = None;
+                    }
                     return Some(match ServerOp::parse(text.as_str()) {
                         Ok(op) => SpaceEvent::Op(op),
                         Err(e) => SpaceEvent::Malformed(e.to_string()),
