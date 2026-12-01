@@ -852,6 +852,11 @@ function agentRow(a) {
   if (!ready) {
     const hint = document.createElement("small");
     hint.className = "run";
+    if (a.added && !a.again) {
+      hint.textContent = `It starts a program that is no longer there (${a.runs}). Fix that path in ${a.agent}'s MCP settings.`;
+      row.append(hint);
+      return row;
+    }
     hint.textContent = a.added
       ? `It starts a kumo-mcp that is no longer there (${a.runs}). Run this in Terminal, then start a new ${a.agent} session:`
       : `Run this in Terminal, then start a new ${a.agent} session:`;
@@ -862,11 +867,13 @@ function agentRow(a) {
   runs.textContent = a.how === "url"
     ? `Set up to connect to the kumo-mcp server at ${a.runs}.`
     : `Set up: ${a.agent} starts kumo-mcp by itself when a session begins (${a.runs}).`;
+  row.append(runs);
+  if (!a.again) return row;
   const again = document.createElement("details");
   const summary = document.createElement("summary");
   summary.textContent = "Add again with this computer's kumo-mcp";
   again.append(summary, commandBox(a.again));
-  row.append(runs, again);
+  row.append(again);
   return row;
 }
 

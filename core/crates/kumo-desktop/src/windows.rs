@@ -36,6 +36,8 @@ struct Open {
     sent: Option<String>,
     /// The last size while neither maximized, full screen nor minimized, kept when it becomes one.
     ordinary_size: Option<LogicalSize<f64>>,
+    /// The size the window was shrunk to so it fits its display; not saved over the size asked for.
+    fitted: Option<LogicalSize<f64>>,
 }
 
 pub struct Windows {
@@ -73,6 +75,22 @@ fn may_navigate(kind: Kind, settings_page: &str, loaded: bool, url: &str) -> boo
         Kind::Settings => is_page(settings_page, url),
         Kind::Guide => !loaded && (url.starts_with("about:") || url.starts_with("data:")),
     }
+}
+
+/// A size remembered on a larger display is shrunk to the display the window opened on.
+fn fit_to_display(window: &Window) -> Option<LogicalSize<f64>> {
+    let monitor = window.current_monitor()?;
+    let screen: LogicalSize<f64> = monitor.size().to_logical(monitor.scale_factor());
+    let size: LogicalSize<f64> = window.inner_size().to_logical(window.scale_factor());
+    let fitted = LogicalSize::new(
+        size.width.min(screen.width - 40.0).max(MIN_WIDTH),
+        size.height.min(screen.height - 80.0).max(MIN_HEIGHT),
+    );
+    if fitted.width >= size.width && fitted.height >= size.height {
+        return None;
+    }
+    window.set_inner_size(fitted);
+    Some(fitted)
 }
 
 fn ordinary_size(window: &Window) -> Option<LogicalSize<f64>> {
@@ -139,13 +157,6 @@ impl Windows {
                 ("Better Kumo Settings", width, height)
             }
         };
-        // The window may open on any display, so a remembered size must fit the smallest one.
-        let (width, height) = target
-            .available_monitors()
-            .map(|m| m.size().to_logical::<f64>(m.scale_factor()))
-            .fold((width, height), |(w, h), screen| {
-                (w.min(screen.width - 40.0), h.min(screen.height - 80.0))
-            });
         let builder = WindowBuilder::new()
             .with_title(title)
             .with_inner_size(LogicalSize::new(
@@ -162,6 +173,7 @@ impl Windows {
                 .with_fullsize_content_view(true)
         };
         let window = builder.build(target).context("cannot open a window")?;
+        let fitted = fit_to_display(&window);
         let loaded = Arc::new(AtomicBool::new(false));
         let webview = self.webview(kind, port, section, &window, proxy, loaded.clone())?;
         if first {
@@ -182,6 +194,7 @@ impl Windows {
                 loaded,
                 sent: None,
                 ordinary_size: None,
+                fitted,
             },
         );
         Ok(())
@@ -256,6 +269,13 @@ impl Windows {
         let Some(size) = ordinary_size(&open.window).or(open.ordinary_size) else {
             return;
         };
+        let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+        if open
+            .fitted
+            .is_some_and(|f| near(f.width, size.width) && near(f.height, size.height))
+        {
+            return;
+        }
         if let Err(e) =
             crate::settings::set_settings_window_size(&self.settings_path, size.width, size.height)
         {

@@ -15,8 +15,9 @@ pub struct AgentSetup {
     /// "missing" (it starts a program that is no longer there).
     pub how: Option<&'static str>,
     pub add: String,
-    /// Replaces the registration with this computer's kumo-mcp, keeping its options.
-    pub again: String,
+    /// Replaces the registration with this computer's kumo-mcp, keeping its options; none when it
+    /// starts kumo-mcp through another program (e.g. `env`), whose arguments can't be carried over.
+    pub again: Option<String>,
     pub remove: String,
 }
 
@@ -190,15 +191,39 @@ fn how(runs: Option<&str>, command: Option<&Command>) -> Option<&'static str> {
     })
 }
 
-fn again(remove: &str, add: &str, command: Option<&Command>) -> String {
-    let options: String = command
-        .map(|(_, args)| {
-            args.iter()
-                .map(|a| format!(" {}", shell_quote(a)))
-                .collect()
-        })
-        .unwrap_or_default();
-    format!("{remove} && {add}{options}")
+fn again(remove: &str, add: &str, command: Option<&Command>) -> Option<String> {
+    let args = match command {
+        None => &[][..],
+        Some((program, args)) => {
+            let name = Path::new(program.rsplit(['/', '\\']).next().unwrap_or(program));
+            if name.file_stem().and_then(|s| s.to_str()) != Some("kumo-mcp") {
+                return None;
+            }
+            &args[..]
+        }
+    };
+    let options: String = args
+        .iter()
+        .map(|a| format!(" {}", literal(a, cfg!(windows))))
+        .collect();
+    Some(format!("{remove} && {add}{options}"))
+}
+
+/// An argument the shell passes on unchanged: PowerShell expands `$` inside double quotes.
+fn literal(arg: &str, windows: bool) -> String {
+    if windows {
+        let plain = !arg.is_empty()
+            && arg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/._-:\\=".contains(c));
+        if plain {
+            arg.into()
+        } else {
+            format!("'{}'", arg.replace('\'', "''"))
+        }
+    } else {
+        posix_quote(arg)
+    }
 }
 
 /// The program as PowerShell runs it on Windows: a quoted path needs `&`, and single quotes keep
@@ -556,9 +581,33 @@ mod tests {
                 "codex mcp add kumo -- /new/kumo-mcp",
                 Some(&command)
             ),
-            "codex mcp remove kumo && codex mcp add kumo -- /new/kumo-mcp --read-only"
+            Some("codex mcp remove kumo && codex mcp add kumo -- /new/kumo-mcp --read-only".into())
         );
-        assert_eq!(again("r", "a", None), "r && a");
+        assert_eq!(again("r", "a", None).as_deref(), Some("r && a"));
+        let windows = (
+            r"C:\Old\kumo-mcp.exe".to_string(),
+            vec!["--self-only".to_string()],
+        );
+        assert_eq!(
+            again("r", "a", Some(&windows)).as_deref(),
+            Some("r && a --self-only")
+        );
+        let launcher = (
+            "/usr/bin/env".to_string(),
+            vec!["kumo-mcp".to_string(), "--read-only".to_string()],
+        );
+        assert_eq!(again("r", "a", Some(&launcher)), None);
+    }
+
+    #[test]
+    fn carried_over_arguments_stay_literal() {
+        assert_eq!(literal("--read-only", true), "--read-only");
+        assert_eq!(
+            literal(r"C:\Users\a$b\s.json", true),
+            r"'C:\Users\a$b\s.json'"
+        );
+        assert_eq!(literal("it's", true), "'it''s'");
+        assert_eq!(literal("/a b/$x", false), "'/a b/$x'");
     }
 
     #[test]
