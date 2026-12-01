@@ -171,6 +171,12 @@ pub enum PromptKind {
     },
     /// Someone asks you to follow them.
     Follow,
+    /// A meeting of your calendar is about to start (`person` is the event id, `name` its
+    /// title): "Go to Room", "Go to" or "Join Meeting".
+    Meeting {
+        line: String,
+        target: Option<kumo_core::calendar::MeetingTarget>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,6 +286,8 @@ pub struct Main {
     pub password: Option<PasswordPrompt>,
     pending_join: Option<PendingJoin>,
     pub shortcuts_open: bool,
+    /// Profile, photo, calendar and space administration (see `account`).
+    pub account: crate::account::Account,
 }
 
 impl Main {
@@ -337,10 +345,11 @@ impl Main {
             password: None,
             pending_join: None,
             shortcuts_open: false,
+            account: crate::account::Account::default(),
         }
     }
 
-    fn push_prompt(&mut self, kind: PromptKind, person: String, name: String) {
+    pub(crate) fn push_prompt(&mut self, kind: PromptKind, person: String, name: String) {
         // One prompt per person and kind: a second knock replaces the first.
         self.prompts.retain(|p| {
             !(p.person == person
@@ -366,7 +375,7 @@ impl Main {
 
     /// Enters a Floor, then sends `then` (a walk) once there. A password Floor answers with
     /// `ROOM_PASSWORD_REQUIRED`, and the prompt repeats this join with the password.
-    fn join_floor(
+    pub(crate) fn join_floor(
         &mut self,
         backend: &Backend,
         floor: String,
@@ -469,6 +478,8 @@ impl Main {
 #[derive(Debug, Clone)]
 pub enum Message {
     Backend(Event),
+    /// Profile, calendar and space administration.
+    Account(crate::account::Msg),
     ImageLoaded(ImageKey, Result<Loaded, String>),
     // Sign-in
     Email(String),
@@ -777,18 +788,39 @@ impl App {
             {
                 main.push_prompt(PromptKind::Follow, id.clone(), name.clone());
             }
+            main.account.open(&main.office, None);
+            if show.contains("people") {
+                main.people_panel.go_mut(true, now);
+                main.selected_person = others.last().map(|(id, _)| id.clone());
+            }
+            if show.contains("crop") {
+                let img = image::RgbaImage::from_fn(900, 600, |x, y| {
+                    image::Rgba([(x / 4) as u8, (y / 3) as u8, 160, 255])
+                });
+                main.account.crop = Some(crate::account::Crop::new(std::sync::Arc::new(img)));
+                main.settings_dialog.go_mut(true, now);
+            }
             let scroll_to_avatars = show.contains("avatars");
             if scroll_to_avatars {
                 main.settings_dialog.go_mut(true, now);
             }
             self.screen = Screen::Main(Box::new(main));
-            if scroll_to_avatars {
-                return iced::widget::operation::scroll_to(
-                    ui::settings::SETTINGS_SCROLL,
-                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 420.0 },
-                );
+            let calendar = Task::done(Message::Account(crate::account::Msg::CalendarTick));
+            // `KUMO_DEMO_SCROLL=<px>` scrolls Settings, for screenshots of its lower sections.
+            let scroll = std::env::var("KUMO_DEMO_SCROLL")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .or(scroll_to_avatars.then_some(2000.0));
+            if let Some(y) = scroll {
+                return Task::batch([
+                    calendar,
+                    iced::widget::operation::scroll_to(
+                        ui::settings::SETTINGS_SCROLL,
+                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+                    ),
+                ]);
             }
-            return Task::none();
+            return calendar;
         }
         if self.backend.session().is_none() {
             self.screen = Screen::SignIn(SignIn {
@@ -840,7 +872,7 @@ impl App {
         }
     }
 
-    fn toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
+    pub(crate) fn toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
         self.next_toast += 1;
         let now = Instant::now();
         self.toasts.push(Toast {
@@ -855,7 +887,7 @@ impl App {
         }
     }
 
-    fn notify(&mut self, title: String, body: String, toast: bool) {
+    pub(crate) fn notify(&mut self, title: String, body: String, toast: bool) {
         if !self.focused {
             crate::notify::show(&title, &body);
         } else if toast {
@@ -953,6 +985,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Backend(event) => return self.on_backend(event),
+            Message::Account(msg) => return self.update_account(msg),
             Message::ImageLoaded(key, result) => {
                 let sprite = matches!(key.shape, Shape::Fit { .. });
                 self.images.finish(key, result);
@@ -1377,7 +1410,13 @@ impl App {
                     || !std::sync::Arc::ptr_eq(&m.office.map.zones, &snapshot.map.zones)
                     || !std::sync::Arc::ptr_eq(&m.office.map.furniture, &snapshot.map.furniture)
                     || !std::sync::Arc::ptr_eq(&m.office.map.floors, &snapshot.map.floors);
+                let was_ready = m.office.connected && m.office.me().is_some();
                 m.office = snapshot;
+                let ready = m.office.connected && m.office.me().is_some();
+                if !m.office.connected {
+                    m.account.calendar.forget_sent();
+                }
+                let calendar_now = ready && !was_ready;
                 if !m.office.connected {
                     m.entered = false;
                 } else if let Some(floor) = m.office.map.current_floor_id() {
@@ -1446,7 +1485,14 @@ impl App {
                     m.redraw_map();
                 }
                 self.join_call_when_ready();
-                return self.want_office_images();
+                let images = self.want_office_images();
+                if calendar_now {
+                    return Task::batch([
+                        images,
+                        Task::done(Message::Account(crate::account::Msg::CalendarTick)),
+                    ]);
+                }
+                return images;
             }
             Event::CallChanged => {
                 self.call = self.backend.calls.view();
@@ -1567,6 +1613,17 @@ impl App {
                     "Calls arrive in a later version of Kumo.".into(),
                     true,
                 );
+            }
+            SpaceUpdate::AccessRequest { name, .. } => {
+                let admin = matches!(&self.screen, Screen::Main(m) if kumo_core::admin::is_admin(m.office.my_role()));
+                if admin {
+                    self.chime(Sound::Knock, self.settings.sound_knocks);
+                    self.notify(
+                        format!("{name} is asking to join"),
+                        "Let them in from People.".into(),
+                        true,
+                    );
+                }
             }
             SpaceUpdate::Notice(text) => self.toast(text, ""),
             SpaceUpdate::Error { code, message } => {
@@ -1800,6 +1857,11 @@ impl App {
             if m.animating(now) || m.last_frame.is_none() {
                 subs.push(window::frames().map(Message::Frame));
             }
+            // The calendar: fetched every 5 minutes, the current meeting checked every minute.
+            subs.push(
+                iced::time::every(Duration::from_secs(kumo_core::calendar::CURRENT_EVENT_SECS))
+                    .map(|_| Message::Account(crate::account::Msg::CalendarTick)),
+            );
             if self.wants_video() {
                 // About 15 pictures a second: enough for faces in avatar circles.
                 subs.push(iced::time::every(Duration::from_millis(66)).map(|_| Message::VideoTick));
@@ -1961,6 +2023,11 @@ impl App {
                             backend.send(op);
                         }
                     }
+                    (PromptChoice::Accept, PromptKind::Meeting { target, .. }) => {
+                        if let Some(target) = target.clone() {
+                            self.go_to_meeting(target);
+                        }
+                    }
                     (PromptChoice::Message, _) if !prompt.uid.is_empty() => {
                         return self.update_main(Message::OpenDirect(prompt.uid));
                     }
@@ -2073,6 +2140,8 @@ impl App {
                 }
                 m.status_menu.go_mut(false, Instant::now());
                 m.settings_dialog.go_mut(true, Instant::now());
+                let name = backend.session().and_then(|s| s.display_name);
+                m.account.open(&m.office, name.as_deref());
             }
             Message::CloseSettings => {
                 m.settings_dialog.go_mut(false, Instant::now());
@@ -2255,6 +2324,10 @@ impl App {
             Message::PasteText(None) => {}
             Message::FileHovered => m.drop_hover = true,
             Message::FilesHoveredLeft => m.drop_hover = false,
+            Message::FileDropped(path) if m.settings_dialog.value() => {
+                m.drop_hover = false;
+                return crate::account::dropped_photo(path);
+            }
             Message::FileDropped(path) => {
                 m.drop_hover = false;
                 let frozen = m.open_channel().is_some_and(|c| c.frozen);

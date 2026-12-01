@@ -4,6 +4,7 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod account;
 mod anim;
 mod app;
 mod backend;
@@ -20,6 +21,7 @@ mod look;
 mod memory;
 mod notify;
 mod paths;
+mod pick;
 mod settings;
 mod sound;
 mod theme;

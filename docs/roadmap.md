@@ -260,6 +260,11 @@ milestone is usable on its own.
 ## D4. Everything else
 
 - [ ] Calendar (`sharedCalendar`, `uploadSelfCalendar`), meetings and transcription (reuse `kumo-meetings`), recordings.
-- [ ] Floor editing (build mode), space settings, invitations, access requests.
-- [ ] Profile editing, avatar upload, guest flows, idle detection.
+- [ ] Calendar: today's events, the current meeting on people, reminders with Go to Room / Join Meeting (done);
+      connecting Google or Outlook stays on kumospace.com (OAuth).
+- [x] Space settings (name, description, who can enter, guests, desktop only), invitations by email and link,
+      access requests (approve / deny).
+- [ ] Floor editing (build mode); guest, domain, JWT and SAML access lists; CSV invites.
+- [x] Profile editing (name, job title, phone, about), photo upload with a square crop.
+- [ ] Guest flows, idle detection.
 - [ ] Packaging: signed macOS app, Windows installer, Linux packages; auto-update (as `kumo-desktop` does).

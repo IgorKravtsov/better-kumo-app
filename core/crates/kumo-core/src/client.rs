@@ -212,9 +212,9 @@ impl KumoApi {
         Ok(())
     }
 
-    /// The raw events of `[start, end]` from the connected calendar (`[]` when none is
-    /// connected: the API answers 401, which the web client also takes as "not connected").
-    pub async fn calendar_events(&self, start: &str, end: &str) -> Result<Vec<Value>> {
+    /// The raw events of `[start, end]` from the connected calendar; `None` when no calendar is
+    /// connected (the API answers 401, which the web client takes as "not connected").
+    pub async fn calendar_events(&self, start: &str, end: &str) -> Result<Option<Vec<Value>>> {
         let endpoint = Endpoint::CalendarEvents {
             start: start.into(),
             end: end.into(),
@@ -231,10 +231,13 @@ impl KumoApi {
             .await
             .map_err(|_| ApiError::network_failure())?;
         if res.status().as_u16() == 401 {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let value: Value = decode(res).await?;
-        Ok(items_of(value))
+        Ok(Some(match value {
+            Value::Null => Vec::new(),
+            v => items_of(v),
+        }))
     }
 
     /// `POST /v1/userInvitations/bulk`.

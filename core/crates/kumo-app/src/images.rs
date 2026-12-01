@@ -309,7 +309,7 @@ fn from_png(png: Vec<u8>) -> Option<Loaded> {
 /// Decodes to RGBA. JPEGs are decoded already shrunk (the IDCT at 1/2, 1/4 or 1/8 size) to
 /// at least `want`: a 6000 × 4000 upload or a camera-sized profile photo never exists in
 /// memory at full size.
-fn decode_scaled(bytes: &[u8], want: (u32, u32)) -> Result<image::RgbaImage, String> {
+pub(crate) fn decode_scaled(bytes: &[u8], want: (u32, u32)) -> Result<image::RgbaImage, String> {
     if image::guess_format(bytes).ok() == Some(image::ImageFormat::Jpeg) {
         let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
         let clamp = |v: u32| v.clamp(1, u32::from(u16::MAX)) as u16;
