@@ -43,6 +43,7 @@ pub enum Icon {
     Smile,
     SmilePlus,
     Sun,
+    Tag,
     TrashTwo,
     User,
     Users,
@@ -52,7 +53,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 39] = [
+    const ALL: [Icon; 40] = [
         Icon::ArrowLeft,
         Icon::Bell,
         Icon::ChevronDown,
@@ -86,6 +87,7 @@ impl Icon {
         Icon::Smile,
         Icon::SmilePlus,
         Icon::Sun,
+        Icon::Tag,
         Icon::TrashTwo,
         Icon::User,
         Icon::Users,
@@ -129,6 +131,7 @@ impl Icon {
             Icon::Smile => include_bytes!("../assets/icons/smile.svg"),
             Icon::SmilePlus => include_bytes!("../assets/icons/smile-plus.svg"),
             Icon::Sun => include_bytes!("../assets/icons/sun.svg"),
+            Icon::Tag => include_bytes!("../assets/icons/tag.svg"),
             Icon::TrashTwo => include_bytes!("../assets/icons/trash-2.svg"),
             Icon::User => include_bytes!("../assets/icons/user.svg"),
             Icon::Users => include_bytes!("../assets/icons/users.svg"),

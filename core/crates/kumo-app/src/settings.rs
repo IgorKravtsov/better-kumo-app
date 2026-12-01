@@ -34,6 +34,9 @@ pub struct Settings {
     pub notify_nudges: bool,
     pub notify_floor_entries: bool,
     pub show_names: bool,
+    /// Room names over the map. Off by default: the official app has none, and they cover
+    /// the name plates at the doors.
+    pub show_rooms: bool,
     pub zoom: f32,
     /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
     pub theme: String,
@@ -49,6 +52,7 @@ impl Default for Settings {
             notify_nudges: true,
             notify_floor_entries: false,
             show_names: true,
+            show_rooms: false,
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),

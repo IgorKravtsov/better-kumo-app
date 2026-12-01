@@ -376,6 +376,7 @@ pub enum SettingKey {
     Nudges,
     FloorEntries,
     Names,
+    RoomNames,
 }
 
 impl App {
@@ -860,6 +861,7 @@ impl App {
                     SettingKey::Nudges => &mut s.notify_nudges,
                     SettingKey::FloorEntries => &mut s.notify_floor_entries,
                     SettingKey::Names => &mut s.show_names,
+                    SettingKey::RoomNames => &mut s.show_rooms,
                 };
                 *flag = !*flag;
                 s.save(&self.backend.data_dir);

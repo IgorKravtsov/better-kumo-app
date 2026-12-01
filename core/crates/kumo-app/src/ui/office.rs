@@ -94,7 +94,10 @@ fn dock_item<'a>(
     } else {
         column![
             icon(glyph, 18.0, color),
-            text(label_text).size(theme::TEXT_XS).color(fg)
+            text(label_text)
+                .size(theme::TEXT_XS)
+                .font(theme::MEDIUM)
+                .color(fg)
         ]
         .spacing(4)
         .align_x(Alignment::Center)
@@ -142,6 +145,7 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
             positions: &m.positions,
             selected: m.selected_person.as_deref(),
             show_names: app.settings.show_names,
+            show_rooms: app.settings.show_rooms,
             walk_target: m.walk_target.map(|(p, _)| p),
             layer,
         })
@@ -196,6 +200,16 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
             Some(Message::TogglePeople),
             "People and Nearby Chat",
             people_open,
+        )))
+        .push(card(view_button(
+            Icon::Tag,
+            Some(Message::ToggleSetting(crate::app::SettingKey::RoomNames)),
+            if app.settings.show_rooms {
+                "Hide room names"
+            } else {
+                "Show room names"
+            },
+            app.settings.show_rooms,
         )))
         .push(card(view_button(
             Icon::LocateFixed,
@@ -418,24 +432,32 @@ fn chat_button(m: &Main) -> Element<'_, Message> {
     let open = m.chat_panel.value();
     let unread = m.unread_total();
     let mentions: u64 = m.channels.iter().map(|c| c.mentions).sum();
-    let mut glyph: Element<_> = icon(Icon::MessageCircle, 18.0, t().foreground).into();
+    // A fixed box: the icon stays centred and the count sits on its top-right corner.
+    let mut glyph = stack![
+        container(icon(Icon::MessageCircle, 18.0, t().foreground))
+            .center_x(Length::Fixed(44.0))
+            .center_y(Length::Fixed(20.0))
+    ];
     if unread > 0 {
-        glyph = stack![
-            container(glyph).padding(Padding {
-                top: 4.0,
-                right: 10.0,
-                ..Padding::ZERO
-            }),
-            container(badge(unread, mentions > 0))
-                .width(Length::Fixed(34.0))
-                .align_x(alignment::Horizontal::Right),
-        ]
-        .into();
+        glyph = glyph.push(
+            container(float(badge(unread, mentions > 0)).translate(|_, _| Vector::new(0.0, -7.0)))
+                .width(Length::Fixed(44.0))
+                .height(Length::Fixed(20.0))
+                .padding(Padding {
+                    left: 24.0,
+                    ..Padding::ZERO
+                })
+                .align_x(alignment::Horizontal::Left)
+                .align_y(alignment::Vertical::Top),
+        );
     }
     let item = button(
         column![
             glyph,
-            text("Chat").size(theme::TEXT_XS).color(t().foreground)
+            text("Chat")
+                .size(theme::TEXT_XS)
+                .font(theme::MEDIUM)
+                .color(t().foreground)
         ]
         .spacing(4)
         .align_x(Alignment::Center),

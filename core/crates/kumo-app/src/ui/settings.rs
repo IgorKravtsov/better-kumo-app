@@ -461,12 +461,20 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         section(
             "Office",
             "How the floor map looks.",
-            vec![switch(
-                "Names on the map",
-                "Show everyone's name under their avatar",
-                s.show_names,
-                SettingKey::Names
-            )]
+            vec![
+                switch(
+                    "Names on the map",
+                    "Show everyone's name under their avatar",
+                    s.show_names,
+                    SettingKey::Names
+                ),
+                switch(
+                    "Room names on the map",
+                    "Off by default, as in the Kumospace app: they can cover the name plates",
+                    s.show_rooms,
+                    SettingKey::RoomNames
+                )
+            ]
         ),
         section(
             "Account",

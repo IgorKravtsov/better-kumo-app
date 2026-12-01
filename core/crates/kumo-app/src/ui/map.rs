@@ -153,6 +153,7 @@ pub struct FloorView<'a> {
     pub positions: &'a HashMap<String, Point>,
     pub selected: Option<&'a str>,
     pub show_names: bool,
+    pub show_rooms: bool,
     pub walk_target: Option<Point>,
     pub layer: Layer,
 }
@@ -290,17 +291,26 @@ impl FloorView<'_> {
             }
             if let Sprite::Item(f) = s
                 && let Some(text) = f.text.as_deref().filter(|t| !t.is_empty())
-                && cam.zoom > 0.25
             {
-                frame.fill_text(Text {
-                    content: text.to_string(),
-                    position: r.center(),
-                    color: theme::INK,
-                    size: (14.0 * cam.zoom * 2.0).clamp(9.0, 18.0).into(),
-                    align_x: alignment::Horizontal::Center.into(),
-                    align_y: alignment::Vertical::Center,
-                    ..Text::default()
-                });
+                // Fit the text to the plate: never wider than the item, at most 24 world px,
+                // hidden when it would be too small to read.
+                let chars = text.chars().count().max(1) as f32;
+                let box_w = (f.width.max(f.img_width * 0.6) as f32) * 0.9;
+                let box_h = (f.img_height as f32) * 0.45;
+                let world = (box_w / (chars * 0.58)).min(box_h).min(24.0);
+                let px = world * cam.zoom;
+                if px >= 7.0 {
+                    frame.fill_text(Text {
+                        content: text.to_string(),
+                        position: r.center(),
+                        color: theme::INK,
+                        size: px.into(),
+                        font: theme::MEDIUM,
+                        align_x: alignment::Horizontal::Center.into(),
+                        align_y: alignment::Vertical::Center,
+                        ..Text::default()
+                    });
+                }
             }
         }
     }
@@ -310,17 +320,23 @@ impl FloorView<'_> {
         let cam = self.camera;
         let mut zones: Vec<_> = self.map.zones.values().collect();
         zones.sort_by(|a, b| a.id.cmp(&b.id));
-        if cam.zoom > 0.12 {
-            for z in &zones {
-                if z.name.is_empty() {
-                    continue;
-                }
-                let p = cam.to_screen(
-                    size,
-                    Point::new((z.x + z.width / 2.0) as f32, (z.y + 18.0) as f32),
-                );
-                label(frame, &z.name, p, 12.0, theme::ROOM_LABEL_BG, Color::WHITE);
+        if !self.show_rooms || cam.zoom <= 0.12 {
+            return;
+        }
+        // Inside the room's top-left corner: the doors, and the name plates beside them, are
+        // on the other walls in the templates seen.
+        for z in &zones {
+            if z.name.is_empty() {
+                continue;
             }
+            let font = 12.0;
+            let width = z.name.chars().count() as f32 * font * 0.6 + 14.0;
+            let top_left = cam.to_screen(size, Point::new(z.x as f32, z.y as f32));
+            let at = Point::new(
+                top_left.x + 10.0 + width / 2.0,
+                top_left.y + 10.0 + (font + 8.0) / 2.0,
+            );
+            label(frame, &z.name, at, font, theme::ROOM_LABEL_BG, Color::WHITE);
         }
     }
 
@@ -459,7 +475,7 @@ fn outline(frame: &mut Frame, center: Point, d: f32, gap: f32, color: Color) {
 /// availability dot in front of the name.
 fn name_plate(frame: &mut Frame, a: &Avatar, center: Point, d: f32, zoom: f32) {
     let name = if a.is_self { "You" } else { a.name.as_str() };
-    let size = (13.0 * zoom).clamp(10.0, 15.0);
+    let size = (13.0 * zoom).clamp(11.5, 15.0);
     let h = size + 10.0;
     let dot = size * 0.55;
     let w = (name.chars().count() as f32 * size * 0.6 + dot + 24.0).min(d * 1.8);
