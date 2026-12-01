@@ -16,6 +16,7 @@ mod composer;
 mod demo;
 mod desktop;
 mod icons;
+mod idle;
 mod images;
 mod look;
 #[cfg(target_os = "macos")]

@@ -62,6 +62,8 @@ pub struct App {
     window: Option<window::Id>,
     /// Made once the window is open (macOS wants the event loop running).
     tray: Option<crate::tray::Tray>,
+    /// Kumo set Away because nobody was at the computer (see `idle`).
+    idle_away: bool,
 }
 
 /// The four colours of a theme under edit, as typed (hex).
@@ -477,6 +479,9 @@ pub enum Message {
     Desktop(crate::desktop::DesktopEvent),
     WindowOpened(window::Id),
     CloseRequested(window::Id),
+    IdleCheck,
+    IdleRead(Option<u64>),
+    IdleMinutes(u32),
     ImageLoaded(ImageKey, Result<Loaded, String>),
     // Sign-in
     Email(String),
@@ -650,6 +655,7 @@ impl App {
             speaking: Vec::new(),
             window: None,
             tray: None,
+            idle_away: false,
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
@@ -985,6 +991,10 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
+        if let Message::SetStatus(_) = message {
+            // The user's own choice; idle detection no longer owns the status.
+            self.idle_away = false;
+        }
         match message {
             Message::Backend(event) => return self.on_backend(event),
             Message::Desktop(event) => return self.on_desktop(event),
@@ -995,6 +1005,14 @@ impl App {
                 }
                 #[cfg(target_os = "macos")]
                 crate::macos::after_launch();
+            }
+            Message::IdleCheck => {
+                return Task::perform(crate::idle::idle_seconds(), Message::IdleRead);
+            }
+            Message::IdleRead(seconds) => return self.on_idle(seconds),
+            Message::IdleMinutes(minutes) => {
+                self.settings.away_when_idle_minutes = minutes;
+                self.settings.save(&self.backend.data_dir);
             }
             Message::CloseRequested(id) => {
                 if self.settings.close_to_tray && crate::tray::available() {
@@ -1350,7 +1368,7 @@ impl App {
             DesktopEvent::Quit => return iced::exit(),
             DesktopEvent::SetStatus(availability) => {
                 if matches!(self.screen, Screen::Main(_)) {
-                    return self.update_main(Message::SetStatus(availability));
+                    return self.handle(Message::SetStatus(availability));
                 }
             }
             DesktopEvent::Link(link) => match crate::desktop::link_action(&link) {
@@ -1378,6 +1396,38 @@ impl App {
                 LinkAction::Show => {}
             },
         }
+        Task::none()
+    }
+
+    fn on_idle(&mut self, seconds: Option<u64>) -> Task<Message> {
+        use crate::idle::Step;
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let Some(me) = m.office.me() else {
+            return Task::none();
+        };
+        let availability = Availability::ALL
+            .into_iter()
+            .find(|a| a.as_str() == me.availability);
+        let step = crate::idle::step(
+            seconds,
+            self.settings.away_when_idle_minutes,
+            availability,
+            self.idle_away || me.idle,
+        );
+        let (availability, set_by) = match step {
+            Some(Step::GoAway) => (Availability::Away, Some("idle".to_string())),
+            Some(Step::ComeBack) => (Availability::Available, None),
+            None => return Task::none(),
+        };
+        self.idle_away = step == Some(Step::GoAway);
+        self.backend.send(ClientOp::SetUserStatus(UserStatusChange {
+            availability,
+            // The status message stays.
+            message: me.status_message.clone(),
+            set_by,
+        }));
         Task::none()
     }
 
@@ -1907,6 +1957,9 @@ impl App {
                 // About 15 pictures a second: enough for faces in avatar circles.
                 subs.push(iced::time::every(Duration::from_millis(66)).map(|_| Message::VideoTick));
             }
+            if self.settings.away_when_idle_minutes > 0 {
+                subs.push(iced::time::every(crate::idle::CHECK_EVERY).map(|_| Message::IdleCheck));
+            }
             if !self.toasts.is_empty() || m.walk_target.is_some() {
                 subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
             }
@@ -2201,6 +2254,7 @@ impl App {
                 backend.send(ClientOp::SetUserStatus(UserStatusChange {
                     availability,
                     message: m.status_message.trim().to_string(),
+                    set_by: None,
                 }));
                 m.status_menu.go_mut(false, Instant::now());
             }

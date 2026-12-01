@@ -1356,6 +1356,7 @@ async fn desktop_status(
     let change = UserStatusChange {
         availability: request.availability,
         message,
+        set_by: None,
     };
     send_then_state(&d, ClientOp::SetUserStatus(change)).await
 }

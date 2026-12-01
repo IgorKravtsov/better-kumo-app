@@ -68,6 +68,8 @@ pub struct Settings {
     pub speaker_device: Option<String>,
     /// Closing the window keeps Kumo running in the tray (menu bar); off, it quits.
     pub close_to_tray: bool,
+    /// Away after this many minutes without input on the computer (`idle`); 0 is off.
+    pub away_when_idle_minutes: u32,
 }
 
 impl Default for Settings {
@@ -97,6 +99,7 @@ impl Default for Settings {
             mic_device: None,
             speaker_device: None,
             close_to_tray: true,
+            away_when_idle_minutes: 10,
             avatar: crate::look::AvatarLook::official(),
         }
     }
@@ -155,6 +158,7 @@ mod tests {
         assert!(!loaded.show_minimap);
         assert!(loaded.sounds && loaded.sound_knocks);
         assert!(loaded.close_to_tray);
+        assert_eq!(loaded.away_when_idle_minutes, 10);
         let _ = fs::remove_dir_all(dir);
     }
 }

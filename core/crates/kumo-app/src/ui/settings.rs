@@ -609,6 +609,28 @@ fn desktop_section(app: &App) -> Element<'_, Message> {
             s.close_to_tray,
             Message::ToggleSetting(SettingKey::CloseToTray),
         ),
+        setting_row(
+            "Away when idle",
+            "After this many minutes without keyboard or mouse input, your status turns Away; \
+             it turns back to Available when you return.",
+            container(
+                row(crate::idle::MINUTES.iter().map(|&n| {
+                    let label = if n == 0 {
+                        "Off".to_string()
+                    } else {
+                        format!("{n} min")
+                    };
+                    button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+                        .padding([5, 10])
+                        .style(theme::segment(n == s.away_when_idle_minutes))
+                        .on_press(Message::IdleMinutes(n))
+                        .into()
+                }))
+                .spacing(2),
+            )
+            .padding(2)
+            .style(theme::track),
+        ),
     ];
     section("This computer", "", rows)
 }

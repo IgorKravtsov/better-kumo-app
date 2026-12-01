@@ -886,6 +886,7 @@ async fn status_change_sends_a_typed_frame_and_returns_desktop_state() {
         vec![ClientOp::SetUserStatus(UserStatusChange {
             availability: Availability::Focusing,
             message: "heads down".into(),
+            set_by: None,
         })]
     );
 }
@@ -907,6 +908,7 @@ async fn an_omitted_status_message_keeps_the_current_one_and_an_empty_one_clears
         ClientOp::SetUserStatus(UserStatusChange {
             availability: Availability::Away,
             message: message.into(),
+            set_by: None,
         })
     };
     assert_eq!(

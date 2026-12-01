@@ -3863,6 +3863,7 @@ dependencies = [
  "tray-icon",
  "url",
  "winresource",
+ "zbus 5.19.0",
 ]
 
 [[package]]

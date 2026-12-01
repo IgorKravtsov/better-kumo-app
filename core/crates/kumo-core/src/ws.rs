@@ -270,6 +270,10 @@ pub struct UserStatusChange {
     pub availability: Availability,
     #[serde(default)]
     pub message: String,
+    /// `"idle"` when the app changes the status because nobody is at the computer (as the
+    /// official app's census shows it); left out for the user's own changes.
+    #[serde(default, rename = "setBy", skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<String>,
 }
 
 /// A Door: the Floor (`roomId`, the web client's name for a Floor), the Zone and the wall
@@ -589,8 +593,17 @@ mod tests {
             ClientOp::SetUserStatus(UserStatusChange {
                 availability: Availability::Focusing,
                 message: "deep work".into(),
+                set_by: None,
             }),
             r#"{"op":"setUserStatus","data":{"availability":"focusing","message":"deep work"}}"#,
+        );
+        round_trip(
+            ClientOp::SetUserStatus(UserStatusChange {
+                availability: Availability::Away,
+                message: String::new(),
+                set_by: Some("idle".into()),
+            }),
+            r#"{"op":"setUserStatus","data":{"availability":"away","message":"","setBy":"idle"}}"#,
         );
         round_trip(
             ClientOp::Nudge {
