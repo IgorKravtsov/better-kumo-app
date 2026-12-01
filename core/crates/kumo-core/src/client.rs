@@ -290,6 +290,126 @@ impl KumoApi {
     }
 }
 
+impl KumoApi {
+    /// A whole build-mode catalog, every page.
+    pub async fn stock_catalog(&self, catalog: crate::api::Catalog) -> Result<Vec<Value>> {
+        let mut out = Vec::new();
+        let mut next = None;
+        loop {
+            let page: Paginated<Value> = self
+                .get(&Endpoint::StockCatalog {
+                    catalog,
+                    next: next.take(),
+                })
+                .await?;
+            out.extend(page.items);
+            match page.metadata.next {
+                Some(cursor) if !cursor.is_empty() && out.len() < 5000 => next = Some(cursor),
+                _ => return Ok(out),
+            }
+        }
+    }
+
+    /// A furniture edit; answers the new item's id for a creation.
+    pub async fn furniture(
+        &self,
+        space_name: &str,
+        floor_id: &str,
+        req: &crate::space::build::FurnitureRequest,
+    ) -> Result<Option<String>> {
+        use crate::space::build::FurnitureRequest as R;
+        let (space_name, floor_id) = (space_name.to_string(), floor_id.to_string());
+        let answer: Value = match req {
+            R::Create(body) => {
+                self.send(
+                    &Endpoint::CreateFurniture {
+                        space_name,
+                        floor_id,
+                    },
+                    body,
+                )
+                .await?
+            }
+            R::Update { id, body } => {
+                self.send(
+                    &Endpoint::UpdateFurniture {
+                        space_name,
+                        floor_id,
+                        furniture_id: id.clone(),
+                    },
+                    body,
+                )
+                .await?
+            }
+            R::Delete { id } => {
+                self.get(&Endpoint::DeleteFurniture {
+                    space_name,
+                    floor_id,
+                    furniture_id: id.clone(),
+                })
+                .await?
+            }
+        };
+        Ok(answer["id"].as_str().map(String::from))
+    }
+
+    /// A room edit.
+    pub async fn zone(
+        &self,
+        space_name: &str,
+        floor_id: &str,
+        req: &crate::space::build::ZoneRequest,
+    ) -> Result<()> {
+        use crate::space::build::ZoneRequest as R;
+        let (space_name, floor_id) = (space_name.to_string(), floor_id.to_string());
+        let _: Value = match req {
+            R::Create(body) => {
+                self.send(
+                    &Endpoint::CreateZone {
+                        space_name,
+                        floor_id,
+                    },
+                    body,
+                )
+                .await?
+            }
+            R::Update { id, body } => {
+                self.send(
+                    &Endpoint::UpdateZone {
+                        space_name,
+                        floor_id,
+                        zone_id: id.clone(),
+                    },
+                    body,
+                )
+                .await?
+            }
+            R::Delete { id, with_furniture } => {
+                self.get(&Endpoint::DeleteZone {
+                    space_name,
+                    floor_id,
+                    zone_id: id.clone(),
+                    delete_furniture: *with_furniture,
+                })
+                .await?
+            }
+            R::Wall { zone, wall, body } => {
+                self.send(
+                    &Endpoint::UpdateWall {
+                        space_name,
+                        floor_id,
+                        zone_id: zone.clone(),
+                        wall_id: wall.clone(),
+                    },
+                    body,
+                )
+                .await?
+            }
+        };
+        Ok(())
+    }
+}
+
 fn items_of(value: Value) -> Vec<Value> {
     match value {
         Value::Array(items) => items,

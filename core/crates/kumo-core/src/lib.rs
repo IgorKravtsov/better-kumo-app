@@ -18,7 +18,9 @@ pub mod session_file;
 pub mod space;
 pub mod ws;
 
-pub use api::{ApiError, ApiErrorReason, Endpoint, HttpMethod, Paginated, PaginationMetadata};
+pub use api::{
+    ApiError, ApiErrorReason, Catalog, Endpoint, HttpMethod, Paginated, PaginationMetadata,
+};
 pub use auth::{
     Auth, AuthSession, FirebaseAuth, MemorySessionStore, PasswordCredentials, SessionStore,
 };

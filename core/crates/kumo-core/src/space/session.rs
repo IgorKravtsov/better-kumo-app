@@ -222,6 +222,10 @@ pub enum SpaceUpdate {
         name: String,
     },
     Notice(String),
+    /// Someone near you opened a furniture app for everyone (`openApp`).
+    OpenApp {
+        furniture_id: String,
+    },
     Error {
         code: String,
         message: String,
@@ -949,6 +953,7 @@ impl SpaceState {
             }
             ServerOp::PlaySound(data) => self.sound(data, now),
             ServerOp::BroadcastStarted(b) => self.broadcast(b),
+            ServerOp::OpenApp { furniture_id } => vec![SpaceUpdate::OpenApp { furniture_id }],
             ServerOp::Error(e) => vec![SpaceUpdate::Error {
                 code: e.code.unwrap_or_default(),
                 message: e.message.unwrap_or_default(),
