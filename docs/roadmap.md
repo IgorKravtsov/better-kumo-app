@@ -249,12 +249,17 @@ milestone is usable on its own.
 
 - [x] `kumo-daily`: Daily signalling (from daily-js 0.92.2), a port of its mediasoup-client and WebRTC through
       LiveKit's `libwebrtc` (feature `media`) behind `kumo-core::call::MediaPort`. Verified offline only.
-- [ ] Wire `kumo-daily` into Kumo (`kumo-app`: `media` feature, `-ObjC`, `DailyMedia` as the call's `MediaPort`),
-      camera capture, simulcast for the camera, first live test in a throwaway Daily room.
-- [ ] Proximity audio: subscribe to people in earshot, volume by distance outside rooms; mute on room enter.
-- [ ] Camera tiles over avatars and a call bar, active speaker, gallery and pinned users.
-- [ ] Devices: microphone, camera, speakers; noise suppression; echo cancellation.
-- [ ] Screen share (ScreenCaptureKit / Windows Graphics Capture / PipeWire), Broadcasts, cursor sharing, stamps.
+- [x] Wired into Kumo (`calls` feature, on by default): the phones' call machine with `DailyMedia`, credentials from
+      the office's `room` frame, behind Settings → Calls (off until turned on: colleagues see you in the call).
+      Camera capture with `nokhwa`. The phone's Desktop screen sees the call, turns the mic, takes the call over.
+- [ ] First live test in a real call (needs the user's go-ahead); camera simulcast.
+- [x] Proximity audio: subscribe to the people in earshot (your room, or near you outside rooms), as the web client.
+- [ ] Volume by distance outside rooms; mute on room enter.
+- [x] Video in avatars (yours and others', 160 px squares), a ring on whoever speaks.
+- [ ] A call bar, gallery and pinned users.
+- [x] Devices: microphone and speakers in Settings; noise suppression and echo cancellation (libwebrtc's defaults).
+- [x] Screen share (libwebrtc's capturer, the whole screen) from the dock's Present.
+- [ ] Choosing a window or screen to share, Broadcasts, cursor sharing, stamps.
 - [ ] Host mute, deafen, network quality.
 
 ## D4. Everything else
