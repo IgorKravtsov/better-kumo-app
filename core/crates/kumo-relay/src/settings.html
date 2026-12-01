@@ -49,6 +49,9 @@
 .step-text{margin:6px 0 0;font-size:13px;color:var(--text);max-width:640px}
 .step .seg{margin:10px 0 0}
 .where{margin:10px 0 0;font-size:13px;color:var(--text)}
+.os-pick{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0 0;font-size:13px}
+.os-pick .seg{margin:0}
+.muted-note{color:var(--muted)}
 .where b{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:600}
 #mcp-remote details,.agent details{border-top:0}
 #pane-agents .command code{white-space:pre-wrap;overflow-wrap:anywhere}
@@ -389,7 +392,15 @@
     <div class="step-num">3</div>
     <div class="step-body">
       <div class="step-head"><span class="step-title">Connect the agent</span><span class="pill where-there">On the other computer</span></div>
-      <p class="step-text">Paste the token in place of <code>&lt;token&gt;</code>, run it there, then start a new agent session. Better Kumo can't see the other computer, so it can't tell whether this step is done.</p>
+      <div class="os-pick">
+        <span>The other computer runs</span>
+        <div class="seg" id="remote-os">
+          <button type="button" data-os="macos">macOS</button>
+          <button type="button" data-os="windows">Windows</button>
+          <button type="button" data-os="linux">Linux</button>
+        </div>
+      </div>
+      <p class="step-text">Paste the token in place of <code>&lt;token&gt;</code>, run it there in <span data-os-only="macos">Terminal</span><span data-os-only="windows">PowerShell</span><span data-os-only="linux">a terminal</span>, then start a new agent session. Better Kumo can't see the other computer, so it can't tell whether this step is done.</p>
       <div class="seg" id="remote-agent">
         <button type="button" data-agent="claude" class="on">Claude Code</button>
         <button type="button" data-agent="codex">Codex</button>
@@ -398,10 +409,14 @@
         <div id="mcp-remote-claude"></div>
       </div>
       <div data-for="codex" hidden>
-        <p class="step-text">First save the token for Codex, then open a new terminal. macOS or Linux (add the line to your shell profile):</p>
-        <div id="mcp-remote-codex-token"></div>
-        <p class="step-text">Windows:</p>
-        <div id="mcp-remote-codex-token-windows"></div>
+        <div data-os-only="macos linux">
+          <p class="step-text">First save the token for Codex: add this line to your shell profile (<code data-os-only="macos">~/.zshrc</code><code data-os-only="linux">~/.bashrc</code>, or <code data-os-only="macos">~/.bash_profile</code><code data-os-only="linux">~/.zshrc</code> if you use <span data-os-only="macos">bash</span><span data-os-only="linux">zsh</span>), then open a new terminal.</p>
+          <div id="mcp-remote-codex-token"></div>
+        </div>
+        <div data-os-only="windows">
+          <p class="step-text">First save the token for Codex in PowerShell, then open a new PowerShell window.</p>
+          <div id="mcp-remote-codex-token-windows"></div>
+        </div>
         <p class="step-text">Then add the server:</p>
         <div id="mcp-remote-codex"></div>
       </div>
@@ -414,10 +429,9 @@
       <div class="step-head"><span class="step-title">Let agents there get live events and files</span><span class="pill where-there">On the other computer</span></div>
       <p class="step-text">Without this step agents can still read and send messages. With it they can also react to new messages and office events as they happen (<code>kumo-mcp watch --remote</code>) and send and save files (<code>kumo-mcp upload</code>, <code>download</code>). The command saves this server's address and token in a file there, so agents use the token without ever seeing it. Paste the token when it asks. Each user there keeps one saved server: saving another replaces this one.</p>
       <div id="mcp-remote-save"></div>
-      <details>
-        <summary>“kumo-mcp: command not found”?</summary>
-        <p class="step-text">kumo-mcp comes with Better Kumo, so install Better Kumo there. If it is not on the PATH, use the full path: <code>/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp</code> on a Mac, <code>kumo-mcp.exe</code> in the Better Kumo folder on Windows.</p>
-      </details>
+      <p class="step-text muted-note" data-os-only="macos">Needs Better Kumo installed there; the command uses the kumo-mcp inside the app (installed with Homebrew, plain <code>kumo-mcp</code> works too).</p>
+      <p class="step-text muted-note" data-os-only="windows">Needs Better Kumo installed there; the installer puts kumo-mcp.exe in <code>%LOCALAPPDATA%\Programs\Better Kumo</code>. From the zip, use the kumo-mcp.exe next to Better Kumo.exe.</p>
+      <p class="step-text muted-note" data-os-only="linux">Needs Better Kumo installed there: the APT package puts kumo-mcp on the PATH; from the tarball, use the kumo-mcp next to better-kumo.</p>
     </div>
   </div>
 
@@ -835,6 +849,15 @@ function commandBox(text) {
 // "missing": set up with a kumo-mcp that is no longer there, e.g. Better Kumo moved.
 const agentReady = (a) => a.added && a.how !== "missing";
 
+// This computer's own steps; the other computer's are picked with #remote-os.
+const PLATFORMS = {
+  macos: { shell: "Terminal", firewall: "If macOS asks, allow incoming connections for kumo-mcp." },
+  windows: { shell: "PowerShell", firewall: "If Windows Security asks, allow kumo-mcp on private networks." },
+  linux: { shell: "a terminal", firewall: "If a firewall is on, open the port, e.g. sudo ufw allow 8788/tcp." },
+};
+let platform = "macos";
+const here = () => PLATFORMS[platform] || PLATFORMS.linux;
+
 function agentRow(a) {
   const ready = agentReady(a);
   const row = document.createElement("div");
@@ -858,8 +881,8 @@ function agentRow(a) {
       return row;
     }
     hint.textContent = a.added
-      ? `It starts a kumo-mcp that is no longer there (${a.runs}). Run this in Terminal, then start a new ${a.agent} session:`
-      : `Run this in Terminal, then start a new ${a.agent} session:`;
+      ? `It starts a kumo-mcp that is no longer there (${a.runs}). Run this in ${here().shell}, then start a new ${a.agent} session:`
+      : `Run this in ${here().shell}, then start a new ${a.agent} session:`;
     row.append(hint, commandBox(a.added ? a.again : a.add));
     return row;
   }
@@ -910,7 +933,8 @@ function showRemote(r) {
   $("mcp-remote-codex-token").replaceChildren(commandBox("export KUMO_MCP_TOKEN='<token>'"));
   $("mcp-remote-codex-token-windows").replaceChildren(commandBox('setx KUMO_MCP_TOKEN "<token>"'));
   $("mcp-remote-codex").replaceChildren(commandBox(r.codex));
-  $("mcp-remote-save").replaceChildren(commandBox(r.save));
+  remoteSave = r.save;
+  showRemoteOs();
   const where = $("mcp-remote-url");
   if (r.network) {
     const url = document.createElement("b");
@@ -932,8 +956,20 @@ function showServing(r) {
   state.className = r.serving ? "pill ok" : "pill warn";
   state.textContent = r.serving ? "✓ Running" : "No answer";
   $("serve-text").textContent = r.serving
-    ? "kumo-mcp answers on the address above. Keep its Terminal window open; when you close it, agents on the other computer lose your chat. If you started it with --token-file, add the same option to the token commands."
-    : "Nothing answers on the address above. Run this in Terminal and leave it open: it makes this computer's chat reachable on the address above. If macOS asks, allow incoming connections. If the address changes, reopen this page and run the new commands.";
+    ? `kumo-mcp answers on the address above. Keep its ${here().shell} window open; when you close it, agents on the other computer lose your chat. If you started it with --token-file, add the same option to the token commands.`
+    : `Nothing answers on the address above. Run this in ${here().shell} and leave it open: it makes this computer's chat reachable on the address above. ${here().firewall} If the address changes, reopen this page and run the new commands.`;
+}
+
+let remoteOs = "";
+let remoteSave = null;
+function showRemoteOs() {
+  if (!remoteOs) return;
+  for (const b of document.querySelectorAll("#remote-os button")) b.classList.toggle("on", b.dataset.os === remoteOs);
+  for (const el of document.querySelectorAll("#mcp-remote [data-os-only]")) el.hidden = !el.dataset.osOnly.split(" ").includes(remoteOs);
+  if (remoteSave) $("mcp-remote-save").replaceChildren(commandBox(remoteSave[remoteOs]));
+}
+for (const b of document.querySelectorAll("#remote-os button")) {
+  b.addEventListener("click", () => { remoteOs = b.dataset.os; showRemoteOs(); });
 }
 
 for (const b of document.querySelectorAll("#remote-agent button")) {
@@ -962,6 +998,11 @@ async function refreshMcp({ poll = false } = {}) {
     const m = await fetchMcpOutdated("/settings/mcp", (r) => r.outdated);
     if (asked !== mcpSetupAsked) return;
     $("mcp-message").textContent = "";
+    if (m.platform && m.platform !== platform) {
+      platform = m.platform;
+      mcpShown.agents = "";
+    }
+    if (!remoteOs) remoteOs = platform;
     if (changed("agents", m.agents)) {
       $("mcp-agents").replaceChildren(...m.agents.map(agentRow));
       showAgentsSummary(m.agents);

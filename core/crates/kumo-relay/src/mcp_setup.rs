@@ -30,14 +30,24 @@ pub struct RemoteSetup {
     pub url: String,
     pub claude: String,
     pub codex: String,
-    pub save: String,
+    /// `kumo-mcp save-remote` for the other computer, whose system the page can't know.
+    pub save: SaveCommands,
     pub serving: bool,
     #[serde(skip)]
     pub listen: Option<std::net::SocketAddrV4>,
 }
 
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct SaveCommands {
+    pub macos: String,
+    pub windows: String,
+    pub linux: String,
+}
+
 #[derive(Serialize, Debug)]
 pub struct McpSetup {
+    /// This computer's system, which the page words its own steps for: "macos", "windows" or "linux".
+    pub platform: &'static str,
     pub binary: String,
     pub watch: String,
     pub agents: Vec<AgentSetup>,
@@ -68,7 +78,12 @@ pub fn current() -> McpSetup {
                 added: claude.is_some(),
                 how: how(claude.as_deref(), claude_command.as_ref()),
                 runs: claude,
-                again: again(&claude_remove, &claude_add, claude_command.as_ref()),
+                again: again(
+                    &claude_remove,
+                    &claude_add,
+                    claude_command.as_ref(),
+                    cfg!(windows),
+                ),
                 add: claude_add,
                 remove: claude_remove,
             },
@@ -77,11 +92,21 @@ pub fn current() -> McpSetup {
                 added: codex.is_some(),
                 how: how(codex.as_deref(), codex_command.as_ref()),
                 runs: codex,
-                again: again(&codex_remove, &codex_add, codex_command.as_ref()),
+                again: again(
+                    &codex_remove,
+                    &codex_add,
+                    codex_command.as_ref(),
+                    cfg!(windows),
+                ),
                 add: codex_add,
                 remove: codex_remove,
             },
         ],
+        platform: match std::env::consts::OS {
+            "macos" => "macos",
+            "windows" => "windows",
+            _ => "linux",
+        },
         watch: format!("{} watch", posix_quote(&binary)),
         remote: remote(
             &invocation(&binary, cfg!(windows)),
@@ -110,7 +135,15 @@ fn remote(program: &str, address: Option<(&'static str, std::net::Ipv4Addr)>) ->
             "claude mcp add --scope user --transport http {SERVER} {url} --header \"Authorization: Bearer <token>\""
         ),
         codex: format!("codex mcp add {SERVER} --url {url} --bearer-token-env-var KUMO_MCP_TOKEN"),
-        save: format!("kumo-mcp save-remote --url {url}"),
+        save: SaveCommands {
+            macos: format!(
+                "'/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp' save-remote --url {url}"
+            ),
+            windows: format!(
+                "& \"$env:LOCALAPPDATA\\Programs\\Better Kumo\\kumo-mcp.exe\" save-remote --url '{url}'"
+            ),
+            linux: format!("kumo-mcp save-remote --url {url}"),
+        },
         url,
         serving: false,
         listen,
@@ -191,7 +224,8 @@ fn how(runs: Option<&str>, command: Option<&Command>) -> Option<&'static str> {
     })
 }
 
-fn again(remove: &str, add: &str, command: Option<&Command>) -> Option<String> {
+/// Windows PowerShell 5 has no `&&`.
+fn again(remove: &str, add: &str, command: Option<&Command>, windows: bool) -> Option<String> {
     let args = match command {
         None => &[][..],
         Some((program, args)) => {
@@ -204,9 +238,10 @@ fn again(remove: &str, add: &str, command: Option<&Command>) -> Option<String> {
     };
     let options: String = args
         .iter()
-        .map(|a| format!(" {}", literal(a, cfg!(windows))))
+        .map(|a| format!(" {}", literal(a, windows)))
         .collect();
-    Some(format!("{remove} && {add}{options}"))
+    let then = if windows { ";" } else { " &&" };
+    Some(format!("{remove}{then} {add}{options}"))
 }
 
 /// An argument the shell passes on unchanged: PowerShell expands `$` inside double quotes.
@@ -427,8 +462,16 @@ mod tests {
         assert_eq!(r.token, "/usr/bin/kumo-mcp token");
         assert_eq!(r.url, "http://100.84.12.7:8788/mcp");
         assert_eq!(
-            r.save,
+            r.save.linux,
             "kumo-mcp save-remote --url http://100.84.12.7:8788/mcp"
+        );
+        assert_eq!(
+            r.save.macos,
+            "'/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp' save-remote --url http://100.84.12.7:8788/mcp"
+        );
+        assert_eq!(
+            r.save.windows,
+            r#"& "$env:LOCALAPPDATA\Programs\Better Kumo\kumo-mcp.exe" save-remote --url 'http://100.84.12.7:8788/mcp'"#
         );
         assert!(
             r.claude
@@ -579,24 +622,26 @@ mod tests {
             again(
                 "codex mcp remove kumo",
                 "codex mcp add kumo -- /new/kumo-mcp",
-                Some(&command)
+                Some(&command),
+                false
             ),
             Some("codex mcp remove kumo && codex mcp add kumo -- /new/kumo-mcp --read-only".into())
         );
-        assert_eq!(again("r", "a", None).as_deref(), Some("r && a"));
+        assert_eq!(again("r", "a", None, false).as_deref(), Some("r && a"));
+        assert_eq!(again("r", "a", None, true).as_deref(), Some("r; a"));
         let windows = (
             r"C:\Old\kumo-mcp.exe".to_string(),
             vec!["--self-only".to_string()],
         );
         assert_eq!(
-            again("r", "a", Some(&windows)).as_deref(),
-            Some("r && a --self-only")
+            again("r", "a", Some(&windows), true).as_deref(),
+            Some("r; a --self-only")
         );
         let launcher = (
             "/usr/bin/env".to_string(),
             vec!["kumo-mcp".to_string(), "--read-only".to_string()],
         );
-        assert_eq!(again("r", "a", Some(&launcher)), None);
+        assert_eq!(again("r", "a", Some(&launcher), false), None);
     }
 
     #[test]
