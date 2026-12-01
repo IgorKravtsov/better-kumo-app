@@ -360,6 +360,32 @@ pub fn summarize_images(text: &str) -> String {
     out
 }
 
+/// A mention as the official composer writes it: `@mention(type=user&id=<uid>&name=<name>)`,
+/// or `@mention(type=here)` / `@mention(type=channel)` for the group mentions.
+pub fn mention_markup(kind: &str, user_id: &str, name: &str) -> String {
+    if kind != "user" {
+        return format!("@mention(type={})", percent_encode(kind));
+    }
+    format!(
+        "@mention(type=user&id={}&name={})",
+        percent_encode(user_id),
+        percent_encode(name)
+    )
+}
+
+/// Encodes like `encodeURIComponent`, and also `(` and `)`, which would end the mention early.
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Decodes like `decodeURIComponent`: `+` stays literal, and a malformed escape is kept as written.
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -420,6 +446,21 @@ fn closing(s: &str, open: char, close: char) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mention_markup_round_trips_through_the_parser() {
+        let text = format!(
+            "hi {} and {}",
+            mention_markup("user", "u1", "Ann (QA) & Co"),
+            mention_markup("here", "", "")
+        );
+        assert!(text.contains("@mention(type=user&id=u1&name=Ann%20%28QA%29%20%26%20Co)"));
+        let found = mentions(&text);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].1.user_id, "u1");
+        assert_eq!(found[0].1.name, "Ann (QA) & Co");
+        assert_eq!(found[1].1.kind, "here");
+    }
+
     use super::*;
 
     fn text(t: &str, style: Style) -> Inline {

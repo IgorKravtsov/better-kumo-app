@@ -16,7 +16,7 @@ pub use engine::{
 pub use model::{
     Attachment, ChannelCategory, ChannelRow, IMAGE_JPEG_QUALITY, IMAGE_MAX_SIDE, MAX_ATTACHMENTS,
     MemberRow, MessageRow, MessageState, ReactionRow, TextSpan, VIDEO_MAX_BYTES, mention_text,
-    mentions_user, parse_mentions,
+    mentions_user, mime_from_name, parse_mentions,
 };
 pub use store::{ChatStore, DirectoryUser, MessageCursor, MessageSearch};
 pub use transport::{ChatConnection, ChatLink, ChatLogin, ChatTransport, SendbirdTransport};
