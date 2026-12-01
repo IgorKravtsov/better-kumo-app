@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use iced::widget::image::Handle;
+use image::ImageEncoder;
 use kumo_core::http::HttpClient;
 use tokio::sync::Semaphore;
 
@@ -28,7 +29,9 @@ pub struct Key {
 
 #[derive(Debug, Clone)]
 pub struct Loaded {
+    /// Backed by the PNG below, not by raw pixels: the GPU copy is the only full-size one.
     pub handle: Handle,
+    png: bytes::Bytes,
     pub width: u32,
     pub height: u32,
 }
@@ -114,20 +117,77 @@ impl Images {
             Err(_) => Entry::Failed,
         };
         self.entries.insert(key, entry);
+        if std::env::var_os("KUMO_MEM_LOG").is_some() && self.pending() == 0 {
+            eprintln!("{}", self.stats());
+        }
+    }
+
+    pub fn pending(&self) -> usize {
+        self.entries
+            .values()
+            .filter(|e| matches!(e, Entry::Loading))
+            .count()
+    }
+
+    /// Counts and decoded bytes by kind, for `KUMO_MEM_LOG`.
+    pub fn stats(&self) -> String {
+        let (mut avatars, mut avatar_bytes, mut fits, mut fit_bytes, mut failed) = (0, 0, 0, 0, 0);
+        for (k, e) in &self.entries {
+            match e {
+                Entry::Ready(l) => {
+                    let b = l.png.len();
+                    match k.shape {
+                        Shape::Avatar { .. } => {
+                            avatars += 1;
+                            avatar_bytes += b;
+                        }
+                        Shape::Fit { .. } => {
+                            fits += 1;
+                            fit_bytes += b;
+                        }
+                    }
+                }
+                Entry::Failed => failed += 1,
+                Entry::Loading => {}
+            }
+        }
+        format!(
+            "images (PNG in memory): {avatars} avatars {:.1} MB, {fits} sprites/photos {:.1} MB, {failed} failed",
+            avatar_bytes as f64 / 1e6,
+            fit_bytes as f64 / 1e6
+        )
     }
 }
 
 impl Loader {
     pub async fn load(self, key: Key) -> Result<Loaded, String> {
+        // The prepared (shrunk, masked) image is cached as a small PNG: later launches never
+        // decode the original again.
+        let prepared = self.dir.join(format!(
+            "p{:016x}",
+            fnv1a(&format!("{}|{:?}", cache_key(&key.url), key.shape))
+        ));
+        if let Ok(png) = tokio::fs::read(&prepared).await
+            && let Some(loaded) = from_png(png)
+        {
+            return Ok(loaded);
+        }
         let bytes = {
             let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
             self.bytes(&key.url).await?
         };
         let _decode = self.decoders.acquire().await.map_err(|e| e.to_string())?;
         let shape = key.shape;
-        tokio::task::spawn_blocking(move || prepare(&bytes, shape))
+        let loaded = tokio::task::spawn_blocking(move || prepare(&bytes, shape))
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())??;
+        if tokio::fs::create_dir_all(&self.dir).await.is_ok() {
+            let tmp = prepared.with_extension("part");
+            if tokio::fs::write(&tmp, &loaded.png).await.is_ok() {
+                let _ = tokio::fs::rename(&tmp, &prepared).await;
+            }
+        }
+        Ok(loaded)
     }
 
     async fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
@@ -181,9 +241,11 @@ fn fnv1a(s: &str) -> u64 {
 /// for one large sprite), which the allocator then keeps.
 pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
     use image::imageops;
-    let img = image::load_from_memory(bytes)
-        .map_err(|e| e.to_string())?
-        .into_rgba8();
+    let want = match shape {
+        Shape::Fit { w, h } => (w, h),
+        Shape::Avatar { size, .. } => (size, size),
+    };
+    let img = decode_scaled(bytes, want)?;
     let (iw, ih) = img.dimensions();
     let rgba = match shape {
         Shape::Fit { w, h } => {
@@ -211,11 +273,66 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
         }
     };
     let (width, height) = rgba.dimensions();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new_with_quality(
+        &mut png,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Adaptive,
+    )
+    .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+    .map_err(|e| e.to_string())?;
+    let png = bytes::Bytes::from(png);
     Ok(Loaded {
-        handle: Handle::from_rgba(width, height, rgba.into_raw()),
+        handle: Handle::from_bytes(png.clone()),
+        png,
         width,
         height,
     })
+}
+
+/// A prepared PNG from the disk cache.
+fn from_png(png: Vec<u8>) -> Option<Loaded> {
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(&png))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    let png = bytes::Bytes::from(png);
+    Some(Loaded {
+        handle: Handle::from_bytes(png.clone()),
+        png,
+        width,
+        height,
+    })
+}
+
+/// Decodes to RGBA. JPEGs are decoded already shrunk (the IDCT at 1/2, 1/4 or 1/8 size) to
+/// at least `want`: a 6000 × 4000 upload or a camera-sized profile photo never exists in
+/// memory at full size.
+fn decode_scaled(bytes: &[u8], want: (u32, u32)) -> Result<image::RgbaImage, String> {
+    if image::guess_format(bytes).ok() == Some(image::ImageFormat::Jpeg) {
+        let mut d = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+        let clamp = |v: u32| v.clamp(1, u32::from(u16::MAX)) as u16;
+        if d.scale(clamp(want.0), clamp(want.1)).is_ok()
+            && let Ok(px) = d.decode()
+            && let Some(info) = d.info()
+        {
+            let (w, h) = (u32::from(info.width), u32::from(info.height));
+            let rgba = match info.pixel_format {
+                jpeg_decoder::PixelFormat::RGB24 => image::RgbImage::from_raw(w, h, px)
+                    .map(|i| image::DynamicImage::ImageRgb8(i).into_rgba8()),
+                jpeg_decoder::PixelFormat::L8 => image::GrayImage::from_raw(w, h, px)
+                    .map(|i| image::DynamicImage::ImageLuma8(i).into_rgba8()),
+                _ => None,
+            };
+            if let Some(rgba) = rgba {
+                return Ok(rgba);
+            }
+        }
+    }
+    Ok(image::load_from_memory(bytes)
+        .map_err(|e| e.to_string())?
+        .into_rgba8())
 }
 
 /// Clears the corners outside a rounded square, with a one-pixel soft edge.
@@ -264,6 +381,20 @@ mod tests {
         assert_eq!(l.size(), (130, 65));
         let small = prepare(&png(40, 40), Shape::Fit { w: 130, h: 130 }).unwrap();
         assert_eq!(small.size(), (40, 40), "never upscales");
+    }
+
+    #[test]
+    fn large_jpegs_decode_already_shrunk() {
+        let img = image::RgbImage::from_pixel(4000, 2000, image::Rgb([30, 120, 200]));
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+        let out = decode_scaled(jpg.get_ref(), (300, 300)).unwrap();
+        // 1/8 IDCT: 500 × 250 is the smallest size covering 300 wide.
+        assert!(out.width() >= 300 && out.width() <= 1000, "{}", out.width());
+        let l = prepare(jpg.get_ref(), Shape::Fit { w: 300, h: 300 }).unwrap();
+        assert_eq!(l.size(), (300, 150));
+        let back = from_png(l.png.to_vec()).unwrap();
+        assert_eq!(back.size(), (300, 150), "the prepared PNG round-trips");
     }
 
     #[test]

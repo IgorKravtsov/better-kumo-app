@@ -29,6 +29,11 @@ phones; `kumo-app` is UI and glue.
   6000×4000). MSAA is off (`antialiasing(false)`): iced's 4× buffer is ~100 MB on a retina window. Measured on a real
   Floor (≈350 furniture items, 18 people, retina, release build): ~170 MB footprint, 0% CPU when idle; the Electron
   app on another Mac with the same space: ~300 MB RSS over its processes.
+  On the real account (chat synced, ~50 profile photos) the images dominated: full-size camera photos and
+  uploads were decoded whole before shrinking (peaks over 500 MB, ~200 MB left resident). Now JPEGs are decoded
+  already shrunk (`jpeg-decoder` IDCT scaling), the prepared image is cached on disk as a small PNG (later launches
+  never touch the original), and handles hold that PNG rather than raw RGBA: ~150 MB on a normal launch, ~8 MB of
+  it images (~110 MB measured with image loading disabled). `KUMO_MEM_LOG=1` prints the image counts and bytes.
 - **Look and motion follow T3 Code** (`apps/web/src/index.css` of pingdotgg/t3code): black canvas, `#111` sidebar
   and cards, hairlines in white at 8 %, muted grey secondary text, blue primary `oklch(0.571 0.21 264)`, 8 px
   control radius, Inter at 13 px (bundled: Regular, Italic, Medium, SemiBold; OFL), lucide icons (bundled SVGs; ISC).

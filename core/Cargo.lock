@@ -3396,6 +3396,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3464,10 +3470,12 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 name = "kumo-app"
 version = "0.2.28"
 dependencies = [
+ "bytes",
  "iana-time-zone",
  "iced",
  "image",
  "jiff",
+ "jpeg-decoder",
  "kumo-core",
  "libmimalloc-sys",
  "mimalloc",
