@@ -62,6 +62,8 @@ pub struct App {
     network_sent: Option<kumo_core::call::NetworkQuality>,
     /// Kumo's window, once open: the tray and links show it.
     window: Option<window::Id>,
+    /// The call's pop-out window (the official app's Picture-in-Picture), while open.
+    pub pip: Option<window::Id>,
     /// Made once the window is open (macOS wants the event loop running).
     tray: Option<crate::tray::Tray>,
     /// Kumo set Away because nobody was at the computer (see `idle`).
@@ -564,8 +566,12 @@ pub enum Message {
     CloseSettings,
     ToggleMapMenu(MapMenu),
     Key(keyboard::Event),
-    Unfocused,
-    Focused,
+    Unfocused(window::Id),
+    Focused(window::Id),
+    /// Opens or closes the call's pop-out window.
+    TogglePip,
+    /// Brings the main window to the front (from the pop-out).
+    ShowWindow,
     Frame(Instant),
     Tick,
     DismissToast(u64),
@@ -692,6 +698,7 @@ impl App {
             speaking: Vec::new(),
             network_sent: None,
             window: None,
+            pip: None,
             tray: None,
             idle_away: false,
             update: Default::default(),
@@ -700,12 +707,14 @@ impl App {
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
         let task = app.after_sign_in();
+        let (_, open) = window::open(crate::window());
         let first_check = Task::perform(tokio::time::sleep(crate::updater::FIRST_CHECK), |_| {
             Message::UpdateCheck(false)
         });
         (
             app,
             Task::batch([
+                open.map(Message::WindowOpened),
                 task,
                 iced::system::theme().map(Message::SystemTheme),
                 first_check,
@@ -729,7 +738,10 @@ impl App {
         }
     }
 
-    pub fn title(&self) -> String {
+    pub fn title(&self, id: window::Id) -> String {
+        if Some(id) == self.pip {
+            return "Kumo · Call".into();
+        }
         match &self.screen {
             Screen::Main(m) => {
                 let unread = m.unread_total();
@@ -743,8 +755,39 @@ impl App {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if Some(id) == self.pip {
+            return ui::call_bar::view(self);
+        }
         ui::view(self)
+    }
+
+    /// Opens or closes the call's pop-out window: small, above other windows, in the top
+    /// right corner of the screen.
+    fn toggle_pip(&mut self) -> Task<Message> {
+        if let Some(id) = self.pip.take() {
+            return window::close(id);
+        }
+        let (id, open) = window::open(window::Settings {
+            size: iced::Size::new(300.0, 260.0),
+            min_size: Some(iced::Size::new(220.0, 160.0)),
+            position: window::Position::SpecificWith(|window, screen| {
+                iced::Point::new(screen.width - window.width - 24.0, 48.0)
+            }),
+            level: window::Level::AlwaysOnTop,
+            exit_on_close_request: false,
+            ..crate::window()
+        });
+        self.pip = Some(id);
+        open.discard()
+    }
+
+    /// The pop-out closes once you are out of the call.
+    fn close_pip_after_call(&mut self) -> Task<Message> {
+        if self.pip.is_some() && self.call.phase != kumo_core::call::CallPhase::Joined {
+            return self.toggle_pip();
+        }
+        Task::none()
     }
 
     /// Where to go once a session exists (or doesn't).
@@ -928,6 +971,9 @@ impl App {
                         iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
                     ),
                 ]);
+            }
+            if show.contains("pip") {
+                return Task::batch([calendar, self.toggle_pip()]);
             }
             return calendar;
         }
@@ -1147,11 +1193,11 @@ impl App {
             Message::Backend(event) => {
                 let task = self.on_backend(event);
                 self.sync_call();
-                return task;
+                return Task::batch([task, self.close_pip_after_call()]);
             }
             Message::Desktop(event) => return self.on_desktop(event),
             Message::WindowOpened(id) => {
-                self.window.get_or_insert(id);
+                self.window = Some(id);
                 if self.tray.is_none() {
                     self.tray = crate::tray::Tray::new();
                 }
@@ -1252,6 +1298,7 @@ impl App {
                 self.settings.away_when_idle_minutes = minutes;
                 self.settings.save(&self.backend.data_dir);
             }
+            Message::CloseRequested(id) if Some(id) == self.pip => return self.toggle_pip(),
             Message::CloseRequested(id) => {
                 if self.settings.close_to_tray && crate::tray::available() {
                     return window::set_mode(id, window::Mode::Hidden);
@@ -1561,7 +1608,8 @@ impl App {
                 self.apply_theme();
             }
             Message::Key(event) => return self.on_key(event),
-            Message::Unfocused => {
+            Message::Unfocused(id) | Message::Focused(id) if Some(id) == self.pip => {}
+            Message::Unfocused(_) => {
                 self.focused = false;
                 if let Screen::Main(m) = &mut self.screen
                     && !m.keys_down.is_empty()
@@ -1570,7 +1618,9 @@ impl App {
                     self.backend.send(ClientOp::Command(Command::Cancel));
                 }
             }
-            Message::Focused => self.focused = true,
+            Message::Focused(_) => self.focused = true,
+            Message::TogglePip => return self.toggle_pip(),
+            Message::ShowWindow => return self.show_window(),
             Message::Frame(now) => self.on_frame(now),
             Message::Tick => {
                 let now = Instant::now();
@@ -2235,12 +2285,11 @@ impl App {
         let mut subs = vec![
             Subscription::run(backend::events).map(Message::Backend),
             Subscription::run(crate::desktop::events).map(Message::Desktop),
-            window::open_events().map(Message::WindowOpened),
             window::close_requests().map(Message::CloseRequested),
             iced::system::theme_changes().map(Message::SystemTheme),
-            iced::event::listen_with(|event, _status, _id| match event {
-                iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
-                iced::Event::Window(window::Event::Focused) => Some(Message::Focused),
+            iced::event::listen_with(|event, _status, id| match event {
+                iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
+                iced::Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
                 iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered),
                 iced::Event::Window(window::Event::FilesHoveredLeft) => {
                     Some(Message::FilesHoveredLeft)

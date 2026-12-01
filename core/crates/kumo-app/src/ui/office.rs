@@ -80,7 +80,7 @@ fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a
 /// A dock item: an icon over a label, like the official app's call bar.
 #[allow(clippy::too_many_arguments)]
 /// Why a call button does nothing yet, or `None` when it works.
-fn call_hint(app: &App) -> Option<&'static str> {
+pub(super) fn call_hint(app: &App) -> Option<&'static str> {
     use kumo_core::call::CallPhase;
     if !crate::calls::AVAILABLE {
         return Some("This build of Kumo has no calls");
@@ -95,7 +95,7 @@ fn call_hint(app: &App) -> Option<&'static str> {
     }
 }
 
-fn mic_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+pub(super) fn mic_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
     let hint = call_hint(app);
     let on = hint.is_none() && app.call.mic_on;
     dock_item(
@@ -110,7 +110,7 @@ fn mic_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
 }
 
 /// The web client's "Sound" (`deafenSelf`): you hear nobody while it is off.
-fn sound_item<'a>(m: &'a Main, compact: bool) -> Element<'a, Message> {
+pub(super) fn sound_item<'a>(m: &'a Main, compact: bool) -> Element<'a, Message> {
     let off = m.office.map.me().is_some_and(|a| a.deafened);
     dock_item(
         if off { Icon::VolumeX } else { Icon::VolumeTwo },
@@ -232,7 +232,7 @@ fn broadcast_banner<'a>(m: &'a Main) -> Option<Element<'a, Message>> {
     )
 }
 
-fn camera_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+pub(super) fn camera_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
     let hint = call_hint(app);
     let on = hint.is_none() && app.backend.calls.camera_on();
     dock_item(
@@ -242,6 +242,24 @@ fn camera_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
         hint.is_none().then_some(Message::ToggleCamera),
         false,
         hint,
+        compact,
+    )
+}
+
+/// The official app's Picture-in-Picture: the call in a small window above other windows.
+fn pop_out_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+    let hint = call_hint(app);
+    dock_item(
+        Icon::PictureInPictureTwo,
+        "Pop-out",
+        if hint.is_none() {
+            t().foreground
+        } else {
+            t().subtle
+        },
+        hint.is_none().then_some(Message::TogglePip),
+        app.pip.is_some(),
+        hint.or(Some("The call in a small window above the others")),
         compact,
     )
 }
@@ -353,7 +371,7 @@ fn present_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
     )
 }
 
-fn dock_item<'a>(
+pub(super) fn dock_item<'a>(
     glyph: Icon,
     label_text: &'a str,
     color: Color,
@@ -674,15 +692,7 @@ fn map_view<'a>(
                 compact
             ),
             gallery_item(app, m, compact),
-            dock_item(
-                Icon::PictureInPictureTwo,
-                "Pop-out",
-                off,
-                None,
-                false,
-                Some(SOON),
-                compact
-            ),
+            pop_out_item(app, compact),
         ]
         .spacing(2),
     );
