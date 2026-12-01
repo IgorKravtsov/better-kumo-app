@@ -318,6 +318,43 @@ Nearby/room "session" chat is **not** Sendbird. It goes through the WS `chat` op
 - The call is joined with `callObject.join({url, token})` **(inferred; `r8.join(r9)` at L1686560)**. On failure it captures to Sentry, sets credentials to null, waits `min(1000*attempt, 3000)` ms and sends `{op:'refreshDailyToken'}` (L1686660–1686700). The server answers with a new `room` frame **(inferred)**.
 - Leaving: `useLeaveDailyCall().mutate()` plus WS `join {}` (L792664).
 
+### Daily's SFU protocol (read 2026-12-01 from daily-js 0.92.2 and its call machine)
+
+Kumospace uses daily-js **0.92.2** in call-object mode, topology **sfu**; one Daily room per Floor (the floor call
+had 12–13 participants). The call machine is public:
+`https://c.daily.co/call-machine/versioned/0.92.2/static/call-machine-object-bundle.js`. Inside it is
+mediasoup-client; Daily wraps mediasoup's requests in its own signalling.
+
+1. **Room lookup.** `POST https://gs.daily.co/rooms/check/{domain}/{room}` (`domain` = `kumospace`, `room` = the
+   path of `dailyUrl`), `application/x-www-form-urlencoded` with `aboutClient` (JSON) and `joinToken` (the
+   `dailyToken`). The answer carries the room's settings and the signalling worker (`worker.workerId`,
+   `worker.wssUri`; the client may move to a better worker, `best.workerId` / `best.wssUri`). ICE servers:
+   `GET https://gs.daily.co/rooms/ice/{domain}/{room}` (`iceConfig`).
+2. **Signalling socket** to `wssUri`. Frames are JSON `{"msgStr": "<type>", "msgData": {...}}`, plus text
+   `PING{json}` / `PONG{json}` keep-alives. Join: `join-for-sig` (msgData `sfuRequired`, `presence`, `sigAuthz`,
+   `mtgSession {id}`, `aboutClient`). Steady state (captured): `sig-presence` (own presence: `id`, `name`,
+   `user_id`, `rtcType {impl: "sfu"}`, `joinedAt`, `networkQualityState`), `sig-ack` (server: `topology`,
+   `fullParticipantsCount`, `activeCount`, `serverTS`, `mtgSession`), `sig-ks-row` (metrics). Other `sig-*`:
+   `batch, bye, disconnect, logs, msg, reset-session, session-data-updated, set-session-data, set-topology,
+   update-permissions`.
+3. **Requests** (`sendSoupMsg`): the same envelope, `msgData` plus `_sendTs` = `"<ms>.<seq>"`; the answer is matched
+   by `_sendTs` and is an array whose first element is the result (`canceled`, `error` possible). Types (wire
+   strings are kebab-case of these): `join-as-new-peer` (msgData `h264Profile`, `sigAuthz`; answer
+   `routerRtpCapabilities`, recording / streaming / transcription states), `create-transport` (answer
+   `transportOptions`: mediasoup `id, iceParameters, iceCandidates, dtlsParameters`; the client adds its ICE
+   servers), `connect-transport` (`transportId, dtlsParameters`), `send-track` (`transportId, kind,
+   rtpParameters, paused, appData {mediaTag: cam-audio|cam-video|screen-audio|screen-video, …}`; answer the
+   producer id), `recv-track` (`mediaTag, mediaPeerId, rtpCapabilities, spatialLayer`; answer
+   `consumerParameters`), `resume-consumer` / `pause-consumer` (`consumerId`), `pause-producer` /
+   `resume-producer` / `close-producer`, `close-consumer`, `set-consumer-layers`, `restart-ice`,
+   `close-connection`.
+4. **Media**: one send and one receive WebRTC transport (mediasoup); the client consumes only the tracks it
+   subscribes to (Kumospace subscribes by proximity, see above). Stream ids are `soup-<mediaTag>`.
+
+A native client therefore needs: this signalling, mediasoup-client's SDP handling (building the remote SDP from
+`routerRtpCapabilities`, transport and consumer parameters), and a WebRTC engine (Kumo's plan: libwebrtc via
+LiveKit's `libwebrtc` crate, for codecs, echo cancellation and devices).
+
 ## 6. Push notifications
 - `usePushTokenRegistration` (L1405266–1405500): token = `platformService.notificationService.getFCMToken()`. With `createExpoNotificationService` (L1689805) that is `expo-notifications.getDevicePushTokenAsync().data`, the native FCM token (L1478026). It is registered with **Sendbird** via `sdk.registerFCMPushTokenForCurrentUser(token)` and re-registered on `onTokenRefresh`. `unregisterFCMPushTokenForCurrentUser` is available too. On iOS the UIKit's `enableAutoPushTokenRegistration` uses `getAPNSToken` **(inferred)**.
 - **No Kumospace backend endpoint** for push tokens. Expo push tokens are not used.
