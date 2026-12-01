@@ -323,37 +323,61 @@ Nearby/room "session" chat is **not** Sendbird. It goes through the WS `chat` op
 Kumospace uses daily-js **0.92.2** in call-object mode, topology **sfu**; one Daily room per Floor (the floor call
 had 12–13 participants). The call machine is public:
 `https://c.daily.co/call-machine/versioned/0.92.2/static/call-machine-object-bundle.js`. Inside it is
-mediasoup-client; Daily wraps mediasoup's requests in its own signalling.
+**mediasoup-client 3.21.0** (`t.version="3.21.0"`; remote SDP origin `mediasoup-client-v3.21.0`); Daily wraps
+mediasoup's requests in its own signalling. Implemented by `core/crates/kumo-daily` (all facts below re-read from the
+bundle on 2026-12-01 while writing it; module names are the call machine's).
 
-1. **Room lookup.** `POST https://gs.daily.co/rooms/check/{domain}/{room}` (`domain` = `kumospace`, `room` = the
-   path of `dailyUrl`), `application/x-www-form-urlencoded` with `aboutClient` (JSON) and `joinToken` (the
-   `dailyToken`). The answer carries the room's settings and the signalling worker (`worker.workerId`,
-   `worker.wssUri`; the client may move to a better worker, `best.workerId` / `best.wssUri`). ICE servers:
-   `GET https://gs.daily.co/rooms/ice/{domain}/{room}` (`iceConfig`).
-2. **Signalling socket** to `wssUri`. Frames are JSON `{"msgStr": "<type>", "msgData": {...}}`, plus text
-   `PING{json}` / `PONG{json}` keep-alives. Join: `join-for-sig` (msgData `sfuRequired`, `presence`, `sigAuthz`,
-   `mtgSession {id}`, `aboutClient`). Steady state (captured): `sig-presence` (own presence: `id`, `name`,
-   `user_id`, `rtcType {impl: "sfu"}`, `joinedAt`, `networkQualityState`), `sig-ack` (server: `topology`,
-   `fullParticipantsCount`, `activeCount`, `serverTS`, `mtgSession`), `sig-ks-row` (metrics). Other `sig-*`:
-   `batch, bye, disconnect, logs, msg, reset-session, session-data-updated, set-session-data, set-topology,
-   update-permissions`.
-3. **Requests** (`sendSoupMsg`): the same envelope, `msgData` plus `_sendTs` = `"<ms>.<seq>"`; the answer is matched
-   by `_sendTs` and is an array whose first element is the result (`canceled`, `error` possible). Types (wire
-   strings are kebab-case of these): `join-as-new-peer` (msgData `h264Profile`, `sigAuthz`; answer
-   `routerRtpCapabilities`, recording / streaming / transcription states), `create-transport` (answer
-   `transportOptions`: mediasoup `id, iceParameters, iceCandidates, dtlsParameters`; the client adds its ICE
-   servers), `connect-transport` (`transportId, dtlsParameters`), `send-track` (`transportId, kind,
-   rtpParameters, paused, appData {mediaTag: cam-audio|cam-video|screen-audio|screen-video, …}`; answer the
-   producer id), `recv-track` (`mediaTag, mediaPeerId, rtpCapabilities, spatialLayer`; answer
-   `consumerParameters`), `resume-consumer` / `pause-consumer` (`consumerId`), `pause-producer` /
-   `resume-producer` / `close-producer`, `close-consumer`, `set-consumer-layers`, `restart-ice`,
-   `close-connection`.
-4. **Media**: one send and one receive WebRTC transport (mediasoup); the client consumes only the tracks it
-   subscribes to (Kumospace subscribes by proximity, see above). Stream ids are `soup-<mediaTag>`.
-
-A native client therefore needs: this signalling, mediasoup-client's SDP handling (building the remote SDP from
-`routerRtpCapabilities`, transport and consumer parameters), and a WebRTC engine (Kumo's plan: libwebrtc via
-LiveKit's `libwebrtc` crate, for codecs, echo cancellation and devices).
+1. **Room lookup** (`roomsCheck`). `POST https://gs.daily.co/rooms/check/{domain}/{room}` (`domain` = `kumospace`,
+   `room` = the path of `dailyUrl`), `Content-type: application/x-www-form-urlencoded`, fields in this order:
+   `aboutClient` = `{"library":"daily-js","version":"0.92.2"}`, `sessionId` = our participant id (a UUID v4 the client
+   makes), `joinToken` = the `dailyToken`. The answer is kept as `meetingPrivacy`: `roomName`, `roomId`,
+   `needToRequest` (its presence marks success; otherwise `error`: `nbf-room`, `exp-room`, …), `accessLevel`,
+   `worker {workerId, wssUri, group}`, `sigAuthz`, `geoGroup`, `permissions`, `domainProps`, `roomProps`, optional
+   `iceConfig`, and `joinProps` = the token's claims (`u` user name, `ud` user id, `o` owner, `error` such as
+   `exp-token` / `nbf-token`). An empty answer means the room does not exist. The meeting string is
+   `{domain}/{roomName}`. ICE: `iceConfig {iceServers, iceTransportPolicy, exp (s)}` from the lookup, else
+   `GET https://gs.daily.co/rooms/ice/{domain}/{room}` → `{iceConfig}`, else `stun:stun.l.google.com:19302`.
+2. **Signalling socket** (`WssSigChannel`) to `worker.wssUri`; on a failed first connect daily-js retries (3 attempts,
+   1425 ms apart) and odd attempts use the alternate host (`.wss.` → `-wss.`). Every frame is JSON
+   `{"msgStr": "<type>", "msgData": …}`; `join-for-sig` also carries `mtgStr` (the meeting string) and `from` (our
+   session id): msgData `sfuRequired: true`, `presence` (below), `sigAuthz`, `mtgSession {id}` (a new UUID; on a
+   rejoin the id the server acked, plus `topology: "sfu"`), `aboutClient`. Joined = the first `sig-ack` (`topology`,
+   `mtgSession {id}`, `sigAuthz`, `presences` (everyone already there), counts `activeCount`,
+   `fullParticipantsCount`, `passiveCount`, `serverTS`, `clientSupportState`). **Keep-alive**: every 2 s, if nothing
+   arrived for 1.9 s, the client sends `sig-ack {lTs: <ms>}` (the server echoes `lTs`); after 10 s of silence with an
+   ack outstanding it drops the socket and rejoins after 500 ms; after 5 min with no traffic either way it leaves.
+   (The earlier note about `PING{json}` / `PONG{json}` here was Sendbird's socket on the same page: Daily's bundles
+   contain no PING/PONG.) Other server frames: `sig-batch {msgs: [...]}`, `sig-presence` (`from` = the peer,
+   msgData = their presence, `"sig-disconnect"` or null when they left, `leftReason`), `sig-msg` (app messages),
+   `sig-session-data-updated`, `room-deleted`, `{moveMeeting: {wssUri, workerId}}`.
+3. **Presence** is the participant's public state minus defaults (`getMinimalNonDefaultPresenceData`), so absent
+   fields are defaults: `audioState`/`videoState` default `"U"` (user-muted); `""` is on; other reasons are `B`
+   blocked, `D` device in use, `R` remote-muted, `N` not present, `I`/`O` bandwidth. Fields: `id`, `name`, `user_id`,
+   `rtcType {impl: "sfu"}`, `joinedAt`, `screenVideo`/`screenAudio` (booleans) or `screenVideoState`, `userData`,
+   `participationType` (`full`; `hidden`/`audioconf` are not tiles), `networkQualityState`. Name and user id come from
+   the token (`joinProps.u`, `joinProps.ud`). Leaving sends `sig-presence` with msgData `"sig-disconnect"`.
+4. **Requests** (`SoupSFU.sendSoupMsg`): `{msgStr, msgData: {..., _sendTs: "<ms>.<seq>"}}`; the answer is a frame
+   with `tag: "soup"` whose `msgData._kTs` equals our `_sendTs`; it may hold `error` (`{name, message}`, e.g.
+   `LimitsError`, `PermissionsError`) or `canceled`. Unanswered after 15 s → canceled. Flow: `join-as-new-peer`
+   `{h264Profile, sigAuthz}` → `routerRtpCapabilities` (+ recording / streaming / transcription state);
+   `device.load` (no `preferLocalCodecsOrder`); `create-transport {direction: "send"|"recv"}` →
+   `transportOptions {id, iceParameters, iceCandidates, dtlsParameters}` (the client adds its ICE servers);
+   `connect-transport {transportId, dtlsParameters}` (our role `client`); `send-track {transportId, kind,
+   rtpParameters, paused, appData {mediaTag, is_owner, user_id, user_name, paused, width/height for video}}` →
+   `producerInfo {id}`; `recv-track {mediaTag, mediaPeerId, rtpCapabilities (= device.rtpCapabilities),
+   spatialLayer}` → `consumerParameters {id, producerId, kind, rtpParameters}`; then `resume-consumer {consumerId}`.
+   No-wait messages: `close-consumer`, `close-producer`, `pause-producer`/`resume-producer {producerId}`,
+   `close-connection {}` (on leave, before the disconnect presence). Codec options: microphone
+   `{opusFec, opusPtime}`, camera `{videoGoogleStartBitrate: 1000}`, screen none; audio has no encodings, the camera
+   simulcast encodings come from the room's send settings.
+5. **SFU notifications** (`tag: "soup"` without `_kTs`): `tracks` = the full list of `[peerId, mediaTag]` pairs,
+   `ptracks {peerId: [mediaTag, …]}` = per-peer replacements (empty list = none); `consumerClosed` /
+   `consumersClosed`, `producersClosed`, `activeSpeaker` + `volume`, `sendSettings`, `layerRestart`, `action`
+   (recording / streaming states). Media tags: `cam-audio`, `cam-video`, `screen-audio`, `screen-video` (custom tracks
+   use their own names).
+6. **Media**: one send and one receive WebRTC transport (mediasoup, Unified Plan "Chrome111" handler); the client
+   consumes only the tracks it subscribes to (Kumospace subscribes by proximity, see above). Stream ids are
+   `soup-<mediaTag>`. mediasoup-client adds a `probator` receive m-section after the first video consumer.
 
 ## 6. Push notifications
 - `usePushTokenRegistration` (L1405266–1405500): token = `platformService.notificationService.getFCMToken()`. With `createExpoNotificationService` (L1689805) that is `expo-notifications.getDevicePushTokenAsync().data`, the native FCM token (L1478026). It is registered with **Sendbird** via `sdk.registerFCMPushTokenForCurrentUser(token)` and re-registered on `onTokenRefresh`. `unregisterFCMPushTokenForCurrentUser` is available too. On iOS the UIKit's `enableAutoPushTokenRegistration` uses `getAPNSToken` **(inferred)**.

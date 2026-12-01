@@ -246,8 +246,10 @@ milestone is usable on its own.
 
 ## D3. Calls (own Daily client)
 
-- [ ] `kumo-daily`: Daily signalling (reverse-engineered from `daily-js`) and WebRTC (`webrtc-rs` or `libwebrtc`)
-      behind `kumo-core::call::MediaPort`.
+- [x] `kumo-daily`: Daily signalling (from daily-js 0.92.2), a port of its mediasoup-client and WebRTC through
+      LiveKit's `libwebrtc` (feature `media`) behind `kumo-core::call::MediaPort`. Verified offline only.
+- [ ] Wire `kumo-daily` into Kumo (`kumo-app`: `media` feature, `-ObjC`, `DailyMedia` as the call's `MediaPort`),
+      camera capture, simulcast for the camera, first live test in a throwaway Daily room.
 - [ ] Proximity audio: subscribe to people in earshot, volume by distance outside rooms; mute on room enter.
 - [ ] Camera tiles over avatars and a call bar, active speaker, gallery and pinned users.
 - [ ] Devices: microphone, camera, speakers; noise suppression; echo cancellation.
