@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use serde_json::{Value, json};
 
 const KEEP_KUMOSPACE_OPEN: &str = "keep_kumospace_open";
@@ -71,7 +72,15 @@ static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn set(path: &Path, key: &str, value: Value) -> anyhow::Result<()> {
     let _write = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut settings = read(path);
+    // A file that can't be read or parsed is left alone rather than replaced by this one key.
+    let mut settings = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str::<Value>(&text)
+            .ok()
+            .filter(Value::is_object)
+            .with_context(|| format!("{} is not a JSON object", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    };
     settings[key] = value;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -143,6 +152,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings_window_size(&path), None);
+    }
+
+    #[test]
+    fn never_replaces_a_file_it_cannot_parse() {
+        let path = temp_path("broken");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ \"keep_kumospace_open\": false,").unwrap();
+        assert!(set_settings_window_size(&path, 900.0, 700.0).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{ \"keep_kumospace_open\": false,"
+        );
     }
 
     #[test]

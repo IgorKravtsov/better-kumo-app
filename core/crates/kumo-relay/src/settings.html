@@ -320,7 +320,7 @@
 <p class="lead">Claude Code, Codex and other AI agents can read your Kumospace chat and write as you through kumo-mcp, an MCP server that comes with Better Kumo.</p>
 <section class="card">
   <div class="row">
-    <label for="agents-on">Let AI agents use my chat<small>Turn off to cut every agent off at once, here and on other computers.</small></label>
+    <label for="agents-on">Let AI agents use my chat<small>Off: kumo-mcp refuses agents' new requests, including those from other computers that use this one.</small></label>
     <input type="checkbox" class="switch" id="agents-on" disabled>
   </div>
   <div class="message" id="agents-message"></div>
@@ -412,12 +412,11 @@
     <div class="step-num">4</div>
     <div class="step-body">
       <div class="step-head"><span class="step-title">Let agents there get live events and files</span><span class="pill where-there">On the other computer</span></div>
-      <p class="step-text">Without this step agents can still read and send messages. With it they can also react to new messages and office events as they happen (<code>kumo-mcp watch --remote</code>) and send and save files (<code>kumo-mcp upload</code>, <code>download</code>). The command saves this server's address and token in a file there, so agents use the token without ever seeing it. Paste the token when it asks.</p>
+      <p class="step-text">Without this step agents can still read and send messages. With it they can also react to new messages and office events as they happen (<code>kumo-mcp watch --remote</code>) and send and save files (<code>kumo-mcp upload</code>, <code>download</code>). The command saves this server's address and token in a file there, so agents use the token without ever seeing it. Paste the token when it asks. Each user there keeps one saved server: saving another replaces this one.</p>
       <div id="mcp-remote-save"></div>
       <details>
         <summary>“kumo-mcp: command not found”?</summary>
         <p class="step-text">kumo-mcp comes with Better Kumo, so install Better Kumo there. If it is not on the PATH, use the full path: <code>/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp</code> on a Mac, <code>kumo-mcp.exe</code> in the Better Kumo folder on Windows.</p>
-        <p class="step-text">Each user there keeps one saved server: saving another replaces it, and live events and files then go to that one.</p>
       </details>
     </div>
   </div>
@@ -856,7 +855,7 @@ function agentRow(a) {
     hint.textContent = a.added
       ? `It starts a kumo-mcp that is no longer there (${a.runs}). Run this in Terminal, then start a new ${a.agent} session:`
       : `Run this in Terminal, then start a new ${a.agent} session:`;
-    row.append(hint, commandBox(a.added ? `${a.remove} && ${a.add}` : a.add));
+    row.append(hint, commandBox(a.added ? a.again : a.add));
     return row;
   }
   const runs = document.createElement("small");
@@ -866,7 +865,7 @@ function agentRow(a) {
   const again = document.createElement("details");
   const summary = document.createElement("summary");
   summary.textContent = "Add again with this computer's kumo-mcp";
-  again.append(summary, commandBox(`${a.remove} && ${a.add}`));
+  again.append(summary, commandBox(a.again));
   row.append(runs, again);
   return row;
 }
@@ -875,7 +874,7 @@ function showAgentsSummary(agents) {
   const added = agents.filter(agentReady).map((a) => a.agent);
   const missing = agents.filter((a) => !agentReady(a)).map((a) => a.agent);
   $("mcp-summary").textContent = !missing.length
-    ? `Added to ${added.join(" and ")}: nothing left to set up here.`
+    ? `Added to ${added.join(" and ")}.`
     : added.length
       ? `Added to ${added.join(" and ")}. For ${missing.join(" and ")}, run the command below.`
       : "Not added to any agent yet. Run the command for yours below.";
@@ -918,13 +917,16 @@ function showRemote(r) {
   } else {
     where.textContent = "This computer has no Wi-Fi or Tailscale address. Connect it and reopen this page, or replace <this-computer> with its address in the commands.";
   }
+}
+
+function showServing(r) {
   $("step-serve").className = r.serving ? "step done" : "step todo";
   const state = $("serve-state");
   state.className = r.serving ? "pill ok" : "pill warn";
-  state.textContent = r.serving ? "✓ Running" : "Not running";
+  state.textContent = r.serving ? "✓ Running" : "No answer";
   $("serve-text").textContent = r.serving
     ? "kumo-mcp answers on the address above. Keep its Terminal window open; when you close it, agents on the other computer lose your chat."
-    : "Run this in Terminal and leave it open: it makes this computer's chat reachable on the address above. If macOS asks, allow incoming connections. If the address changes, reopen this page and run the new commands.";
+    : "Nothing answers on the address above. Run this in Terminal and leave it open: it makes this computer's chat reachable on the address above. If macOS asks, allow incoming connections. If the address changes, reopen this page and run the new commands.";
 }
 
 for (const b of document.querySelectorAll("#remote-agent button")) {
@@ -935,25 +937,37 @@ for (const b of document.querySelectorAll("#remote-agent button")) {
 }
 
 let mcpSetupAsked = 0;
-let mcpShown = "";
-async function refreshMcp() {
+let mcpPending = 0;
+const mcpShown = { agents: "", remote: "", watch: "" };
+// Polled: redrawing an unchanged part would reset its Copy buttons and close its details.
+function changed(part, value) {
+  const key = JSON.stringify(value);
+  if (mcpShown[part] === key) return false;
+  mcpShown[part] = key;
+  return true;
+}
+async function refreshMcp({ poll = false } = {}) {
+  // A slow reply (a network home folder) must not pile up behind the 5-second poll.
+  if (poll && mcpPending) return;
   const asked = ++mcpSetupAsked;
+  mcpPending++;
   try {
     const m = await fetchMcpOutdated("/settings/mcp", (r) => r.outdated);
     if (asked !== mcpSetupAsked) return;
     $("mcp-message").textContent = "";
-    // Polled: redrawing an unchanged setup would reset the Copy buttons and close "Connect again".
-    const key = JSON.stringify([m.agents, m.remote, m.watch]);
-    if (key === mcpShown) return;
-    mcpShown = key;
-    $("mcp-agents").replaceChildren(...m.agents.map(agentRow));
-    showAgentsSummary(m.agents);
-    showRemote(m.remote);
-    showWatchPrompt(m.watch);
+    if (changed("agents", m.agents)) {
+      $("mcp-agents").replaceChildren(...m.agents.map(agentRow));
+      showAgentsSummary(m.agents);
+    }
+    if (changed("remote", { ...m.remote, serving: undefined })) showRemote(m.remote);
+    showServing(m.remote);
+    if (changed("watch", m.watch)) showWatchPrompt(m.watch);
   } catch (e) {
     if (asked !== mcpSetupAsked) return;
     $("mcp-message").textContent = String(e.message || e);
     $("mcp-message").className = "message error";
+  } finally {
+    mcpPending--;
   }
 }
 
@@ -1676,7 +1690,7 @@ setInterval(refresh, 1000);
 setInterval(refreshList, 2000);
 addEventListener("focus", refreshMcp);
 // A paired phone can switch agent access too.
-setInterval(() => { if (!document.hidden && !$("pane-agents").hidden) { refreshMcp(); refreshAgents(); } }, 5000);
+setInterval(() => { if (!document.hidden && !$("pane-agents").hidden) { refreshMcp({ poll: true }); refreshAgents(); } }, 5000);
 for (const f of [refreshAutoUpdate, refreshDesktopSwitches, refreshAgents]) addEventListener("focus", () => f());
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { refreshMcp(); refreshAutoUpdate(); refreshDesktopSwitches(); refreshAgents(); }

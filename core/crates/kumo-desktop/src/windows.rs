@@ -34,6 +34,8 @@ struct Open {
     webview: WebView,
     loaded: Arc<AtomicBool>,
     sent: Option<String>,
+    /// The last size while neither maximized, full screen nor minimized, kept when it becomes one.
+    ordinary_size: Option<LogicalSize<f64>>,
 }
 
 pub struct Windows {
@@ -71,6 +73,11 @@ fn may_navigate(kind: Kind, settings_page: &str, loaded: bool, url: &str) -> boo
         Kind::Settings => is_page(settings_page, url),
         Kind::Guide => !loaded && (url.starts_with("about:") || url.starts_with("data:")),
     }
+}
+
+fn ordinary_size(window: &Window) -> Option<LogicalSize<f64>> {
+    let special = window.is_maximized() || window.is_minimized() || window.fullscreen().is_some();
+    (!special).then(|| window.inner_size().to_logical(window.scale_factor()))
 }
 
 /// WebView2's default data folder is next to the program, which is not writable under Program Files.
@@ -132,6 +139,17 @@ impl Windows {
                 ("Better Kumo Settings", width, height)
             }
         };
+        // A size saved on a larger display must still fit this one.
+        let (width, height) = match target.primary_monitor() {
+            Some(m) => {
+                let screen: LogicalSize<f64> = m.size().to_logical(m.scale_factor());
+                (
+                    width.min(screen.width - 40.0),
+                    height.min(screen.height - 80.0),
+                )
+            }
+            None => (width, height),
+        };
         let builder = WindowBuilder::new()
             .with_title(title)
             .with_inner_size(LogicalSize::new(
@@ -167,6 +185,7 @@ impl Windows {
                 webview,
                 loaded,
                 sent: None,
+                ordinary_size: None,
             },
         );
         Ok(())
@@ -223,23 +242,24 @@ impl Windows {
         webview.context("cannot start the system WebView")
     }
 
-    /// A maximized, full-screen or minimized window leaves the last ordinary size saved.
+    pub fn track_size(&mut self, id: WindowId) {
+        if let Some(open) = self.open.get_mut(&id)
+            && let Some(size) = ordinary_size(&open.window)
+        {
+            open.ordinary_size = Some(size);
+        }
+    }
+
     pub fn remember_size(&self, id: WindowId) {
         let Some(open) = self.open.get(&id) else {
             return;
         };
-        let window = &open.window;
-        if open.kind != Kind::Settings
-            || window.is_maximized()
-            || window.is_minimized()
-            || window.fullscreen().is_some()
-        {
+        if open.kind != Kind::Settings {
             return;
         }
-        let size: LogicalSize<f64> = open
-            .window
-            .inner_size()
-            .to_logical(open.window.scale_factor());
+        let Some(size) = ordinary_size(&open.window).or(open.ordinary_size) else {
+            return;
+        };
         if let Err(e) =
             crate::settings::set_settings_window_size(&self.settings_path, size.width, size.height)
         {

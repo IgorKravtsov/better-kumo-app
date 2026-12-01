@@ -15,6 +15,8 @@ pub struct AgentSetup {
     /// "missing" (it starts a program that is no longer there).
     pub how: Option<&'static str>,
     pub add: String,
+    /// Replaces the registration with this computer's kumo-mcp, keeping its options.
+    pub again: String,
     pub remove: String,
 }
 
@@ -52,25 +54,31 @@ pub fn current() -> McpSetup {
     let codex_config = read(&codex_home.join("config.toml"));
     let claude = claude_server(&claude_config);
     let codex = codex_server(&codex_config);
-    let claude_how = how(claude.as_deref(), claude_command(&claude_config).as_deref());
-    let codex_how = how(codex.as_deref(), codex_command(&codex_config).as_deref());
+    let claude_command = claude_command(&claude_config);
+    let codex_command = codex_command(&codex_config);
+    let claude_add = format!("claude mcp add --scope user {SERVER} -- {quoted}");
+    let claude_remove = format!("claude mcp remove --scope user {SERVER}");
+    let codex_add = format!("codex mcp add {SERVER} -- {quoted}");
+    let codex_remove = format!("codex mcp remove {SERVER}");
     McpSetup {
         agents: vec![
             AgentSetup {
                 agent: "Claude Code",
                 added: claude.is_some(),
+                how: how(claude.as_deref(), claude_command.as_ref()),
                 runs: claude,
-                how: claude_how,
-                add: format!("claude mcp add --scope user {SERVER} -- {quoted}"),
-                remove: format!("claude mcp remove --scope user {SERVER}"),
+                again: again(&claude_remove, &claude_add, claude_command.as_ref()),
+                add: claude_add,
+                remove: claude_remove,
             },
             AgentSetup {
                 agent: "Codex",
                 added: codex.is_some(),
+                how: how(codex.as_deref(), codex_command.as_ref()),
                 runs: codex,
-                how: codex_how,
-                add: format!("codex mcp add {SERVER} -- {quoted}"),
-                remove: format!("codex mcp remove {SERVER}"),
+                again: again(&codex_remove, &codex_add, codex_command.as_ref()),
+                add: codex_add,
+                remove: codex_remove,
             },
         ],
         watch: format!("{} watch", posix_quote(&binary)),
@@ -155,18 +163,42 @@ fn answers_as_kumo_mcp(addr: std::net::SocketAddrV4) -> bool {
 
 fn is_kumo_refusal(reply: &[u8]) -> bool {
     let reply = String::from_utf8_lossy(reply);
-    reply.starts_with("HTTP/1.") && reply.contains(" 401 ") && reply.contains(KUMO_MCP_REFUSAL)
+    let Some((head, body)) = reply.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let status = head.lines().next().unwrap_or_default();
+    status.starts_with("HTTP/1.")
+        && status.split(' ').nth(1) == Some("401")
+        && body.starts_with(KUMO_MCP_REFUSAL)
 }
 
 const KUMO_MCP_REFUSAL: &str = "missing or wrong bearer token";
 
-fn how(runs: Option<&str>, command: Option<&str>) -> Option<&'static str> {
+type Command = (String, Vec<String>);
+
+/// "missing" only when the path is known to be gone: an unreachable network drive is not.
+fn how(runs: Option<&str>, command: Option<&Command>) -> Option<&'static str> {
     runs?;
     Some(match command {
         None => "url",
-        Some(c) if Path::new(c).is_absolute() && !Path::new(c).exists() => "missing",
+        Some((c, _))
+            if Path::new(c).is_absolute() && Path::new(c).try_exists().ok() == Some(false) =>
+        {
+            "missing"
+        }
         Some(_) => "command",
     })
+}
+
+fn again(remove: &str, add: &str, command: Option<&Command>) -> String {
+    let options: String = command
+        .map(|(_, args)| {
+            args.iter()
+                .map(|a| format!(" {}", shell_quote(a)))
+                .collect()
+        })
+        .unwrap_or_default();
+    format!("{remove} && {add}{options}")
 }
 
 /// The program as PowerShell runs it on Windows: a quoted path needs `&`, and single quotes keep
@@ -256,16 +288,34 @@ fn claude_server(config: &str) -> Option<String> {
         .or_else(|| server.get("url").and_then(Value::as_str).map(String::from))
 }
 
-fn claude_command(config: &str) -> Option<String> {
+fn claude_command(config: &str) -> Option<Command> {
     let config: Value = serde_json::from_str(config).ok()?;
     let server = config.get("mcpServers")?.get(SERVER)?;
-    server.get("command")?.as_str().map(String::from)
+    let args = server
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((server.get("command")?.as_str()?.into(), args))
 }
 
-fn codex_command(config: &str) -> Option<String> {
+fn codex_command(config: &str) -> Option<Command> {
     let config: toml::Table = toml::from_str(config).ok()?;
     let server = config.get("mcp_servers")?.get(SERVER)?;
-    server.get("command")?.as_str().map(String::from)
+    let args = server
+        .get("args")
+        .and_then(toml::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((server.get("command")?.as_str()?.into(), args))
 }
 
 fn codex_server(config: &str) -> Option<String> {
@@ -426,7 +476,9 @@ mod tests {
         thread.join().unwrap();
         assert!(r.serving);
 
-        let (addr, thread) = answering("HTTP/1.0 200 OK\r\n\r\nsomething else\n");
+        let (addr, thread) = answering(
+            "HTTP/1.0 200 OK\r\nx-note: 401 \r\n\r\nnot a missing or wrong bearer token page\n",
+        );
         r.listen = Some(addr);
         probe(&mut r);
         thread.join().unwrap();
@@ -469,24 +521,44 @@ mod tests {
 
     #[test]
     fn tells_how_an_agent_reaches_kumo() {
+        let cmd = |c: &str| (c.to_string(), Vec::new());
         assert_eq!(how(None, None), None);
         assert_eq!(how(Some("http://x:8788/mcp"), None), Some("url"));
-        assert_eq!(how(Some("kumo-mcp"), Some("kumo-mcp")), Some("command"));
+        assert_eq!(
+            how(Some("kumo-mcp"), Some(&cmd("kumo-mcp"))),
+            Some("command")
+        );
         let gone = std::env::temp_dir()
             .join("better-kumo-no-such-dir")
             .join("kumo-mcp");
         let gone = gone.to_str().unwrap();
-        assert_eq!(how(Some(gone), Some(gone)), Some("missing"));
+        assert_eq!(how(Some(gone), Some(&cmd(gone))), Some("missing"));
         let here = std::env::current_exe().unwrap();
         let here = here.to_str().unwrap();
-        assert_eq!(how(Some(here), Some(here)), Some("command"));
+        assert_eq!(how(Some(here), Some(&cmd(here))), Some("command"));
         let config = r#"{"mcpServers":{"kumo":{"type":"http","url":"http://x:8788/mcp"}}}"#;
         assert_eq!(claude_command(config), None);
         assert_eq!(claude_server(config).as_deref(), Some("http://x:8788/mcp"));
         assert_eq!(
-            codex_command("[mcp_servers.kumo]\ncommand = \"/usr/bin/kumo-mcp\"\n").as_deref(),
-            Some("/usr/bin/kumo-mcp")
+            codex_command(
+                "[mcp_servers.kumo]\ncommand = \"/usr/bin/kumo-mcp\"\nargs = [\"--read-only\"]\n"
+            ),
+            Some(("/usr/bin/kumo-mcp".into(), vec!["--read-only".into()]))
         );
+    }
+
+    #[test]
+    fn adding_again_keeps_the_options() {
+        let command = ("/old/kumo-mcp".to_string(), vec!["--read-only".to_string()]);
+        assert_eq!(
+            again(
+                "codex mcp remove kumo",
+                "codex mcp add kumo -- /new/kumo-mcp",
+                Some(&command)
+            ),
+            "codex mcp remove kumo && codex mcp add kumo -- /new/kumo-mcp --read-only"
+        );
+        assert_eq!(again("r", "a", None), "r && a");
     }
 
     #[test]

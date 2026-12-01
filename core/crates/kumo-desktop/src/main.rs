@@ -724,6 +724,16 @@ fn main() {
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
+        match &event {
+            // Quit from the Dock ends the app without closing its windows first.
+            Event::LoopDestroyed => windows.remember_sizes(),
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::Resized(_),
+                ..
+            } => windows.track_size(*window_id),
+            _ => {}
+        }
         if let Event::NewEvents(StartCause::Init) = event {
             let (menu, built) = build_menu(&updater);
             tray_menu = Some(menu.clone());
