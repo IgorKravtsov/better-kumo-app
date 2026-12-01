@@ -37,11 +37,15 @@ pub struct RemoteSetup {
     pub listen: Option<std::net::SocketAddrV4>,
 }
 
+/// scripts/kumo-mcp.sh, which the release workflow publishes to GitHub Pages.
+const LINUX_INSTALL_SCRIPT: &str = "https://igorkravtsov.github.io/better-kumo-app/kumo-mcp.sh";
+
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct SaveCommands {
     pub macos: String,
     pub windows: String,
     pub linux: String,
+    pub linux_install: String,
 }
 
 #[derive(Serialize, Debug)]
@@ -143,6 +147,7 @@ fn remote(program: &str, address: Option<(&'static str, std::net::Ipv4Addr)>) ->
                 "& \"$env:LOCALAPPDATA\\Programs\\Better Kumo\\kumo-mcp.exe\" save-remote --url '{url}'"
             ),
             linux: format!("kumo-mcp save-remote --url {url}"),
+            linux_install: format!("curl -fsSL {LINUX_INSTALL_SCRIPT} | sh -s -- --url {url}"),
         },
         url,
         serving: false,
@@ -464,6 +469,10 @@ mod tests {
         assert_eq!(
             r.save.linux,
             "kumo-mcp save-remote --url http://100.84.12.7:8788/mcp"
+        );
+        assert_eq!(
+            r.save.linux_install,
+            "curl -fsSL https://igorkravtsov.github.io/better-kumo-app/kumo-mcp.sh | sh -s -- --url http://100.84.12.7:8788/mcp"
         );
         assert_eq!(
             r.save.macos,

@@ -371,6 +371,15 @@
   <div class="step-head"><h2>Agents on another computer</h2><span class="pill">Optional</span></div>
   <p class="sub">For an agent on your laptop or another machine: it uses this computer's chat over Tailscale. Chat and token travel as plain HTTP, so use Tailscale or a network you trust.</p>
   <p class="where" id="mcp-remote-url"></p>
+  <div class="os-pick">
+    <span>The other computer runs</span>
+    <div class="seg" id="remote-os">
+      <button type="button" data-os="macos">macOS</button>
+      <button type="button" data-os="windows">Windows</button>
+      <button type="button" data-os="linux">Linux</button>
+    </div>
+    <span class="muted-note">Steps 3 and 4 show its commands.</span>
+  </div>
 
   <div class="step" id="step-serve">
     <div class="step-num">1</div>
@@ -394,14 +403,6 @@
     <div class="step-num">3</div>
     <div class="step-body">
       <div class="step-head"><span class="step-title">Connect the agent</span><span class="pill where-there">On the other computer</span></div>
-      <div class="os-pick">
-        <span>The other computer runs</span>
-        <div class="seg" id="remote-os">
-          <button type="button" data-os="macos">macOS</button>
-          <button type="button" data-os="windows">Windows</button>
-          <button type="button" data-os="linux">Linux</button>
-        </div>
-      </div>
       <p class="step-text">Paste the token in place of <code>&lt;token&gt;</code>, run it there in <span data-os-only="macos">Terminal</span><span data-os-only="windows">PowerShell</span><span data-os-only="linux">a terminal</span>, then start a new agent session. Better Kumo can't see the other computer, so it can't tell whether this step is done.</p>
       <div class="seg" id="remote-agent">
         <button type="button" data-agent="claude" class="on">Claude Code</button>
@@ -434,6 +435,11 @@
       <p class="step-text muted-note" data-os-only="macos">Needs Better Kumo installed there; the command uses the kumo-mcp inside the app (installed with Homebrew, plain <code>kumo-mcp</code> works too).</p>
       <p class="step-text muted-note" data-os-only="windows">Needs Better Kumo installed there; the installer puts kumo-mcp.exe in <code>%LOCALAPPDATA%\Programs\Better Kumo</code>. From the zip, use the kumo-mcp.exe next to Better Kumo.exe.</p>
       <p class="step-text muted-note" data-os-only="linux">Needs Better Kumo installed there: the APT package puts kumo-mcp on the PATH; from the tarball, use the kumo-mcp next to better-kumo.</p>
+      <details data-os-only="linux">
+        <summary>No kumo-mcp there? Install it with the same step</summary>
+        <p class="step-text">Instead of the command above, for a server over SSH or a computer without Better Kumo (x86-64): it installs kumo-mcp into <code>~/.local/bin</code> (no sudo, no desktop libraries), then saves this server and asks for the token. Run it again to update kumo-mcp.</p>
+        <div id="mcp-remote-linux-install"></div>
+      </details>
     </div>
   </div>
 
@@ -982,6 +988,7 @@ function showRemoteOs() {
   for (const b of document.querySelectorAll("#remote-os button")) b.classList.toggle("on", b.dataset.os === remoteOs);
   for (const el of document.querySelectorAll("#mcp-remote [data-os-only]")) el.hidden = !el.dataset.osOnly.split(" ").includes(remoteOs);
   if (remoteSave) $("mcp-remote-save").replaceChildren(commandBox(remoteSave[remoteOs]));
+  if (remoteSave) $("mcp-remote-linux-install").replaceChildren(commandBox(remoteSave.linux_install));
 }
 for (const b of document.querySelectorAll("#remote-os button")) {
   b.addEventListener("click", () => { remoteOs = b.dataset.os; showRemoteOs(); });

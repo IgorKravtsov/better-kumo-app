@@ -687,6 +687,16 @@ to be running).
 | APT, Linux tarball | `/usr/bin/kumo-mcp`, or next to `better-kumo` |
 | From source | `scripts/install-mcp.sh` (builds it into `~/.local/bin/kumo-mcp`) |
 
+On a Linux computer without Better Kumo (a server over SSH, no desktop; x86-64), install `kumo-mcp` alone into
+`~/.local/bin` (`/usr/local/bin` as root), with no sudo and no desktop libraries; run it again to update:
+
+```sh
+curl -fsSL https://igorkravtsov.github.io/better-kumo-app/kumo-mcp.sh | sh
+curl -fsSL https://igorkravtsov.github.io/better-kumo-app/kumo-mcp.sh | sh -s -- --url http://office-mac.local:8788/mcp  # and save that server
+```
+
+It is [`scripts/kumo-mcp.sh`](../scripts/kumo-mcp.sh); `--version X.Y.Z` and `--dir DIR` change what and where.
+
 **Sign in.** The first time it starts, it takes the sign-in from Kumospace desktop (started by Better Kumo, with the
 debugging port) or, failing that, from Better Kumo's own session. To do it by hand: `kumo-mcp login`. Check with
 `kumo-mcp check`: it prints who you are and how many conversations it sees.
