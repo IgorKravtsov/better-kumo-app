@@ -53,6 +53,8 @@ pub struct Backend {
     chat: Mutex<Option<(String, ChatEngine)>>,
     space: Mutex<Option<SpaceSession>>,
     demo: Mutex<Option<SpaceState>>,
+    /// Better Kumo's Relay, running in this process.
+    pub bundled: Arc<crate::bundled::Bundled>,
 }
 
 impl Backend {
@@ -84,6 +86,7 @@ impl Backend {
             chat: Mutex::new(None),
             space: Mutex::new(None),
             demo: Mutex::new(None),
+            bundled: Arc::new(crate::bundled::Bundled::default()),
         }))
     }
 
@@ -240,6 +243,35 @@ impl Backend {
         }
         let auth = self.auth.clone();
         self.run(async move { auth.sign_out().await.map_err(|e| e.to_string()) })
+    }
+
+    /// Starts Better Kumo's Relay in this process (phones, AI agents, webhooks), set up from
+    /// this session on first use. Errors are kept for Settings to show.
+    pub fn start_relay(&self, space: &SpaceRef) {
+        if self.bundled.running() {
+            return;
+        }
+        let Some(session) = self.session() else {
+            return;
+        };
+        let path = crate::bundled::relay_config_path();
+        let bundled = self.bundled.clone();
+        let space = space.name.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = kumo_relay::setup_from_session(&path, session, &space).await {
+                bundled.set_error(format!("{e:#}"));
+                return;
+            }
+            let ready = bundled.clone();
+            if let Err(e) =
+                kumo_relay::run_without_desktop(&path, std::future::pending(), move |r| {
+                    ready.set_relay(r)
+                })
+                .await
+            {
+                bundled.set_error(format!("{e:#}"));
+            }
+        });
     }
 
     pub fn chat(&self) -> Option<ChatEngine> {

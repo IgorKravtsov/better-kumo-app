@@ -133,7 +133,55 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             stack![scrim, container(dialog).center(Length::Fill).padding(40)].into(),
         ));
     }
+    if app.better_kumo_conflict {
+        layers.push(modal(
+            stack![
+                container(Space::new().width(Length::Fill).height(Length::Fill))
+                    .style(theme::scrim(1.0)),
+                container(opaque(better_kumo_dialog()))
+                    .center(Length::Fill)
+                    .padding(40)
+            ]
+            .into(),
+        ));
+    }
     stack(layers).into()
+}
+
+/// Shown while the Better Kumo tray app runs next to Kumo.
+fn better_kumo_dialog<'a>() -> Element<'a, Message> {
+    container(
+        column![
+            title("Better Kumo is running"),
+            muted(
+                "Kumo already does everything Better Kumo does: phone notifications and pairing, \
+                 AI agents, webhooks. Running both shows you twice in the office, sends \
+                 notifications twice, and they cannot share the phone connection."
+            ),
+            muted("Your phones, ntfy and agent settings carry over: both use the same relay.toml."),
+            row![
+                Space::new().width(Length::Fill),
+                button(text("Keep both").size(theme::TEXT).font(theme::MEDIUM))
+                    .padding([7, 14])
+                    .style(theme::outline)
+                    .on_press(Message::KeepBetterKumo),
+                button(
+                    text("Quit Better Kumo")
+                        .size(theme::TEXT)
+                        .font(theme::MEDIUM)
+                )
+                .padding([7, 14])
+                .style(theme::primary)
+                .on_press(Message::QuitBetterKumo),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12)
+        .width(440),
+    )
+    .padding(20)
+    .style(theme::popover(1.0))
+    .into()
 }
 
 /// A full-window overlay drawn above everything. iced merges consecutive layers with the same

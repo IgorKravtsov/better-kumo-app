@@ -508,6 +508,84 @@ fn hex_row<'a>(
     .into()
 }
 
+/// Settings → Phones and AI agents: Better Kumo's Relay, running inside Kumo.
+fn bundled_section(app: &App) -> Element<'_, Message> {
+    let b = &app.backend.bundled;
+    let status = b.status();
+    let (state, detail) = match (&status, b.error()) {
+        (Some(st), _) => (
+            "Running in Kumo".to_string(),
+            format!(
+                "{} phone{} paired · ntfy {} · chat {}",
+                st.phones,
+                if st.phones == 1 { "" } else { "s" },
+                if st.ntfy { "on" } else { "off" },
+                if st.chat_online {
+                    "online"
+                } else {
+                    "connecting"
+                }
+            ),
+        ),
+        (None, Some(e)) => ("Not running".to_string(), e),
+        (None, None) if app.better_kumo_conflict || crate::bundled::better_kumo_running() => (
+            "Better Kumo is running".to_string(),
+            "Quit Better Kumo to move phones and agents to Kumo.".to_string(),
+        ),
+        (None, None) => ("Starting…".to_string(), String::new()),
+    };
+    let link = |label: &'static str, fragment: &'static str| {
+        button(text(label).size(theme::TEXT).font(theme::MEDIUM))
+            .padding([6, 12])
+            .style(theme::outline)
+            .on_press_maybe(status.is_some().then_some(Message::OpenRelayPage(fragment)))
+    };
+    let mut rows = vec![
+        setting_row(
+            "Status",
+            format!("{state}. {detail}"),
+            Space::new().width(0),
+        ),
+        setting_row(
+            "Phones",
+            "Pair the Better Kumo app on iPhone or Android: notifications, chat, the office.",
+            link("Pair a phone", "#phones"),
+        ),
+        setting_row(
+            "Everything else",
+            "Notifications per status, ntfy, AI agents (MCP), webhooks, meetings: the Better Kumo settings page.",
+            link("Open", ""),
+        ),
+        setting_row(
+            "Start at login",
+            "Open Kumo when you sign in to this computer.",
+            toggler(app.start_at_login)
+                .size(18)
+                .style(theme::toggle)
+                .on_toggle(|_| Message::ToggleStartAtLogin),
+        ),
+    ];
+    if crate::bundled::better_kumo_running() && status.is_none() {
+        rows.push(setting_row(
+            "Better Kumo",
+            "The tray app is running and holds the phone connection.",
+            button(
+                text("Quit Better Kumo")
+                    .size(theme::TEXT)
+                    .font(theme::MEDIUM),
+            )
+            .padding([6, 12])
+            .style(theme::primary)
+            .on_press(Message::QuitBetterKumo),
+        ));
+    }
+    section(
+        "Phones and AI agents",
+        "Better Kumo is built in: no tray app needed.",
+        rows,
+    )
+}
+
 /// Settings → Avatars and names: everything about how people look on the map.
 fn avatar_section(app: &App) -> Element<'_, Message> {
     let l = &app.settings.avatar;
@@ -721,6 +799,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let content = column![
         appearance_section(app),
         avatar_section(app),
+        bundled_section(app),
         section(
             "Notifications",
             "System notifications while Kumo is in the background, toasts while you use it.",

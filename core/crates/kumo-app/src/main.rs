@@ -7,6 +7,7 @@
 mod anim;
 mod app;
 mod backend;
+mod bundled;
 mod demo;
 mod icons;
 mod images;

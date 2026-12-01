@@ -3470,6 +3470,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 name = "kumo-app"
 version = "0.2.28"
 dependencies = [
+ "auto-launch",
  "bytes",
  "iana-time-zone",
  "iced",
@@ -3477,12 +3478,14 @@ dependencies = [
  "jiff",
  "jpeg-decoder",
  "kumo-core",
+ "kumo-relay",
  "libmimalloc-sys",
  "mimalloc",
  "notify-rust",
  "open",
  "serde",
  "serde_json",
+ "sysinfo",
  "tokio",
  "url",
 ]

@@ -998,6 +998,33 @@ pub async fn setup_from_desktop(path: &Path, cdp_url: &str) -> anyhow::Result<Co
     Ok(config)
 }
 
+/// Sets the Relay up for an app that is itself the Kumospace client (Kumo): from its signed-in
+/// session, for the space it has open, with no Desktop bridge over DevTools. An existing
+/// relay.toml (paired phones, ntfy, agents set up by Better Kumo) is kept as it is.
+pub async fn setup_from_session(
+    path: &Path,
+    session: kumo_core::AuthSession,
+    space: &str,
+) -> anyhow::Result<Config> {
+    let http = build_http_client()?;
+    let core_config = KumoConfig::default();
+    let auth = Arc::new(Auth::new(
+        FirebaseAuth::new(http.clone()),
+        Arc::new(MemorySessionStore::default()),
+    ));
+    auth.set_session(session).await?;
+    auth.refreshed_id_token()
+        .await
+        .context("the session could not be refreshed")?;
+    let api = KumoApi::new(http, core_config.api_base_url.clone(), auth);
+    let config = load_or_init(path, async || Ok(space.to_string())).await?;
+    if !is_signed_in(&config) {
+        let token = api.mint_login_token().await?;
+        login_with_token(path, &token).await?;
+    }
+    Ok(config)
+}
+
 async fn first_space(api: &KumoApi, cdp_url: &str) -> anyhow::Result<Option<String>> {
     let open = async {
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -1135,7 +1162,29 @@ pub async fn run(
     shutdown: impl Future<Output = ()> + Send + 'static,
     on_ready: impl FnOnce(Arc<Relay>),
 ) -> anyhow::Result<()> {
-    let config = Config::load(path)?;
+    run_with(path, shutdown, on_ready, true).await
+}
+
+/// The Relay inside an app that is itself the Kumospace client (Kumo): no Desktop bridge over
+/// DevTools, whatever relay.toml says (Better Kumo may have written one).
+pub async fn run_without_desktop(
+    path: &Path,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    on_ready: impl FnOnce(Arc<Relay>),
+) -> anyhow::Result<()> {
+    run_with(path, shutdown, on_ready, false).await
+}
+
+async fn run_with(
+    path: &Path,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    on_ready: impl FnOnce(Arc<Relay>),
+    desktop_bridge: bool,
+) -> anyhow::Result<()> {
+    let mut config = Config::load(path)?;
+    if !desktop_bridge {
+        config.desktop_cdp = None;
+    }
     std::fs::create_dir_all(config.data_dir())?;
     let bind = config.bind_address();
     let listener = tokio::net::TcpListener::bind(&bind)

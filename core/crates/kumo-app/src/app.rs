@@ -41,6 +41,9 @@ pub struct App {
     system_dark: bool,
     /// A theme being made or edited; the app shows it live while it is open.
     pub theme_editor: Option<ThemeDraft>,
+    /// Better Kumo is running: Kumo asks before starting its own copy of the Relay.
+    pub better_kumo_conflict: bool,
+    pub start_at_login: bool,
 }
 
 /// The four colours of a theme under edit, as typed (hex).
@@ -313,6 +316,12 @@ pub enum Message {
     SignedOut,
     // Shell
     SelectTheme(String),
+    QuitBetterKumo,
+    KeepBetterKumo,
+    BetterKumoGone,
+    ToggleStartAtLogin,
+    /// Opens one of the Relay's pages (Settings, pairing) in the browser.
+    OpenRelayPage(&'static str),
     Look(crate::look::Edit),
     NewTheme,
     EditTheme(String),
@@ -403,6 +412,8 @@ impl App {
             focused: true,
             system_dark: true,
             theme_editor: None,
+            better_kumo_conflict: false,
+            start_at_login: crate::bundled::start_at_login(),
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
@@ -540,7 +551,19 @@ impl App {
             .with_chat(|c| c.channels().unwrap_or_default())
             .unwrap_or_default();
         self.screen = Screen::Main(Box::new(main));
+        if crate::bundled::better_kumo_running() {
+            self.better_kumo_conflict = true;
+        } else {
+            self.start_bundled();
+        }
         self.want_chat_images()
+    }
+
+    /// Better Kumo's Relay in this process, for the space that is open.
+    fn start_bundled(&self) {
+        if let Some(space) = &self.settings.space {
+            self.backend.start_relay(space);
+        }
     }
 
     fn toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
@@ -757,6 +780,45 @@ impl App {
                     return Task::batch([self.want_office_images(), self.want_chat_images()]);
                 }
             }
+            Message::QuitBetterKumo => {
+                crate::bundled::quit_better_kumo();
+                self.better_kumo_conflict = false;
+                // Give it a moment to let go of the Relay's port.
+                return Task::perform(tokio::time::sleep(Duration::from_millis(1500)), |_| {
+                    Message::BetterKumoGone
+                });
+            }
+            Message::BetterKumoGone => {
+                if crate::bundled::better_kumo_running() {
+                    self.toast(
+                        "Better Kumo is still running",
+                        "Quit it from its menu, then reopen Kumo.",
+                    );
+                } else {
+                    self.start_bundled();
+                    self.toast(
+                        "Better Kumo closed",
+                        "Phones and AI agents now go through Kumo.",
+                    );
+                }
+            }
+            Message::KeepBetterKumo => self.better_kumo_conflict = false,
+            Message::ToggleStartAtLogin => {
+                let on = !self.start_at_login;
+                match crate::bundled::set_start_at_login(on) {
+                    Ok(()) => self.start_at_login = on,
+                    Err(e) => self.toast("Start at login", e),
+                }
+            }
+            Message::OpenRelayPage(fragment) => match self.backend.bundled.settings_url() {
+                Some(url) => {
+                    let _ = open::that_detached(format!("{url}{fragment}"));
+                }
+                None => self.toast(
+                    "Phones and agents are not running",
+                    "Close Better Kumo, or see Settings for the reason.",
+                ),
+            },
             Message::SelectTheme(id) => {
                 self.settings.theme = id;
                 self.settings.save(&self.backend.data_dir);
