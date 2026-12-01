@@ -17,7 +17,7 @@ pub enum Shape {
     Fit { w: u32, h: u32 },
     /// A square `size` pixels across with corners rounded by a quarter of the side: the
     /// official app's avatar (160 world px, 40 px radius).
-    Avatar { size: u32 },
+    Avatar { size: u32, corner: u8 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -94,6 +94,14 @@ impl Images {
             out.push(key);
         }
         out
+    }
+
+    /// Drops avatar textures masked with another corner radius than `corner`.
+    pub fn keep_avatars(&mut self, corner: u8) {
+        self.entries.retain(|k, _| match k.shape {
+            Shape::Avatar { corner: c, .. } => c == corner,
+            Shape::Fit { .. } => true,
+        });
     }
 
     pub fn loader(&self) -> Loader {
@@ -189,7 +197,7 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
                 img
             }
         }
-        Shape::Avatar { size } => {
+        Shape::Avatar { size, corner } => {
             let size = size.max(2);
             let side = iw.min(ih).max(1);
             let square = imageops::crop_imm(&img, (iw - side) / 2, (ih - side) / 2, side, side);
@@ -198,7 +206,7 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
             } else {
                 imageops::resize(&*square, size, size, imageops::FilterType::Triangle)
             };
-            round_corners(&mut sq, AVATAR_RADIUS);
+            round_corners(&mut sq, f32::from(corner.min(50)) / 100.0);
             sq
         }
     };
@@ -209,9 +217,6 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
         height,
     })
 }
-
-/// Corner radius of avatars as a fraction of their side (40 / 160 in the official app).
-pub const AVATAR_RADIUS: f32 = 0.25;
 
 /// Clears the corners outside a rounded square, with a one-pixel soft edge.
 fn round_corners(img: &mut image::RgbaImage, ratio: f32) {
@@ -263,10 +268,17 @@ mod tests {
 
     #[test]
     fn avatars_are_rounded_squares() {
-        let l = prepare(&png(100, 80), Shape::Avatar { size: 32 }).unwrap();
+        let l = prepare(
+            &png(100, 80),
+            Shape::Avatar {
+                size: 32,
+                corner: 25,
+            },
+        )
+        .unwrap();
         assert_eq!(l.size(), (32, 32));
         let mut img = image::RgbaImage::from_pixel(160, 160, image::Rgba([9, 9, 9, 255]));
-        round_corners(&mut img, AVATAR_RADIUS);
+        round_corners(&mut img, 0.25);
         assert_eq!(img.get_pixel(0, 0)[3], 0, "the corner is cut");
         assert_eq!(img.get_pixel(80, 0)[3], 255, "the edge's middle stays");
         assert_eq!(img.get_pixel(8, 8)[3], 0, "outside the 40 px arc");

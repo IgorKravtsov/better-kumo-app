@@ -9,16 +9,16 @@ use std::time::{Duration, Instant};
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Action, Cache, Frame, Geometry, Path, Stroke, Text};
 use iced::widget::image::FilterMethod;
-use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, alignment};
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, alignment, color};
 use kumo_core::space::{Avatar, FloorMap};
 
+use crate::icons::Icon;
 use crate::images::{Images, Key, Shape};
 use crate::theme;
 
 /// Avatars are this many world pixels across, as in the official app (a 160 px square with
 /// a 40 px corner radius, `div._avatar` measured on 2026-12-01).
 pub const AVATAR_SIZE: f32 = 160.0;
-const AVATAR_CORNER: f32 = 0.25;
 /// The avatar texture's side in pixels: sharp up to zoom ≈ 1.6 on a 1× screen.
 pub const AVATAR_TEXTURE: u32 = 256;
 /// Overhead furniture (lamps, plants hanging over desks) is drawn above people.
@@ -123,10 +123,21 @@ pub fn wanted_images(map: &FloorMap) -> Vec<Key> {
 pub fn avatar_key(url: &str) -> Key {
     Key {
         url: url.to_string(),
-        shape: Shape::Avatar {
-            size: AVATAR_TEXTURE,
-        },
+        shape: avatar_shape(),
     }
+}
+
+/// Avatar textures are pre-masked with the current look's corner.
+pub fn avatar_shape() -> Shape {
+    Shape::Avatar {
+        size: AVATAR_TEXTURE,
+        corner: crate::look::get().corner_pct(),
+    }
+}
+
+/// An avatar's side on screen at `zoom`.
+pub fn avatar_side(zoom: f32) -> f32 {
+    (AVATAR_SIZE * crate::look::get().scale * zoom).max(16.0)
 }
 
 fn sprite_image<'a>(
@@ -189,7 +200,7 @@ impl FloorView<'_> {
 
     fn avatar_under(&self, size: Size, screen: Point) -> Option<&Avatar> {
         let world = self.camera.to_world(size, screen);
-        let r = AVATAR_SIZE / 2.0;
+        let r = AVATAR_SIZE * crate::look::get().scale / 2.0;
         self.map
             .avatars_here()
             .map(|a| (a, self.position(a)))
@@ -345,10 +356,10 @@ impl FloorView<'_> {
 
     /// The hovered person, drawn on top of everything: a ring and their name.
     fn draw_highlight(&self, frame: &mut Frame, size: Size, a: &Avatar) {
-        let d = (AVATAR_SIZE * self.camera.zoom).max(16.0);
+        let d = avatar_side(self.camera.zoom);
         let center = self.camera.to_screen(size, self.position(a));
         outline(frame, center, d, 4.0, Color::WHITE);
-        name_plate(frame, a, center, d, self.camera.zoom);
+        name_plate(frame, display_name(a), center, d, &crate::look::get());
     }
 
     fn draw_overhead(&self, frame: &mut Frame, size: Size) {
@@ -375,7 +386,7 @@ impl FloorView<'_> {
     fn draw_avatars(&self, frame: &mut Frame, size: Size) {
         let cam = self.camera;
         let full = Rectangle::new(Point::ORIGIN, size);
-        let d = (AVATAR_SIZE * cam.zoom).max(16.0);
+        let d = avatar_side(cam.zoom);
         let mut people: Vec<&Avatar> = self.map.avatars_here().collect();
         people.sort_by(|a, b| self.position(a).y.total_cmp(&self.position(b).y));
 
@@ -408,42 +419,7 @@ impl FloorView<'_> {
             if !full.expand(d).contains(center) {
                 continue;
             }
-            let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
-            let square = Rectangle::new(top_left, Size::new(d, d));
-            match self.images.get(
-                &a.avatar_url,
-                Shape::Avatar {
-                    size: AVATAR_TEXTURE,
-                },
-            ) {
-                Some(img) => frame.draw_image(square, canvas::Image::new(img.handle.clone())),
-                None => {
-                    // The official app's fallback: one big letter on a colour.
-                    frame.fill(
-                        &Path::rounded_rectangle(
-                            top_left,
-                            Size::new(d, d),
-                            (d * AVATAR_CORNER).into(),
-                        ),
-                        theme::initials_bg(&a.name),
-                    );
-                    frame.fill_text(Text {
-                        content: a
-                            .name
-                            .chars()
-                            .next()
-                            .map(|c| c.to_uppercase().to_string())
-                            .unwrap_or_else(|| "?".into()),
-                        position: center,
-                        color: Color::WHITE,
-                        size: (d * 0.46).into(),
-                        font: theme::MEDIUM,
-                        align_x: alignment::Horizontal::Center.into(),
-                        align_y: alignment::Vertical::Center,
-                        ..Text::default()
-                    });
-                }
-            }
+            draw_avatar(frame, self.images, &a.avatar_url, &a.name, center, d);
             if self.selected == Some(a.id.as_str()) {
                 outline(frame, center, d, 4.0, theme::t().primary);
             }
@@ -454,7 +430,7 @@ impl FloorView<'_> {
     fn draw_labels(&self, frame: &mut Frame, size: Size) {
         let cam = self.camera;
         let full = Rectangle::new(Point::ORIGIN, size);
-        let d = (AVATAR_SIZE * cam.zoom).max(16.0);
+        let d = avatar_side(cam.zoom);
         let mut people: Vec<&Avatar> = self.map.avatars_here().collect();
         people.sort_by(|a, b| self.position(a).y.total_cmp(&self.position(b).y));
         for a in people {
@@ -463,15 +439,26 @@ impl FloorView<'_> {
                 continue;
             }
             let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
-            if a.hand_raised {
-                badge(frame, top_left, "✋");
+            let look = crate::look::get();
+            if !look.badges {
+            } else if a.hand_raised {
+                status_badge(frame, center, d, color!(0xe1e51b), Color::BLACK, Icon::Hand);
+            } else if a.availability == "away" {
+                status_badge(
+                    frame,
+                    center,
+                    d,
+                    color!(0xdc8250),
+                    Color::WHITE,
+                    Icon::Coffee,
+                );
             }
             if let Some(e) = &a.emoji {
-                badge(frame, Point::new(center.x + d / 2.0, top_left.y), e);
+                badge(frame, top_left, e);
             }
             let highlighted = self.selected == Some(a.id.as_str());
             if (self.show_names && cam.zoom > 0.15) || highlighted || a.is_self {
-                name_plate(frame, a, center, d, cam.zoom);
+                name_plate(frame, display_name(a), center, d, &look);
             }
         }
     }
@@ -484,45 +471,113 @@ fn outline(frame: &mut Frame, center: Point, d: f32, gap: f32, color: Color) {
         &Path::rounded_rectangle(
             Point::new(center.x - side / 2.0, center.y - side / 2.0),
             Size::new(side, side),
-            (side * AVATAR_CORNER).into(),
+            (side * crate::look::get().corner).into(),
         ),
         Stroke::default().with_width(2.5).with_color(color),
     );
 }
 
-/// The official app's name plate: a dark pill over the avatar's bottom edge, here with the
-/// availability dot in front of the name.
-fn name_plate(frame: &mut Frame, a: &Avatar, center: Point, d: f32, zoom: f32) {
-    let name = if a.is_self { "You" } else { a.name.as_str() };
-    let size = (13.0 * zoom).clamp(12.0, 15.0);
-    let h = size + 10.0;
-    let dot = size * 0.55;
-    let w = (name.chars().count() as f32 * size * 0.6 + dot + 24.0).min(d * 1.8);
-    let at = Point::new(center.x, center.y + d / 2.0 - h * 0.15);
-    let left = at.x - w / 2.0;
+fn display_name(a: &Avatar) -> &str {
+    if a.is_self { "You" } else { a.name.as_str() }
+}
+
+/// An avatar: the photo (pre-masked to the look's corner), or one big letter on a colour as
+/// the official app shows without a photo.
+pub fn draw_avatar(
+    frame: &mut Frame,
+    images: &Images,
+    url: &str,
+    name: &str,
+    center: Point,
+    d: f32,
+) {
+    let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
+    match images.get(url, avatar_shape()) {
+        Some(img) => frame.draw_image(
+            Rectangle::new(top_left, Size::new(d, d)),
+            canvas::Image::new(img.handle.clone()),
+        ),
+        None => {
+            frame.fill(
+                &Path::rounded_rectangle(
+                    top_left,
+                    Size::new(d, d),
+                    (d * crate::look::get().corner).into(),
+                ),
+                theme::initials_bg(name),
+            );
+            frame.fill_text(Text {
+                content: name
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "?".into()),
+                position: center,
+                color: Color::WHITE,
+                size: (d * 0.46).into(),
+                font: theme::MEDIUM,
+                align_x: alignment::Horizontal::Center.into(),
+                align_y: alignment::Vertical::Center,
+                ..Text::default()
+            });
+        }
+    }
+}
+
+/// The name plate, in avatar units (the avatar is 160 at scale 1) so it grows with it. The
+/// default look is the official app's, measured on the live app (2026-12-01): a solid black
+/// pill, radius 16, padding 4 around a 24 high line, 14 px text at weight 400 in `#faf9f5`,
+/// at most 150 % of the avatar wide, over the avatar's bottom edge. The official font is
+/// Akkurat (licensed); Inter stands in.
+pub fn name_plate(frame: &mut Frame, name: &str, center: Point, d: f32, look: &crate::look::Look) {
+    let s = d / AVATAR_SIZE;
+    let chars = name.chars().count().max(1) as f32;
+    let max_w = d * 1.5;
+    // Inter averages about 0.56 em per character in names; a long name gets a smaller font
+    // rather than spilling out of the plate (the official app cuts it with an ellipsis).
+    let font = (look.size * s)
+        .min((max_w - 24.0 * s) / (chars * 0.56))
+        .max(8.0);
+    let h = (font * 1.15 + 18.0 * s).max(font + 8.0);
+    let w = (chars * font * 0.56 + 24.0 * s).max(h).min(max_w);
+    let top = center.y + d / 2.0 - 6.0 * s;
     frame.fill(
         &Path::rounded_rectangle(
-            Point::new(left, at.y - h / 2.0),
+            Point::new(center.x - w / 2.0, top),
             Size::new(w, h),
-            (h / 2.0).into(),
+            (look.plate_radius * s).min(h / 2.0).into(),
         ),
-        theme::NAME_BG,
-    );
-    frame.fill(
-        &Path::circle(Point::new(left + 9.0 + dot / 2.0, at.y), dot / 2.0),
-        theme::availability(&a.availability),
+        look.plate,
     );
     frame.fill_text(Text {
         content: name.to_string(),
-        position: Point::new(left + 9.0 + dot + 6.0, at.y),
-        color: Color::WHITE,
-        size: size.into(),
-        font: theme::MEDIUM,
+        position: Point::new(center.x, top + h / 2.0),
+        color: look.text,
+        size: font.into(),
+        font: look.font,
         max_width: f32::INFINITY,
-        align_x: alignment::Horizontal::Left.into(),
+        align_x: alignment::Horizontal::Center.into(),
         align_y: alignment::Vertical::Center,
         ..Text::default()
     });
+}
+
+/// The official app's status badge: a 56 circle with a 2 px white ring on the avatar's top
+/// right corner (20 outside it), with an icon.
+pub fn status_badge(frame: &mut Frame, center: Point, d: f32, bg: Color, fg: Color, glyph: Icon) {
+    let s = d / AVATAR_SIZE;
+    let at = Point::new(center.x + 72.0 * s, center.y - 72.0 * s);
+    let r = 28.0 * s;
+    frame.fill(&Path::circle(at, r + 2.0 * s), Color::WHITE);
+    frame.fill(&Path::circle(at, r), bg);
+    let icon = r * 1.05;
+    frame.draw_svg(
+        Rectangle::new(
+            Point::new(at.x - icon / 2.0, at.y - icon / 2.0),
+            Size::new(icon, icon),
+        ),
+        iced::advanced::svg::Svg::new(glyph.handle()).color(fg),
+    );
 }
 
 fn tiles(

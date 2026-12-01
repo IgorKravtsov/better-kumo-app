@@ -2,15 +2,19 @@
 //! of rows separated by hairlines, with a label, a hint and a control on the right.
 
 use iced::widget::{
-    Space, button, column, container, row, scrollable, text, text_input, toggler, tooltip,
+    Canvas, Space, button, canvas, column, container, row, scrollable, slider, text, text_input,
+    toggler, tooltip,
 };
-use iced::{Alignment, Border, Color, Element, Length};
+use iced::{Alignment, Border, Color, Element, Length, color};
 
 use crate::app::{App, Main, Message, SettingKey, ThemeDraft};
 use crate::icons::{Icon, icon};
+use crate::look::{Edit, NameFont, NameWeight, Preset};
 use crate::theme::{self, DARK, LIGHT, Tokens, t};
 use crate::themes;
 use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle, tip};
+
+pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
 
 fn setting_row<'a>(
     title: &'a str,
@@ -359,6 +363,294 @@ fn editor(d: &ThemeDraft) -> Element<'_, Message> {
     .into()
 }
 
+/// A live sample of the avatar look: you, and a colleague without a photo who is away.
+struct AvatarPreview<'a> {
+    images: &'a crate::images::Images,
+    me_url: String,
+    me_name: String,
+}
+
+impl canvas::Program<Message> for AvatarPreview<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &iced::Renderer,
+        _: &iced::Theme,
+        bounds: iced::Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use crate::ui::map::{AVATAR_SIZE, draw_avatar, name_plate, status_badge};
+        let look = crate::look::get();
+        // Avatars first, then plates and badges in a second geometry: iced draws a
+        // geometry's meshes before its images.
+        let mut floor = canvas::Frame::new(renderer, bounds.size());
+        floor.fill_rectangle(iced::Point::ORIGIN, bounds.size(), color!(0xd8c3a0));
+        let d = (AVATAR_SIZE * 0.62 * look.scale).max(16.0);
+        let me = iced::Point::new(bounds.width * 0.32, bounds.height * 0.46);
+        let other = iced::Point::new(bounds.width * 0.68, bounds.height * 0.46);
+        draw_avatar(&mut floor, self.images, &self.me_url, &self.me_name, me, d);
+        draw_avatar(&mut floor, self.images, "", "Kirill Hryhorenko", other, d);
+        let mut labels = canvas::Frame::new(renderer, bounds.size());
+        name_plate(&mut labels, &self.me_name, me, d, &look);
+        name_plate(&mut labels, "Kirill Hryhorenko", other, d, &look);
+        if look.badges {
+            status_badge(
+                &mut labels,
+                other,
+                d,
+                color!(0xdc8250),
+                Color::WHITE,
+                Icon::Coffee,
+            );
+        }
+        vec![floor.into_geometry(), labels.into_geometry()]
+    }
+}
+
+fn slider_row<'a>(
+    title: &'a str,
+    range: std::ops::RangeInclusive<f32>,
+    value: f32,
+    step: f32,
+    shown: String,
+    on_change: fn(f32) -> Edit,
+) -> Element<'a, Message> {
+    row![
+        text(title).size(theme::TEXT).font(theme::MEDIUM).width(130),
+        slider(range, value, move |v| Message::Look(on_change(v)))
+            .step(step)
+            .width(Length::Fill),
+        text(shown)
+            .size(theme::TEXT_SM)
+            .color(t().muted)
+            .width(48)
+            .align_x(iced::alignment::Horizontal::Right),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn choice_row<'a, T: Copy + PartialEq + 'a>(
+    title: &'a str,
+    options: &'a [T],
+    current: T,
+    label: fn(T) -> &'static str,
+    on_pick: fn(T) -> Edit,
+) -> Element<'a, Message> {
+    let items = row(options.iter().map(|o| {
+        button(text(label(*o)).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([5, 12])
+            .style(theme::segment(*o == current))
+            .on_press(Message::Look(on_pick(*o)))
+            .into()
+    }))
+    .spacing(2);
+    row![
+        text(title).size(theme::TEXT).font(theme::MEDIUM).width(130),
+        container(items).padding(2).style(theme::track),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn hex_row<'a>(
+    title: &'a str,
+    value: &'a str,
+    picks: &'static [&'static str],
+    on_change: fn(String) -> Edit,
+) -> Element<'a, Message> {
+    let current = themes::parse_hex(value);
+    let chip = move |c: Color, size: f32, ring: bool| {
+        container(Space::new().width(size).height(size)).style(move |_| container::Style {
+            background: Some(c.into()),
+            border: Border {
+                color: if ring { t().primary } else { t().input },
+                width: if ring { 2.0 } else { 1.0 },
+                radius: 6.0.into(),
+            },
+            ..container::Style::default()
+        })
+    };
+    let quick = row(picks.iter().filter_map(|hex| {
+        let c = themes::parse_hex(hex)?;
+        Some(
+            button(chip(c, 18.0, current == Some(c)))
+                .padding(1)
+                .style(theme::plain)
+                .on_press(Message::Look(on_change((*hex).to_string())))
+                .into(),
+        )
+    }))
+    .spacing(4);
+    row![
+        text(title).size(theme::TEXT).font(theme::MEDIUM).width(130),
+        chip(current.unwrap_or(Color::TRANSPARENT), 24.0, false),
+        text_input("#rrggbb", value)
+            .on_input(move |v| Message::Look(on_change(v)))
+            .size(theme::TEXT)
+            .padding([5, 8])
+            .width(92)
+            .style(move |th, st| {
+                let mut s = theme::input(th, st);
+                if current.is_none() {
+                    s.border.color = t().destructive;
+                }
+                s
+            }),
+        quick,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Settings → Avatars and names: everything about how people look on the map.
+fn avatar_section(app: &App) -> Element<'_, Message> {
+    let l = &app.settings.avatar;
+    let me = match &app.screen {
+        crate::app::Screen::Main(m) => m.office.me(),
+        _ => None,
+    };
+    let preview = Canvas::new(AvatarPreview {
+        images: &app.images,
+        me_url: me.map(|p| p.avatar_url.clone()).unwrap_or_default(),
+        me_name: me.map_or("You".to_string(), |p| p.name.clone()),
+    })
+    .width(Length::Fill)
+    .height(190);
+    let presets = row(Preset::ALL.map(|p| {
+        let on = p.look() == *l;
+        button(text(p.label()).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([5, 12])
+            .style(theme::segment(on))
+            .on_press(Message::Look(Edit::Preset(p)))
+            .into()
+    }))
+    .spacing(2);
+    let body = column![
+        container(preview).clip(true).style(|_| container::Style {
+            border: Border {
+                color: t().border,
+                width: 1.0,
+                radius: theme::RADIUS.into(),
+            },
+            ..container::Style::default()
+        }),
+        row![
+            text("Preset")
+                .size(theme::TEXT)
+                .font(theme::MEDIUM)
+                .width(130),
+            container(presets).padding(2).style(theme::track),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+        slider_row(
+            "Corners",
+            0.0..=0.5,
+            l.corner,
+            0.01,
+            match (l.corner * 100.0).round() as u8 {
+                0 => "Square".into(),
+                50 => "Round".into(),
+                n => format!("{n}%"),
+            },
+            Edit::Corner
+        ),
+        slider_row(
+            "Avatar size",
+            0.6..=1.4,
+            l.scale,
+            0.05,
+            format!("{}%", (l.scale * 100.0).round()),
+            Edit::Scale
+        ),
+        choice_row(
+            "Name font",
+            &NameFont::ALL,
+            l.font,
+            NameFont::label,
+            Edit::Font
+        ),
+        choice_row(
+            "Name weight",
+            &NameWeight::ALL,
+            l.weight,
+            NameWeight::label,
+            Edit::Weight
+        ),
+        slider_row(
+            "Name size",
+            10.0..=22.0,
+            l.size,
+            0.5,
+            format!("{}", l.size),
+            Edit::Size
+        ),
+        hex_row(
+            "Name colour",
+            &l.text,
+            &[
+                "#faf9f5", "#ffffff", "#e5e7eb", "#fde68a", "#bbf7d0", "#111111"
+            ],
+            Edit::Text
+        ),
+        hex_row(
+            "Plate colour",
+            &l.plate,
+            &[
+                "#000000", "#18181b", "#1e3a8a", "#14532d", "#7c2d12", "#ffffff"
+            ],
+            Edit::Plate
+        ),
+        slider_row(
+            "Plate opacity",
+            0.0..=1.0,
+            l.plate_opacity,
+            0.05,
+            format!("{}%", (l.plate_opacity * 100.0).round()),
+            Edit::PlateOpacity
+        ),
+        slider_row(
+            "Plate corners",
+            0.0..=16.0,
+            l.plate_radius,
+            1.0,
+            format!("{}", l.plate_radius),
+            Edit::PlateRadius
+        ),
+        row![
+            column![
+                label("Status badges").font(theme::MEDIUM),
+                muted("Away and raised hand, on the avatar's corner"),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            toggler(l.badges)
+                .size(18)
+                .style(theme::toggle)
+                .on_toggle(|on| Message::Look(Edit::Badges(on))),
+        ]
+        .align_y(Alignment::Center),
+    ]
+    .spacing(14)
+    .padding(16);
+    column![
+        column![
+            heading("Avatars and names", theme::TITLE),
+            muted("How people look on the map. Kumospace is the official app's look."),
+        ]
+        .spacing(2),
+        container(body).width(Length::Fill).style(theme::card),
+    ]
+    .spacing(10)
+    .into()
+}
+
 fn appearance_section(app: &App) -> Element<'_, Message> {
     let body: Element<_> = match &app.theme_editor {
         Some(d) => container(editor(d))
@@ -428,6 +720,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     });
     let content = column![
         appearance_section(app),
+        avatar_section(app),
         section(
             "Notifications",
             "System notifications while Kumo is in the background, toasts while you use it.",
@@ -510,6 +803,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     ]
     .spacing(24);
     scrollable(container(content).padding([20, 20]))
+        .id(SETTINGS_SCROLL)
         .height(Length::Shrink)
         .width(Length::Fill)
         .style(theme::scrollbar)

@@ -15,6 +15,7 @@ pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -
         url,
         Shape::Avatar {
             size: crate::ui::map::AVATAR_TEXTURE,
+            corner: crate::look::get().corner_pct(),
         },
     ) {
         Some(img) => image(img.handle.clone()).width(size).height(size).into(),
@@ -33,7 +34,7 @@ pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -
             .style(move |_| container::Style {
                 background: Some(bg.into()),
                 border: Border {
-                    radius: (size * crate::images::AVATAR_RADIUS).into(),
+                    radius: (size * crate::look::get().corner).into(),
                     ..Border::default()
                 },
                 ..container::Style::default()

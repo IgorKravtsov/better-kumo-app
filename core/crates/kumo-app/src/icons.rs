@@ -15,6 +15,8 @@ pub enum Icon {
     ChevronDown,
     ChevronRight,
     CircleDot,
+    Coffee,
+    Hand,
     Hash,
     House,
     Layers,
@@ -53,12 +55,14 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 40] = [
+    const ALL: [Icon; 42] = [
         Icon::ArrowLeft,
         Icon::Bell,
         Icon::ChevronDown,
         Icon::ChevronRight,
         Icon::CircleDot,
+        Icon::Coffee,
+        Icon::Hand,
         Icon::Hash,
         Icon::House,
         Icon::Layers,
@@ -103,6 +107,8 @@ impl Icon {
             Icon::ChevronDown => include_bytes!("../assets/icons/chevron-down.svg"),
             Icon::ChevronRight => include_bytes!("../assets/icons/chevron-right.svg"),
             Icon::CircleDot => include_bytes!("../assets/icons/circle-dot.svg"),
+            Icon::Coffee => include_bytes!("../assets/icons/coffee.svg"),
+            Icon::Hand => include_bytes!("../assets/icons/hand.svg"),
             Icon::Hash => include_bytes!("../assets/icons/hash.svg"),
             Icon::House => include_bytes!("../assets/icons/house.svg"),
             Icon::Layers => include_bytes!("../assets/icons/layers.svg"),

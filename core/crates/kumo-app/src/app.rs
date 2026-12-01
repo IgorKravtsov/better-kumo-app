@@ -313,6 +313,7 @@ pub enum Message {
     SignedOut,
     // Shell
     SelectTheme(String),
+    Look(crate::look::Edit),
     NewTheme,
     EditTheme(String),
     DeleteTheme(String),
@@ -404,6 +405,7 @@ impl App {
             theme_editor: None,
         };
         app.apply_theme();
+        crate::look::set(&app.settings.avatar);
         let task = app.after_sign_in();
         (
             app,
@@ -490,7 +492,17 @@ impl App {
                 });
                 self.apply_theme();
             }
+            let scroll_to_avatars = show.contains("avatars");
+            if scroll_to_avatars {
+                main.settings_dialog.go_mut(true, now);
+            }
             self.screen = Screen::Main(Box::new(main));
+            if scroll_to_avatars {
+                return iced::widget::operation::scroll_to(
+                    ui::settings::SETTINGS_SCROLL,
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 420.0 },
+                );
+            }
             return Task::none();
         }
         if self.backend.session().is_none() {
@@ -728,6 +740,22 @@ impl App {
                     can_import: Backend::importable_session().is_some(),
                     ..SignIn::default()
                 });
+            }
+            Message::Look(change) => {
+                let before = crate::look::get().corner_pct();
+                self.settings.avatar.apply(change);
+                crate::look::set(&self.settings.avatar);
+                self.settings.save(&self.backend.data_dir);
+                let corner = crate::look::get().corner_pct();
+                if let Screen::Main(m) = &self.screen {
+                    m.redraw_map();
+                }
+                if corner != before {
+                    // Avatar textures are pre-masked: drop the old corner, load the new one
+                    // (from the disk cache).
+                    self.images.keep_avatars(corner);
+                    return Task::batch([self.want_office_images(), self.want_chat_images()]);
+                }
             }
             Message::SelectTheme(id) => {
                 self.settings.theme = id;

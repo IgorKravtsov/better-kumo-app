@@ -41,6 +41,8 @@ pub struct Settings {
     /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
     pub theme: String,
     pub custom_themes: Vec<crate::themes::CustomTheme>,
+    /// How avatars and name plates look (Settings → Avatars).
+    pub avatar: crate::look::AvatarLook,
 }
 
 impl Default for Settings {
@@ -56,6 +58,7 @@ impl Default for Settings {
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
+            avatar: crate::look::AvatarLook::official(),
         }
     }
 }
