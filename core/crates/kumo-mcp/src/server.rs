@@ -1290,7 +1290,7 @@ const REMOTE_CLI: &str = "It finds this server and its token in a file the user 
 
 fn download_how(channel: &str, message_id: i64) -> String {
     format!(
-        "To save the file on your computer, run `kumo-mcp download --channel {} --message-id {message_id}` in a shell there (add `--output FILE` to choose the name); it prints the saved path. {REMOTE_CLI}",
+        "To save the file on your computer, run `kumo-mcp download --channel {} --message-id {message_id}` in a POSIX shell there (on Windows, Git Bash) (add `--output FILE` to choose the name); it prints the saved path. {REMOTE_CLI}",
         shell_quote(channel)
     )
 }

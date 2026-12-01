@@ -99,7 +99,9 @@ impl Remote {
 }
 
 fn client() -> anyhow::Result<reqwest::Client> {
+    // A redirect could carry an upload's bytes to another server.
     Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT)
         .user_agent(concat!("kumo-mcp/", env!("CARGO_PKG_VERSION")))
         .build()?)
@@ -237,32 +239,37 @@ async fn stream(
 }
 
 pub async fn upload(path: &Path, file: &Path) -> anyhow::Result<()> {
+    use std::io::Read;
     let remote = load(path)?;
     let name = file
         .file_name()
         .and_then(|n| n.to_str())
         .with_context(|| format!("{} has no usable file name", file.display()))?;
-    let meta =
-        std::fs::metadata(file).with_context(|| format!("cannot read {}", file.display()))?;
-    if !meta.is_file() {
+    let cannot = || format!("cannot read {}", file.display());
+    let opened = std::fs::File::open(file).with_context(cannot)?;
+    if !opened.metadata().with_context(cannot)?.is_file() {
         bail!("{} is not a file", file.display());
     }
-    if meta.len() > MAX_UPLOAD_BYTES {
+    // Limited on the read itself: the file may grow after its size was checked.
+    let mut bytes = Vec::new();
+    opened
+        .take(MAX_UPLOAD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(cannot)?;
+    if bytes.len() as u64 > MAX_UPLOAD_BYTES {
         bail!(
             "{} is larger than {} MB",
             file.display(),
             MAX_UPLOAD_BYTES / 1024 / 1024
         );
     }
-    let bytes = std::fs::read(file).with_context(|| format!("cannot read {}", file.display()))?;
     let url = remote.endpoint(&format!("files/{}", url_encode(name)))?;
-    let response = remote
+    let mut response = remote
         .send(client()?.put(url).body(bytes), TRANSFER)
         .await?;
-    let mut response = response;
-    let body = tokio::time::timeout(ANSWER, read_bounded(&mut response, MAX_ERROR_BODY))
+    let body = tokio::time::timeout(ANSWER, read_answer(&mut response))
         .await
-        .map_err(|_| anyhow::anyhow!("the server did not finish its answer"))?;
+        .map_err(|_| anyhow::anyhow!("the server did not finish its answer"))??;
     let answer: Value = serde_json::from_slice(&body).context("the server's answer is not JSON")?;
     println!("{answer}");
     Ok(())
@@ -279,7 +286,8 @@ pub async fn download(
     url.query_pairs_mut()
         .append_pair("channel", channel)
         .append_pair("message_id", &message_id.to_string());
-    let mut response = remote.send(client()?.get(url), ANSWER).await?;
+    // The server answers only once it has fetched the whole file from Kumospace.
+    let mut response = remote.send(client()?.get(url), TRANSFER).await?;
     let header = |name| {
         response
             .headers()
@@ -287,24 +295,27 @@ pub async fn download(
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
     };
+    let disposition = header(reqwest::header::CONTENT_DISPOSITION);
+    // A proxy's login page also answers 200; only the server's own answer names an attachment.
+    if response.status() != reqwest::StatusCode::OK
+        || !disposition
+            .as_deref()
+            .is_some_and(|d| d.trim_start().starts_with("attachment"))
+    {
+        bail!(
+            "{} did not answer with a file ({}); is the saved URL a kumo-mcp serve-http?",
+            remote.url,
+            response.status()
+        );
+    }
     let mime_type = header(reqwest::header::CONTENT_TYPE);
-    let target = match output {
-        Some(output) => output,
-        None => PathBuf::from(file_name(
-            header(reqwest::header::CONTENT_DISPOSITION).as_deref(),
-        )),
-    };
-    // Never replace a file: the name comes from the message's sender.
+    let target = output.unwrap_or_else(|| PathBuf::from(file_name(disposition.as_deref())));
+    let partial = partial_path(&target)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&target)
-        .with_context(|| {
-            format!(
-                "cannot create {}; if it exists, pass another --output",
-                target.display()
-            )
-        })?;
+        .open(&partial)
+        .with_context(|| format!("cannot create {}", partial.display()))?;
     let written = async {
         let mut bytes = 0u64;
         while let Some(chunk) = tokio::time::timeout(ANSWER, response.chunk())
@@ -316,23 +327,37 @@ pub async fn download(
             bytes += chunk.len() as u64;
         }
         file.sync_all()?;
+        drop(file);
+        // A hard link never replaces a file, unlike a rename; the name comes from the sender.
+        std::fs::hard_link(&partial, &target).with_context(|| {
+            format!(
+                "cannot create {}; if it exists, pass another --output",
+                target.display()
+            )
+        })?;
         anyhow::Ok(bytes)
     }
     .await;
-    let bytes = match written {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            drop(file);
-            let _ = std::fs::remove_file(&target);
-            return Err(e.context(format!("download of {} failed", target.display())));
-        }
-    };
+    let _ = std::fs::remove_file(&partial);
+    let bytes = written.with_context(|| format!("download of {} failed", target.display()))?;
     let saved = std::path::absolute(&target).unwrap_or(target);
     println!(
         "{}",
         json!({ "path": saved.display().to_string(), "bytes": bytes, "type": mime_type })
     );
     Ok(())
+}
+
+/// A hidden file next to `target` that receives the download until it is complete.
+fn partial_path(target: &Path) -> anyhow::Result<PathBuf> {
+    let mut suffix = [0u8; 6];
+    getrandom::fill(&mut suffix).map_err(|e| anyhow::anyhow!("no system randomness: {e}"))?;
+    let suffix: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
+    let name = target
+        .file_name()
+        .with_context(|| format!("{} is not a file name", target.display()))?
+        .to_string_lossy();
+    Ok(target.with_file_name(format!(".{name}.{suffix}.part")))
 }
 
 /// The file name from `Content-Disposition`, reduced to one safe path component.
@@ -425,6 +450,22 @@ fn percent_decode(text: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+/// The whole answer of a successful request, which is small; anything else is an error.
+async fn read_answer(response: &mut reqwest::Response) -> anyhow::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .context("the server's answer broke off")?
+    {
+        if body.len() + chunk.len() > MAX_ERROR_BODY {
+            bail!("the server's answer is longer than {MAX_ERROR_BODY} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 async fn read_bounded(response: &mut reqwest::Response, max: usize) -> Vec<u8> {
@@ -703,6 +744,52 @@ mod tests {
         let again = download(&saved, "chat a&b", 7, Some(out.clone())).await;
         assert!(again.is_err(), "an existing file was replaced");
         assert_eq!(std::fs::read(&out).unwrap(), b"PDF!");
+    }
+
+    #[tokio::test]
+    async fn only_a_real_attachment_is_saved_and_uploads_never_follow_redirects() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/attachment",
+                axum::routing::get(|| async { "<html>please sign in</html>" }),
+            )
+            .route(
+                "/files/{name}",
+                axum::routing::put(|| async {
+                    (
+                        axum::http::StatusCode::TEMPORARY_REDIRECT,
+                        [("location", "http://example.invalid/steal")],
+                    )
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join(REMOTE_FILE);
+        let remote = Remote {
+            url: format!("http://{address}/mcp"),
+            token: "t".repeat(64),
+        };
+        http::write_private(&saved, &toml::to_string(&remote).unwrap()).unwrap();
+        let out = dir.path().join("got.pdf");
+        let err = download(&saved, "c", 1, Some(out.clone()))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("did not answer with a file"),
+            "{err}"
+        );
+        let file = dir.path().join("a.pdf");
+        std::fs::write(&file, b"secret").unwrap();
+        let err = upload(&saved, &file).await.unwrap_err();
+        assert!(err.to_string().contains("307"), "{err}");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != REMOTE_FILE && n != "a.pdf")
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[tokio::test]
