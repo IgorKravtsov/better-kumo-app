@@ -101,6 +101,7 @@ fn dock_item<'a>(
         ]
         .spacing(4)
         .align_x(Alignment::Center)
+        .width(Length::Fill)
         .into()
     };
     let hint = if compact {
@@ -288,6 +289,7 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
         ]
         .spacing(4)
         .align_x(Alignment::Center)
+        .width(Length::Fill)
         .into()
     };
     let status_item = button(status_content)
@@ -460,7 +462,8 @@ fn chat_button(m: &Main) -> Element<'_, Message> {
                 .color(t().foreground)
         ]
         .spacing(4)
-        .align_x(Alignment::Center),
+        .align_x(Alignment::Center)
+        .width(Length::Fill),
     )
     .width(64)
     .padding([7, 0])
