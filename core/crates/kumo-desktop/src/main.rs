@@ -692,7 +692,7 @@ fn main() {
     #[allow(unused_mut)]
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let mut windows = Windows::new();
+    let mut windows = Windows::new(settings_path.clone());
     let mut gatherer = Gatherer::new();
     let mut last_view: Option<Instant> = None;
     let mut open_windows = (false, false);
@@ -718,6 +718,16 @@ fn main() {
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
+        match &event {
+            // Quit from the Dock ends the app without closing its windows first.
+            Event::LoopDestroyed => windows.remember_sizes(),
+            Event::WindowEvent {
+                window_id,
+                event: WindowEvent::Resized(_),
+                ..
+            } => windows.track_size(*window_id),
+            _ => {}
+        }
         if let Event::NewEvents(StartCause::Init) = event {
             let (menu, built) = build_menu(&updater);
             tray_menu = Some(menu.clone());
@@ -739,6 +749,7 @@ fn main() {
         }
 
         if quitting.is_none() && terminated.load(Ordering::Relaxed) {
+            windows.remember_sizes();
             let _ = stop_tx.send(true);
             quitting = Some(Instant::now());
         }
@@ -878,6 +889,8 @@ fn main() {
             refresh_update(menu, items, &updater, &update, deferred);
         }
         if !deferred && let UpdateState::Installed(relaunch) = &update {
+            // Before the new version starts and reads them.
+            windows.remember_sizes();
             match relaunch.spawn() {
                 Ok(()) => {
                     let _ = stop_tx.send(true);
@@ -975,6 +988,7 @@ fn main() {
                     updater.update_in_terminal(version.into());
                 }
             } else if id == items.quit.id() {
+                cx.windows.remember_sizes();
                 let _ = stop_tx.send(true);
                 quitting = Some(Instant::now());
             }

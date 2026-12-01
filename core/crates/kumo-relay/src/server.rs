@@ -599,8 +599,15 @@ async fn mcp_setup(
     headers: HeaderMap,
 ) -> LocalResult<Json<McpSettings>> {
     local_call(&peer, &headers, s.config.port())?;
+    let setup = tokio::task::spawn_blocking(|| {
+        let mut setup = crate::mcp_setup::current();
+        crate::mcp_setup::probe(&mut setup.remote);
+        setup
+    })
+    .await
+    .unwrap_or_else(|_| crate::mcp_setup::current());
     Ok(Json(McpSettings {
-        setup: crate::mcp_setup::current(),
+        setup,
         outdated: s.relay.stale_mcp().map(|m| m.notice()),
     }))
 }

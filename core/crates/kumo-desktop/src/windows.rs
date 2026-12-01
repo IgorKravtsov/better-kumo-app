@@ -14,6 +14,8 @@ use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 use crate::actions;
 
 const GUIDE: &str = include_str!("guide.html");
+const MIN_WIDTH: f64 = 720.0;
+const MIN_HEIGHT: f64 = 480.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -32,11 +34,16 @@ struct Open {
     webview: WebView,
     loaded: Arc<AtomicBool>,
     sent: Option<String>,
+    /// The last size while neither maximized, full screen nor minimized, kept when it becomes one.
+    ordinary_size: Option<LogicalSize<f64>>,
+    /// The size the window was shrunk to so it fits its display; not saved over the size asked for.
+    fitted: Option<LogicalSize<f64>>,
 }
 
 pub struct Windows {
     open: HashMap<WindowId, Open>,
     context: WebContext,
+    settings_path: PathBuf,
 }
 
 pub fn guide_page() -> String {
@@ -70,6 +77,27 @@ fn may_navigate(kind: Kind, settings_page: &str, loaded: bool, url: &str) -> boo
     }
 }
 
+/// A size remembered on a larger display is shrunk to the display the window opened on.
+fn fit_to_display(window: &Window) -> Option<LogicalSize<f64>> {
+    let monitor = window.current_monitor()?;
+    let screen: LogicalSize<f64> = monitor.size().to_logical(monitor.scale_factor());
+    let size: LogicalSize<f64> = window.inner_size().to_logical(window.scale_factor());
+    let fitted = LogicalSize::new(
+        size.width.min(screen.width - 40.0).max(MIN_WIDTH),
+        size.height.min(screen.height - 80.0).max(MIN_HEIGHT),
+    );
+    if fitted.width >= size.width && fitted.height >= size.height {
+        return None;
+    }
+    window.set_inner_size(fitted);
+    Some(fitted)
+}
+
+fn ordinary_size(window: &Window) -> Option<LogicalSize<f64>> {
+    let special = window.is_maximized() || window.is_minimized() || window.fullscreen().is_some();
+    (!special).then(|| window.inner_size().to_logical(window.scale_factor()))
+}
+
 /// WebView2's default data folder is next to the program, which is not writable under Program Files.
 fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -84,10 +112,11 @@ fn data_dir() -> PathBuf {
 }
 
 impl Windows {
-    pub fn new() -> Self {
+    pub fn new(settings_path: PathBuf) -> Self {
         Self {
             open: HashMap::new(),
             context: WebContext::new(Some(data_dir())),
+            settings_path,
         }
     }
 
@@ -122,12 +151,19 @@ impl Windows {
         let first = self.open.is_empty();
         let (title, width, height) = match kind {
             Kind::Guide => ("Set up Better Kumo", 880.0, 620.0),
-            Kind::Settings => ("Better Kumo Settings", 880.0, 640.0),
+            Kind::Settings => {
+                let (width, height) = crate::settings::settings_window_size(&self.settings_path)
+                    .unwrap_or((880.0, 640.0));
+                ("Better Kumo Settings", width, height)
+            }
         };
         let builder = WindowBuilder::new()
             .with_title(title)
-            .with_inner_size(LogicalSize::new(width, height))
-            .with_min_inner_size(LogicalSize::new(720.0, 480.0));
+            .with_inner_size(LogicalSize::new(
+                width.max(MIN_WIDTH),
+                height.max(MIN_HEIGHT),
+            ))
+            .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT));
         #[cfg(target_os = "macos")]
         let builder = {
             use tao::platform::macos::WindowBuilderExtMacOS;
@@ -137,6 +173,7 @@ impl Windows {
                 .with_fullsize_content_view(true)
         };
         let window = builder.build(target).context("cannot open a window")?;
+        let fitted = fit_to_display(&window);
         let loaded = Arc::new(AtomicBool::new(false));
         let webview = self.webview(kind, port, section, &window, proxy, loaded.clone())?;
         if first {
@@ -156,6 +193,8 @@ impl Windows {
                 webview,
                 loaded,
                 sent: None,
+                ordinary_size: None,
+                fitted,
             },
         );
         Ok(())
@@ -212,7 +251,46 @@ impl Windows {
         webview.context("cannot start the system WebView")
     }
 
+    pub fn track_size(&mut self, id: WindowId) {
+        if let Some(open) = self.open.get_mut(&id)
+            && let Some(size) = ordinary_size(&open.window)
+        {
+            open.ordinary_size = Some(size);
+        }
+    }
+
+    pub fn remember_size(&self, id: WindowId) {
+        let Some(open) = self.open.get(&id) else {
+            return;
+        };
+        if open.kind != Kind::Settings {
+            return;
+        }
+        let Some(size) = ordinary_size(&open.window).or(open.ordinary_size) else {
+            return;
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+        if open
+            .fitted
+            .is_some_and(|f| near(f.width, size.width) && near(f.height, size.height))
+        {
+            return;
+        }
+        if let Err(e) =
+            crate::settings::set_settings_window_size(&self.settings_path, size.width, size.height)
+        {
+            eprintln!("settings: {e:#}");
+        }
+    }
+
+    pub fn remember_sizes(&self) {
+        for id in self.open.keys() {
+            self.remember_size(*id);
+        }
+    }
+
     pub fn close(&mut self, id: WindowId, target: &EventLoopWindowTarget<UserEvent>) {
+        self.remember_size(id);
         self.open.remove(&id);
         if self.open.is_empty() {
             #[cfg(target_os = "macos")]

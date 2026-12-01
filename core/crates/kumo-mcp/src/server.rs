@@ -1286,7 +1286,7 @@ pub(crate) fn url_encode(text: &str) -> String {
 }
 
 /// How the remote commands reach this server without the agent handling the token.
-const REMOTE_CLI: &str = "It finds this server and its token in a file the user saved once with `kumo-mcp save-remote`, so never look for the token in your MCP configuration. If `kumo-mcp` is not on the PATH, use the one installed with Better Kumo: '/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp' on a Mac, kumo-mcp.exe in the Better Kumo folder (usually 'C:/Program Files/Better Kumo') on Windows. It uses the server saved last, so if this server's chat is not the one you expect, ask the user to run `kumo-mcp save-remote` for it. If it is not installed or says nothing is saved, ask the user to set it up (Better Kumo → Settings → AI agents → Agents on another computer).";
+const REMOTE_CLI: &str = "It finds this server and its token in a file the user saved once with `kumo-mcp save-remote`, so never look for the token in your MCP configuration. If `kumo-mcp` is not on the PATH, use the one installed with Better Kumo: '/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp' on a Mac, kumo-mcp.exe in the Better Kumo folder (usually 'C:/Program Files/Better Kumo') on Windows. It uses the server saved last, so if this server's chat is not the one you expect, ask the user to run `kumo-mcp save-remote` for it. If it is not installed or says nothing is saved, ask the user to set it up (Better Kumo → Settings → AI agents (MCP) → Agents on another computer).";
 
 fn download_how(channel: &str, message_id: i64) -> String {
     format!(
