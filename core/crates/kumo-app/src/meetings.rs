@@ -106,11 +106,12 @@ fn tick(view: &CallView, zone: &str, capturing: usize, heard: Vec<Heard>) -> Val
 /// Kumo as the meetings service's page.
 pub struct KumoMeetings {
     backend: Weak<Backend>,
+    owner: crate::bridge::RelayOwner,
 }
 
 impl KumoMeetings {
-    pub fn new(backend: Weak<Backend>) -> Self {
-        Self { backend }
+    pub fn new(backend: Weak<Backend>, owner: crate::bridge::RelayOwner) -> Self {
+        Self { backend, owner }
     }
 
     fn answer(&self, expression: &str) -> anyhow::Result<Value> {
@@ -118,6 +119,7 @@ impl KumoMeetings {
             .backend
             .upgrade()
             .ok_or_else(|| anyhow::anyhow!("Kumo is closing"))?;
+        self.owner.check(&backend)?;
         match ask(expression) {
             Some(Ask::Install) => Ok(Value::Bool(true)),
             Some(Ask::Tick { capture }) => {
@@ -140,7 +142,7 @@ impl KumoMeetings {
 
     /// "Recording started" in Nearby Chat, as the official app's page sends it.
     fn send_nearby(&self, text: &str) -> anyhow::Result<()> {
-        let page = KumoPage::new(self.backend.clone());
+        let page = KumoPage::new(self.backend.clone(), self.owner.clone());
         for _ in 0..3 {
             let room = NearbyRoom::from_page(page.answer("window.__kumo.nearby()")?)?;
             let expression = format!(

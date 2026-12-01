@@ -3,6 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Nothing but Kumo's own script and wasm runs here; it talks to Kumospace, Firebase,
+       Sendbird and Daily over https/wss, and shows their pictures. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: wss:; img-src 'self' https: data: blob:; media-src 'self' https: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <title>Kumo</title>
   <link rel="icon" type="image/png" href="kumo-64.png">
   <style>
@@ -16,17 +20,6 @@
 <body>
   <div id="iced">Loading Kumo…</div>
   <noscript>Kumo needs JavaScript and WebAssembly.</noscript>
-  <script type="module">
-    import init from "./kumo.js";
-    // Runs Kumo's main(): iced puts its canvas in place of #iced.
-    init().catch((e) => {
-      const box = document.getElementById("iced");
-      if (box) {
-        box.className = "failed";
-        box.textContent = "Kumo could not start in this browser (WebAssembly and WebGL2 are needed): " + e;
-      }
-      console.error(e);
-    });
-  </script>
+  <script type="module" src="boot.js"></script>
 </body>
 </html>

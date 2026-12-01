@@ -64,6 +64,8 @@ pub struct Bundled {
     run: Mutex<Option<Run>>,
     /// A Relay asked to stop; the next one waits for it to let go of the port and relay.toml.
     stopping: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Which run may still report: a stopped one's late status or error must not show.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 /// The running (or starting) Relay, and whom it was started for: its phones may only ever see
@@ -84,6 +86,17 @@ impl Bundled {
         })
     }
 
+    /// The number the next run reports under; every newer start or stop silences older runs.
+    pub fn next_generation(&self) -> u64 {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    fn current(&self, generation: u64) -> bool {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation
+    }
+
     pub fn started(&self, run: Run) {
         if let Ok(mut slot) = self.run.lock() {
             *slot = Some(run);
@@ -92,6 +105,7 @@ impl Bundled {
 
     /// Asks the Relay to stop (sign-out, another space or account); it does not wait.
     pub fn stop(&self) {
+        self.next_generation();
         let run = self.run.lock().ok().and_then(|mut r| r.take());
         if let Some(run) = run {
             let _ = run.stop.send(());
@@ -112,15 +126,29 @@ impl Bundled {
         self.stopping.lock().ok()?.take()
     }
 
-    pub fn clear_relay(&self) {
-        if let Ok(mut r) = self.relay.lock() {
+    pub fn clear_relay(&self, generation: u64) {
+        if self.current(generation)
+            && let Ok(mut r) = self.relay.lock()
+        {
             *r = None;
         }
     }
 
-    pub fn set_relay(&self, relay: Arc<Relay>) {
+    pub fn set_relay(&self, generation: u64, relay: Arc<Relay>) {
+        if !self.current(generation) {
+            return;
+        }
         if let Ok(mut r) = self.relay.lock() {
             *r = Some(relay);
+        }
+        if let Ok(mut e) = self.error.lock() {
+            *e = None;
+        }
+    }
+
+    pub fn run_failed(&self, generation: u64, e: String) {
+        if self.current(generation) {
+            self.set_error(e);
         }
     }
 

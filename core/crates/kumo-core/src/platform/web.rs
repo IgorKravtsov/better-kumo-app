@@ -163,7 +163,9 @@ impl WebSocket {
     }
 }
 
-/// The signed-in session in the page's `localStorage`, under one key (per origin).
+/// The signed-in session in the page's `localStorage`, under one key (per origin). On a shared
+/// origin (`*.github.io`, where every project site of the owner can read the same storage) it
+/// is kept in `sessionStorage` instead: gone with the tab, and out of reach of the other sites.
 pub struct LocalStorageSessionStore {
     key: String,
 }
@@ -174,10 +176,24 @@ impl LocalStorageSessionStore {
     }
 
     fn storage() -> Result<web_sys::Storage> {
-        web_sys::window()
-            .and_then(|w| w.local_storage().ok().flatten())
-            .ok_or_else(|| CoreError::Storage("localStorage is not available".into()))
+        let window = web_sys::window().ok_or_else(|| CoreError::Storage("no window".into()))?;
+        let host = window.location().hostname().unwrap_or_default();
+        let storage = if shared_origin(&host) {
+            window.session_storage()
+        } else {
+            window.local_storage()
+        };
+        storage
+            .ok()
+            .flatten()
+            .ok_or_else(|| CoreError::Storage("web storage is not available".into()))
     }
+}
+
+/// Hosts whose storage other people's (or the owner's other) sites share.
+pub fn shared_origin(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host.ends_with(".github.io") || host == "github.io"
 }
 
 fn js_storage_error(e: wasm_bindgen::JsValue) -> CoreError {

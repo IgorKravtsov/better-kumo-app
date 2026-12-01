@@ -1093,10 +1093,13 @@ impl App {
         self.want_chat_images()
     }
 
-    /// Better Kumo's Relay in this process, for the space that is open.
+    /// Better Kumo's Relay in this process, for the space that is open. Not for a guest visit:
+    /// the Relay's phones belong to the user's own space.
     fn start_bundled(&self) {
-        if let Some(space) = &self.settings.space {
-            self.backend.start_relay(space);
+        if let Screen::Main(m) = &self.screen
+            && m.space.guest.is_none()
+        {
+            self.backend.start_relay(&m.space);
         }
     }
 

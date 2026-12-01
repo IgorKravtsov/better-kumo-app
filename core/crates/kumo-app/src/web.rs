@@ -12,7 +12,8 @@ fn window() -> Option<web_sys::Window> {
 /// Opens `url` in a new tab.
 pub fn open_url(url: &str) {
     if let Some(w) = window() {
-        let _ = w.open_with_url_and_target(url, "_blank");
+        // Without noopener the opened page gets `window.opener` and could navigate this tab.
+        let _ = w.open_with_url_and_target_and_features(url, "_blank", "noopener,noreferrer");
     }
 }
 

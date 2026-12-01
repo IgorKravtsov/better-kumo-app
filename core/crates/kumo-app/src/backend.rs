@@ -356,23 +356,39 @@ impl Backend {
         let path = crate::bundled::relay_config_path();
         let bundled = self.bundled.clone();
         let space = space.name.clone();
-        let page: Arc<dyn kumo_relay::desktop::DevTools> =
-            Arc::new(crate::bridge::KumoPage::new(Arc::downgrade(self)));
+        let owner = crate::bridge::RelayOwner {
+            space: space.clone(),
+            uid: session.uid.clone(),
+        };
+        let page: Arc<dyn kumo_relay::desktop::DevTools> = Arc::new(crate::bridge::KumoPage::new(
+            Arc::downgrade(self),
+            owner.clone(),
+        ));
         // Meetings record Kumo's own call; without calls there is none to record.
         let meetings: Option<Arc<dyn kumo_relay::MeetingPage>> =
             crate::calls::AVAILABLE.then(|| {
-                Arc::new(crate::meetings::KumoMeetings::new(Arc::downgrade(self)))
-                    as Arc<dyn kumo_relay::MeetingPage>
+                Arc::new(crate::meetings::KumoMeetings::new(
+                    Arc::downgrade(self),
+                    owner,
+                )) as Arc<dyn kumo_relay::MeetingPage>
             });
         let previous = self.bundled.take_stopping();
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let generation = self.bundled.next_generation();
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let (owner_space, uid) = (space.clone(), session.uid.clone());
         let task = self.rt.spawn(async move {
             if let Some(previous) = previous {
                 let _ = previous.await;
             }
             if let Err(e) = kumo_relay::setup_from_session(&path, session, &space).await {
-                bundled.set_error(format!("{e:#}"));
+                bundled.run_failed(generation, format!("{e:#}"));
+                return;
+            }
+            // Stopped during setup (network, seconds): do not start for the old account at all.
+            if !matches!(
+                stopped.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ) {
                 return;
             }
             let ready = bundled.clone();
@@ -382,15 +398,15 @@ impl Backend {
                 async move {
                     let _ = stopped.await;
                 },
-                move |r| ready.set_relay(r),
+                move |r| ready.set_relay(generation, r),
                 page,
                 meetings,
             )
             .await
             {
-                bundled.set_error(format!("{e:#}"));
+                bundled.run_failed(generation, format!("{e:#}"));
             }
-            done.clear_relay();
+            done.clear_relay(generation);
         });
         self.bundled.started(crate::bundled::Run {
             space: owner_space,

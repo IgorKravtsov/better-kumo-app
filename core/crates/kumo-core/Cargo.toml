@@ -34,7 +34,7 @@ gloo-net = { version = "0.8.0", default-features = false, features = ["websocket
 gloo-timers = { version = "0.4.1", features = ["futures"] }
 jiff = { version = "0.2.16", features = ["js"] }
 wasm-bindgen-futures = "0.4.50"
-web-sys = { version = "0.3.77", features = ["Window", "Storage"] }
+web-sys = { version = "0.3.77", features = ["Window", "Storage", "Location"] }
 wasm-bindgen = "0.2.100"
 
 [dev-dependencies]

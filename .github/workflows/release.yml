@@ -623,21 +623,19 @@ jobs:
         run: rm -f ~/.ssh/tap
 
   kumo-web:
-    # Kumo in the browser on GitHub Pages under /kumo/. Off until the repository variable
-    # KUMO_WEB_PAGES is "true" and Pages is set to "GitHub Actions" (Settings → Pages); a
-    # release never waits for it. docs/install.md has the details.
+    # Kumo in the browser under /kumo/ of the gh-pages branch, next to apt/, sidestore/ and
+    # kumo-mcp.sh (changing the Pages source would take those down). Off until the repository
+    # variable KUMO_WEB_PAGES is "true"; a release never waits for it. docs/install.md §6.9.
     name: Kumo for the browser (GitHub Pages)
     if: startsWith(github.ref, 'refs/tags/v') && vars.KUMO_WEB_PAGES == 'true'
     needs: release
     runs-on: ubuntu-24.04
     permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}kumo/
+      contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -655,10 +653,24 @@ jobs:
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
       - run: scripts/build-kumo-web.sh
-      - name: The site, with Kumo under /kumo/
-        run: mkdir -p site && cp -R dist/kumo-web site/kumo
-      - uses: actions/upload-pages-artifact@v4
-        with:
-          path: site
-      - id: deploy
-        uses: actions/deploy-pages@v4
+      - name: Publish to GitHub Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git clone --quiet --branch gh-pages --depth 1 "$repo" site || { mkdir site && git -C site init -q -b gh-pages; }
+          git -C site config user.name "github-actions[bot]"
+          git -C site config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -rf site/kumo
+          cp -R dist/kumo-web site/kumo
+          touch site/.nojekyll
+          cd site
+          git add -A
+          git commit -q -m "Kumo for the browser: ${GITHUB_REF_NAME}" || exit 0
+          # The apt and sidestore jobs push to gh-pages too.
+          for attempt in 1 2 3 4 5; do
+            git push -q "$repo" HEAD:gh-pages && exit 0
+            sleep $((attempt * 5))
+            git pull -q --rebase "$repo" gh-pages
+          done
+          exit 1

@@ -45,6 +45,6 @@ if [ "$PROFILE" = release ] && command -v wasm-opt > /dev/null; then
   wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
     --enable-mutable-globals -o "$OUT/kumo_bg.wasm" "$OUT/kumo_bg.wasm"
 fi
-cp "$ROOT/packaging/kumo/web/index.html" "$OUT/"
+cp "$ROOT/packaging/kumo/web/index.html" "$ROOT/packaging/kumo/web/boot.js" "$OUT/"
 cp "$ROOT/packaging/kumo/linux/kumo-64.png" "$OUT/"
 ls -l "$OUT"

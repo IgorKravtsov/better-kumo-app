@@ -313,13 +313,34 @@ fn call_args(expression: &str, function: &str) -> Option<Vec<Value>> {
 }
 
 /// Kumo as "the desktop app" for the Relay.
+/// The space and account a bundled Relay was started for.
+#[derive(Clone)]
+pub struct RelayOwner {
+    pub space: String,
+    pub uid: String,
+}
+
+impl RelayOwner {
+    /// The Relay's phones and agents may only reach the space and account they were paired for.
+    pub fn check(&self, backend: &Backend) -> anyhow::Result<()> {
+        let space = backend.space_name().unwrap_or_default();
+        let uid = backend.session().map(|s| s.uid).unwrap_or_default();
+        if space.eq_ignore_ascii_case(&self.space) && uid == self.uid {
+            Ok(())
+        } else {
+            anyhow::bail!("Kumo has another space or account open")
+        }
+    }
+}
+
 pub struct KumoPage {
     backend: Weak<Backend>,
+    owner: RelayOwner,
 }
 
 impl KumoPage {
-    pub fn new(backend: Weak<Backend>) -> Self {
-        Self { backend }
+    pub fn new(backend: Weak<Backend>, owner: RelayOwner) -> Self {
+        Self { backend, owner }
     }
 
     pub(crate) fn answer(&self, expression: &str) -> anyhow::Result<Value> {
@@ -327,6 +348,7 @@ impl KumoPage {
             .backend
             .upgrade()
             .ok_or_else(|| anyhow::anyhow!("Kumo is closing"))?;
+        self.owner.check(&backend)?;
         let snapshot = || backend.space_snapshot_quiet();
         let e = expression.trim();
         // page.js itself: there is nothing to inject.
@@ -474,7 +496,12 @@ impl DevTools for KumoPage {
     }
 
     fn bind_office_socket(&self) -> BoxFuture<'_, anyhow::Result<bool>> {
-        Box::pin(async move { Ok(self.backend.upgrade().is_some_and(|b| b.space_connected())) })
+        Box::pin(async move {
+            Ok(self
+                .backend
+                .upgrade()
+                .is_some_and(|b| self.owner.check(&b).is_ok() && b.space_connected()))
+        })
     }
 }
 

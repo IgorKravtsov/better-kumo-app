@@ -1041,8 +1041,11 @@ syncs again on reload.
   which sends no `Origin`, is accepted; whether the server refuses a page served from another site than
   kumospace.com has not been tried. If the Office never connects from your address, that is why.
 
-**GitHub Pages:** release.yml can publish each release under `/kumo/` of the repository's Pages site. Turn it on
-with Settings → Pages → Source **GitHub Actions** and the repository variable `KUMO_WEB_PAGES` = `true`.
+**GitHub Pages:** with the repository variable `KUMO_WEB_PAGES` = `true`, each release puts the browser build
+under `/kumo/` of the `gh-pages` branch, next to `apt/`, `sidestore/` and `kumo-mcp.sh` (keep Settings → Pages →
+Source on that branch). On `*.github.io`, which every Pages site of the same owner shares, Kumo keeps your sign-in only
+for the tab (`sessionStorage`), so another site on that origin cannot read it; on its own domain it stays signed in
+(`localStorage`). The page allows only its own script and wasm (a Content-Security-Policy in `index.html`).
 
 ## 7. Notifications
 

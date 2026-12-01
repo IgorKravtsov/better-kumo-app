@@ -663,6 +663,8 @@ impl<E: MediaEngine> CallTask<E> {
                             self.sig_authz = authz;
                         }
                         let _ = self.events.send(CallEvent::Reconnected);
+                        // Also here: not every reconnect is announced by `Reconnecting` first.
+                        sfu_retry = SfuRetry::default();
                         self.roster.replace_remote(ack.presences.iter().map(|(id, p)| (id.as_str(), p)));
                         self.emit_participants();
                         if let Some(reason) = self.try_join_sfu(&mut sfu_retry).await {
