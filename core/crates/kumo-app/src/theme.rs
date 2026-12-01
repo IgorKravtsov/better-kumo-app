@@ -654,6 +654,37 @@ pub fn input(_: &Theme, status: text_input::Status) -> text_input::Style {
     }
 }
 
+pub fn pick(_: &Theme, status: iced::widget::pick_list::Status) -> iced::widget::pick_list::Style {
+    let tk = t();
+    let open = matches!(status, iced::widget::pick_list::Status::Opened { .. });
+    iced::widget::pick_list::Style {
+        text_color: tk.foreground,
+        placeholder_color: tk.subtle,
+        handle_color: tk.muted,
+        background: Background::Color(tk.field),
+        border: border(
+            if open {
+                alpha(tk.primary, 0.7)
+            } else {
+                tk.input
+            },
+            RADIUS,
+        ),
+    }
+}
+
+pub fn pick_menu(_: &Theme) -> iced::overlay::menu::Style {
+    let tk = t();
+    iced::overlay::menu::Style {
+        background: Background::Color(tk.popover),
+        border: border(tk.border, RADIUS),
+        text_color: tk.foreground,
+        selected_text_color: tk.foreground,
+        selected_background: Background::Color(tk.selected),
+        shadow: iced::Shadow::default(),
+    }
+}
+
 /// The input inside a composer card or search box: no box of its own.
 pub fn bare_input(_: &Theme, _: text_input::Status) -> text_input::Style {
     let tk = t();

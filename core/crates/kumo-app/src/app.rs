@@ -54,6 +54,10 @@ pub struct App {
     pub start_at_login: bool,
     /// The Floor's call as the call machine sees it (see `calls`).
     pub call: kumo_core::call::CallView,
+    /// Microphones and speakers, read when Settings opens with calls on.
+    pub audio_devices: (Vec<String>, Vec<String>),
+    /// Census keys of the people speaking in the call.
+    pub speaking: Vec<String>,
 }
 
 /// The four colours of a theme under edit, as typed (hex).
@@ -488,6 +492,8 @@ pub enum Message {
     ToggleStartAtLogin,
     ToggleMic,
     VideoTick,
+    MicDevice(String),
+    SpeakerDevice(String),
     ToggleCamera,
     ToggleScreenShare,
     /// Opens one of the Relay's pages (Settings, pairing) in the browser.
@@ -631,6 +637,8 @@ impl App {
             better_kumo_conflict: false,
             start_at_login: crate::bundled::start_at_login(),
             call: Default::default(),
+            audio_devices: Default::default(),
+            speaking: Vec::new(),
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
@@ -1078,6 +1086,20 @@ impl App {
             Message::KeepBetterKumo => self.better_kumo_conflict = false,
             Message::ToggleMic => self.backend.calls.set_mic(!self.call.mic_on),
             Message::VideoTick => self.update_videos(),
+            Message::MicDevice(name) => {
+                self.backend
+                    .calls
+                    .use_devices(&self.backend, Some(&name), None);
+                self.settings.mic_device = Some(name);
+                self.settings.save(&self.backend.data_dir);
+            }
+            Message::SpeakerDevice(name) => {
+                self.backend
+                    .calls
+                    .use_devices(&self.backend, None, Some(&name));
+                self.settings.speaker_device = Some(name);
+                self.settings.save(&self.backend.data_dir);
+            }
             Message::ToggleCamera => {
                 let on = !self.backend.calls.camera_on();
                 self.backend.calls.set_camera(&self.backend, on);
@@ -1308,6 +1330,11 @@ impl App {
             && !self.backend.calls.handed_off()
         {
             self.backend.calls.start(&self.backend);
+            self.backend.calls.use_devices(
+                &self.backend,
+                self.settings.mic_device.as_deref(),
+                self.settings.speaker_device.as_deref(),
+            );
         }
     }
 
@@ -1423,6 +1450,13 @@ impl App {
             }
             Event::CallChanged => {
                 self.call = self.backend.calls.view();
+                self.speaking = self
+                    .call
+                    .tiles
+                    .iter()
+                    .filter(|t| t.speaking)
+                    .map(|t| t.key.clone())
+                    .collect();
                 self.update_videos();
             }
             Event::CallProblem(problem) => {
@@ -2034,6 +2068,9 @@ impl App {
                 m.thread_panel.go_mut(false, Instant::now());
             }
             Message::OpenSettings => {
+                if self.settings.join_calls && crate::calls::AVAILABLE {
+                    self.audio_devices = self.backend.calls.devices(&self.backend);
+                }
                 m.status_menu.go_mut(false, Instant::now());
                 m.settings_dialog.go_mut(true, Instant::now());
             }

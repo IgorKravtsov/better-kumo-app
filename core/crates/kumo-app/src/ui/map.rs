@@ -165,6 +165,8 @@ pub struct FloorView<'a> {
     pub images: &'a Images,
     /// Camera pictures that replace avatars, by census key.
     pub videos: &'a HashMap<String, iced::widget::image::Handle>,
+    /// People talking right now (census keys): a green ring, as in the official app.
+    pub speaking: &'a [String],
     pub camera: Camera,
     pub floor_cache: &'a Cache,
     pub overhead_cache: &'a Cache,
@@ -483,8 +485,11 @@ impl FloorView<'_> {
                 }
                 None => draw_avatar(frame, self.images, &a.avatar_url, &a.name, center, d),
             }
+            if self.speaking.contains(&a.id) {
+                outline(frame, center, d, 3.0, SPEAKING);
+            }
             if self.selected == Some(a.id.as_str()) {
-                outline(frame, center, d, 4.0, theme::t().primary);
+                outline(frame, center, d, 6.0, theme::t().primary);
             }
         }
     }
@@ -528,6 +533,8 @@ impl FloorView<'_> {
 }
 
 /// A rounded-square outline `gap` px outside an avatar of side `d`.
+const SPEAKING: Color = Color::from_rgb(0.18, 0.75, 0.38);
+
 fn outline(frame: &mut Frame, center: Point, d: f32, gap: f32, color: Color) {
     let side = d + gap * 2.0;
     frame.stroke(

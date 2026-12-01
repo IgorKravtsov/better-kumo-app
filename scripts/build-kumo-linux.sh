@@ -9,9 +9,9 @@ VERSION="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/core/Cargo.toml" | he
 DEB_ARCH="$(dpkg --print-architecture)"
 case "$DEB_ARCH" in amd64) ARCH=x64 ;; *) ARCH="$DEB_ARCH" ;; esac
 
-# webrtc-sys must be built with clang (scripts/install-kumo-linux-build-deps.sh installs it).
-command -v clang++ > /dev/null || { echo "clang++ not found: run scripts/install-kumo-linux-build-deps.sh" >&2; exit 1; }
-CC=clang CXX=clang++ cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app -p kumo-mcp --release
+# webrtc-sys must be built with clang 21+ (scripts/install-kumo-linux-build-deps.sh installs it).
+command -v clang++-21 > /dev/null || { echo "clang++-21 not found: run scripts/install-kumo-linux-build-deps.sh" >&2; exit 1; }
+CC=clang-21 CXX=clang++-21 cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app -p kumo-mcp --release
 BIN="${CARGO_TARGET_DIR:-$ROOT/core/target}/release/kumo"
 MCP="$BIN-mcp"
 mkdir -p "$DIST"

@@ -954,13 +954,40 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             } else {
                 "This build of Kumo has no calls."
             },
-            vec![switch(
-                "Join calls on the Floor",
-                "Hear the people in earshot and talk with the mic, like the Kumospace app. \
-                 Colleagues see you in the call while this is on.",
-                s.join_calls,
-                SettingKey::Calls
-            )]
+            {
+                let mut rows = vec![switch(
+                    "Join calls on the Floor",
+                    "Hear the people in earshot and talk with the mic, like the Kumospace app. \
+                     Colleagues see you in the call while this is on.",
+                    s.join_calls,
+                    SettingKey::Calls,
+                )];
+                let (mics, speakers) = &app.audio_devices;
+                let pick =
+                    |list: &'a [String], chosen: &'a Option<String>, on: fn(String) -> Message| {
+                        iced::widget::pick_list(list, chosen.clone(), on)
+                            .placeholder("System default")
+                            .text_size(theme::TEXT)
+                            .width(220)
+                            .style(theme::pick)
+                            .menu_style(theme::pick_menu)
+                    };
+                if s.join_calls && !mics.is_empty() {
+                    rows.push(setting_row(
+                        "Microphone",
+                        "",
+                        pick(mics, &s.mic_device, Message::MicDevice),
+                    ));
+                }
+                if s.join_calls && !speakers.is_empty() {
+                    rows.push(setting_row(
+                        "Speakers",
+                        "",
+                        pick(speakers, &s.speaker_device, Message::SpeakerDevice),
+                    ));
+                }
+                rows
+            }
         ),
         section(
             "Account",

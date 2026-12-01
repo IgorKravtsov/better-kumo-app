@@ -65,7 +65,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           scripts/install-kumo-linux-build-deps.sh
-          printf 'CC=clang\nCXX=clang++\n' >> "$GITHUB_ENV"
+          printf 'CC=clang-21\nCXX=clang++-21\n' >> "$GITHUB_ENV"
       - run: cargo clippy -p kumo-app --all-targets -- -D warnings
         working-directory: core
       - run: cargo test -p kumo-app

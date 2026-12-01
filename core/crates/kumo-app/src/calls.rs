@@ -124,6 +124,52 @@ impl Calls {
     #[cfg(not(feature = "calls"))]
     pub fn start(&self, _: &Arc<Backend>) {}
 
+    /// The microphones and speakers by name, or none in a build without calls.
+    #[cfg(feature = "calls")]
+    pub fn devices(&self, backend: &Arc<Backend>) -> (Vec<String>, Vec<String>) {
+        let engine = self.engine(backend);
+        let names = |list: Vec<kumo_daily::media::AudioDevice>| {
+            list.into_iter().map(|d| d.name).collect::<Vec<_>>()
+        };
+        (
+            names(engine.recording_devices()),
+            names(engine.playout_devices()),
+        )
+    }
+
+    #[cfg(not(feature = "calls"))]
+    pub fn devices(&self, _: &Arc<Backend>) -> (Vec<String>, Vec<String>) {
+        (Vec::new(), Vec::new())
+    }
+
+    /// Uses these devices by name; `None` or a name no longer there keeps the current one.
+    pub fn use_devices(&self, backend: &Arc<Backend>, mic: Option<&str>, speaker: Option<&str>) {
+        #[cfg(feature = "calls")]
+        {
+            let engine = self.engine(backend);
+            if let Some(d) =
+                mic.and_then(|n| engine.recording_devices().into_iter().find(|d| d.name == n))
+            {
+                engine.set_recording_device(&d.guid);
+            }
+            if let Some(d) =
+                speaker.and_then(|n| engine.playout_devices().into_iter().find(|d| d.name == n))
+            {
+                engine.set_playout_device(&d.guid);
+            }
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (backend, mic, speaker);
+    }
+
+    /// libwebrtc's engine, made on first use (it costs memory, so not before calls are on).
+    #[cfg(feature = "calls")]
+    fn engine(&self, backend: &Arc<Backend>) -> Arc<kumo_daily::media::WebRtcEngine> {
+        let mut slot = self.engine.lock().expect("engine");
+        slot.get_or_insert_with(|| kumo_daily::media::WebRtcEngine::new(backend.handle()))
+            .clone()
+    }
+
     /// Joins the Floor's call once the office has given its credentials.
     #[cfg(feature = "calls")]
     pub fn start(&self, backend: &Arc<Backend>) {
@@ -138,15 +184,10 @@ impl Calls {
         };
         let media = media
             .get_or_insert_with(|| {
-                let handle = backend.handle();
-                let engine = kumo_daily::media::WebRtcEngine::new(handle.clone());
-                if let Ok(mut e) = self.engine.lock() {
-                    *e = Some(engine.clone());
-                }
                 Arc::new(kumo_daily::port::DailyMedia::new(
-                    handle,
+                    backend.handle(),
                     backend.http.clone(),
-                    Some(engine),
+                    Some(self.engine(backend)),
                 ))
             })
             .clone();

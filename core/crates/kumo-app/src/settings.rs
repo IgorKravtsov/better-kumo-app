@@ -63,6 +63,9 @@ pub struct Settings {
     /// Be in the Floor's call (hear people in earshot, talk with the mic on), as the official
     /// app always is. Off until turned on: colleagues see you in the call.
     pub join_calls: bool,
+    /// Microphone and speakers by name (ids change between runs); none: the system's.
+    pub mic_device: Option<String>,
+    pub speaker_device: Option<String>,
 }
 
 impl Default for Settings {
@@ -89,6 +92,8 @@ impl Default for Settings {
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
             join_calls: false,
+            mic_device: None,
+            speaker_device: None,
             avatar: crate::look::AvatarLook::official(),
         }
     }

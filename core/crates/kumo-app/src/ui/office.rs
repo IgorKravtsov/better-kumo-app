@@ -219,6 +219,7 @@ fn map_view<'a>(
             map,
             images: &app.images,
             videos: &m.videos,
+            speaking: &app.speaking,
             camera: m.camera,
             floor_cache: &m.floor_cache,
             overhead_cache: &m.overhead_cache,
