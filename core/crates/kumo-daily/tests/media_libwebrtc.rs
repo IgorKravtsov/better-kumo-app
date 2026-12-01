@@ -116,7 +116,7 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
     recv.stop(&v.local_id).await.unwrap();
     engine.remote_track_removed("peer-a", "cam-video");
     send.stop(&produced.local_id).await.unwrap();
-    engine.close_source(LocalSource::Camera);
+    engine.close_source(&engine.track_id(&camera));
     send.close();
 
     // The camera as Kumo sends it in a call: three simulcast layers. libwebrtc must take the
@@ -160,7 +160,25 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
         "libwebrtc's offer has no simulcast:\n{local}"
     );
     send.stop(&produced_simulcast.local_id).await.unwrap();
-    engine.close_source(LocalSource::Camera);
+    engine.close_source(&engine.track_id(&simulcast));
     send.close();
     recv.close();
+}
+
+/// One engine serves every call attempt: a late teardown of the old call closes only the
+/// tracks that call opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_an_old_calls_tracks_leaves_the_new_calls_open() {
+    let engine = WebRtcEngine::new(tokio::runtime::Handle::current());
+    let old = engine.open_source(LocalSource::Camera).unwrap();
+    let new = engine.open_source(LocalSource::Camera).unwrap();
+    let (old_id, new_id) = (engine.track_id(&old), engine.track_id(&new));
+    assert_ne!(old_id, new_id);
+    engine.close_source(&old_id);
+    assert!(new.enabled());
+    assert!(engine.push_camera_frame(4, 4, &[128u8; 64]));
+    engine.set_source_enabled(&old_id, false);
+    assert!(new.enabled());
+    engine.close_source(&new_id);
+    assert!(!engine.push_camera_frame(4, 4, &[128u8; 64]));
 }

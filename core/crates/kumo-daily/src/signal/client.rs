@@ -181,6 +181,12 @@ struct Task {
     last_ack_sent: Option<Instant>,
 }
 
+enum Reconnect {
+    Done(Ws, Ack),
+    Left(oneshot::Sender<()>),
+    Failed(String),
+}
+
 enum Exit {
     Leave(oneshot::Sender<()>),
     Lost,
@@ -271,20 +277,65 @@ impl Task {
                 Exit::Lost => {
                     self.cancel_pending();
                     let _ = self.events.send(SignalEvent::Reconnecting);
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    match self.open(false).await {
-                        Ok((new_ws, ack)) => {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(None)).await;
+                    match self.reconnect(&mut commands).await {
+                        Reconnect::Done(new_ws, ack) => {
                             ws = new_ws;
-                            let _ = self.events.send(SignalEvent::Reconnected(ack.clone()));
-                            self.dispatch(Incoming::Ack(ack));
+                            // The ack's presences are everyone there now; the call replaces
+                            // its roster with them.
+                            let _ = self.events.send(SignalEvent::Reconnected(ack));
                         }
-                        Err(e) => {
-                            let _ = self.events.send(SignalEvent::Ended(e.to_string()));
+                        Reconnect::Left(done) => {
+                            let _ = done.send(());
+                            return;
+                        }
+                        Reconnect::Failed(reason) => {
+                            let _ = self.events.send(SignalEvent::Ended(reason));
                             return;
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// Rejoins after a loss. Meanwhile requests fail at once and sends are dropped (they were
+    /// for the SFU session the loss ended), the latest presence is kept for after the rejoin,
+    /// and a leave gives up at once instead of rejoining first.
+    async fn reconnect(&mut self, commands: &mut mpsc::UnboundedReceiver<Command>) -> Reconnect {
+        let mut presence: Option<Value> = None;
+        let opened = {
+            let open = async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                self.open(false).await
+            };
+            tokio::pin!(open);
+            loop {
+                tokio::select! {
+                    opened = &mut open => break opened,
+                    cmd = commands.recv() => match cmd {
+                        Some(Command::Request { reply, .. }) => {
+                            let _ = reply.send(Err(SignalError::Canceled));
+                        }
+                        Some(Command::Send { .. }) => {}
+                        Some(Command::Presence(p)) => presence = Some(p),
+                        Some(Command::Leave { done }) => return Reconnect::Left(done),
+                        None => return Reconnect::Failed("all handles dropped".into()),
+                    },
+                }
+            }
+        };
+        match opened {
+            Ok((mut ws, ack)) => {
+                if let Some(p) = presence {
+                    self.config.presence = p.clone();
+                    let _ = ws
+                        .send(Message::text(proto::frame(SIG_PRESENCE, p, None)))
+                        .await;
+                }
+                Reconnect::Done(ws, ack)
+            }
+            Err(e) => Reconnect::Failed(e.to_string()),
         }
     }
 
@@ -302,10 +353,15 @@ impl Task {
                     Some(Ok(Message::Text(text))) => {
                         self.last_recv = Instant::now();
                         for incoming in proto::parse(&text) {
-                            if let Incoming::RoomDeleted = incoming {
-                                return Exit::Ended("room deleted".into());
+                            match incoming {
+                                Incoming::RoomDeleted => return Exit::Ended("room deleted".into()),
+                                Incoming::MoveMeeting { wss_uri: Some(uri), .. } => {
+                                    // The meeting moved to another worker: rejoin there now.
+                                    self.config.wss_uri = uri;
+                                    return Exit::Lost;
+                                }
+                                incoming => self.dispatch(incoming),
                             }
-                            self.dispatch(incoming);
                         }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Exit::Lost,
@@ -346,6 +402,8 @@ impl Task {
                     None => return Exit::Ended("all handles dropped".into()),
                 },
                 _ = tick.tick() => {
+                    // Requests that timed out (their caller stopped waiting).
+                    self.pending.retain(|_, reply| !reply.is_closed());
                     let now = Instant::now();
                     let quiet = now.duration_since(self.last_recv);
                     if quiet > STALE_AFTER && self.last_ack_sent.is_some_and(|t| t > self.last_recv) {
@@ -419,10 +477,7 @@ impl Task {
             }
             Incoming::MoveMeeting {
                 wss_uri: Some(uri), ..
-            } => {
-                // Reconnect to the new worker on the next loss; daily-js closes and rejoins.
-                self.config.wss_uri = uri;
-            }
+            } => self.config.wss_uri = uri,
             Incoming::MoveMeeting { .. } | Incoming::RoomDeleted | Incoming::Other(_) => {}
         }
     }

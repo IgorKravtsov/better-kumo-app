@@ -89,6 +89,8 @@ pub enum ScreenChoice {
 pub type FrameListener = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 struct LocalTrack {
+    source: LocalSource,
+    enabled: bool,
     track: MediaStreamTrack,
     video: Option<NativeVideoSource>,
     stop: Option<Arc<AtomicBool>>,
@@ -102,7 +104,11 @@ struct RemoteVideo {
 pub struct WebRtcEngine {
     factory: PeerConnectionFactory,
     runtime: Handle,
-    local: Mutex<HashMap<LocalSource, LocalTrack>>,
+    /// Open local tracks by track id: each belongs to the call that opened it, so one call's
+    /// teardown cannot close the next one's.
+    local: Mutex<HashMap<String, LocalTrack>>,
+    /// Makes track ids unique (libwebrtc's id is the label).
+    next_track: std::sync::atomic::AtomicU64,
     remote_video: Mutex<HashMap<(String, String), RemoteVideo>>,
     listener: Mutex<Option<FrameListener>>,
     heard: listen::Listener,
@@ -138,6 +144,7 @@ impl WebRtcEngine {
             factory,
             runtime: runtime.clone(),
             local: Mutex::default(),
+            next_track: Default::default(),
             remote_video: Mutex::default(),
             listener: Mutex::default(),
             heard: listen::Listener::new(runtime.clone()),
@@ -252,23 +259,34 @@ impl WebRtcEngine {
         video.latest.lock().expect("frame").clone()
     }
 
-    /// Feeds a camera frame (RGBA) to the camera track, when the camera is on.
+    /// Feeds a camera frame (RGBA) to the camera tracks, when the camera is on.
     pub fn push_camera_frame(&self, width: u32, height: u32, rgba: &[u8]) -> bool {
         let local = self.local.lock().expect("local");
-        let Some(source) = local
-            .get(&LocalSource::Camera)
-            .and_then(|t| t.video.as_ref())
-        else {
-            return false;
-        };
-        capture_rgba(
-            source,
-            width,
-            height,
-            rgba,
-            (width * 4) as usize,
-            VideoFormatType::ABGR,
-        )
+        let mut fed = false;
+        for video in local
+            .values()
+            .filter(|t| t.source == LocalSource::Camera)
+            .filter_map(|t| t.video.as_ref())
+        {
+            fed |= capture_rgba(
+                video,
+                width,
+                height,
+                rgba,
+                (width * 4) as usize,
+                VideoFormatType::ABGR,
+            );
+        }
+        fed
+    }
+
+    /// Whether any open microphone track is on, for the meetings tap.
+    fn sync_mic_live(&self, local: &HashMap<String, LocalTrack>) {
+        self.heard.set_mic_live(
+            local
+                .values()
+                .any(|t| t.source == LocalSource::Microphone && t.enabled),
+        );
     }
 
     fn open_screen(&self) -> Result<LocalTrack> {
@@ -301,8 +319,9 @@ impl WebRtcEngine {
             },
             true,
         );
+        let label = format!("screen-{}", self.next_track.fetch_add(1, Ordering::Relaxed));
         let track =
-            MediaStreamTrack::Video(self.factory.create_video_track("screen", source.clone()));
+            MediaStreamTrack::Video(self.factory.create_video_track(&label, source.clone()));
         let stop = Arc::new(AtomicBool::new(false));
         let (frame_source, stop_flag) = (source.clone(), stop.clone());
         std::thread::Builder::new()
@@ -330,6 +349,8 @@ impl WebRtcEngine {
             })
             .map_err(engine_err)?;
         Ok(LocalTrack {
+            source: LocalSource::Screen,
+            enabled: true,
             track,
             video: Some(source),
             stop: Some(stop),
@@ -469,10 +490,14 @@ impl MediaEngine for WebRtcEngine {
         &self,
         source: LocalSource,
     ) -> std::result::Result<MediaStreamTrack, TransportError> {
+        let n = self.next_track.fetch_add(1, Ordering::Relaxed);
         let local = match source {
             LocalSource::Microphone => LocalTrack {
+                source,
+                enabled: true,
                 track: MediaStreamTrack::Audio(
-                    self.factory.create_device_audio_track("microphone"),
+                    self.factory
+                        .create_device_audio_track(&format!("microphone-{n}")),
                 ),
                 video: None,
                 stop: None,
@@ -486,8 +511,11 @@ impl MediaEngine for WebRtcEngine {
                     false,
                 );
                 LocalTrack {
+                    source,
+                    enabled: true,
                     track: MediaStreamTrack::Video(
-                        self.factory.create_video_track("camera", video.clone()),
+                        self.factory
+                            .create_video_track(&format!("camera-{n}"), video.clone()),
                     ),
                     video: Some(video),
                     stop: None,
@@ -496,14 +524,9 @@ impl MediaEngine for WebRtcEngine {
             LocalSource::Screen => self.open_screen()?,
         };
         let track = local.track.clone();
-        if source == LocalSource::Microphone {
-            self.heard.set_mic_live(true);
-        }
-        if let Some(old) = self.local.lock().expect("local").insert(source, local)
-            && let Some(stop) = old.stop
-        {
-            stop.store(true, Ordering::Relaxed);
-        }
+        let mut open = self.local.lock().expect("local");
+        open.insert(track.id(), local);
+        self.sync_mic_live(&open);
         Ok(track)
     }
 
@@ -511,25 +534,24 @@ impl MediaEngine for WebRtcEngine {
         track.id()
     }
 
-    fn set_source_enabled(&self, source: LocalSource, enabled: bool) {
-        if let Some(t) = self.local.lock().expect("local").get(&source) {
+    fn set_source_enabled(&self, track_id: &str, enabled: bool) {
+        let mut open = self.local.lock().expect("local");
+        if let Some(t) = open.get_mut(track_id) {
             t.track.set_enabled(enabled);
+            t.enabled = enabled;
         }
-        if source == LocalSource::Microphone {
-            self.heard.set_mic_live(enabled);
-        }
+        self.sync_mic_live(&open);
     }
 
-    fn close_source(&self, source: LocalSource) {
-        if source == LocalSource::Microphone {
-            self.heard.set_mic_live(false);
-        }
-        if let Some(t) = self.local.lock().expect("local").remove(&source) {
+    fn close_source(&self, track_id: &str) {
+        let mut open = self.local.lock().expect("local");
+        if let Some(t) = open.remove(track_id) {
             t.track.set_enabled(false);
             if let Some(stop) = t.stop {
                 stop.store(true, Ordering::Relaxed);
             }
         }
+        self.sync_mic_live(&open);
     }
 
     fn remote_track_added(&self, peer_id: &str, media_tag: &str, track: MediaStreamTrack) {

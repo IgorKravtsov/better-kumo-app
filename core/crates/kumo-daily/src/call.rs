@@ -73,13 +73,8 @@ impl LocalSource {
     }
 }
 
-/// The camera's simulcast layers, low to high, as daily-js hands them to mediasoup-client
-/// (`_createEncodingsArray` of the send settings): Kumospace's own `daily_simulcast` settings
-/// (its web client's default `sendSettings.video`, read 2026-12-01: 90 kbit/s at a third of
-/// the size and 15 fps, 340 kbit/s at half and 24 fps, 680 kbit/s at full size and 30 fps;
-/// the camera is captured at up to 640×640, 30 fps). All three are sent, as the web client
-/// does once it raises `maxQuality` to `high`; the SFU forwards each viewer the layer it
-/// asks for. mediasoup-client then names them `r0`–`r2` with `L1T3`.
+/// Kumospace's `daily_simulcast` send settings (low→high), all three sent as the web client
+/// does at `maxQuality: high`.
 pub fn camera_encodings() -> Vec<RtpEncodingParameters> {
     [
         (90_000, 3.0, 15.0),
@@ -120,9 +115,11 @@ pub trait MediaEngine: Send + Sync + 'static {
         source: LocalSource,
     ) -> Result<<Self::Pc as PeerConnection>::Track, TransportError>;
     fn track_id(&self, track: &<Self::Pc as PeerConnection>::Track) -> String;
-    /// Mutes without renegotiating (the track sends silence / black).
-    fn set_source_enabled(&self, source: LocalSource, enabled: bool);
-    fn close_source(&self, source: LocalSource);
+    /// Mutes a track [`Self::open_source`] opened without renegotiating (it sends silence /
+    /// black). Tracks are addressed by id so that one call never touches another's.
+    fn set_source_enabled(&self, track_id: &str, enabled: bool);
+    /// Closes a track [`Self::open_source`] opened; unknown ids are ignored.
+    fn close_source(&self, track_id: &str);
     fn remote_track_added(
         &self,
         peer_id: &str,
@@ -206,10 +203,10 @@ impl MediaEngine for NoMedia {
     fn track_id(&self, _: &()) -> String {
         match *self {}
     }
-    fn set_source_enabled(&self, _: LocalSource, _: bool) {
+    fn set_source_enabled(&self, _: &str, _: bool) {
         match *self {}
     }
-    fn close_source(&self, _: LocalSource) {
+    fn close_source(&self, _: &str) {
         match *self {}
     }
     fn remote_track_added(&self, _: &str, _: &str, _: ()) {
@@ -296,7 +293,7 @@ enum Command {
     Leave,
 }
 
-/// A joined call. Dropping it does not leave; call [`DailyCall::leave`].
+/// A joined call. Dropping every handle leaves the call.
 #[derive(Clone)]
 pub struct DailyCall {
     commands: mpsc::UnboundedSender<Command>,
@@ -455,6 +452,8 @@ impl Connector for SignalConnector {
 struct Producer {
     id: String,
     local_id: String,
+    /// The engine's track (see [`MediaEngine::close_source`]).
+    track_id: String,
     paused: bool,
 }
 
@@ -469,7 +468,20 @@ struct Sfu<P: PeerConnection> {
     recv: Option<RecvTransport<P>>,
     producers: HashMap<LocalSource, Producer>,
     consumers: HashMap<(String, String), Consumer>,
+    /// Consumers that failed: how often, and not before when to try again.
+    failed: HashMap<(String, String), (u32, tokio::time::Instant)>,
 }
+
+impl<P: PeerConnection> Sfu<P> {
+    /// When the first failed consumer may be tried again.
+    fn next_retry(&self) -> Option<tokio::time::Instant> {
+        self.failed.values().map(|(_, at)| *at).min()
+    }
+}
+
+/// A failed consumer is tried again after 2 s, doubling up to [`CONSUME_RETRY_MAX`].
+const CONSUME_RETRY_BASE: std::time::Duration = std::time::Duration::from_secs(2);
+const CONSUME_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 
 struct CallTask<E: MediaEngine> {
     engine: Option<Arc<E>>,
@@ -490,6 +502,24 @@ struct CallTask<E: MediaEngine> {
     join_token: String,
 }
 
+/// Retries of a failed SFU join, [`SFU_RETRY_BASE`] apart and doubling.
+const SFU_RETRIES: u32 = 3;
+const SFU_RETRY_BASE: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Default)]
+struct SfuRetry {
+    failures: u32,
+    at: Option<tokio::time::Instant>,
+}
+
+/// Waits until `at`, or forever without one.
+async fn sleep_until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 fn sig_err(e: SignalError) -> String {
     e.to_string()
 }
@@ -505,9 +535,17 @@ impl<E: MediaEngine> CallTask<E> {
             NETWORK_SAMPLE_EVERY,
         );
         stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut sfu_retry = SfuRetry::default();
         let reason = loop {
             tokio::select! {
                 _ = stats.tick() => self.sample_network().await,
+                _ = sleep_until(self.sfu.as_ref().and_then(Sfu::next_retry)) => self.sync_consumers().await,
+                _ = sleep_until(sfu_retry.at) => {
+                    if let Some(reason) = self.try_join_sfu(&mut sfu_retry).await {
+                        self.signal.leave().await;
+                        break Some(reason);
+                    }
+                }
                 ev = signal_events.recv() => match ev {
                     Some(SignalEvent::Joined(ack)) => {
                         if let Some(authz) = ack.sig_authz {
@@ -515,8 +553,9 @@ impl<E: MediaEngine> CallTask<E> {
                         }
                         let _ = self.events.send(CallEvent::Joined { local_id: self.roster.local().id.clone() });
                         self.emit_participants();
-                        if let Err(e) = self.join_sfu().await {
-                            let _ = self.events.send(CallEvent::Error(format!("joining the SFU: {e}")));
+                        if let Some(reason) = self.try_join_sfu(&mut sfu_retry).await {
+                            self.signal.leave().await;
+                            break Some(reason);
                         }
                     }
                     Some(SignalEvent::Presence { peer_id, presence, .. }) => {
@@ -550,6 +589,8 @@ impl<E: MediaEngine> CallTask<E> {
                     Some(SignalEvent::AppMessage { .. }) => {}
                     Some(SignalEvent::Reconnecting) => {
                         let _ = self.events.send(CallEvent::Reconnecting);
+                        // The rejoin after the reconnect joins the SFU afresh.
+                        sfu_retry = SfuRetry::default();
                         self.close_sfu();
                     }
                     Some(SignalEvent::Reconnected(ack)) => {
@@ -557,8 +598,11 @@ impl<E: MediaEngine> CallTask<E> {
                             self.sig_authz = authz;
                         }
                         let _ = self.events.send(CallEvent::Reconnected);
-                        if let Err(e) = self.join_sfu().await {
-                            let _ = self.events.send(CallEvent::Error(format!("rejoining the SFU: {e}")));
+                        self.roster.replace_remote(ack.presences.iter().map(|(id, p)| (id.as_str(), p)));
+                        self.emit_participants();
+                        if let Some(reason) = self.try_join_sfu(&mut sfu_retry).await {
+                            self.signal.leave().await;
+                            break Some(reason);
                         }
                     }
                     Some(SignalEvent::Ended(reason)) => break Some(reason),
@@ -685,6 +729,26 @@ impl<E: MediaEngine> CallTask<E> {
         self.signal.request(msg, data).await.map_err(sig_err)
     }
 
+    /// [`Self::join_sfu`], and after a failure a clean slate and a retry 2, 4 and 8 s later;
+    /// then the call ends (`Some(reason)`) so the call machine recovers it.
+    async fn try_join_sfu(&mut self, retry: &mut SfuRetry) -> Option<String> {
+        retry.at = None;
+        let Err(e) = self.join_sfu().await else {
+            retry.failures = 0;
+            return None;
+        };
+        self.close_sfu();
+        let _ = self
+            .events
+            .send(CallEvent::Error(format!("joining the SFU: {e}")));
+        retry.failures += 1;
+        if retry.failures > SFU_RETRIES {
+            return Some(format!("could not join the SFU: {e}"));
+        }
+        retry.at = Some(tokio::time::Instant::now() + SFU_RETRY_BASE * (1 << (retry.failures - 1)));
+        None
+    }
+
     /// `joinRoom`: `join-as-new-peer`, load the device, publish, open the receive transport.
     async fn join_sfu(&mut self) -> Result<(), String> {
         let answer = self
@@ -718,6 +782,7 @@ impl<E: MediaEngine> CallTask<E> {
             recv: None,
             producers: HashMap::new(),
             consumers: HashMap::new(),
+            failed: HashMap::new(),
         });
         self.sync_producers().await;
         let options = self.create_transport("recv").await?;
@@ -747,8 +812,8 @@ impl<E: MediaEngine> CallTask<E> {
                 for (peer, tag) in sfu.consumers.keys() {
                     engine.remote_track_removed(peer, tag);
                 }
-                for source in sfu.producers.keys() {
-                    engine.close_source(*source);
+                for p in sfu.producers.values() {
+                    engine.close_source(&p.track_id);
                 }
             }
             if let Some(t) = &sfu.send {
@@ -785,7 +850,6 @@ impl<E: MediaEngine> CallTask<E> {
             match (sfu.producers.get_mut(&source), wanted) {
                 (None, true) => {
                     if let Err(e) = self.produce(&engine, source).await {
-                        engine.close_source(source);
                         let _ = self.events.send(CallEvent::Error(format!(
                             "sending {}: {e}",
                             source.media_tag()
@@ -795,7 +859,7 @@ impl<E: MediaEngine> CallTask<E> {
                 (Some(p), true) if p.paused => {
                     p.paused = false;
                     let id = p.id.clone();
-                    engine.set_source_enabled(source, true);
+                    engine.set_source_enabled(&p.track_id, true);
                     self.signal
                         .send(soup::RESUME_PRODUCER, json!({ "producerId": id }));
                 }
@@ -803,7 +867,7 @@ impl<E: MediaEngine> CallTask<E> {
                     // daily-js keeps the microphone producer and pauses it.
                     p.paused = true;
                     let id = p.id.clone();
-                    engine.set_source_enabled(source, false);
+                    engine.set_source_enabled(&p.track_id, false);
                     self.signal
                         .send(soup::PAUSE_PRODUCER, json!({ "producerId": id }));
                 }
@@ -815,7 +879,7 @@ impl<E: MediaEngine> CallTask<E> {
                     if let Some(send) = sfu.send.as_mut() {
                         let _ = send.stop(&p.local_id).await;
                     }
-                    engine.close_source(source);
+                    engine.close_source(&p.track_id);
                 }
                 _ => {}
             }
@@ -838,6 +902,38 @@ impl<E: MediaEngine> CallTask<E> {
         }
         let track = engine.open_source(source).map_err(|e| e.to_string())?;
         let track_id = engine.track_id(&track);
+        let result = self.send_track(source, &track, &track_id).await;
+        match result {
+            Ok((id, local_id)) => {
+                if let Some(sfu) = self.sfu.as_mut() {
+                    sfu.producers.insert(
+                        source,
+                        Producer {
+                            id,
+                            local_id,
+                            track_id,
+                            paused: false,
+                        },
+                    );
+                }
+                Ok(())
+            }
+            Err(e) => {
+                engine.close_source(&track_id);
+                Err(e)
+            }
+        }
+    }
+
+    /// Adds `track` to the send transport and announces it (`send-track`): the producer's id
+    /// and the sender's local id. A refused `send-track` takes the sender out again, so a
+    /// retry does not pile up dead transceivers.
+    async fn send_track(
+        &mut self,
+        source: LocalSource,
+        track: &<E::Pc as PeerConnection>::Track,
+        track_id: &str,
+    ) -> Result<(String, String), String> {
         let connector = self.connector.clone();
         let sfu = self.sfu.as_mut().ok_or("not in the SFU")?;
         let send = sfu.send.as_mut().ok_or("no send transport")?;
@@ -845,8 +941,8 @@ impl<E: MediaEngine> CallTask<E> {
             .produce(
                 &mut sfu.device,
                 ProduceOptions {
-                    track: &track,
-                    track_id: &track_id,
+                    track,
+                    track_id,
                     kind: source.kind(),
                     encodings: source.encodings(),
                     codec_options: Some(source.codec_options()),
@@ -877,23 +973,23 @@ impl<E: MediaEngine> CallTask<E> {
                 }),
             )
             .await
-            .map_err(sig_err)?;
-        let id = answer
-            .pointer("/producerInfo/id")
-            .and_then(Value::as_str)
-            .ok_or("send-track answer without producerInfo.id")?
-            .to_string();
-        if let Some(sfu) = self.sfu.as_mut() {
-            sfu.producers.insert(
-                source,
-                Producer {
-                    id,
-                    local_id: produced.local_id,
-                    paused: false,
-                },
-            );
+            .map_err(sig_err)
+            .and_then(|answer| {
+                answer
+                    .pointer("/producerInfo/id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .ok_or_else(|| "send-track answer without producerInfo.id".to_string())
+            });
+        match answer {
+            Ok(id) => Ok((id, produced.local_id)),
+            Err(e) => {
+                if let Some(send) = self.sfu.as_mut().and_then(|s| s.send.as_mut()) {
+                    let _ = send.stop(&produced.local_id).await;
+                }
+                Err(e)
+            }
         }
-        Ok(())
     }
 
     /// `updateTrackSubscriptions`: consume what wanted participants publish, close the rest.
@@ -923,18 +1019,40 @@ impl<E: MediaEngine> CallTask<E> {
             .filter(|k| !desired.contains(*k))
             .cloned()
             .collect();
+        let now = tokio::time::Instant::now();
         let missing: Vec<(String, String)> = desired
-            .into_iter()
-            .filter(|k| !sfu.consumers.contains_key(k))
+            .iter()
+            .filter(|k| !sfu.consumers.contains_key(*k))
+            .filter(|k| sfu.failed.get(*k).is_none_or(|(_, at)| *at <= now))
+            .cloned()
             .collect();
+        if let Some(sfu) = self.sfu.as_mut() {
+            sfu.failed.retain(|k, _| desired.contains(k));
+        }
         for key in stale {
             self.close_consumer(&engine, &key).await;
         }
-        for (peer, tag) in missing {
-            if let Err(e) = self.consume(&engine, &peer, &tag).await {
-                let _ = self
-                    .events
-                    .send(CallEvent::Error(format!("receiving {tag} of {peer}: {e}")));
+        for key in missing {
+            let result = self.consume(&engine, &key.0, &key.1).await;
+            let Some(sfu) = self.sfu.as_mut() else {
+                return;
+            };
+            match result {
+                Ok(()) => {
+                    sfu.failed.remove(&key);
+                }
+                Err(e) => {
+                    let failures = sfu.failed.get(&key).map_or(0, |(n, _)| *n) + 1;
+                    let wait = CONSUME_RETRY_BASE
+                        .saturating_mul(1 << (failures - 1).min(8))
+                        .min(CONSUME_RETRY_MAX);
+                    sfu.failed
+                        .insert(key.clone(), (failures, tokio::time::Instant::now() + wait));
+                    let (peer, tag) = &key;
+                    let _ = self
+                        .events
+                        .send(CallEvent::Error(format!("receiving {tag} of {peer}: {e}")));
+                }
             }
         }
     }
@@ -981,8 +1099,15 @@ impl<E: MediaEngine> CallTask<E> {
         if let Some(track) = consumed.track {
             engine.remote_track_added(peer, tag, track);
         }
-        self.request(soup::RESUME_CONSUMER, json!({ "consumerId": params.id }))
-            .await?;
+        if let Err(e) = self
+            .request(soup::RESUME_CONSUMER, json!({ "consumerId": params.id }))
+            .await
+        {
+            // A consumer left paused would never play: close it so a retry starts afresh.
+            self.close_consumer(engine, &(peer.to_string(), tag.to_string()))
+                .await;
+            return Err(e);
+        }
         Ok(())
     }
 

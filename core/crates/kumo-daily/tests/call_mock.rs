@@ -54,14 +54,14 @@ impl MediaEngine for FakeEngine {
     fn track_id(&self, _: &()) -> String {
         "track-mic".into()
     }
-    fn set_source_enabled(&self, source: LocalSource, enabled: bool) {
+    fn set_source_enabled(&self, track_id: &str, enabled: bool) {
         self.log
             .lock()
             .unwrap()
-            .push(format!("enabled {source:?} {enabled}"));
+            .push(format!("enabled {track_id} {enabled}"));
     }
-    fn close_source(&self, source: LocalSource) {
-        self.log.lock().unwrap().push(format!("close {source:?}"));
+    fn close_source(&self, track_id: &str) {
+        self.log.lock().unwrap().push(format!("close {track_id}"));
     }
     fn remote_track_added(&self, peer_id: &str, media_tag: &str, track: String) {
         self.log
@@ -345,9 +345,9 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
         [
             "open Microphone",
             "added p1 cam-audio track-0",
-            "enabled Microphone false",
+            "enabled track-mic false",
             "removed p1 cam-audio",
-            "close Microphone",
+            "close track-mic",
         ]
     );
 }

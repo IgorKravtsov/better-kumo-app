@@ -226,11 +226,8 @@ fn strings(v: Option<&Value>) -> Vec<String> {
 
 fn parse_soup(data: Value) -> Soup {
     let mut soup = Soup {
-        k_ts: data.get("_kTs").and_then(|v| match v {
-            Value::String(s) => Some(s.clone()),
-            Value::Number(n) => Some(n.to_string()),
-            _ => None,
-        }),
+        // We send `_sendTs` as a string; a number could not keep its digits.
+        k_ts: data.get("_kTs").and_then(Value::as_str).map(str::to_string),
         ..Default::default()
     };
     if let Some(list) = data.get("tracks").and_then(Value::as_array) {

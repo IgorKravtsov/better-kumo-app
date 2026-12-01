@@ -1,14 +1,8 @@
-//! The call's audio as 16 kHz mono PCM, for meetings (recording and transcription), only while
-//! a consumer keeps asking: nothing runs and nothing is buffered otherwise.
+//! The call's audio as 16 kHz mono PCM for meetings, only while a consumer keeps polling
+//! ([`Listener::listen`]; taps stop after [`STALE_MS`] without one).
 //!
-//! - Remote people: a sink on each remote audio track (`NativeAudioStream`), which libwebrtc
-//!   remixes and resamples to 16 kHz mono beside playout; playout is untouched.
-//! - Your microphone: libwebrtc's device track feeds the audio device module straight into the
-//!   send stream and hands no samples to track sinks, so the microphone is opened a second time
-//!   (cpal) while listening and the call's microphone is on; muted, it is closed.
-//!
-//! A consumer calls [`Listener::listen`] on every poll; after [`STALE_MS`] without one, every
-//! tap stops by itself (as the page script's watchdog does).
+//! The microphone is opened a second time (cpal): libwebrtc's audio device module feeds the
+//! device track straight into the send stream and gives track sinks no samples.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};

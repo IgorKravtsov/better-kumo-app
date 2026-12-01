@@ -132,6 +132,20 @@ impl Roster {
         self.snapshot().iter().map(Participant::to_media).collect()
     }
 
+    /// Everyone in the call is exactly `presences` (a rejoin's `sig-ack`): whoever left while
+    /// we were away is gone, and track lists wait for the SFU to send them again.
+    pub fn replace_remote<'a>(
+        &mut self,
+        presences: impl IntoIterator<Item = (&'a str, &'a Presence)>,
+    ) {
+        self.clear_remote();
+        for (peer_id, presence) in presences {
+            if peer_id != self.local.id {
+                self.apply_presence(peer_id, Some(presence));
+            }
+        }
+    }
+
     pub fn clear_remote(&mut self) {
         self.remote.clear();
         self.tracks.clear();
@@ -176,5 +190,26 @@ mod tests {
         .unwrap();
         assert!(r.apply_presence("p1", Some(&hidden)));
         assert!(r.get("p1").is_none());
+    }
+
+    #[test]
+    fn a_rejoin_keeps_only_who_is_still_there() {
+        let mut r = Roster::new(Participant {
+            id: "me".into(),
+            ..Default::default()
+        });
+        let presence = |id: &str| {
+            proto::Presence::from_value(&serde_json::json!({"id": id, "name": id})).unwrap()
+        };
+        let (p1, p2, me) = (presence("p1"), presence("p2"), presence("me"));
+        r.apply_presence("p1", Some(&p1));
+        r.apply_presence("p2", Some(&p2));
+        let mut tracks = BTreeMap::new();
+        tracks.insert("p1".to_string(), vec!["cam-audio".to_string()]);
+        r.apply_tracks(&TrackUpdate::All(tracks));
+        r.replace_remote([("p1", &p1), ("me", &me)]);
+        let ids: Vec<_> = r.snapshot().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["me", "p1"]);
+        assert!(r.get("p1").unwrap().tracks.is_empty());
     }
 }

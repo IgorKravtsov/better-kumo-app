@@ -188,7 +188,6 @@ impl<P: PeerConnection> SendTransport<P> {
         mut opts: ProduceOptions<'_, P::Track>,
         connector: &dyn Connector,
     ) -> Result<Produced> {
-        // Transport's normalisation: every given encoding is active unless it says otherwise.
         for e in opts.encodings.iter_mut().flatten() {
             e.active = Some(e.active != Some(false));
         }
