@@ -144,6 +144,33 @@ The shared protocol package defines further client ops that mobile **never calls
 | `chat` | `{message, range: "nearby", zoneId?, participantIds}`. `zoneId` is your own zone (`usersMap[censusSelf.id].zoneId`), left out outside a zone. `participantIds` are the sorted Firebase uids of everyone on the floor who shares your zone, or, when neither of you is in a zone, who stands within `roomConfig.room.audioRange` (`"room"` means the whole floor); empty without an `audioRange`. The web client does not add its own message locally; it lists every `notification` `chat`, its own included, so the server echoes it back to the sender **(inferred)** (`SpacePage-BfLB7cqw.js`, `permissions-8azH2ERc.js`, 2026-11-18) | Nearby Chat |
 | `emote`, `setHandRaised`, `requestFollow`, `muteParticipant`, `openDoor`/`closeDoor`, … | | other UI actions |
 
+Walking with the keyboard (web client, `SpacePage-BqaQev5S.js`, read 2026-12-01): arrow keys and WASD send
+`command {action: "north"|"south"|"east"|"west", isActive: true}` on key down (not on repeats) and the same with
+`isActive: false` on key up; `command {action: "cancel"}` stops. The server moves the avatar and sends `entities`.
+
+### The Floor over the web protocol (verified 2026-12-01, `WebSocketProvider-BEBMJbmZ.js`, `SpacePage-BqaQev5S.js`)
+
+The web client connects without a `platform` query parameter and receives the Floor's layout, which mobile does not:
+
+- `config` is the space config; `rooms` lists the Floors: `{id, displayName, width, height, audioRange (number or
+  "room"), backgroundType: "singleTile", backgroundData: {width, height, tileUrl}, features: {zoom, pan,
+  pathfinding, map, fog}, thumbnails, capacity, privacySettings}`.
+- `zones` (first frame replaces, later ones are deltas): `{created: {[id]: zone}, updated: {...}, deleted: {[id]:
+  true}}`. A zone: `{id, x, y, width, height, displayName, type: office|conferenceRoom|…, status: open|closed,
+  muteOnEnter, backgroundType, backgroundData, wallSegments: [{id, x, y, width, height, imgWidth?, imgHeight?,
+  textureUrl, orientation: 0|90|180|270|"corner", order, behavior: {type: none|door, disableCollision?}}]}`. Wall
+  coordinates are relative to the zone.
+- `furniture`: `{furniture: [{id, stockFurnitureId, title, x, y, width, height, imgWidth, imgHeight, imageUrl,
+  rotation, allowedRotations, elevation, zoneId, behavior: {type, data?}}]}`. `imageUrl` already points at the
+  rotated sprite (`…/90.png`). `behavior.type` seen: `none, customText ({text, …}), customImage ({imageUrl, …}),
+  pictureFrame, stickyNote, drink, instrument, soundEffect, chess, broadcast, kiosk` (kiosks are hidden from
+  non-hosts).
+- `entities`: users on this Floor with `x, y` (world pixels), `zoneId` (absent in the common area), `roomName` (the
+  Floor), `avatarUrl`, `userStatus`, `emoji`, `drink`, `handRaisedTimestamp`, `platform`, `networkThreshold`.
+- Drawing (Phaser): sprites are centred on `(x, y)` at `imgWidth × imgHeight`; depth is
+  `floor(floorHeight · elevation + y + height / 2)`; wall segments draw at `zone + segment` with elevation 5 (corners
+  one above).
+
 The desktop app keeps its state in a Redux store reachable from the React root
 (`__reactContainer$…` fiber → `memoizedProps.store`): `users.censusMap`, `users.usersMap` (entities on the current
 floor with `x, y`), `users.userSelf`, `space.zones` (rects on the current floor), `space.roomConfig.room`

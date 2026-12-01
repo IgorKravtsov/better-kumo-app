@@ -1,0 +1,28 @@
+[package]
+name = "kumo-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Kumo: a native Kumospace desktop client"
+
+[[bin]]
+name = "kumo"
+path = "src/main.rs"
+
+[dependencies]
+iana-time-zone = "0.1.65"
+iced = { version = "0.14.0", features = ["tokio", "image", "canvas", "advanced"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+jiff = "0.2.16"
+kumo-core.workspace = true
+libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
+mimalloc = { version = "0.1.52", default-features = false }
+notify-rust = "4.19.0"
+open = "5.4.5"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
+url.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt", "macros"] }

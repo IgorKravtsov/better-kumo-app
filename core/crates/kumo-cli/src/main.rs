@@ -686,6 +686,16 @@ fn summarize(op: &ServerOp) -> String {
         }
         ServerOp::Entities(list) => format!("entities {}", list.len()),
         ServerOp::SpaceZones(map) => format!("spaceZones {}", map.len()),
+        ServerOp::Zones(v) => format!(
+            "zones created={} updated={} deleted={}",
+            v["created"].as_object().map_or(0, |m| m.len()),
+            v["updated"].as_object().map_or(0, |m| m.len()),
+            v["deleted"].as_object().map_or(0, |m| m.len())
+        ),
+        ServerOp::Furniture(v) => format!(
+            "furniture {}",
+            v["furniture"].as_array().map_or(0, |l| l.len())
+        ),
         ServerOp::Room(r) => format!("room {}", r.room_name.as_deref().unwrap_or("-")),
         ServerOp::Error(e) => format!(
             "error {} {}",

@@ -1,0 +1,344 @@
+//! Everything that talks to Kumospace, on its own tokio runtime. The UI calls in with plain
+//! methods (or `run` for async work) and hears back through `events()`.
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use iced::futures::Stream;
+use kumo_core::auth::{Auth, AuthSession, FirebaseAuth, PasswordCredentials, SessionStore};
+use kumo_core::chat::{
+    ChatEngine, ChatEngineDeps, ChatEvent, ChatListener, ChatStore, SendbirdTransport,
+};
+use kumo_core::http::{HttpClient, build_http_client};
+use kumo_core::space::{SpaceListener, SpaceSession, SpaceSessionParams, SpaceState, SpaceUpdate};
+use kumo_core::{ClientOp, FileSessionStore, KumoApi, KumoConfig, Platform};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use crate::settings::SpaceRef;
+
+pub const BROWSER_LOGIN_URL: &str = "https://www.kumospace.com/auth/redirect/desktop";
+const LOGIN_LINK_PREFIX: &str = "kumospace://login";
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    Chat(ChatEvent),
+    Space(SpaceUpdate),
+    /// The office changed; take a fresh `space_snapshot`. Coalesced: at most one is queued.
+    SpaceChanged,
+}
+
+static EVENTS: Mutex<Option<UnboundedReceiver<Event>>> = Mutex::new(None);
+
+/// The single stream of backend events, for `Subscription::run`.
+pub fn events() -> impl Stream<Item = Event> {
+    let rx = EVENTS.lock().ok().and_then(|mut r| r.take());
+    iced::futures::stream::unfold(rx, |rx| async move {
+        let mut rx = rx?;
+        let event = rx.recv().await?;
+        Some((event, Some(rx)))
+    })
+}
+
+pub struct Backend {
+    rt: tokio::runtime::Runtime,
+    pub config: KumoConfig,
+    pub http: HttpClient,
+    pub auth: Arc<Auth>,
+    pub api: KumoApi,
+    pub data_dir: PathBuf,
+    tx: UnboundedSender<Event>,
+    space_dirty: Arc<AtomicBool>,
+    chat: Mutex<Option<(String, ChatEngine)>>,
+    space: Mutex<Option<SpaceSession>>,
+    demo: Mutex<Option<SpaceState>>,
+}
+
+impl Backend {
+    pub fn new(data_dir: PathBuf) -> Result<Arc<Self>, String> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("kumo-net")
+            .build()
+            .map_err(|e| e.to_string())?;
+        let config = KumoConfig::default();
+        let http = build_http_client().map_err(|e| e.to_string())?;
+        let store = FileSessionStore::new(data_dir.join("session.json"));
+        let auth = Arc::new(Auth::new(FirebaseAuth::new(http.clone()), Arc::new(store)));
+        let api = KumoApi::new(http.clone(), config.api_base_url.clone(), auth.clone());
+        let (tx, rx) = unbounded_channel();
+        if let Ok(mut slot) = EVENTS.lock() {
+            *slot = Some(rx);
+        }
+        Ok(Arc::new(Self {
+            rt,
+            config,
+            http,
+            auth,
+            api,
+            data_dir,
+            tx,
+            space_dirty: Arc::new(AtomicBool::new(false)),
+            chat: Mutex::new(None),
+            space: Mutex::new(None),
+            demo: Mutex::new(None),
+        }))
+    }
+
+    /// Runs `fut` on the backend runtime; the returned future can be awaited anywhere.
+    pub fn run<F, T>(
+        &self,
+        fut: F,
+    ) -> impl Future<Output = Result<T, String>> + Send + 'static + use<F, T>
+    where
+        F: Future<Output = Result<T, String>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let handle = self.rt.spawn(fut);
+        async move { handle.await.map_err(|e| e.to_string())? }
+    }
+
+    pub fn session(&self) -> Option<AuthSession> {
+        self.auth.session_snapshot()
+    }
+
+    /// A session saved by `kumo-cli` / Better Kumo on this computer, offered as a one-click
+    /// sign-in.
+    pub fn importable_session() -> Option<AuthSession> {
+        FileSessionStore::new(FileSessionStore::default_path()).load()
+    }
+
+    pub fn sign_in_with_password(
+        self: &Arc<Self>,
+        email: String,
+        password: String,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        let auth = self.auth.clone();
+        let key = self.config.firebase_api_key.clone();
+        self.run(async move {
+            auth.sign_in_with_password(PasswordCredentials {
+                api_key: &key,
+                email: email.trim(),
+                password: &password,
+            })
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn sign_in_with_link(
+        self: &Arc<Self>,
+        link: String,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        let auth = self.auth.clone();
+        let key = self.config.firebase_api_key.clone();
+        self.run(async move {
+            let token = login_token(&link).ok_or("That is not a Kumospace sign-in link")?;
+            auth.sign_in_with_custom_token(&key, &token)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn import_session(
+        self: &Arc<Self>,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        let auth = self.auth.clone();
+        self.run(async move {
+            let session = Self::importable_session().ok_or("No saved session found")?;
+            auth.set_session(session).await.map_err(|e| e.to_string())?;
+            // Proves the session still works (and refreshes it) before we show the office.
+            auth.refreshed_id_token().await.map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+
+    pub fn spaces(
+        self: &Arc<Self>,
+    ) -> impl Future<Output = Result<(Vec<SpaceRef>, Option<String>), String>> + Send + 'static + use<>
+    {
+        let api = self.api.clone();
+        self.run(async move {
+            let list = api.self_spaces().await.map_err(|e| e.to_string())?;
+            let default = api.default_space().await.ok().flatten();
+            Ok((
+                list.iter().filter_map(SpaceRef::from_json).collect(),
+                default,
+            ))
+        })
+    }
+
+    /// Starts chat and the office connection for `space`, replacing any running ones.
+    pub fn start(&self, space: &SpaceRef) -> Result<(), String> {
+        self.stop();
+        let session = self.session().ok_or("Not signed in")?;
+        let _rt = self.rt.enter();
+        let engine = self.engine_for(&session.uid)?;
+        engine.start(&space.name, &space.uid);
+        let session = SpaceSession::start(SpaceSessionParams {
+            auth: self.auth.clone(),
+            config: self.config.clone(),
+            space_name: space.name.clone(),
+            platform: Platform::Web,
+            time_zone: iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into()),
+            listener: Arc::new(SpaceBridge {
+                tx: self.tx.clone(),
+                dirty: self.space_dirty.clone(),
+            }),
+        });
+        if let Ok(mut slot) = self.space.lock() {
+            *slot = Some(session);
+        }
+        Ok(())
+    }
+
+    fn engine_for(&self, uid: &str) -> Result<ChatEngine, String> {
+        let mut slot = self.chat.lock().map_err(|_| "poisoned")?;
+        if let Some((owner, engine)) = slot.as_ref()
+            && owner == uid
+        {
+            return Ok(engine.clone());
+        }
+        std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
+        let store = ChatStore::open(&self.data_dir.join(format!("chat-{uid}.db")))
+            .map_err(|e| e.to_string())?;
+        let engine = ChatEngine::new(ChatEngineDeps {
+            transport: Arc::new(SendbirdTransport::new(
+                self.api.clone(),
+                &self.config,
+                self.http.clone(),
+            )),
+            store: Arc::new(store),
+            listener: Arc::new(ChatBridge(self.tx.clone())),
+        });
+        *slot = Some((uid.to_string(), engine.clone()));
+        Ok(engine)
+    }
+
+    pub fn stop(&self) {
+        let _rt = self.rt.enter();
+        if let Some(space) = self.space.lock().ok().and_then(|mut s| s.take()) {
+            space.stop();
+        }
+        if let Ok(chat) = self.chat.lock()
+            && let Some((_, engine)) = chat.as_ref()
+        {
+            engine.stop();
+        }
+    }
+
+    pub fn sign_out(
+        self: &Arc<Self>,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        self.stop();
+        if let Some((_, engine)) = self.chat.lock().ok().and_then(|mut c| c.take()) {
+            let _ = engine.store().clear();
+        }
+        let auth = self.auth.clone();
+        self.run(async move { auth.sign_out().await.map_err(|e| e.to_string()) })
+    }
+
+    pub fn chat(&self) -> Option<ChatEngine> {
+        self.chat.lock().ok()?.as_ref().map(|(_, e)| e.clone())
+    }
+
+    /// Calls `f` with the chat engine inside the runtime (engine calls may spawn tasks).
+    pub fn with_chat<T>(&self, f: impl FnOnce(&ChatEngine) -> T) -> Option<T> {
+        let engine = self.chat()?;
+        let _rt = self.rt.enter();
+        Some(f(&engine))
+    }
+
+    pub fn space_snapshot(&self) -> Option<SpaceState> {
+        self.space_dirty.store(false, Ordering::SeqCst);
+        if let Some(demo) = self.demo.lock().ok()?.clone() {
+            return Some(demo);
+        }
+        self.space.lock().ok()?.as_ref().map(SpaceSession::snapshot)
+    }
+
+    /// Shows an offline Floor (see `demo`) instead of connecting.
+    pub fn start_demo(&self, state: SpaceState) {
+        if let Ok(mut d) = self.demo.lock() {
+            *d = Some(state);
+        }
+        let _ = self.tx.send(Event::SpaceChanged);
+    }
+
+    pub fn send(&self, op: ClientOp) {
+        if let Ok(space) = self.space.lock()
+            && let Some(s) = space.as_ref()
+        {
+            s.send(op);
+        }
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct ChatBridge(UnboundedSender<Event>);
+
+impl ChatListener for ChatBridge {
+    fn on_event(&self, event: ChatEvent) {
+        let _ = self.0.send(Event::Chat(event));
+    }
+}
+
+struct SpaceBridge {
+    tx: UnboundedSender<Event>,
+    dirty: Arc<AtomicBool>,
+}
+
+impl SpaceListener for SpaceBridge {
+    fn on_space(&self, update: SpaceUpdate) {
+        match update {
+            SpaceUpdate::Changed => {
+                if !self.dirty.swap(true, Ordering::SeqCst) {
+                    let _ = self.tx.send(Event::SpaceChanged);
+                }
+            }
+            other => {
+                let _ = self.tx.send(Event::Space(other));
+            }
+        }
+    }
+}
+
+/// `kumospace://login?token=…`, or a bare token.
+pub fn login_token(link: &str) -> Option<String> {
+    let trimmed = link.trim();
+    if !trimmed.starts_with(LOGIN_LINK_PREFIX) {
+        return (!trimmed.is_empty() && !trimmed.contains("://") && !trimmed.contains(' '))
+            .then(|| trimmed.to_string());
+    }
+    url::Url::parse(trimmed)
+        .ok()?
+        .query_pairs()
+        .find(|(k, _)| k == "token")
+        .map(|(_, v)| v.into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_sign_in_links() {
+        assert_eq!(
+            login_token("kumospace://login?token=abc.def&linkedPath=/x").as_deref(),
+            Some("abc.def")
+        );
+        assert_eq!(login_token("  raw.token ").as_deref(), Some("raw.token"));
+        assert_eq!(login_token("https://evil.example/x"), None);
+        assert_eq!(login_token("two words"), None);
+        assert_eq!(login_token(""), None);
+    }
+}

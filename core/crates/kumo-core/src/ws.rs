@@ -8,6 +8,9 @@ use url::Url;
 pub enum Platform {
     Android,
     Ios,
+    /// The web and desktop client: it sends no `platform`, and the server answers with the full
+    /// Floor (`zones` with geometry, `furniture`, entity positions) instead of mobile's `spaceZones`.
+    Web,
 }
 
 impl Platform {
@@ -15,6 +18,7 @@ impl Platform {
         match self {
             Platform::Android => "android",
             Platform::Ios => "ios",
+            Platform::Web => "web",
         }
     }
 }
@@ -40,8 +44,10 @@ impl ConnectParams {
             let mut query = url.query_pairs_mut();
             query
                 .append_pair("timeZone", &self.time_zone)
-                .append_pair("idToken", &self.id_token)
-                .append_pair("platform", self.platform.as_str());
+                .append_pair("idToken", &self.id_token);
+            if self.platform != Platform::Web {
+                query.append_pair("platform", self.platform.as_str());
+            }
             if let Some(entity) = &self.reconnect_as {
                 query.append_pair("reconnectAs", entity);
             }
@@ -185,9 +191,45 @@ pub enum Command {
         #[serde(rename = "userId")]
         user_id: String,
     },
+    /// Arrow keys / WASD: `isActive` true on key down, false on key up. The server walks.
+    North {
+        #[serde(rename = "isActive")]
+        is_active: bool,
+    },
+    South {
+        #[serde(rename = "isActive")]
+        is_active: bool,
+    },
+    East {
+        #[serde(rename = "isActive")]
+        is_active: bool,
+    },
+    West {
+        #[serde(rename = "isActive")]
+        is_active: bool,
+    },
+    /// Stops walking (the web client sends it when the window loses focus).
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Direction {
+    North,
+    South,
+    East,
+    West,
 }
 
 impl Command {
+    pub fn walk(direction: Direction, is_active: bool) -> Self {
+        match direction {
+            Direction::North => Command::North { is_active },
+            Direction::South => Command::South { is_active },
+            Direction::East => Command::East { is_active },
+            Direction::West => Command::West { is_active },
+        }
+    }
+
     pub fn stop_following() -> Self {
         Command::StopFollowing {
             user_id: String::new(),
@@ -295,6 +337,9 @@ pub struct Entity {
     pub room_name: Option<String>,
     pub x: Option<f64>,
     pub y: Option<f64>,
+    pub avatar_url: Option<String>,
+    pub emoji: Option<String>,
+    pub hand_raised_timestamp: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -367,6 +412,10 @@ pub enum ServerOp {
     Census(HashMap<String, Option<CensusUser>>),
     Entities(Vec<Entity>),
     SpaceZones(HashMap<String, Option<Value>>),
+    /// Web protocol: the Zones of the current Floor with geometry, as `{created, updated, deleted}`.
+    Zones(Value),
+    /// Web protocol: every furniture item of the current Floor, `{furniture: [...]}`.
+    Furniture(Value),
     Room(RoomCredentials),
     Error(ServerError),
     Notification(Value),
@@ -387,6 +436,8 @@ const KNOWN_SERVER_OPS: &[&str] = &[
     "census",
     "entities",
     "spaceZones",
+    "zones",
+    "furniture",
     "room",
     "error",
     "notification",
@@ -504,6 +555,34 @@ mod tests {
             r#"{"op":"join","data":{"roomName":"f2","destination":{"x":10.0,"y":20.0}}}"#,
         );
         round_trip(ClientOp::RefreshDailyToken, r#"{"op":"refreshDailyToken"}"#);
+        round_trip(
+            ClientOp::Command(Command::walk(Direction::North, true)),
+            r#"{"op":"command","data":{"action":"north","isActive":true}}"#,
+        );
+        round_trip(
+            ClientOp::Command(Command::walk(Direction::West, false)),
+            r#"{"op":"command","data":{"action":"west","isActive":false}}"#,
+        );
+        round_trip(
+            ClientOp::Command(Command::Cancel),
+            r#"{"op":"command","data":{"action":"cancel"}}"#,
+        );
+    }
+
+    #[test]
+    fn web_platform_sends_no_platform() {
+        let params = ConnectParams {
+            ws_base_url: "wss://ws.kumospace.com".into(),
+            space_name: "acme".into(),
+            id_token: "tok".into(),
+            time_zone: "UTC".into(),
+            platform: Platform::Web,
+            reconnect_as: None,
+        };
+        assert_eq!(
+            params.url().unwrap().as_str(),
+            "wss://ws.kumospace.com/acme?timeZone=UTC&idToken=tok"
+        );
     }
 
     #[test]
@@ -548,11 +627,15 @@ mod tests {
         assert!(list[0].is_self);
 
         assert_eq!(
-            ServerOp::parse(r#"{"op":"furniture","data":{}}"#).unwrap(),
+            ServerOp::parse(r#"{"op":"cursorPositionV2","data":{}}"#).unwrap(),
             ServerOp::Unknown {
-                op: "furniture".into()
+                op: "cursorPositionV2".into()
             }
         );
+        assert!(matches!(
+            ServerOp::parse(r#"{"op":"furniture","data":{"furniture":[]}}"#).unwrap(),
+            ServerOp::Furniture(_)
+        ));
         assert_eq!(
             ServerOp::parse(r#"{"op":"hostMute"}"#).unwrap(),
             ServerOp::HostMute(None)

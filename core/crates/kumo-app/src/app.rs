@@ -1,0 +1,1240 @@
+//! The application: state, messages, `update` and `subscription`. Views live in `ui::*`.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use iced::keyboard::{self, Key, key::Named};
+use iced::widget::canvas::Cache;
+use iced::{Element, Point, Size, Subscription, Task, window};
+use kumo_core::ClientOp;
+use kumo_core::chat::{ChannelRow, ChatEvent, ConnectionState, MessageRow};
+use kumo_core::space::{SessionChat, SpaceState, SpaceUpdate};
+use kumo_core::ws::{
+    Availability, Command, Direction, JoinData, Position, SessionChatData, UserStatusChange,
+};
+
+use crate::backend::{self, Backend, Event};
+use crate::images::{Images, Key as ImageKey, Loaded, Shape};
+use crate::settings::{Settings, SpaceRef};
+use crate::ui;
+use crate::ui::map::{Camera, MapEvent};
+
+const MESSAGE_PAGE: u32 = 120;
+const TOAST_TTL: Duration = Duration::from_secs(6);
+/// How fast displayed avatars catch up with the server's positions (per second).
+const SMOOTHING: f32 = 14.0;
+
+pub struct App {
+    pub backend: Arc<Backend>,
+    pub settings: Settings,
+    pub images: Images,
+    pub screen: Screen,
+    pub toasts: Vec<Toast>,
+    next_toast: u64,
+    focused: bool,
+}
+
+pub enum Screen {
+    Loading,
+    SignIn(SignIn),
+    Spaces(Spaces),
+    Main(Box<Main>),
+}
+
+#[derive(Default)]
+pub struct SignIn {
+    pub email: String,
+    pub password: String,
+    pub link: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub can_import: bool,
+}
+
+#[derive(Default)]
+pub struct Spaces {
+    pub list: Vec<SpaceRef>,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// Right after sign-in, the saved, only or default space opens without asking.
+    pub auto: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Office,
+    Chat,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideTab {
+    People,
+    Talk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatFilter {
+    All,
+    Unread,
+    Channels,
+    Direct,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionLine {
+    pub chat: SessionChat,
+    pub sender: String,
+    pub text: String,
+    pub at: i64,
+    pub mine: bool,
+}
+
+pub struct Toast {
+    pub id: u64,
+    pub title: String,
+    pub body: String,
+    pub at: Instant,
+}
+
+pub struct Thread {
+    pub parent_id: i64,
+    pub messages: Vec<MessageRow>,
+    pub draft: String,
+}
+
+pub struct Main {
+    pub space: SpaceRef,
+    pub tab: Tab,
+    // Office
+    pub office: SpaceState,
+    pub camera: Camera,
+    pub follow_me: bool,
+    pub floor_cache: Cache,
+    pub overhead_cache: Cache,
+    pub positions: HashMap<String, Point>,
+    last_frame: Option<Instant>,
+    pub selected_person: Option<String>,
+    pub walk_target: Option<(Point, Instant)>,
+    keys_down: HashSet<Direction>,
+    pub side: SideTab,
+    pub people_query: String,
+    pub session: Vec<SessionLine>,
+    pub session_draft: String,
+    pub session_public: bool,
+    pub status_message: String,
+    pub status_open: bool,
+    // Chat
+    pub self_id: String,
+    pub connection: ConnectionState,
+    pub channels: Vec<ChannelRow>,
+    pub filter: ChatFilter,
+    pub chat_query: String,
+    pub open: Option<String>,
+    pub messages: Vec<MessageRow>,
+    pub message_limit: u32,
+    pub loading_older: bool,
+    pub draft: String,
+    pub editing: Option<i64>,
+    pub hovered_message: Option<i64>,
+    pub thread: Option<Thread>,
+    pub typing: HashMap<String, Vec<String>>,
+}
+
+impl Main {
+    fn new(space: SpaceRef, zoom: f32) -> Self {
+        Self {
+            space,
+            tab: Tab::Office,
+            office: SpaceState::default(),
+            camera: Camera {
+                zoom,
+                ..Camera::default()
+            },
+            follow_me: true,
+            floor_cache: Cache::new(),
+            overhead_cache: Cache::new(),
+            positions: HashMap::new(),
+            last_frame: None,
+            selected_person: None,
+            walk_target: None,
+            keys_down: HashSet::new(),
+            side: SideTab::People,
+            people_query: String::new(),
+            session: Vec::new(),
+            session_draft: String::new(),
+            session_public: false,
+            status_message: String::new(),
+            status_open: false,
+            self_id: String::new(),
+            connection: ConnectionState::Offline,
+            channels: Vec::new(),
+            filter: ChatFilter::All,
+            chat_query: String::new(),
+            open: None,
+            messages: Vec::new(),
+            message_limit: MESSAGE_PAGE,
+            loading_older: false,
+            draft: String::new(),
+            editing: None,
+            hovered_message: None,
+            thread: None,
+            typing: HashMap::new(),
+        }
+    }
+
+    pub fn redraw_map(&self) {
+        self.floor_cache.clear();
+        self.overhead_cache.clear();
+    }
+
+    fn animating(&self) -> bool {
+        self.office.map.avatars_here().any(|a| {
+            self.positions
+                .get(&a.id)
+                .is_some_and(|p| p.distance(Point::new(a.x as f32, a.y as f32)) > 0.5)
+        })
+    }
+
+    pub fn unread_total(&self) -> u64 {
+        self.channels.iter().map(|c| c.unread).sum()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Backend(Event),
+    ImageLoaded(ImageKey, Result<Loaded, String>),
+    // Sign-in
+    Email(String),
+    Password(String),
+    Link(String),
+    SignInWithPassword,
+    SignInWithLink,
+    ImportSession,
+    OpenBrowserSignIn,
+    SignedIn(Result<(), String>),
+    SpacesLoaded(Result<(Vec<SpaceRef>, Option<String>), String>),
+    PickSpace(SpaceRef),
+    SwitchSpace,
+    SignOut,
+    SignedOut,
+    // Shell
+    Tab(Tab),
+    Key(keyboard::Event),
+    Unfocused,
+    Focused,
+    Frame(Instant),
+    Tick,
+    DismissToast(u64),
+    OpenUrl(String),
+    ToggleSetting(SettingKey),
+    // Office
+    Map(MapEvent),
+    ZoomBy(f32),
+    CenterOnMe,
+    ChangeFloor(String),
+    SelectPerson(Option<String>),
+    PeopleQuery(String),
+    GoTo(String),
+    Follow(String),
+    Nudge(String),
+    OpenDirect(String),
+    ToggleStatus,
+    SetStatus(Availability),
+    StatusNote(String),
+    Emote(String),
+    Side(SideTab),
+    SessionDraft(String),
+    SessionPublic(bool),
+    SessionSend,
+    // Chat
+    Filter(ChatFilter),
+    ChatQuery(String),
+    OpenChannel(String),
+    DirectOpened(Result<String, String>),
+    Draft(String),
+    Send,
+    ChatDone(Result<(), String>),
+    LoadOlder,
+    OlderLoaded(Result<(), String>),
+    OpenThread(i64),
+    CloseThread,
+    ThreadDraft(String),
+    SendThread,
+    React(i64, String),
+    Hover(Option<i64>),
+    Edit(i64),
+    CancelEdit,
+    Delete(i64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingKey {
+    Messages,
+    Mentions,
+    Nudges,
+    FloorEntries,
+    Names,
+}
+
+impl App {
+    pub fn boot() -> (Self, Task<Message>) {
+        let data_dir = crate::paths::data_dir();
+        let backend = Backend::new(data_dir.clone()).expect("start the network runtime");
+        let settings = Settings::load(&data_dir);
+        let images = Images::new(backend.http.clone(), crate::paths::image_cache_dir());
+        let mut app = Self {
+            backend,
+            settings,
+            images,
+            screen: Screen::Loading,
+            toasts: Vec::new(),
+            next_toast: 0,
+            focused: true,
+        };
+        let task = app.after_sign_in();
+        (app, task)
+    }
+
+    pub fn title(&self) -> String {
+        match &self.screen {
+            Screen::Main(m) => {
+                let unread = m.unread_total();
+                if unread > 0 {
+                    format!("Kumo · {} ({unread})", m.space.display_name)
+                } else {
+                    format!("Kumo · {}", m.space.display_name)
+                }
+            }
+            _ => "Kumo".into(),
+        }
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        ui::view(self)
+    }
+
+    /// Where to go once a session exists (or doesn't).
+    fn after_sign_in(&mut self) -> Task<Message> {
+        if let Some(dir) = crate::demo::dir() {
+            let space = SpaceRef {
+                name: "demo".into(),
+                uid: "demo".into(),
+                display_name: "Demo floor".into(),
+            };
+            self.backend.start_demo(crate::demo::load(&dir));
+            self.screen = Screen::Main(Box::new(Main::new(space, self.settings.zoom)));
+            return Task::none();
+        }
+        if self.backend.session().is_none() {
+            self.screen = Screen::SignIn(SignIn {
+                can_import: Backend::importable_session().is_some(),
+                ..SignIn::default()
+            });
+            return Task::none();
+        }
+        if let Some(space) = self.settings.space.clone() {
+            return self.enter(space);
+        }
+        self.screen = Screen::Spaces(Spaces {
+            loading: true,
+            auto: true,
+            ..Spaces::default()
+        });
+        Task::perform(self.backend.spaces(), Message::SpacesLoaded)
+    }
+
+    fn enter(&mut self, space: SpaceRef) -> Task<Message> {
+        if let Err(e) = self.backend.start(&space) {
+            self.screen = Screen::Spaces(Spaces {
+                error: Some(e),
+                ..Spaces::default()
+            });
+            return Task::none();
+        }
+        self.settings.space = Some(space.clone());
+        self.settings.save(&self.backend.data_dir);
+        let mut main = Main::new(space, self.settings.zoom);
+        main.self_id = self.backend.session().map(|s| s.uid).unwrap_or_default();
+        main.channels = self
+            .backend
+            .with_chat(|c| c.channels().unwrap_or_default())
+            .unwrap_or_default();
+        self.screen = Screen::Main(Box::new(main));
+        self.want_chat_images()
+    }
+
+    fn toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        self.next_toast += 1;
+        self.toasts.push(Toast {
+            id: self.next_toast,
+            title: title.into(),
+            body: body.into(),
+            at: Instant::now(),
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    fn notify(&mut self, title: String, body: String, toast: bool) {
+        if !self.focused {
+            crate::notify::show(&title, &body);
+        } else if toast {
+            self.toast(title, body);
+        }
+    }
+
+    fn load_images(&mut self, keys: Vec<ImageKey>) -> Task<Message> {
+        let missing = self.images.missing(keys);
+        Task::batch(missing.into_iter().map(|key| {
+            let loader = self.images.loader();
+            let k = key.clone();
+            Task::perform(loader.load(key), move |r| {
+                Message::ImageLoaded(k.clone(), r)
+            })
+        }))
+    }
+
+    fn want_office_images(&mut self) -> Task<Message> {
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let mut keys = ui::map::wanted_images(&m.office.map);
+        keys.extend(
+            m.office
+                .people
+                .values()
+                .map(|p| ui::map::avatar_key(&p.avatar_url)),
+        );
+        self.load_images(keys)
+    }
+
+    fn want_chat_images(&mut self) -> Task<Message> {
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let mut keys: Vec<ImageKey> = Vec::new();
+        for c in &m.channels {
+            for member in c.members.iter().filter(|x| x.user_id != m.self_id).take(1) {
+                keys.push(ui::map::avatar_key(&member.profile_url));
+            }
+        }
+        let rows = m
+            .messages
+            .iter()
+            .chain(m.thread.iter().flat_map(|t| t.messages.iter()));
+        for msg in rows {
+            keys.push(ui::map::avatar_key(&msg.sender_avatar));
+            if let Some(url) = ui::chat::image_url(msg) {
+                keys.push(ImageKey {
+                    url: self
+                        .backend
+                        .chat()
+                        .map(|c| c.authorized_file_url(&url))
+                        .unwrap_or(url),
+                    shape: ui::chat::PHOTO,
+                });
+            }
+            for url in kumo_core::chat::markdown::parse(&msg.text).images {
+                keys.push(ImageKey {
+                    url,
+                    shape: ui::chat::PHOTO,
+                });
+            }
+        }
+        self.load_images(keys)
+    }
+
+    fn reload_messages(&mut self) {
+        let backend = self.backend.clone();
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        let Some(url) = m.open.clone() else { return };
+        let limit = m.message_limit;
+        m.messages = backend
+            .with_chat(|c| c.messages(&url, limit).unwrap_or_default())
+            .unwrap_or_default();
+        if let Some(t) = &mut m.thread {
+            t.messages = backend
+                .with_chat(|c| c.thread(&url, t.parent_id).unwrap_or_default())
+                .unwrap_or_default();
+        }
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Backend(event) => return self.on_backend(event),
+            Message::ImageLoaded(key, result) => {
+                let sprite = matches!(key.shape, Shape::Fit { .. });
+                self.images.finish(key, result);
+                if let Screen::Main(m) = &self.screen
+                    && sprite
+                {
+                    m.redraw_map();
+                }
+            }
+            Message::Email(s) => self.sign_in(|f| f.email = s),
+            Message::Password(s) => self.sign_in(|f| f.password = s),
+            Message::Link(s) => self.sign_in(|f| f.link = s),
+            Message::SignInWithPassword => {
+                if let Screen::SignIn(f) = &mut self.screen {
+                    f.busy = true;
+                    f.error = None;
+                    let fut = self
+                        .backend
+                        .sign_in_with_password(f.email.clone(), f.password.clone());
+                    return Task::perform(fut, Message::SignedIn);
+                }
+            }
+            Message::SignInWithLink => {
+                if let Screen::SignIn(f) = &mut self.screen {
+                    f.busy = true;
+                    f.error = None;
+                    let fut = self.backend.sign_in_with_link(f.link.clone());
+                    return Task::perform(fut, Message::SignedIn);
+                }
+            }
+            Message::ImportSession => {
+                if let Screen::SignIn(f) = &mut self.screen {
+                    f.busy = true;
+                    f.error = None;
+                    return Task::perform(self.backend.import_session(), Message::SignedIn);
+                }
+            }
+            Message::OpenBrowserSignIn => {
+                let _ = open::that_detached(backend::BROWSER_LOGIN_URL);
+            }
+            Message::SignedIn(Ok(())) => return self.after_sign_in(),
+            Message::SignedIn(Err(e)) => self.sign_in(|f| {
+                f.busy = false;
+                f.error = Some(e);
+            }),
+            Message::SpacesLoaded(result) => {
+                let auto = matches!(&self.screen, Screen::Spaces(s) if s.auto);
+                match result {
+                    Ok((list, default)) => {
+                        let saved = self.settings.space.clone();
+                        let pick = saved
+                            .and_then(|s| list.iter().find(|l| l.name == s.name).cloned())
+                            .or_else(|| (list.len() == 1).then(|| list[0].clone()))
+                            .or_else(|| {
+                                default.and_then(|d| list.iter().find(|l| l.name == d).cloned())
+                            });
+                        if auto && let Some(space) = pick {
+                            return self.enter(space);
+                        }
+                        self.screen = Screen::Spaces(Spaces {
+                            list,
+                            ..Spaces::default()
+                        });
+                    }
+                    Err(e) => {
+                        self.screen = Screen::Spaces(Spaces {
+                            error: Some(e),
+                            ..Spaces::default()
+                        })
+                    }
+                }
+            }
+            Message::PickSpace(space) => return self.enter(space),
+            Message::SwitchSpace => {
+                self.backend.stop();
+                self.screen = Screen::Spaces(Spaces {
+                    loading: true,
+                    ..Spaces::default()
+                });
+                return Task::perform(self.backend.spaces(), Message::SpacesLoaded);
+            }
+            Message::SignOut => {
+                self.settings.space = None;
+                self.settings.save(&self.backend.data_dir);
+                return Task::perform(self.backend.sign_out(), |_| Message::SignedOut);
+            }
+            Message::SignedOut => {
+                self.screen = Screen::SignIn(SignIn {
+                    can_import: Backend::importable_session().is_some(),
+                    ..SignIn::default()
+                });
+            }
+            Message::Tab(tab) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.tab = tab;
+                    m.redraw_map();
+                    if tab == Tab::Chat
+                        && let Some(url) = m.open.clone()
+                    {
+                        self.backend.with_chat(|c| c.open(&url));
+                    }
+                }
+            }
+            Message::Key(event) => return self.on_key(event),
+            Message::Unfocused => {
+                self.focused = false;
+                if let Screen::Main(m) = &mut self.screen
+                    && !m.keys_down.is_empty()
+                {
+                    m.keys_down.clear();
+                    self.backend.send(ClientOp::Command(Command::Cancel));
+                }
+            }
+            Message::Focused => self.focused = true,
+            Message::Frame(now) => self.on_frame(now),
+            Message::Tick => {
+                self.toasts.retain(|t| t.at.elapsed() < TOAST_TTL);
+                if let Screen::Main(m) = &mut self.screen
+                    && m.walk_target
+                        .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(15))
+                {
+                    m.walk_target = None;
+                }
+            }
+            Message::DismissToast(id) => self.toasts.retain(|t| t.id != id),
+            Message::OpenUrl(url) => {
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    let _ = open::that_detached(url);
+                }
+            }
+            Message::ToggleSetting(key) => {
+                let s = &mut self.settings;
+                let flag = match key {
+                    SettingKey::Messages => &mut s.notify_messages,
+                    SettingKey::Mentions => &mut s.notify_mentions,
+                    SettingKey::Nudges => &mut s.notify_nudges,
+                    SettingKey::FloorEntries => &mut s.notify_floor_entries,
+                    SettingKey::Names => &mut s.show_names,
+                };
+                *flag = !*flag;
+                s.save(&self.backend.data_dir);
+            }
+            message => return self.update_main(message),
+        }
+        Task::none()
+    }
+
+    fn sign_in(&mut self, f: impl FnOnce(&mut SignIn)) {
+        if let Screen::SignIn(form) = &mut self.screen {
+            f(form);
+        }
+    }
+
+    fn on_backend(&mut self, event: Event) -> Task<Message> {
+        match event {
+            Event::SpaceChanged => {
+                let Some(snapshot) = self.backend.space_snapshot() else {
+                    return Task::none();
+                };
+                let Screen::Main(m) = &mut self.screen else {
+                    return Task::none();
+                };
+                let floor_changed =
+                    m.office.map.current_floor_id() != snapshot.map.current_floor_id();
+                let layout_changed = floor_changed
+                    || !std::sync::Arc::ptr_eq(&m.office.map.zones, &snapshot.map.zones)
+                    || !std::sync::Arc::ptr_eq(&m.office.map.furniture, &snapshot.map.furniture)
+                    || !std::sync::Arc::ptr_eq(&m.office.map.floors, &snapshot.map.floors);
+                m.office = snapshot;
+                // New people appear where they are; known ones glide (see `on_frame`).
+                let here: HashSet<&str> =
+                    m.office.map.avatars_here().map(|a| a.id.as_str()).collect();
+                m.positions.retain(|id, _| here.contains(id.as_str()));
+                for a in m.office.map.avatars_here() {
+                    m.positions
+                        .entry(a.id.clone())
+                        .or_insert(Point::new(a.x as f32, a.y as f32));
+                }
+                if floor_changed {
+                    m.positions.clear();
+                    m.walk_target = None;
+                    m.follow_me = true;
+                }
+                if let Some(me) = m.office.map.me()
+                    && let Some((target, _)) = m.walk_target
+                    && Point::new(me.x as f32, me.y as f32).distance(target) < 60.0
+                {
+                    m.walk_target = None;
+                }
+                if m.follow_me
+                    && let Some(me) = m.office.map.me()
+                    && floor_changed
+                {
+                    m.camera.center = Point::new(me.x as f32, me.y as f32);
+                }
+                if layout_changed {
+                    m.redraw_map();
+                }
+                return self.want_office_images();
+            }
+            Event::Space(update) => self.on_space(update),
+            Event::Chat(event) => return self.on_chat(event),
+        }
+        Task::none()
+    }
+
+    fn on_space(&mut self, update: SpaceUpdate) {
+        match update {
+            SpaceUpdate::Sound { data, sender_name } => {
+                let who = sender_name.unwrap_or_else(|| "Someone".into());
+                match data["notificationType"].as_str() {
+                    Some("nudge") if self.settings.notify_nudges => {
+                        self.notify(format!("{who} nudged you"), String::new(), true);
+                        if self.focused {
+                            crate::notify::show(&format!("{who} nudged you"), "");
+                        }
+                    }
+                    Some("doorKnock") if self.settings.notify_nudges => {
+                        self.notify(format!("{who} knocked on your door"), String::new(), true);
+                    }
+                    _ => {}
+                }
+            }
+            SpaceUpdate::SessionMessage {
+                chat,
+                sender_name,
+                text,
+                ..
+            } => {
+                let sender = sender_name.unwrap_or_else(|| "Someone".into());
+                if let Screen::Main(m) = &mut self.screen {
+                    m.session.push(SessionLine {
+                        chat,
+                        sender: sender.clone(),
+                        text: text.clone(),
+                        at: kumo_core::http::now_ms() as i64,
+                        mine: false,
+                    });
+                    if m.session.len() > 500 {
+                        m.session.drain(..100);
+                    }
+                }
+                let title = match chat {
+                    SessionChat::Public => format!("{sender} in Public Chat"),
+                    SessionChat::Nearby => format!("{sender} nearby"),
+                    SessionChat::Private => format!("{sender} (private)"),
+                };
+                self.notify(title, text, true);
+            }
+            SpaceUpdate::FloorEntry { message } if self.settings.notify_floor_entries => {
+                self.notify(message, String::new(), true);
+            }
+            SpaceUpdate::Broadcast {
+                kind, sender_name, ..
+            } => {
+                let who = sender_name.unwrap_or_else(|| "Someone".into());
+                let what = match kind {
+                    kumo_core::space::BroadcastKind::Screen => "is presenting",
+                    kumo_core::space::BroadcastKind::Camera => "is broadcasting",
+                };
+                self.notify(
+                    format!("{who} {what}"),
+                    "Calls arrive in a later version of Kumo.".into(),
+                    true,
+                );
+            }
+            SpaceUpdate::Notice(text) => self.toast(text, ""),
+            SpaceUpdate::Error { code, message } => {
+                let body = if message.is_empty() { code } else { message };
+                self.toast("Kumospace", body);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_chat(&mut self, event: ChatEvent) -> Task<Message> {
+        match event {
+            ChatEvent::ChannelsChanged => {
+                let channels = self.backend.with_chat(|c| c.channels().unwrap_or_default());
+                if let (Screen::Main(m), Some(channels)) = (&mut self.screen, channels) {
+                    m.channels = channels;
+                    if m.self_id.is_empty()
+                        && let Some(id) = self.backend.with_chat(|c| c.self_id())
+                    {
+                        m.self_id = id;
+                    }
+                }
+                return self.want_chat_images();
+            }
+            ChatEvent::MessagesChanged { channel_url } => {
+                let is_open = matches!(&self.screen, Screen::Main(m) if m.open.as_deref() == Some(channel_url.as_str()));
+                if is_open {
+                    self.reload_messages();
+                    return self.want_chat_images();
+                }
+            }
+            ChatEvent::Typing {
+                channel_url,
+                user_names,
+            } => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.typing.insert(channel_url, user_names);
+                }
+            }
+            ChatEvent::Connection(state) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.connection = state;
+                }
+            }
+            ChatEvent::Incoming(msg) => {
+                let watching = self.focused
+                    && matches!(&self.screen, Screen::Main(m) if m.tab == Tab::Chat && m.open.as_deref() == Some(msg.channel_url.as_str()));
+                let direct = matches!(
+                    msg.category,
+                    kumo_core::chat::ChannelCategory::Direct
+                        | kumo_core::chat::ChannelCategory::Group
+                );
+                let wanted = (direct && self.settings.notify_messages)
+                    || (msg.mentions_me && self.settings.notify_mentions);
+                if wanted && !watching {
+                    let title = if direct {
+                        msg.sender_name.clone()
+                    } else {
+                        format!("{} in {}", msg.sender_name, msg.channel_title)
+                    };
+                    let body = kumo_core::chat::markdown::summarize_images(&msg.text);
+                    self.notify(title, body, true);
+                }
+            }
+            ChatEvent::Error(_) => {}
+        }
+        Task::none()
+    }
+
+    fn on_key(&mut self, event: keyboard::Event) -> Task<Message> {
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        let direction = |key: &Key| match key.as_ref() {
+            Key::Named(Named::ArrowUp) | Key::Character("w" | "W" | "ц" | "Ц") => {
+                Some(Direction::North)
+            }
+            Key::Named(Named::ArrowDown) | Key::Character("s" | "S" | "ы" | "і" | "Ы" | "І") => {
+                Some(Direction::South)
+            }
+            Key::Named(Named::ArrowLeft) | Key::Character("a" | "A" | "ф" | "Ф") => {
+                Some(Direction::West)
+            }
+            Key::Named(Named::ArrowRight) | Key::Character("d" | "D" | "в" | "В") => {
+                Some(Direction::East)
+            }
+            _ => None,
+        };
+        match event {
+            keyboard::Event::KeyPressed { key, modifiers, .. } if m.tab == Tab::Office => {
+                if modifiers.command() || modifiers.alt() {
+                    return Task::none();
+                }
+                if key == Key::Named(Named::Escape) {
+                    m.selected_person = None;
+                    m.status_open = false;
+                    return Task::none();
+                }
+                if let Some(d) = direction(&key)
+                    && m.keys_down.insert(d)
+                {
+                    m.follow_me = true;
+                    m.walk_target = None;
+                    self.backend.send(ClientOp::Command(Command::walk(d, true)));
+                }
+            }
+            keyboard::Event::KeyReleased { key, .. } => {
+                if let Some(d) = direction(&key)
+                    && m.keys_down.remove(&d)
+                {
+                    self.backend
+                        .send(ClientOp::Command(Command::walk(d, false)));
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn on_frame(&mut self, now: Instant) {
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        let dt = m
+            .last_frame
+            .map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.1));
+        m.last_frame = Some(now);
+        let k = 1.0 - (-SMOOTHING * dt).exp();
+        for a in m.office.map.avatars_here() {
+            let target = Point::new(a.x as f32, a.y as f32);
+            let p = m.positions.entry(a.id.clone()).or_insert(target);
+            if p.distance(target) > 600.0 || p.distance(target) < 0.5 {
+                *p = target;
+            } else {
+                *p = Point::new(p.x + (target.x - p.x) * k, p.y + (target.y - p.y) * k);
+            }
+        }
+        if m.follow_me
+            && let Some(me) = m.office.map.me()
+            && let Some(p) = m.positions.get(&me.id).copied()
+            && p != m.camera.center
+        {
+            m.camera.center = p;
+            m.redraw_map();
+        }
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            Subscription::run(backend::events).map(Message::Backend),
+            iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
+                iced::Event::Window(window::Event::Focused) => Some(Message::Focused),
+                _ => None,
+            }),
+        ];
+        if let Screen::Main(m) = &self.screen {
+            subs.push(keyboard::listen().map(Message::Key));
+            if m.tab == Tab::Office && (m.animating() || m.last_frame.is_none()) {
+                subs.push(window::frames().map(Message::Frame));
+            }
+            if !self.toasts.is_empty() || m.walk_target.is_some() {
+                subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
+            }
+        } else if !self.toasts.is_empty() {
+            subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
+        }
+        Subscription::batch(subs)
+    }
+
+    fn update_main(&mut self, message: Message) -> Task<Message> {
+        let backend = self.backend.clone();
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        match message {
+            Message::Map(event) => match event {
+                MapEvent::Zoom {
+                    factor,
+                    anchor,
+                    size,
+                } => {
+                    m.camera.zoom_at(size, anchor, factor);
+                    self.settings.zoom = m.camera.zoom;
+                    m.redraw_map();
+                }
+                MapEvent::Pan(delta) => {
+                    m.follow_me = false;
+                    m.camera.center -= delta * (1.0 / m.camera.zoom);
+                    m.redraw_map();
+                }
+                MapEvent::Walk(p) => {
+                    if let Ok(pos) = Position::new(f64::from(p.x).round(), f64::from(p.y).round()) {
+                        backend.send(ClientOp::Command(Command::Destination(pos)));
+                        m.walk_target = Some((p, Instant::now()));
+                        m.follow_me = true;
+                    }
+                }
+                MapEvent::Person(id) => {
+                    m.selected_person = Some(id);
+                    m.side = SideTab::People;
+                }
+            },
+            Message::ZoomBy(factor) => {
+                let size = Size::new(1.0, 1.0);
+                m.camera.zoom_at(size, Point::new(0.5, 0.5), factor);
+                self.settings.zoom = m.camera.zoom;
+                self.settings.save(&backend.data_dir);
+                m.redraw_map();
+            }
+            Message::CenterOnMe => {
+                m.follow_me = true;
+                if let Some(me) = m.office.map.me() {
+                    m.camera.center = Point::new(me.x as f32, me.y as f32);
+                }
+                m.redraw_map();
+            }
+            Message::ChangeFloor(floor_id) => {
+                backend.send(ClientOp::Join(JoinData {
+                    room_name: Some(floor_id),
+                    ..JoinData::default()
+                }));
+            }
+            Message::SelectPerson(id) => m.selected_person = id,
+            Message::PeopleQuery(q) => m.people_query = q,
+            Message::GoTo(id) => {
+                let my_floor = m.office.map.current_floor_id().map(str::to_owned);
+                if let Some(ops) = m.office.join_person_op(&id, my_floor.as_deref()) {
+                    for op in ops {
+                        backend.send(op);
+                    }
+                    m.follow_me = true;
+                    m.tab = Tab::Office;
+                }
+            }
+            Message::Follow(id) => {
+                backend.send(ClientOp::Command(Command::FollowUser { user_id: id }));
+                m.follow_me = true;
+            }
+            Message::Nudge(id) => {
+                backend.send(ClientOp::Nudge {
+                    user_id: id.clone(),
+                });
+                let name = m
+                    .office
+                    .person(&id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                self.toast(format!("You nudged {name}"), "");
+            }
+            Message::OpenDirect(uid) => {
+                let Some(engine) = backend.chat() else {
+                    return Task::none();
+                };
+                return Task::perform(
+                    backend.run(async move {
+                        engine.open_direct(&uid).await.map_err(|e| e.to_string())
+                    }),
+                    Message::DirectOpened,
+                );
+            }
+            Message::DirectOpened(Ok(url)) => {
+                m.tab = Tab::Chat;
+                return self.update_main(Message::OpenChannel(url));
+            }
+            Message::DirectOpened(Err(e)) => self.toast("Could not open the conversation", e),
+            Message::ToggleStatus => m.status_open = !m.status_open,
+            Message::StatusNote(s) => m.status_message = s,
+            Message::SetStatus(availability) => {
+                backend.send(ClientOp::SetUserStatus(UserStatusChange {
+                    availability,
+                    message: m.status_message.trim().to_string(),
+                }));
+                m.status_open = false;
+            }
+            Message::Emote(emoji) => backend.send(ClientOp::Emote { emoji }),
+            Message::Side(side) => m.side = side,
+            Message::SessionDraft(s) => m.session_draft = s,
+            Message::SessionPublic(public) => m.session_public = public,
+            Message::SessionSend => {
+                let text = m.session_draft.trim().to_string();
+                if text.is_empty() {
+                    return Task::none();
+                }
+                let map = &m.office.map;
+                let mut participants: Vec<String> = map
+                    .in_earshot()
+                    .iter()
+                    .map(|a| a.uid.clone())
+                    .filter(|u| !u.is_empty())
+                    .collect();
+                participants.sort();
+                participants.dedup();
+                let (range, zone_id, chat) = if m.session_public {
+                    ("space", None, SessionChat::Public)
+                } else {
+                    (
+                        "nearby",
+                        map.me().and_then(|me| me.zone_id.clone()),
+                        SessionChat::Nearby,
+                    )
+                };
+                backend.send(ClientOp::Chat(SessionChatData {
+                    message: text.clone(),
+                    range: range.into(),
+                    participant_ids: if m.session_public {
+                        Vec::new()
+                    } else {
+                        participants
+                    },
+                    zone_id,
+                }));
+                m.session.push(SessionLine {
+                    chat,
+                    sender: "You".into(),
+                    text,
+                    at: kumo_core::http::now_ms() as i64,
+                    mine: true,
+                });
+                m.session_draft.clear();
+            }
+            Message::Filter(f) => m.filter = f,
+            Message::ChatQuery(q) => m.chat_query = q,
+            Message::OpenChannel(url) => {
+                if let Some(old) = m.open.replace(url.clone()) {
+                    backend.with_chat(|c| c.close(&old));
+                }
+                m.tab = Tab::Chat;
+                m.thread = None;
+                m.editing = None;
+                m.draft.clear();
+                m.message_limit = MESSAGE_PAGE;
+                backend.with_chat(|c| c.open(&url));
+                self.reload_messages();
+                return Task::batch([
+                    self.want_chat_images(),
+                    iced::widget::operation::snap_to_end(ui::chat::MESSAGES),
+                ]);
+            }
+            Message::Draft(s) => {
+                let typing = !s.trim().is_empty();
+                m.draft = s;
+                if let Some(url) = m.open.clone()
+                    && let Some(engine) = backend.chat()
+                {
+                    return Task::perform(
+                        backend.run(async move {
+                            engine.set_typing(&url, typing).await;
+                            Ok(())
+                        }),
+                        |_: Result<(), String>| Message::Tick,
+                    );
+                }
+            }
+            Message::Send => {
+                let text = m.draft.trim().to_string();
+                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                    return Task::none();
+                };
+                if text.is_empty() {
+                    return Task::none();
+                }
+                m.draft.clear();
+                let editing = m.editing.take();
+                return Task::batch([
+                    Task::perform(
+                        backend.run(async move {
+                            let r = match editing {
+                                Some(id) => engine.edit_message(&url, id, &text).await,
+                                None => engine.send_text(&url, &text, None).await,
+                            };
+                            engine.set_typing(&url, false).await;
+                            r.map_err(|e| e.to_string())
+                        }),
+                        Message::ChatDone,
+                    ),
+                    iced::widget::operation::snap_to_end(ui::chat::MESSAGES),
+                ]);
+            }
+            Message::ChatDone(Err(e)) => self.toast("Message not sent", e),
+            Message::ChatDone(Ok(())) => {}
+            Message::LoadOlder => {
+                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                    return Task::none();
+                };
+                if m.loading_older {
+                    return Task::none();
+                }
+                m.loading_older = true;
+                let oldest = m.messages.first().map_or(i64::MAX, |r| r.created_at);
+                return Task::perform(
+                    backend.run(async move {
+                        engine
+                            .load_page(&url, oldest)
+                            .await
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    }),
+                    Message::OlderLoaded,
+                );
+            }
+            Message::OlderLoaded(result) => {
+                m.loading_older = false;
+                m.message_limit += MESSAGE_PAGE;
+                if let Err(e) = result {
+                    self.toast("Could not load older messages", e);
+                }
+                self.reload_messages();
+                return self.want_chat_images();
+            }
+            Message::OpenThread(parent_id) => {
+                let Some(url) = m.open.clone() else {
+                    return Task::none();
+                };
+                m.thread = Some(Thread {
+                    parent_id,
+                    messages: backend
+                        .with_chat(|c| c.thread(&url, parent_id).unwrap_or_default())
+                        .unwrap_or_default(),
+                    draft: String::new(),
+                });
+                if let Some(engine) = backend.chat() {
+                    return Task::perform(
+                        backend.run(async move {
+                            engine
+                                .load_thread(&url, parent_id)
+                                .await
+                                .map_err(|e| e.to_string())
+                        }),
+                        Message::ChatDone,
+                    );
+                }
+            }
+            Message::CloseThread => m.thread = None,
+            Message::ThreadDraft(s) => {
+                if let Some(t) = &mut m.thread {
+                    t.draft = s;
+                }
+            }
+            Message::SendThread => {
+                let (Some(url), Some(engine), Some(t)) =
+                    (m.open.clone(), backend.chat(), m.thread.as_mut())
+                else {
+                    return Task::none();
+                };
+                let text = t.draft.trim().to_string();
+                if text.is_empty() {
+                    return Task::none();
+                }
+                t.draft.clear();
+                let parent = t.parent_id;
+                return Task::perform(
+                    backend.run(async move {
+                        engine
+                            .send_text(&url, &text, Some(parent))
+                            .await
+                            .map_err(|e| e.to_string())
+                    }),
+                    Message::ChatDone,
+                );
+            }
+            Message::React(id, key) => {
+                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                    return Task::none();
+                };
+                return Task::perform(
+                    backend.run(async move {
+                        engine
+                            .toggle_reaction(&url, id, &key)
+                            .await
+                            .map_err(|e| e.to_string())
+                    }),
+                    Message::ChatDone,
+                );
+            }
+            Message::Hover(id) => m.hovered_message = id,
+            Message::Edit(id) => {
+                if let Some(row) = m.messages.iter().find(|r| r.id == id) {
+                    m.draft = row.text.clone();
+                    m.editing = Some(id);
+                }
+            }
+            Message::CancelEdit => {
+                m.editing = None;
+                m.draft.clear();
+            }
+            Message::Delete(id) => {
+                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                    return Task::none();
+                };
+                return Task::perform(
+                    backend.run(async move {
+                        engine
+                            .delete_message(&url, id)
+                            .await
+                            .map_err(|e| e.to_string())
+                    }),
+                    Message::ChatDone,
+                );
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}

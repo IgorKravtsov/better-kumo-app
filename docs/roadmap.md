@@ -207,3 +207,56 @@ its foreground service; iOS through `kumo-relay` (ntfy now, APNs once an Apple D
   `updateUser` can be captured from the desktop app with the watcher's `KUMO_DEBUG_LOG`.
 - Watcher rules on the phone (who approached, mention alerts) driven by the same Rust core.
 - Message search.
+
+# Native desktop client (Kumo)
+
+Goal: replace the Kumospace desktop app (Electron) on macOS, Windows and Linux with `kumo` (`core/crates/kumo-app`,
+iced), at feature parity, faster and lighter. Decisions: [ADR 0003](adr/0003-native-desktop-client.md). Each
+milestone is usable on its own.
+
+## D1. Chat and Office without the map (first version)
+
+- [x] Window, sign-in (password, `kumospace://login` link or token, the session Better Kumo / `kumo-cli` saved), space
+      picker remembered across restarts, sign out, switch space.
+- [ ] Browser sign-in hand-off: register `kumospace://` (Info.plist / registry / `.desktop`) and pass the link to the
+      running instance.
+- [x] Chat on `ChatEngine`: conversation list with filters, search, unread and mention badges; messages from the
+      cache at once, day separators, grouping, Markdown, mentions, photos and GIFs, files, reactions (quick set),
+      threads, edit, delete, typing, load older, frozen channels.
+- [ ] Composer: multi-line editor, `@mention` autocomplete, emoji picker, pasting and dropping images and files.
+- [x] People: everyone in the space by Floor and room, search, Message / Go to / Follow / Nudge.
+- [x] Status: Available / Away / Focusing with a message; emotes.
+- [x] Notifications: DMs, mentions, nudges, knocks, Public and Nearby Chat, Floor entries (each switchable); system
+      notifications while the window is in the background, in-app toasts otherwise.
+- [ ] Tray icon with unread count and status, start at login, close to tray, single instance.
+- [ ] Message sounds, per the official app's sound settings.
+
+## D2. The Floor (map)
+
+- [x] Floor, Zones, walls and furniture from the web protocol, depth-sorted like the web client; tiles; overhead
+      furniture above people.
+- [x] Avatars with photos, availability rings, names, emoji and raised hands; smooth movement; earshot circle.
+- [x] Walk: double-click, arrow keys / WASD; zoom (wheel, buttons), pan (drag), follow me; floor switcher.
+- [x] Nearby and Public Chat.
+- [ ] Doors (open / close, knock prompt), closed and password rooms (`ROOM_PASSWORD_REQUIRED` prompt).
+- [ ] Follow requests, being followed, stop following; Go to someone on another Floor.
+- [ ] Interactive furniture (`interactFurniture`, `openApp`: custom links, images, text, sticky notes, sound effects,
+      broadcast stages), kiosks.
+- [ ] Mini-map, fog, room labels toggle, double-click setting, keyboard shortcuts, hand raise.
+
+## D3. Calls (own Daily client)
+
+- [ ] `kumo-daily`: Daily signalling (reverse-engineered from `daily-js`) and WebRTC (`webrtc-rs` or `libwebrtc`)
+      behind `kumo-core::call::MediaPort`.
+- [ ] Proximity audio: subscribe to people in earshot, volume by distance outside rooms; mute on room enter.
+- [ ] Camera tiles over avatars and a call bar, active speaker, gallery and pinned users.
+- [ ] Devices: microphone, camera, speakers; noise suppression; echo cancellation.
+- [ ] Screen share (ScreenCaptureKit / Windows Graphics Capture / PipeWire), Broadcasts, cursor sharing, stamps.
+- [ ] Host mute, deafen, network quality.
+
+## D4. Everything else
+
+- [ ] Calendar (`sharedCalendar`, `uploadSelfCalendar`), meetings and transcription (reuse `kumo-meetings`), recordings.
+- [ ] Floor editing (build mode), space settings, invitations, access requests.
+- [ ] Profile editing, avatar upload, guest flows, idle detection.
+- [ ] Packaging: signed macOS app, Windows installer, Linux packages; auto-update (as `kumo-desktop` does).

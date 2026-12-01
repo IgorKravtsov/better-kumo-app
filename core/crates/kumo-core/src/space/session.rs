@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use super::floor::FloorMap;
 use super::socket::{SpaceConnection, SpaceEvent};
 use crate::auth::Auth;
 use crate::call::{CallZone, Credentials, Mate};
@@ -52,7 +53,7 @@ pub struct CallCredentials {
     pub daily_token: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpaceState {
     pub connected: bool,
     pub space_uid: String,
@@ -65,6 +66,8 @@ pub struct SpaceState {
     pub self_floor_id: Option<String>,
     pub call: Option<CallCredentials>,
     pub recent_knocks: HashMap<String, Instant>,
+    /// The current Floor with positions; filled only on the web protocol (`Platform::Web`).
+    pub map: FloorMap,
 }
 
 impl SpaceState {
@@ -290,6 +293,11 @@ impl SpaceSession {
 
     pub fn refresh_daily_token(&self) {
         let _ = self.commands.send(ClientOp::RefreshDailyToken);
+    }
+
+    /// Any other op (walking, status, nudge, emote, Nearby Chat). Dropped while disconnected.
+    pub fn send(&self, op: ClientOp) {
+        let _ = self.commands.send(op);
     }
 
     pub fn stop(self) {
@@ -635,7 +643,31 @@ impl SpaceState {
         match op {
             ServerOp::Config(v) => {
                 self.space_uid = v["uid"].as_str().unwrap_or_default().to_string();
+                if v["rooms"].is_array() {
+                    self.map.set_config(&v);
+                    return vec![SpaceUpdate::Changed];
+                }
                 Vec::new()
+            }
+            ServerOp::Zones(delta) => {
+                self.map.apply_zones(&delta);
+                let floor = self.self_floor_id.clone().unwrap_or_default();
+                for z in self.map.zones.values() {
+                    self.zones.insert(
+                        z.id.clone(),
+                        Zone {
+                            zone_id: z.id.clone(),
+                            floor_id: floor.clone(),
+                            name: z.name.clone(),
+                            open: z.open,
+                        },
+                    );
+                }
+                vec![SpaceUpdate::Changed]
+            }
+            ServerOp::Furniture(data) => {
+                self.map.set_furniture(&data);
+                vec![SpaceUpdate::Changed]
             }
             ServerOp::Census(map) => {
                 for (key, user) in map {
@@ -679,6 +711,12 @@ impl SpaceState {
                                 self.self_zone_id = person.zone_id.clone();
                                 self.self_floor_id = person.floor_id.clone();
                             }
+                            self.map.fill_from_census(
+                                &key,
+                                &person.name,
+                                &person.avatar_url,
+                                &person.availability,
+                            );
                             self.people.insert(key, person);
                         }
                         None => {
@@ -689,7 +727,30 @@ impl SpaceState {
                 vec![SpaceUpdate::Changed]
             }
             ServerOp::Entities(list) => {
-                let mut changed = false;
+                let mut changed = self.map.apply_entities(&list);
+                let census: Vec<(String, String, String, String)> = list
+                    .iter()
+                    .filter_map(|e| self.people.get(&e.id))
+                    .map(|p| {
+                        (
+                            p.key.clone(),
+                            p.name.clone(),
+                            p.avatar_url.clone(),
+                            p.availability.clone(),
+                        )
+                    })
+                    .collect();
+                for (key, name, avatar, availability) in census {
+                    if self
+                        .map
+                        .avatars
+                        .get(&key)
+                        .is_some_and(|a| a.name.is_empty())
+                    {
+                        self.map
+                            .fill_from_census(&key, &name, &avatar, &availability);
+                    }
+                }
                 for e in list.iter().filter(|e| e.is_self && !e.is_deleted) {
                     self.self_key = Some(e.id.clone());
                     self.self_zone_id = e.zone_id.clone();

@@ -1,0 +1,105 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceRef {
+    pub name: String,
+    pub uid: String,
+    pub display_name: String,
+}
+
+impl SpaceRef {
+    pub fn from_json(v: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            name: v["name"].as_str()?.to_string(),
+            uid: v["uid"].as_str()?.to_string(),
+            display_name: v["displayName"]
+                .as_str()
+                .or_else(|| v["name"].as_str())
+                .unwrap_or_default()
+                .to_string(),
+        })
+    }
+}
+
+/// Preferences that survive a restart. Small and human-readable on purpose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub space: Option<SpaceRef>,
+    pub notify_messages: bool,
+    pub notify_mentions: bool,
+    pub notify_nudges: bool,
+    pub notify_floor_entries: bool,
+    pub show_names: bool,
+    pub zoom: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            space: None,
+            notify_messages: true,
+            notify_mentions: true,
+            notify_nudges: true,
+            notify_floor_entries: false,
+            show_names: true,
+            zoom: 0.5,
+        }
+    }
+}
+
+impl Settings {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("settings.json")
+    }
+
+    pub fn load(dir: &Path) -> Self {
+        fs::read_to_string(Self::path(dir))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, dir: &Path) {
+        if fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        let Ok(text) = serde_json::to_string_pretty(self) else {
+            return;
+        };
+        let path = Self::path(dir);
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, text).is_ok() {
+            let _ = fs::rename(tmp, path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_and_tolerates_missing_fields() {
+        let dir = std::env::temp_dir().join(format!("kumo-settings-{}", std::process::id()));
+        let s = Settings {
+            space: Some(SpaceRef {
+                name: "acme".into(),
+                uid: "u1".into(),
+                display_name: "Acme".into(),
+            }),
+            zoom: 0.8,
+            ..Settings::default()
+        };
+        s.save(&dir);
+        assert_eq!(Settings::load(&dir), s);
+        fs::write(Settings::path(&dir), r#"{"zoom": 1.0}"#).unwrap();
+        let loaded = Settings::load(&dir);
+        assert_eq!(loaded.zoom, 1.0);
+        assert!(loaded.notify_messages);
+        let _ = fs::remove_dir_all(dir);
+    }
+}

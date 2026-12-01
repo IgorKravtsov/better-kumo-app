@@ -1,0 +1,52 @@
+# A native desktop client (Kumo) replaces the Kumospace desktop app
+
+Kumo (`core/crates/kumo-app`, binary `kumo`) is a Kumospace client for macOS, Windows and Linux written in Rust with
+the iced UI toolkit. It is not a layer over the official Electron app: it signs in, holds the Office socket and the
+chat itself, and draws the Floor on a GPU canvas. Everything that talks to a backend stays in `kumo-core`, as for the
+phones; `kumo-app` is UI and glue.
+
+## Decisions
+
+- **UI: iced 0.14** (wgpu). Mature on all three systems, Elm-style state that suits a protocol-driven app, a canvas
+  for the Floor, and no browser engine in the process. GPUI was faster but not yet stable on Linux and Windows; Slint
+  and egui fit a custom map and rich chat less well.
+- **The Office over the web protocol.** `Platform::Web` connects without a `platform` parameter, as the web client
+  does, and the server sends the full Floor: `config` (all Floors), `zones` (`{created, updated, deleted}` with
+  geometry and wall segments), `furniture` (`{furniture: [...]}`) and entities with positions. `kumo_core::space::floor`
+  turns these into a `FloorMap` (pure, unit-tested); `SpaceState.map` carries it. Walking is server-side: arrow keys
+  and WASD send `command {action: north|south|east|west, isActive}` on key down and up, a double-click sends
+  `command destination`, and the server's pathfinding answers with entity frames.
+- **Drawing the Floor.** Sprites are placed the way the web client's Phaser scene does: centred on `(x, y)` at
+  `imgWidth × imgHeight`, sorted by `floor(H·elevation + y + h/2)`; wall segments are relative to their Zone. Three
+  stacked canvases (Floor, people, overhead furniture), because iced draws all meshes of a layer before its images.
+  The static Floor is cached and redrawn only when the camera or the Floor changes; avatars glide toward the
+  server's positions on animation frames, and frames stop when nobody moves.
+- **Memory.** Textures are decoded off the UI thread and downscaled to half their world size (`TEXTURE_SCALE`):
+  a Floor with ~350 furniture items has ~170 unique sprites, ~130 MB as full-size RGBA, ~32 MB at half size.
+  Downloads are cached on disk, Sendbird's per-session `auth` key stripped from the cache key.
+  Shrinking uses `imageops::thumbnail` (integer area averaging, allocates only the result). Kumo runs on mimalloc
+  with an immediate purge: the macOS allocator kept ~425 MB of freed decode buffers resident (user uploads can be
+  6000×4000). MSAA is off (`antialiasing(false)`): iced's 4× buffer is ~100 MB on a retina window. Measured on a real
+  Floor (≈350 furniture items, 18 people, retina, release build): ~170 MB footprint, 0% CPU when idle; the Electron
+  app on another Mac with the same space: ~300 MB RSS over its processes.
+- **Calls: our own Daily client in Rust (milestone D3)**, not daily-js in a hidden WebView. The call state machine
+  already lives in `kumo-core::call` behind `MediaPort`; D3 adds a `kumo-daily` crate implementing it with WebRTC
+  (`webrtc-rs` or LiveKit's `libwebrtc` bindings) and Daily's signalling, reverse-engineered from `daily-js`
+  (`{"msgStr": "sig-…"}` frames, mediasoup-style transports). Until then the mic, camera and share buttons are shown
+  disabled with an explanation.
+
+## Considered options
+
+- **daily-js in a hidden system WebView for media only**: ready sooner and robust to Daily's changes, at roughly
+  60–120 MB more while in a call. Rejected by the owner in favour of a fully native client; it remains the fallback
+  if the native signalling proves impossible to keep working.
+- **Reuse the official web bundle in a WebView** (a lighter Electron): rejected; it keeps the slow chat and the
+  memory use this project exists to fix.
+
+## Consequences
+
+- Kumo appears in the Office as its own session (platform `web`), like a browser tab. Running it next to the
+  official app shows the user twice.
+- Sign-in uses Kumospace's own flows (password, `kumospace://login` links, or the session Better Kumo / `kumo-cli`
+  saved). A `kumospace://` URL handler for the browser hand-off is still to do.
+- `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, for UI work.

@@ -1,0 +1,499 @@
+//! The Floor as the web/desktop client sees it: geometry, walls, furniture and avatars with
+//! positions. Fed by the web protocol (`Platform::Web`): `config` (Floors), `zones`
+//! (`{created, updated, deleted}`), `furniture` (`{furniture: [...]}`) and `entities`.
+//!
+//! Coordinates are world pixels with the origin at the Floor's top left. Sprites are drawn
+//! centred on their position (Phaser's default origin), sorted by `depth`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::ws::Entity;
+
+/// Depth of avatars: above floor furniture (elevation ≤ 7 in the templates seen), below
+/// overhead items (elevation 11 and up).
+pub const AVATAR_ELEVATION: f64 = 10.0;
+/// Default audio range when a Floor says `"room"`: the whole Zone (the web client uses 560).
+pub const ROOM_AUDIO_RANGE: f64 = 560.0;
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tile {
+    pub url: String,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FloorInfo {
+    pub id: String,
+    pub name: String,
+    pub width: f64,
+    pub height: f64,
+    /// `None` when the Floor's range is `"room"` (you hear your whole Zone).
+    pub audio_range: Option<f64>,
+    pub background: Option<Tile>,
+    pub thumbnail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Wall {
+    pub id: String,
+    /// Centre, in world coordinates (the zone's origin already added).
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub texture_url: String,
+    pub corner: bool,
+    pub door: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ZoneShape {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub open: bool,
+    pub background: Option<Tile>,
+    pub walls: Vec<Wall>,
+}
+
+impl ZoneShape {
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Furniture {
+    pub id: String,
+    pub title: String,
+    /// Centre of the sprite.
+    pub x: f64,
+    pub y: f64,
+    /// Footprint (collision box).
+    pub width: f64,
+    pub height: f64,
+    /// Sprite size.
+    pub img_width: f64,
+    pub img_height: f64,
+    pub image_url: String,
+    pub elevation: f64,
+    pub behavior: String,
+    /// `customText` furniture: the text written on it.
+    pub text: Option<String>,
+    pub zone_id: Option<String>,
+}
+
+impl Furniture {
+    /// Draw order, as the web client computes it (`floor(H·elevation + y + h/2)`).
+    pub fn depth(&self, floor_height: f64) -> f64 {
+        depth(self.elevation, self.y, self.height, floor_height)
+    }
+
+    pub fn interactive(&self) -> bool {
+        !matches!(self.behavior.as_str(), "" | "none")
+    }
+}
+
+pub fn depth(elevation: f64, y: f64, height: f64, floor_height: f64) -> f64 {
+    (floor_height * elevation + (y + height / 2.0)).floor()
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Avatar {
+    /// Census key (the per-session entity id).
+    pub id: String,
+    pub uid: String,
+    pub name: String,
+    pub avatar_url: String,
+    pub availability: String,
+    pub x: f64,
+    pub y: f64,
+    pub zone_id: Option<String>,
+    pub floor_id: Option<String>,
+    pub emoji: Option<String>,
+    pub hand_raised: bool,
+    pub is_self: bool,
+}
+
+/// Everything needed to draw the current Floor. Big collections sit behind `Arc` so a snapshot
+/// of the office is cheap to clone at the rate entity frames arrive.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FloorMap {
+    pub floors: Arc<Vec<FloorInfo>>,
+    pub zones: Arc<HashMap<String, ZoneShape>>,
+    pub furniture: Arc<Vec<Furniture>>,
+    pub avatars: HashMap<String, Avatar>,
+    pub self_id: Option<String>,
+}
+
+impl FloorMap {
+    pub fn me(&self) -> Option<&Avatar> {
+        self.self_id.as_ref().and_then(|id| self.avatars.get(id))
+    }
+
+    pub fn current_floor_id(&self) -> Option<&str> {
+        self.me().and_then(|a| a.floor_id.as_deref())
+    }
+
+    pub fn current_floor(&self) -> Option<&FloorInfo> {
+        let id = self.current_floor_id()?;
+        self.floors.iter().find(|f| f.id == id)
+    }
+
+    /// Avatars on the Floor I am on.
+    pub fn avatars_here(&self) -> impl Iterator<Item = &Avatar> {
+        let floor = self.current_floor_id().map(str::to_owned);
+        self.avatars
+            .values()
+            .filter(move |a| floor.is_none() || a.floor_id == floor)
+    }
+
+    pub fn zone_at(&self, x: f64, y: f64) -> Option<&ZoneShape> {
+        self.zones.values().find(|z| z.contains(x, y))
+    }
+
+    pub fn avatar_at(&self, x: f64, y: f64, radius: f64) -> Option<&Avatar> {
+        self.avatars_here()
+            .map(|a| (a, (a.x - x).powi(2) + (a.y - y).powi(2)))
+            .filter(|(_, d)| *d <= radius * radius)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(a, _)| a)
+    }
+
+    /// People I can hear: same Zone, or both outside a Zone and within the audio range.
+    pub fn in_earshot(&self) -> Vec<&Avatar> {
+        let Some(me) = self.me() else {
+            return Vec::new();
+        };
+        let range = self
+            .current_floor()
+            .and_then(|f| f.audio_range)
+            .unwrap_or(ROOM_AUDIO_RANGE);
+        self.avatars_here()
+            .filter(|a| !a.is_self)
+            .filter(|a| match (&me.zone_id, &a.zone_id) {
+                (Some(mine), Some(theirs)) => mine == theirs,
+                (None, None) => (a.x - me.x).hypot(a.y - me.y) <= range,
+                _ => false,
+            })
+            .collect()
+    }
+
+    pub fn set_config(&mut self, config: &Value) {
+        let Some(rooms) = config["rooms"].as_array() else {
+            return;
+        };
+        self.floors = Arc::new(rooms.iter().filter_map(parse_floor).collect());
+    }
+
+    pub fn apply_zones(&mut self, delta: &Value) {
+        let zones = Arc::make_mut(&mut self.zones);
+        if let Some(deleted) = delta["deleted"].as_object() {
+            for (id, gone) in deleted {
+                if !gone.is_null() && gone != &Value::Bool(false) {
+                    zones.remove(id);
+                }
+            }
+        }
+        for part in ["created", "updated"] {
+            if let Some(map) = delta[part].as_object() {
+                for (id, raw) in map {
+                    if raw.is_null() {
+                        zones.remove(id);
+                    } else if let Some(zone) = parse_zone(id, raw) {
+                        zones.insert(id.clone(), zone);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn set_furniture(&mut self, data: &Value) {
+        let list = data["furniture"].as_array().or_else(|| data.as_array());
+        let Some(list) = list else { return };
+        self.furniture = Arc::new(list.iter().filter_map(parse_furniture).collect());
+    }
+
+    /// Merges entity frames: the first frame lists everyone on the Floor, later ones only what
+    /// changed, often just `id, x, y`.
+    pub fn apply_entities(&mut self, list: &[Entity]) -> bool {
+        let mut changed = false;
+        for e in list {
+            if e.kind.as_deref().is_some_and(|k| k != "user") {
+                continue;
+            }
+            if e.is_deleted {
+                changed |= self.avatars.remove(&e.id).is_some();
+                continue;
+            }
+            if e.is_self {
+                self.self_id = Some(e.id.clone());
+            }
+            let a = self.avatars.entry(e.id.clone()).or_insert_with(|| Avatar {
+                id: e.id.clone(),
+                ..Avatar::default()
+            });
+            let before = a.clone();
+            a.is_self |= e.is_self;
+            set(&mut a.uid, &e.firebase_uid);
+            set(&mut a.name, &e.name);
+            set(&mut a.avatar_url, &e.avatar_url);
+            if let Some(status) = &e.user_status
+                && let Some(av) = &status.availability
+            {
+                a.availability = av.clone();
+            }
+            if let Some(x) = e.x {
+                a.x = x;
+            }
+            if let Some(y) = e.y {
+                a.y = y;
+            }
+            if e.zone_id.is_some() || e.room_name.is_some() {
+                // A position frame carries both; a missing zoneId there means the common area.
+                a.zone_id = e.zone_id.clone();
+            }
+            if e.room_name.is_some() {
+                a.floor_id = e.room_name.clone();
+            }
+            if e.emoji.is_some() {
+                a.emoji = e.emoji.clone().filter(|s| !s.is_empty());
+            }
+            if let Some(t) = e.hand_raised_timestamp {
+                a.hand_raised = t > 0.0;
+            }
+            changed |= *a != before;
+        }
+        changed
+    }
+
+    /// Census names and photos fill in what entity frames leave out.
+    pub fn fill_from_census(&mut self, key: &str, name: &str, avatar: &str, availability: &str) {
+        if let Some(a) = self.avatars.get_mut(key) {
+            if !name.is_empty() {
+                a.name = name.to_string();
+            }
+            if !avatar.is_empty() {
+                a.avatar_url = avatar.to_string();
+            }
+            if !availability.is_empty() {
+                a.availability = availability.to_string();
+            }
+        }
+    }
+}
+
+fn set(target: &mut String, value: &Option<String>) {
+    if let Some(v) = value.as_ref().filter(|v| !v.is_empty()) {
+        target.clone_from(v);
+    }
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap_or(0.0)
+}
+
+fn tile(kind: &Value, data: &Value) -> Option<Tile> {
+    if kind.as_str().is_some_and(|k| k != "singleTile") {
+        return None;
+    }
+    let url = data["tileUrl"].as_str()?.to_string();
+    Some(Tile {
+        url,
+        width: data["width"].as_f64().unwrap_or(800.0),
+        height: data["height"].as_f64().unwrap_or(800.0),
+    })
+}
+
+fn parse_floor(v: &Value) -> Option<FloorInfo> {
+    Some(FloorInfo {
+        id: v["id"].as_str()?.to_string(),
+        name: v["displayName"].as_str().unwrap_or_default().to_string(),
+        width: num(&v["width"]),
+        height: num(&v["height"]),
+        audio_range: v["audioRange"].as_f64(),
+        background: tile(&v["backgroundType"], &v["backgroundData"]),
+        thumbnail: v["thumbnails"]["large"]
+            .as_str()
+            .or(v["thumbnails"]["small"].as_str())
+            .map(String::from),
+    })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawWall {
+    id: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    img_width: Option<f64>,
+    img_height: Option<f64>,
+    texture_url: String,
+    orientation: Value,
+    behavior: Value,
+}
+
+fn parse_zone(id: &str, v: &Value) -> Option<ZoneShape> {
+    let (zx, zy) = (num(&v["x"]), num(&v["y"]));
+    let walls = v["wallSegments"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|w| serde_json::from_value::<RawWall>(w.clone()).ok())
+                .map(|w| Wall {
+                    id: w.id,
+                    x: zx + w.x,
+                    y: zy + w.y,
+                    width: w.img_width.unwrap_or(w.width),
+                    height: w.img_height.unwrap_or(w.height),
+                    texture_url: w.texture_url,
+                    corner: w.orientation.as_str() == Some("corner"),
+                    door: w.behavior["type"].as_str() == Some("door"),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ZoneShape {
+        id: v["id"].as_str().unwrap_or(id).to_string(),
+        name: v["displayName"].as_str().unwrap_or_default().to_string(),
+        kind: v["type"].as_str().unwrap_or_default().to_string(),
+        x: zx,
+        y: zy,
+        width: num(&v["width"]),
+        height: num(&v["height"]),
+        open: v["status"].as_str() != Some("closed"),
+        background: tile(&v["backgroundType"], &v["backgroundData"]),
+        walls,
+    })
+}
+
+fn parse_furniture(v: &Value) -> Option<Furniture> {
+    let image_url = v["imageUrl"].as_str()?.to_string();
+    let (width, height) = (num(&v["width"]), num(&v["height"]));
+    Some(Furniture {
+        id: v["id"].as_str()?.to_string(),
+        title: v["title"].as_str().unwrap_or_default().to_string(),
+        x: num(&v["x"]),
+        y: num(&v["y"]),
+        width,
+        height,
+        img_width: v["imgWidth"].as_f64().unwrap_or(width),
+        img_height: v["imgHeight"].as_f64().unwrap_or(height),
+        image_url,
+        elevation: num(&v["elevation"]),
+        behavior: v["behavior"]["type"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        text: v["behavior"]["data"]["text"].as_str().map(String::from),
+        zone_id: v["zoneId"].as_str().map(String::from),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ws::ServerOp;
+    use serde_json::json;
+
+    fn entities(frame: Value) -> Vec<Entity> {
+        match ServerOp::parse(&json!({"op": "entities", "data": frame}).to_string()).unwrap() {
+            ServerOp::Entities(list) => list,
+            other => panic!("expected entities, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn builds_floor_from_web_frames() {
+        let mut map = FloorMap::default();
+        map.set_config(&json!({"uid": "s1", "rooms": [{
+            "id": "f1", "displayName": "Office", "width": 5600, "height": 4000, "audioRange": 400,
+            "backgroundType": "singleTile",
+            "backgroundData": {"width": 800, "height": 800, "tileUrl": "https://a/tile.png"}
+        }]}));
+        map.apply_zones(&json!({"created": {"z1": {
+            "id": "z1", "x": 100, "y": 200, "width": 600, "height": 400, "status": "open",
+            "displayName": "Rose Office", "type": "office",
+            "wallSegments": [{"id": "w1", "x": 0, "y": 120, "width": 40, "height": 280,
+                "textureUrl": "https://a/w.png", "orientation": "corner", "behavior": {"type": "none"}}]
+        }}}));
+        map.set_furniture(&json!({"furniture": [{
+            "id": "d1", "title": "Desk", "x": 300, "y": 400, "width": 200, "height": 440,
+            "imgWidth": 520, "imgHeight": 520, "elevation": 5,
+            "imageUrl": "https://a/desk/90.png", "behavior": {"type": "none"}, "zoneId": "z1"
+        }]}));
+        assert!(map.apply_entities(&entities(json!([
+            {"id": "me", "type": "user", "self": true, "x": 300, "y": 300, "zoneId": "z1",
+             "roomName": "f1", "name": "Me", "userStatus": {"availability": "available"}},
+            {"id": "amy", "type": "user", "x": 350, "y": 320, "zoneId": "z1", "roomName": "f1", "name": "Amy"},
+            {"id": "bob", "type": "user", "x": 3000, "y": 3000, "roomName": "f1", "name": "Bob"}
+        ]))));
+
+        assert_eq!(map.current_floor().unwrap().name, "Office");
+        assert_eq!(
+            map.current_floor()
+                .unwrap()
+                .background
+                .as_ref()
+                .unwrap()
+                .width,
+            800.0
+        );
+        let zone = &map.zones["z1"];
+        assert_eq!((zone.walls[0].x, zone.walls[0].y), (100.0, 320.0));
+        assert!(zone.walls[0].corner);
+        assert_eq!(map.zone_at(150.0, 250.0).unwrap().name, "Rose Office");
+        assert_eq!(
+            map.furniture[0].depth(4000.0),
+            (4000.0 * 5.0 + 400.0 + 220.0)
+        );
+        let heard: Vec<&str> = map.in_earshot().iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(heard, vec!["amy"]);
+        assert_eq!(map.avatar_at(352.0, 318.0, 40.0).unwrap().name, "Amy");
+    }
+
+    #[test]
+    fn merges_position_frames_and_deletions() {
+        let mut map = FloorMap::default();
+        map.apply_entities(&entities(json!([
+            {"id": "me", "type": "user", "self": true, "x": 0, "y": 0, "roomName": "f1", "name": "Me"},
+            {"id": "amy", "type": "user", "x": 10, "y": 10, "roomName": "f1", "name": "Amy", "zoneId": "z1"}
+        ])));
+        assert!(map.apply_entities(&entities(json!([{"id": "amy", "x": 50, "y": 60}]))));
+        let amy = &map.avatars["amy"];
+        assert_eq!((amy.x, amy.y, amy.name.as_str()), (50.0, 60.0, "Amy"));
+        assert_eq!(
+            amy.zone_id.as_deref(),
+            Some("z1"),
+            "a bare position keeps the zone"
+        );
+        assert!(!map.apply_entities(&entities(json!([{"id": "amy", "x": 50, "y": 60}]))));
+        map.apply_entities(&entities(json!([{"id": "amy", "isDeleted": true}])));
+        assert!(!map.avatars.contains_key("amy"));
+        map.apply_zones(&json!({"created": {"z1": {"id": "z1", "width": 10, "height": 10}}}));
+        map.apply_zones(&json!({"deleted": {"z1": true}}));
+        assert!(map.zones.is_empty());
+    }
+
+    #[test]
+    fn people_on_other_floors_are_not_drawn() {
+        let mut map = FloorMap::default();
+        map.apply_entities(&entities(json!([
+            {"id": "me", "type": "user", "self": true, "roomName": "f1"},
+            {"id": "far", "type": "user", "roomName": "f2"}
+        ])));
+        let here: Vec<&str> = map.avatars_here().map(|a| a.id.as_str()).collect();
+        assert_eq!(here, vec!["me"]);
+    }
+}

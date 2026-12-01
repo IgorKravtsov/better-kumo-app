@@ -138,6 +138,7 @@ Prerequisites (full list in the [install guide](docs/install.md#2-build-machine-
 cd core && cargo test                                  # the whole core: protocol, chat, relay, calls
 cargo run -p kumo-cli -- --help                        # the core from a terminal: login, channels, tail-chat …
 cargo run -p kumo-relay --example demo_relay           # a relay with a made-up office, for UI work and screenshots
+cargo run -p kumo-app                                  # Kumo, the native desktop client (iced), work in progress
 
 scripts/build-core-ios.sh && (cd apps/ios && xcodegen generate && open Kumowatch.xcodeproj)
 scripts/build-core-android.sh && (cd apps/android && ./gradlew :app:installDebug)
