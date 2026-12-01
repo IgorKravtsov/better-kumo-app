@@ -347,3 +347,43 @@ async fn move_meeting_rejoins_the_new_worker_at_once() {
     client.leave().await;
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn what_follows_the_ack_in_a_batch_is_not_lost() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("ws://{}/w-1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener).await;
+        recv_msg(&mut ws, "join-for-sig").await;
+        send(
+            &mut ws,
+            json!({"msgStr": "sig-batch", "msgs": [
+            {"msgStr": "sig-ack", "topology": "sfu", "mtgSession": {"id": "m1"}},
+            {"msgStr": "sig-presence", "from": "p2", "msgData": {"id": "p2", "name": "Cy"}}]}),
+        )
+        .await;
+        recv_msg(&mut ws, "close-connection").await;
+    });
+    let config = SignalConfig {
+        wss_uri: uri,
+        mtg_str: "kumospace/Room1".into(),
+        session_id: "me".into(),
+        sig_authz: "authz-1".into(),
+        presence: proto::local_presence("me", Some("Ada"), None, false, false),
+    };
+    let (client, mut events) = SignalClient::connect(config).await.unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        SignalEvent::Joined(_)
+    ));
+    let SignalEvent::Presence {
+        peer_id, presence, ..
+    } = next_event(&mut events).await
+    else {
+        panic!("presence expected");
+    };
+    assert_eq!(peer_id, "p2");
+    assert!(presence.is_some());
+    client.leave().await;
+    server.await.unwrap();
+}

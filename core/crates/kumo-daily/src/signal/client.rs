@@ -126,10 +126,12 @@ impl SignalClient {
             mtg_session_id: None,
             last_recv: Instant::now(),
             last_ack_sent: None,
+            after_ack: Vec::new(),
         };
         let (ws, ack) = task.open(true).await?;
         let _ = task.events.send(SignalEvent::Joined(ack.clone()));
         task.dispatch(Incoming::Ack(ack));
+        task.dispatch_after_ack();
         tokio::spawn(task.run(ws, commands_rx));
         Ok((Self { commands }, events))
     }
@@ -182,6 +184,8 @@ struct Task {
     mtg_session_id: Option<String>,
     last_recv: Instant,
     last_ack_sent: Option<Instant>,
+    /// The rest of the frame that held the `sig-ack`.
+    after_ack: Vec<Incoming>,
 }
 
 enum Reconnect {
@@ -246,8 +250,11 @@ impl Task {
             let Message::Text(text) = msg else {
                 continue;
             };
-            for incoming in proto::parse(&text) {
+            let mut frame = proto::parse(&text).into_iter();
+            while let Some(incoming) = frame.next() {
                 if let Incoming::Ack(ack) = incoming {
+                    // A `sig-batch` may go on after the ack: handled once the join is reported.
+                    self.after_ack = frame.collect();
                     if ack.mtg_session_id.is_some() {
                         self.mtg_session_id = ack.mtg_session_id.clone();
                     }
@@ -287,6 +294,7 @@ impl Task {
                             // The ack's presences are everyone there now; the call replaces
                             // its roster with them.
                             let _ = self.events.send(SignalEvent::Reconnected(ack));
+                            self.dispatch_after_ack();
                         }
                         Reconnect::Left(done) => {
                             let _ = done.send(());
@@ -482,6 +490,13 @@ impl Task {
                 wss_uri: Some(uri), ..
             } => self.config.wss_uri = uri,
             Incoming::MoveMeeting { .. } | Incoming::RoomDeleted | Incoming::Other(_) => {}
+        }
+    }
+
+    /// What came in the ack's frame after it.
+    fn dispatch_after_ack(&mut self) {
+        for incoming in std::mem::take(&mut self.after_ack) {
+            self.dispatch(incoming);
         }
     }
 
