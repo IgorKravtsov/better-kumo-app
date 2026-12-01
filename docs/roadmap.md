@@ -254,13 +254,22 @@ milestone is usable on its own.
       Camera capture with `nokhwa`. The phone's Desktop screen sees the call, turns the mic, takes the call over.
 - [ ] First live test in a real call (needs the user's go-ahead); camera simulcast.
 - [x] Proximity audio: subscribe to the people in earshot (your room, or near you outside rooms), as the web client.
-- [ ] Volume by distance outside rooms; mute on room enter.
+- [x] Volume by distance outside rooms (the web client's is all or nothing: full volume in earshot, none while
+      Sound is off or for a camera Broadcast's presenters); mute on room enter (`muteOnEnter`, done by the server
+      with `hostMute`; Kumo turns the mic off and says which room did it).
 - [x] Video in avatars (yours and others', 160 px squares), a ring on whoever speaks.
-- [ ] A call bar, gallery and pinned users.
+- [x] A call bar: the official app's Picture-in-Picture as the dock's Pop-out (an always-on-top window with the
+      call's tiles, Camera, Mic and Sound). Gallery in the dock.
+- [ ] Pinned users.
 - [x] Devices: microphone and speakers in Settings; noise suppression and echo cancellation (libwebrtc's defaults).
 - [x] Screen share (libwebrtc's capturer, the whole screen) from the dock's Present.
-- [ ] Choosing a window or screen to share, Broadcasts, cursor sharing, stamps.
-- [ ] Host mute, deafen, network quality.
+- [x] Choosing a window or screen to share: Present's picker (libwebrtc's `DesktopCapturer`; on macOS also the
+      system picker).
+- [x] Broadcasts shown (a banner; camera presenters not heard through the call). Their media is Agora's: playing
+      or starting one needs an Agora client.
+- [ ] Playing and starting Broadcasts (Agora), cursor sharing, stamps.
+- [x] Host mute (being muted; Mute on a card for members and up), deafen (the dock's Sound), network quality
+      (libwebrtc's stats → `setNetworkThreshold`; others' weak connections under their names). Verified offline only.
 
 ## D4. Everything else
 

@@ -83,6 +83,15 @@ phones; `kumo-app` is UI and glue.
     against a mock SFU (`tests/call_mock.rs`), and libwebrtc accepting every synthesised description
     (`tests/media_libwebrtc.rs`, `--features media`). Nothing has joined a real Daily room: a join is visible to the
     user's colleagues. Until `kumo-app` wires `DailyMedia` in, its mic, camera and share buttons stay disabled.
+  - **Call extras, as the web client** (`docs/kumospace-api.md` "Calls on the Floor"). Volume is all or nothing, as
+    there: everyone in earshot at full volume, nobody while Sound is off (`deafenSelf`; remote audio tracks disabled
+    through `WebRtcEngine::set_audio_rules`, alert sounds silent too), and not the presenters of a camera Broadcast.
+    Present lists screens and windows from libwebrtc's `DesktopCapturer` (on macOS also the system picker). Network
+    quality is packet loss from libwebrtc's stats every 2 s, sent as `setNetworkThreshold`. Broadcasts are Agora
+    media: Kumo shows that one is on, but cannot play or start one.
+  - **Pop-out (the official app's Picture-in-Picture)**: a second, always-on-top window with the call's tiles and
+    its camera, microphone and Sound buttons. Kumo is an `iced::daemon` for it: `App::boot` opens the main window,
+    `view`/`title` take the window id, and focus events from the pop-out leave the main window's state alone.
 
 - **Composer.** An iced `text_editor`: Enter sends, Shift+Enter breaks the line. `@` opens a list of the
   conversation's members, then the rest of the space (`@here` / `@channel` in channels); the editor shows `@Name` and

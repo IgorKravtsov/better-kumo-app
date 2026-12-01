@@ -166,11 +166,47 @@ The shared protocol package defines further client ops that mobile **never calls
 | `requestFollow` | `{userId: <census id>}` | ask someone on your Floor to follow you; they get `notification` `requestFollow {requesterId}` and answer with `command followUser {userId: requesterId}` |
 | `command` | `{action: "stopFollowing", userId: <whom you follow>}` / `{action: "removeFollower", userId: <your follower>}` | "Unfollow" / "Unfollow me" on a profile card. Follow, unfollow and request follow are offered only for people on your Floor. Who follows whom is the entity field `followingUserId` (census id) |
 | `join` | `{roomName, password, destination?}` | a password Floor (`rooms[].privacySettings.type == "password"`): "This Floor requires a password". Members and Floor managers skip the prompt; the server answers others with `error` `ROOM_PASSWORD_REQUIRED` (or `ROOM_PASSWORD_INCORRECT`) |
-| `emote`, `muteParticipant`, … | | other UI actions |
+| `deafenSelf` | `{isDeafened: <your current soundEnabled>}` | the dock's **Sound** ("Toggle sounds"; behind the feature gate `DeafenSelf`): the web client sends the entity's current `soundEnabled`, so `true` turns sound off and `false` back on; the server answers with your entity's new `soundEnabled` |
+| `muteParticipant` | `{mutedId: <census id>}` | **Mute** on someone's card, offered to members and up (`role >= member`) while that person is not muted; the muted person gets `hostMute` |
+| `setNetworkThreshold` | `"good"` \| `"low"` \| `"very-low"` (a bare string) | your call's network quality, sent once ready for user updates and on every change (Daily's `good`/`warning`/`bad` mapped; `unknown` → `good`); others see it as your entity's `networkThreshold` |
+| `startBroadcast` / `endBroadcast` | `{type: "camera"\|"screen", range}` / `{broadcastId}` | a Broadcast; see "Calls on the Floor" below |
+| `emote`, … | | other UI actions |
 
 Doors, follows, hands and the password Floor above were read from the live web bundle (`SpacePage-BqaQev5S.js`,
 `SharedSettingsModal-BefivC9k.js`, `WebSocketProvider-BEBMJbmZ.js`, 2026-12-01, over CDP, read-only). A Zone's Door state is
 its `status` (`open`/`closed`) in `zones` deltas; a closed room keeps video and presentations private to it.
+
+### Calls on the Floor: sound, host mute, network, Broadcasts (verified 2026-12-01)
+
+Read from the web bundle (`SpacePage-BqaQev5S.js`, `main-DFV3TZ-0.js`, `permissions-a10tkaQQ.js`,
+`SharedSettingsModal-BefivC9k.js`, `WebSocketProvider-BEBMJbmZ.js`, dumped earlier over CDP, read-only); nothing was
+sent. Kumo implements each rule below; the ops' JSON is pinned by `kumo-core`'s `call_ops_match_the_web_client` test.
+
+- **Whom you hear** (`permissions` `kn`): someone in your Zone, or, when neither of you is in a Zone, someone within
+  `audioRange` world pixels (`"room"`: the whole Floor). The web client subscribes to their Daily audio only then.
+- **Volume** (`main` `IS`, applied to each Daily `<audio>` element): there is **no fall-off with distance**. The
+  volume is 0 or 1: 0 while your `soundEnabled` is false and for the presenters of a camera Broadcast (their voice
+  comes with the Broadcast); 1 for someone in your Zone (kept 1.2 s after they leave it), for everyone on a `"room"`
+  Floor, and outside Zones within `audioRange + 320` px; else 0. As subscription stops at `audioRange`, everyone you
+  are subscribed to plays at full volume.
+- **Sound off** (`deafenSelf`): no call audio and no notification sounds (`playSound` and the alert sounds check
+  `soundEnabled`). The avatar's first status badge is sound-off.
+- **Mute on entering a Room**: a Zone's `muteOnEnter` ("Mute users automatically when entering Room", Zone settings;
+  on by default in the form). The web client has no code that acts on it, so the server mutes whoever enters,
+  presumably with `hostMute` **(inferred)**.
+- **`hostMute`** (no data): the web client dispatches `ks.hostMute` and turns the microphone off, without a toast.
+- **Network quality**: daily-js's `network-quality-change` threshold, sent as `setNetworkThreshold` (above) and shown
+  on others' avatars from `networkThreshold`. Kumo has no daily-js; it measures packet loss from libwebrtc's stats
+  every 2 s (`kumo-core::call::NetworkMeter`).
+- **Broadcasts**: `broadcastStarted {id, type, hostUserId, presenterIds, range}` / `broadcastEnded {broadcastId}`;
+  the media is **Agora's**, not Daily's (the bundle embeds AgoraRTC: `user-published`, `RemoteAudioTrack.setVolume`),
+  so a client without an Agora stack can show that a Broadcast is on but cannot play or start one. A screen share
+  started while a camera Broadcast is on is added to it as a custom video track.
+- **Present** (dialog `Vj`): sources `camera`, `screen`, `window` and files, plus "Pop out participant videos", which
+  starts Picture-in-Picture.
+- **Picture-in-Picture** (`uj`): in Electron an `alwaysOnTop` window (`window.open(…, "alwaysOnTop=true")`, about
+  400×400) with the call's video grid and the camera and microphone buttons; `1`/`2`/`h`/`o` work in it. Started from
+  the controls bar or from Present.
 
 Keyboard shortcuts of the web client (same date, enum `Ip`): `+`/`-` zoom, `1` camera, `2` microphone, `3`/`4`/`5`
 available/away/focusing, `e` edit mode, `h` Home (`command destination` to `spawnHomes[uid]` on its Floor, else `join
