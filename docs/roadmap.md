@@ -253,7 +253,9 @@ milestone is usable on its own.
 - [x] Wired into Kumo (`calls` feature, on by default): the phones' call machine with `DailyMedia`, credentials from
       the office's `room` frame, behind Settings → Calls (off until turned on: colleagues see you in the call).
       Camera capture with `nokhwa`. The phone's Desktop screen sees the call, turns the mic, takes the call over.
-- [ ] First live test in a real call (needs the user's go-ahead); camera simulcast.
+- [ ] First live test in a real call (needs the user's go-ahead).
+- [x] Camera simulcast: Kumospace's three layers (90/340/680 kbit/s), as daily-js hands them to mediasoup-client;
+      checked against mediasoup-client 3.21.0 and libwebrtc offline.
 - [x] Proximity audio: subscribe to the people in earshot (your room, or near you outside rooms), as the web client.
 - [x] Volume by distance outside rooms (the web client's is all or nothing: full volume in earshot, none while
       Sound is off or for a camera Broadcast's presenters); mute on room enter (`muteOnEnter`, done by the server
@@ -261,14 +263,17 @@ milestone is usable on its own.
 - [x] Video in avatars (yours and others', 160 px squares), a ring on whoever speaks.
 - [x] A call bar: the official app's Picture-in-Picture as the dock's Pop-out (an always-on-top window with the
       call's tiles, Camera, Mic and Sound). Gallery in the dock.
-- [ ] Pinned users.
+- [x] Pinned users: first in the gallery, larger, in pin order (local, as in the web client).
 - [x] Devices: microphone and speakers in Settings; noise suppression and echo cancellation (libwebrtc's defaults).
 - [x] Screen share (libwebrtc's capturer, the whole screen) from the dock's Present.
 - [x] Choosing a window or screen to share: Present's picker (libwebrtc's `DesktopCapturer`; on macOS also the
       system picker).
 - [x] Broadcasts shown (a banner; camera presenters not heard through the call). Their media is Agora's: playing
       or starting one needs an Agora client.
-- [ ] Playing and starting Broadcasts (Agora), cursor sharing, stamps.
+- [x] Watching someone's screen share with pointer sharing, drawing and emoji stamps (`cursorPosition`,
+      `stampEmoji`, `joinScreenshare`); your own share announced with `startScreenshare`. Verified offline only.
+- [ ] Playing and starting Broadcasts (Agora). Researched, not built: see ADR 0003 (closed native SDK, no
+      official Rust SDK, Kumospace's Agora project and tokens).
 - [x] Host mute (being muted; Mute on a card for members and up), deafen (the dock's Sound), network quality
       (libwebrtc's stats → `setNetworkThreshold`; others' weak connections under their names). Verified offline only.
 
@@ -280,15 +285,19 @@ milestone is usable on its own.
   settings.
 - [x] Calendar: today's events, the current meeting on people, reminders with Go to Room / Join Meeting;
       connecting Google or Outlook stays on kumospace.com (OAuth).
-- [ ] Recordings (Kumospace's own).
+- [x] Recordings (Kumospace's own): Record in the dock (Daily cloud recording, registered with
+      `POST /v1/recordings`), who else records, the space's recordings with downloads in Settings. Verified offline
+      only (mock SFU); needs a paid space.
 - [x] Space settings (name, description, who can enter, guests, desktop only), invitations by email and link,
       access requests (approve / deny).
 - [x] Floor editing (build mode, owners, admins and Floor managers): place, move, rotate, duplicate and delete
       furniture from the official catalog with undo / redo; add, move, resize, rename and delete rooms; walls and
       Doors on wall segments. Verified offline only (the demo plays the server).
-- [ ] Guest, domain, JWT and SAML access lists; CSV invites.
+- [x] Guest List and email-domain access, JWT and SAML bypass lists (single sign-on itself is set up by
+      Kumospace); CSV invites (`usedCsv`).
 - [x] Profile editing (name, job title, phone, about), photo upload with a square crop.
-- [ ] Guest flows.
+- [x] Guest flows: join with an invite link (`/invite/{id}` or a space link) as a guest (anonymous Firebase) or
+      signed in; `inviteToken` on the socket and on `join`; the link's Floor and room. Not tried live.
 - [x] Idle detection: Away after N minutes without input on the computer, back on input.
 - [ ] Packaging: signed (notarized) macOS app, Windows installer, Linux packages.
 - [x] Auto-update (as `kumo-desktop` does): macOS and Windows Setup in place, Homebrew / APT / portable told how.

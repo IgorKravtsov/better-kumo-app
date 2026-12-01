@@ -218,6 +218,78 @@ Walking with the keyboard (web client, `SpacePage-BqaQev5S.js`, read 2026-12-01)
 `command {action: "north"|"south"|"east"|"west", isActive: true}` on key down (not on repeats) and the same with
 `isActive: false` on key up; `command {action: "cancel"}` stops. The server moves the avatar and sends `entities`.
 
+### Pointers and stamps on presentations (read 2026-12-01)
+
+From `PresentationPointerOverlay-cR6FVYli.js` (downloaded read-only from `www.kumospace.com/assets/`),
+`SpacePage-BqaQev5S.js` and `WebSocketProvider-BEBMJbmZ.js`; nothing was sent. Implemented in
+`kumo_core::space::pointer`, its JSON pinned by `ops_match_the_web_client`.
+
+| op (client) | data | when |
+|---|---|---|
+| `startScreenshare` / `stopScreenshare` | `{presenterId: <your census id>}` | your Present starts / stops |
+| `joinScreenshare` / `leaveScreenshare` | `{presenterId}` | you open / close someone's presentation; `joinScreenshare` again when you turn your pointer on |
+| `cursorPosition` | `{presenterId, x, y, emoji?, drawingColor?, isDrawing?}`; `x`, `y` fractions of the picture | mouse moves with your pointer on, throttled to 100 ms (20 ms while drawing, lodash `throttle` with a trailing call); `{presenterId}` alone (x, y undefined) when the mouse leaves or the window unloads |
+| `stampEmoji` | `{presenterId, emoji, x, y, timestamp}`; `emoji` is emoji-picker-react's unified code (`1f44d`, `2764-fe0f`), the point 10 px up and left of the click | a click with an emoji pointer |
+
+A pointer is a colour (default `#AFAFAF`, saved in `localStorage` `cursor/color`) or an emoji (`cursor/emoji`).
+With a colour, pressing the mouse draws (`isDrawing: true` with `drawingColor`) until release; strokes are 3 px and
+fade 4 s after the last one. The server sends `cursorPositionV2 [{presenterId, userId, cursorPositions: [{userId,
+userName, x, y, emoji?, drawingColor?, isDrawing?}]}]` (the last sample is the pointer; the presenter's own and yours
+are not drawn) and `stampEmoji {presenterId, userId, emoji, x, y, timestamp}`: a stamp lives 2 s, others' show from
+300 ms to 1.3 s, yours at once. **Inferred:** the server sends pointers only to people who joined the presentation.
+
+### Pinned users (read 2026-12-01)
+
+Local only: the Redux `daily.pinnedUsers {[userId]: {isPinned, timestamp}}` (`toggleUserPinnedState`,
+`clearPinnedUsers`, `permissions-a10tkaQQ.js`); nothing goes to the server. The grid's exact layout of pinned tiles
+is in a chunk not read; Kumo shows them first, larger, in pin order.
+
+### Recordings (read 2026-12-01)
+
+`permissions-a10tkaQQ.js` (`daily/startRecording`, `daily/stopRecording`, `setRecordingStopped`), `SpacePage`,
+`useDownloadRecording-ubiuOpGp.js`, `RecordingDownloadPage-Cx0gLrPc.js`, and daily-js 0.92.2's call machine:
+
+- **Start** (Record in the dock; the feature `recording`, professional tier): daily-js `startRecording({width: 1920,
+  height: 1080, fps: 30, layout, instanceId: <uuid>})`; `layout` = `{preset: "custom", participants: {video, audio}:
+  <Daily session ids of the people in earshot>, composition_params: {mode: grid|single|pip, …}}`. The call machine
+  sends the soup request `start-cloud-recording {joinToken: <meeting token>, width, height, fps, layout, instanceId}`.
+- The SFU answers with soup notifications carrying `action`: `start-cloud-recording {recordingId, layout, startedBy
+  (session id), instanceId}`, `stop-cloud-recording {instanceId}`, `cloud-recording-error {errorMsg, instanceId,
+  recordingId}`. The starter then registers it: `POST /v1/recordings {id: recordingId, spaceName, roomId: <Floor>,
+  recordingGroupId?}`. Others hear a sound and see "<name> started recording" when their session is in the layout.
+- **Stop**: `stop-cloud-recording {instanceId}`; on the stop notification the owner sends `POST /v1/recordings/{id}/stop`.
+- **List**: `GET /v1/recordings/spaces/{space}` → `[{id, status, startTimestamp (s), duration (s), roomId, firebaseUid,
+  sharedWithFirebaseUids, recordingGroupId}]`; the tab shows `status == "finished"`, newest first, "Recordings are
+  saved for 30 days". `GET /v1/recordings/{id}` one; **download** `GET /v1/recordings/{id}/accessLink?valid_for_secs=5`
+  → `{accessLink}`; **share** `PUT /v1/recordings/{id}/share` (body not read; Kumo does not share). The page
+  `/recordings/{id}` downloads through the same link.
+
+### Space privacy and invites (read 2026-12-01, `SettingsAndPrivacyPage-CQ48hv-G.js`, `BulkInvite-CKSPV4Wn.js`)
+
+`privacySettings` in `PUT /v1/spaces/{space}`: `{type: public|registeredUsers|closed}`; `{type: "password", data:
+{password}}` (at least 4 characters; left out to keep the old one); `{type: "emailDomain", data: {allowedDomains:
+[<the admin's own email domain>]}}` (offered only when the admin's address is not a public mail service);
+`{type: "guestList", data: {guestList: [emails]}}` (at most 2,000); `{type: "jwt", data: {issuerId, guestList}}` and
+`{type: "saml", data: {providerId, guestList}}` only while the space already has them (Kumospace sets single
+sign-on up; the list is who may bypass it). CSV invites: `POST /v1/userInvitations/bulk {emails, spaceName,
+usedCsv: true}` from "a new line delimited list of email addresses" or a one-column spreadsheet.
+
+### Invite links and guests (read 2026-12-01, `InvitePage-C30qwnmN.js`, `hooks-CoLBdeQ2.js`, `SpacePage`, `WebSocketProvider`)
+
+`/invite/{id}`: `GET /v1/invitations/{id}` → `{id, spaceName, roomId?, zoneId?, expiresAt (ms)}`; expired: "This link
+is no longer active." Otherwise the client opens `/{spaceName}?roomId&zoneId` and keeps the invitation:
+`GET /v1/spaces/{space}` with the header `inviteToken: {id}`, the socket parameter `inviteToken`, and `inviteToken` in
+every `join`. Signed-out visitors become Firebase anonymous users (`userType: anonymous`; `accounts:signUp` with no
+credentials) and may pass `name` on the socket (`firstname`/`lastname` from the link). Guests have a time limit
+(`timeLimit.remainingMs`, banner under 10 minutes; `guestTimeLimitReached`, `GUEST_TIME_LIMIT_REACHED`).
+
+### Broadcasts' media (read 2026-12-01)
+
+`SpacePage` embeds AgoraRTC Web SDK 4.19.2 (`createClient({mode: "live", codec: "vp8"})`). The Broadcast object
+from `broadcastStarted` carries `appId`, `channel` and `token`; every viewer joins that channel as `audience`
+(`setClientRole("audience")`, `join(appId, channel, token, <uid>)`), presenters switch to host and publish; leaving
+calls `unpublish`, `setClientRole("audience")`, `leave`. See ADR 0003 for what playing one natively would take.
+
 ### The Floor over the web protocol (verified 2026-12-01, `WebSocketProvider-BEBMJbmZ.js`, `SpacePage-BqaQev5S.js`)
 
 The web client connects without a `platform` query parameter and receives the Floor's layout, which mobile does not:

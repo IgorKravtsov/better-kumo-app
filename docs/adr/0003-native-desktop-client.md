@@ -93,6 +93,42 @@ phones; `kumo-app` is UI and glue.
     its camera, microphone and Sound buttons. Kumo is an `iced::daemon` for it: `App::boot` opens the main window,
     `view`/`title` take the window id, and focus events from the pop-out leave the main window's state alone.
 
+- **Call extras** (`present.rs`, `ui/present.rs`; wire formats in `docs/kumospace-api.md`). Pinned people are
+  local, as in the web client: first in the gallery, larger, in pin order. Someone's screen share (Daily
+  `screen-video`, already consumed in earshot) opens over the map; pointers, drawings and stamps are a canvas over
+  the picture in its own coordinates, the pointer sent as fractions through `kumo_core::space::pointer`'s
+  throttle. Record is a Daily cloud recording asked of the SFU (`kumo_daily::recording`), then registered with
+  Kumospace's API; the list and downloads are in Settings. Camera simulcast sends Kumospace's three layers,
+  checked against mediasoup-client and libwebrtc offline.
+- **Guests** join with an invite link from the sign-in or spaces screen: an anonymous Firebase account when nobody
+  is signed in, the invitation's token on the socket and every `join`; a guest session is signed out at the next
+  launch instead of being kept.
+- **Broadcasts (Agora): research, not built (2026-12-01).** The web client plays and starts Broadcasts with the
+  AgoraRTC Web SDK 4.19.2; `broadcastStarted` hands every client the channel's `appId`, `channel` and `token`, and
+  viewers join as `audience` in `live` mode with VP8. Playing one natively from Rust would mean:
+  - *Agora's native SDK.* There is no official Rust SDK. Agora ships the RTC Native SDK as closed object code: C++
+    for Windows, Objective-C/C++ frameworks for macOS, and a Linux SDK (the "Linux C"/server SDK, distributed on
+    request). Community Rust bindings exist (`agorartc-sys` via bindgen; a yanked 3.1.2, a 3.1.3, and the
+    `agora-rtsa-rs` RTSA wrapper) but are old (SDK 3.x), unofficial and not cross-platform; Kumo would write its own
+    bindgen layer over the C++ API (`IRtcEngine`: `joinChannel` with the token, `setClientRole(AUDIENCE)`,
+    video frame observers to get decoded frames into iced, audio through the SDK's own device module).
+  - *Licensing.* Agora's SDK License Agreement grants a non-exclusive, non-transferable licence to use the object
+    code libraries under the agreement, forbids modifying them, and treats the SDK and the agreement as
+    confidential; redistribution inside an app is the normal use, but the licensee is whoever accepts the
+    agreement, and Kumo would be joining **Kumospace's** Agora project with tokens Kumospace issues for its own
+    clients. Kumospace's App ID is in every `broadcastStarted`, but using it from a third-party client is outside
+    any agreement Kumo has; it needs Kumospace's consent (or Kumospace shipping it).
+  - *Size.* The full native SDK with its extensions is tens of MB per platform (the full Windows/macOS packages are
+    roughly 30–60 MB unpacked; a "voice only" or minimal video build is smaller), on top of libwebrtc. A second
+    WebRTC-like stack in the process, with its own audio device module, would also fight libwebrtc for the
+    microphone and speakers.
+  - *Alternatives.* (a) Re-implement Agora's web protocol (its gateway signalling plus WebRTC, like the AgoraRTC
+    Web SDK does) on libwebrtc, as kumo-daily did for Daily: no closed binaries, but undocumented, versioned by
+    Agora, and the same consent question. (b) Play Broadcasts in a small system WebView running the official web
+    client's AgoraRTC: smallest effort, but the browser engine this ADR rejects. (c) Leave Broadcasts to the
+    official app (today's choice): Kumo shows that one is on and who presents.
+  Decision: not built. Revisit only with Kumospace's agreement to use their Agora project from Kumo, then prefer
+  bindings over Agora's C++ SDK behind the `calls` feature.
 - **Composer.** An iced `text_editor`: Enter sends, Shift+Enter breaks the line. `@` opens a list of the
   conversation's members, then the rest of the space (`@here` / `@channel` in channels); the editor shows `@Name` and
   the message carries `@mention(type=user&id=…&name=…)`, as the official composer writes it (`kumo_core::chat::markdown::mention_markup`).
