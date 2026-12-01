@@ -10,7 +10,7 @@ url=""
 version=""
 if [ "$(id -u)" = 0 ]; then dir=/usr/local/bin; else dir="$HOME/.local/bin"; fi
 
-say() { printf '%s\n' "$*"; }
+say() { printf '%s\n' "$@"; }
 fail() { printf 'kumo-mcp.sh: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<USAGE
@@ -83,16 +83,17 @@ found="$(command -v kumo-mcp 2> /dev/null || true)"
 if [ "$found" != "$dir/kumo-mcp" ]; then
   say ""
   if [ -n "$found" ]; then
-    say "Agents would run another kumo-mcp, $found, which comes first on your PATH. Put $dir before it:"
+    say "Agents would run another kumo-mcp, $found, which comes first on your PATH. Put $dir before it."
   else
-    say "$dir is not on your PATH, so agents can't run kumo-mcp by name. Add it:"
+    say "$dir is not on your PATH, so agents can't run kumo-mcp by name."
   fi
+  quoted="'$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")'"
   case "${SHELL:-}" in
-    */zsh) say "  echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;;
-    */fish) say "  fish_add_path --move \"$dir\"" ;;
-    *) say "  echo 'export PATH=\"$dir:\$PATH\"' >> ~/.bashrc" ;;
+    */fish) say "Run:" "" "  fish_add_path --move $quoted" ;;
+    */zsh) say "Add this line to ~/.zshrc:" "" "  export PATH=$quoted:\"\$PATH\"" ;;
+    *) say "Add this line to ~/.bashrc:" "" "  export PATH=$quoted:\"\$PATH\"" ;;
   esac
-  say "then open a new terminal."
+  say "" "then open a new terminal."
 fi
 
 if [ -n "$url" ]; then
