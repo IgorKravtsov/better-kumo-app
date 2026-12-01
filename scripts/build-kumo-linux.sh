@@ -1,0 +1,50 @@
+#!/bin/bash
+# Builds Kumo for Linux on Debian or Ubuntu: dist/Kumo-Linux-<arch>-<version>.tar.gz and dist/kumo_<version>_<arch>.deb.
+#   scripts/build-kumo-linux.sh [version]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DIST="$ROOT/dist"
+VERSION="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/core/Cargo.toml" | head -1)}"
+DEB_ARCH="$(dpkg --print-architecture)"
+case "$DEB_ARCH" in amd64) ARCH=x64 ;; *) ARCH="$DEB_ARCH" ;; esac
+
+cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app --release
+BIN="${CARGO_TARGET_DIR:-$ROOT/core/target}/release/kumo"
+mkdir -p "$DIST"
+
+TAR="$(mktemp -d)/kumo-$VERSION"
+mkdir -p "$TAR"
+install -m 755 "$BIN" "$TAR/kumo"
+install -m 644 "$ROOT/packaging/linux/kumo.desktop" "$ROOT/LICENSE" "$TAR/"
+install -m 644 "$ROOT/packaging/kumo/linux/kumo-256.png" "$TAR/kumo.png"
+tar -C "$(dirname "$TAR")" -czf "$DIST/Kumo-Linux-$ARCH-$VERSION.tar.gz" "kumo-$VERSION"
+echo "$DIST/Kumo-Linux-$ARCH-$VERSION.tar.gz"
+
+ROOTFS="$(mktemp -d)/kumo_${VERSION}_$DEB_ARCH"
+install -Dm755 "$BIN" "$ROOTFS/usr/bin/kumo"
+install -Dm644 "$ROOT/packaging/linux/kumo.desktop" "$ROOTFS/usr/share/applications/kumo.desktop"
+for size in 32 48 64 128 256 512; do
+  install -Dm644 "$ROOT/packaging/kumo/linux/kumo-$size.png" "$ROOTFS/usr/share/icons/hicolor/${size}x${size}/apps/kumo.png"
+done
+install -Dm644 "$ROOT/LICENSE" "$ROOTFS/usr/share/doc/kumo/copyright"
+mkdir -p "$ROOTFS/DEBIAN"
+# The program links only libc; winit and wgpu load the rest at run time (dlopen), so
+# dpkg-shlibdeps can't see them. scripts/check-kumo-linux.sh checks that these bring every one.
+# Vulkan or EGL drive the GPU; without them Kumo draws in software.
+cat > "$ROOTFS/DEBIAN/control" <<CONTROL
+Package: kumo
+Version: $VERSION
+Architecture: $DEB_ARCH
+Maintainer: Igor Kravtsov <86327720+IgorKravtsov@users.noreply.github.com>
+Depends: libc6, libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6
+Recommends: libvulkan1, libegl1, libwayland-egl1, mesa-vulkan-drivers, libegl-mesa0
+Section: net
+Priority: optional
+Homepage: https://github.com/IgorKravtsov/better-kumo-app
+Description: Native Kumospace desktop client
+ Kumo shows your Kumospace office, chats and people in a native window,
+ without a browser engine.
+CONTROL
+dpkg-deb --build --root-owner-group "$ROOTFS" "$DIST/kumo_${VERSION}_$DEB_ARCH.deb"
+dpkg-deb --info "$DIST/kumo_${VERSION}_$DEB_ARCH.deb"
