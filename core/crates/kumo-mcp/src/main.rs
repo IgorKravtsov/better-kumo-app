@@ -144,6 +144,39 @@ enum Command {
         )]
         remote_file: Option<PathBuf>,
     },
+    #[command(
+        about = "Upload a file to the kumo-mcp serve-http saved with `save-remote`, for send_message's `uploads`",
+        long_about = "Upload a file (any kind, up to 25 MB) to the kumo-mcp serve-http saved with `save-remote` and print the server's JSON answer; pass its `upload` id in send_message's `uploads`. The token is read from the saved file, never from the agent."
+    )]
+    Upload {
+        file: PathBuf,
+        #[arg(
+            long,
+            help = "File saved by `save-remote` [default: ~/.config/kumowatch/mcp-remote.toml]"
+        )]
+        remote_file: Option<PathBuf>,
+    },
+    #[command(
+        about = "Save the file of a message from the kumo-mcp serve-http saved with `save-remote`",
+        long_about = "Save the file of a message from the kumo-mcp serve-http saved with `save-remote` and print {path, bytes, type} as JSON. Without --output it is saved in the current folder under the name it was sent with; an existing file is never replaced."
+    )]
+    Download {
+        #[arg(long, help = "The conversation's channel URL (as in get_attachment)")]
+        channel: String,
+        #[arg(long)]
+        message_id: i64,
+        #[arg(
+            long,
+            short,
+            help = "Where to save it [default: its own name in the current folder]"
+        )]
+        output: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "File saved by `save-remote` [default: ~/.config/kumowatch/mcp-remote.toml]"
+        )]
+        remote_file: Option<PathBuf>,
+    },
     #[command(about = "Sign in by importing the session from the running Kumospace desktop app")]
     Login,
     #[command(about = "Connect once and print who you are and how many conversations are synced")]
@@ -284,6 +317,27 @@ async fn main() -> anyhow::Result<()> {
             &remote_file.clone().unwrap_or_else(remote::default_path),
             url,
         ),
+        Command::Upload { file, remote_file } => {
+            remote::upload(
+                &remote_file.clone().unwrap_or_else(remote::default_path),
+                file,
+            )
+            .await
+        }
+        Command::Download {
+            channel,
+            message_id,
+            output,
+            remote_file,
+        } => {
+            remote::download(
+                &remote_file.clone().unwrap_or_else(remote::default_path),
+                channel,
+                *message_id,
+                output.clone(),
+            )
+            .await
+        }
         Command::Login => login(&options).await,
         Command::Check => check(options).await,
     }

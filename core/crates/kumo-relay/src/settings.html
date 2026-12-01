@@ -357,10 +357,10 @@
     <div id="mcp-remote-codex-token"></div>
     <div id="mcp-remote-codex-token-windows"></div>
     <div id="mcp-remote-codex"></div>
-    <small>So agents there can watch for messages and office events as they happen (<code>kumo-mcp watch --remote</code>) without ever reading the token, save it once with kumo-mcp installed there and paste the token when asked. It comes with Better Kumo; if it is not on the PATH, use its full path: <code>/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp</code> on a Mac, <code>kumo-mcp.exe</code> in the Better Kumo folder on Windows. Each user keeps one saved server: saving another replaces it. After a new token, run it again.</small>
+    <small>So agents there can watch for messages and office events as they happen (<code>kumo-mcp watch --remote</code>) and send and save files (<code>kumo-mcp upload</code>, <code>kumo-mcp download</code>) without ever reading the token, save it once with kumo-mcp installed there and paste the token when asked. It comes with Better Kumo; if it is not on the PATH, use its full path: <code>/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp</code> on a Mac, <code>kumo-mcp.exe</code> in the Better Kumo folder on Windows. Each user keeps one saved server: saving another replaces it, and files and events go to the saved one, so keep it the server the agents there are connected to. After a new token, run it again.</small>
     <div id="mcp-remote-save"></div>
   </div>
-  <p class="sub">Over HTTP agents can't attach files to messages. New token: <code id="mcp-remote-rotate">kumo-mcp token --rotate</code>, then restart the server, put the new token on the other computer (add Claude Code again, change <code>KUMO_MCP_TOKEN</code>, run <code>kumo-mcp save-remote</code> again) and restart its agents.</p>
+  <p class="sub">New token: <code id="mcp-remote-rotate">kumo-mcp token --rotate</code>, then restart the server, put the new token on the other computer (add Claude Code again, change <code>KUMO_MCP_TOKEN</code>, run <code>kumo-mcp save-remote</code> again) and restart its agents.</p>
 </section>
 
 <section class="card" id="watch">
