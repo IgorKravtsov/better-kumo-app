@@ -8,6 +8,8 @@
 //!   (the version inside daily-js) — capability matching, the SDP it synthesises for the SFU's
 //!   side, and its send/receive transport logic over any WebRTC engine ([`transport::PeerConnection`]).
 //! - [`roster`]: participants and their tracks, as the call machine tracks them.
+//! - [`pcm`]: call audio as meetings read it (16 kHz mono chunks); with `media`,
+//!   `media::WebRtcEngine::listen` produces it.
 
 pub mod call;
 pub mod device;
@@ -15,6 +17,7 @@ pub mod h264;
 #[cfg(feature = "media")]
 pub mod media;
 pub mod ortc;
+pub mod pcm;
 pub mod port;
 pub mod room;
 pub mod roster;

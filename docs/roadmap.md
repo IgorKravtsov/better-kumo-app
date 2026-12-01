@@ -264,7 +264,11 @@ milestone is usable on its own.
 
 ## D4. Everything else
 
-- [ ] Calendar (`sharedCalendar`, `uploadSelfCalendar`), meetings and transcription (reuse `kumo-meetings`), recordings.
+- [x] Meetings and transcription (reuse `kumo-meetings`): the bundled Relay records Kumo's own call
+  (`kumo-app/src/meetings.rs` answers `window.__kumoMeet`; kumo-daily taps each remote audio track and
+  your microphone as 16 kHz mono only while recording or listening for a meeting), with Better Kumo's
+  settings.
+- [ ] Calendar (`sharedCalendar`, `uploadSelfCalendar`), recordings.
 - [ ] Floor editing (build mode), space settings, invitations, access requests.
 - [ ] Profile editing, avatar upload, guest flows, idle detection.
 - [ ] Packaging: signed macOS app, Windows installer, Linux packages; auto-update (as `kumo-desktop` does).

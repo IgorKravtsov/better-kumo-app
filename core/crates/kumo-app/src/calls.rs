@@ -116,6 +116,33 @@ impl Calls {
         }
     }
 
+    /// The call's audio for meetings, 16 kHz mono, by Daily participant (`None`: you), since
+    /// the last poll. `capture` keeps the taps running; `false` stops them. Nothing before
+    /// libwebrtc's engine exists (no call yet).
+    pub fn heard(&self, capture: bool) -> Vec<crate::meetings::Heard> {
+        #[cfg(feature = "calls")]
+        {
+            let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) else {
+                return Vec::new();
+            };
+            engine.listen(capture);
+            engine
+                .take_heard()
+                .into_iter()
+                .map(|c| crate::meetings::Heard {
+                    peer_id: c.peer_id,
+                    at_ms: c.at_ms,
+                    samples: c.samples,
+                })
+                .collect()
+        }
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = capture;
+            Vec::new()
+        }
+    }
+
     pub fn sharing_screen(&self) -> bool {
         self.screen.load(std::sync::atomic::Ordering::SeqCst)
     }
