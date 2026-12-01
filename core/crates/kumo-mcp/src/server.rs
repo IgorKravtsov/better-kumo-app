@@ -194,7 +194,7 @@ pub struct SendMessageParams {
     #[schemars(description = "Absolute paths of local files to attach (up to 10)")]
     pub files: Option<Vec<String>>,
     #[schemars(
-        description = "Ids of files uploaded to this server with PUT /files/<name> (the `upload` of each answer) to attach (up to 10)"
+        description = "Ids of files uploaded to this server with `kumo-mcp upload` (the `upload` of each answer) to attach (up to 10)"
     )]
     pub uploads: Option<Vec<String>>,
 }
@@ -1037,7 +1037,7 @@ impl KumoServer {
                 "the rules saved on the server"
             };
             format!(
-                "To hear about events as they happen without blocking the conversation, run `{command}` in a POSIX shell (on Windows, Git Bash) on your computer (it watches {which}). {how} It finds this server and its token in a file the user saved once with `kumo-mcp save-remote`, so never look for the token in your MCP configuration. If `kumo-mcp` is not on the PATH, use the one installed with Better Kumo: '/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp' on a Mac, kumo-mcp.exe in the Better Kumo folder (usually 'C:/Program Files/Better Kumo') on Windows. It watches the server saved last, so if this server's chat is not the one you expect, ask the user to run `kumo-mcp save-remote` for it. If it is not installed or the command says nothing is saved, ask the user to set it up (Better Kumo → Settings → AI agents → Agents on another computer) and use check_events meanwhile. If it ends, start it again after a short pause; events in between are not replayed."
+                "To hear about events as they happen without blocking the conversation, run `{command}` in a POSIX shell (on Windows, Git Bash) on your computer (it watches {which}). {how} {REMOTE_CLI} Until it is set up, use check_events. If it ends, start it again after a short pause; events in between are not replayed."
             )
         } else {
             let command = match rules {
@@ -1285,17 +1285,13 @@ pub(crate) fn url_encode(text: &str) -> String {
         .collect()
 }
 
-/// The curl config on stdin keeps the bearer token out of the process list.
-const CURL_TOKEN: &str =
-    r#"printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -fsS -K -"#;
-
-const SERVER_URL: &str =
-    "this MCP server's configured URL (same scheme, host, port and prefix) with /mcp replaced by";
+/// How the remote commands reach this server without the agent handling the token.
+const REMOTE_CLI: &str = "It finds this server and its token in a file the user saved once with `kumo-mcp save-remote`, so never look for the token in your MCP configuration. If `kumo-mcp` is not on the PATH, use the one installed with Better Kumo: '/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp' on a Mac, kumo-mcp.exe in the Better Kumo folder (usually 'C:/Program Files/Better Kumo') on Windows. It uses the server saved last, so if this server's chat is not the one you expect, ask the user to run `kumo-mcp save-remote` for it. If it is not installed or says nothing is saved, ask the user to set it up (Better Kumo → Settings → AI agents → Agents on another computer).";
 
 fn download_how(channel: &str, message_id: i64) -> String {
     format!(
-        "To save the file on your computer, GET /attachment?channel={}&message_id={message_id} from {SERVER_URL} that path, with the bearer token from your MCP configuration (POSIX shell): `{CURL_TOKEN} -o FILE 'URL'`",
-        url_encode(channel)
+        "To save the file on your computer, run `kumo-mcp download --channel {} --message-id {message_id}` in a shell there (add `--output FILE` to choose the name); it prints the saved path. {REMOTE_CLI}",
+        shell_quote(channel)
     )
 }
 
@@ -1424,7 +1420,7 @@ fn describe_for_remote(router: &mut ToolRouter<KumoServer>) {
     }
     if let Some(route) = router.map.get_mut("send_message") {
         route.attr.description = Some(format!(
-            "Send a message as the user, optionally as a thread reply and with files. Visible to the recipients immediately. To attach a file from your computer (any kind, up to {} MB), first PUT it to /files/<URL-encoded file name> on {SERVER_URL} that path, with the bearer token from your MCP configuration (POSIX shell): `{CURL_TOKEN} -T ./report.pdf 'URL'` with URL ending in /files/report.pdf; then pass the `upload` id from its answer in `uploads`. An upload is kept for an hour or until a send uses it.",
+            "Send a message as the user, optionally as a thread reply and with files. Visible to the recipients immediately. To attach a file from your computer (any kind, up to {} MB), first run `kumo-mcp upload ./report.pdf` in a shell there and pass the `upload` id from the JSON it prints in `uploads`. {REMOTE_CLI} An upload is kept for an hour or until a send uses it.",
             attachments::MAX_UPLOAD_BYTES / 1024 / 1024
         ).into());
     }
@@ -1438,7 +1434,7 @@ impl ServerHandler for KumoServer {
             .with_server_info(Implementation::new("kumo-mcp", env!("CARGO_PKG_VERSION")))
             .with_instructions(if self.options.remote {
                 format!(
-                    "{INSTRUCTIONS} Background watchers run `kumo-mcp watch --remote` (see `check_events`), which streams GET /events. Files move between your computer and this server over HTTP: PUT /files/<name> to attach them with `send_message`, GET /attachment to save one (see those tools)."
+                    "{INSTRUCTIONS} Your computer reaches this server through `kumo-mcp` commands that read the token from a file the user saved, never from your MCP configuration: `kumo-mcp watch --remote` for live events (see `check_events`), `kumo-mcp upload` to attach files with `send_message`, `kumo-mcp download` to save one (see `get_attachment`)."
                 )
             } else {
                 INSTRUCTIONS.to_string()
@@ -1603,16 +1599,32 @@ mod tests {
     }
 
     #[test]
-    fn only_http_clients_hear_about_the_events_endpoint() {
+    fn only_http_clients_hear_about_the_remote_commands() {
         let says = |remote| {
             server(remote)
                 .get_info()
                 .instructions
                 .unwrap()
-                .contains("GET /events")
+                .contains("kumo-mcp upload")
         };
         assert!(says(true));
         assert!(!says(false));
+        let remote = server(true);
+        let send = remote
+            .tool_router
+            .get("send_message")
+            .unwrap()
+            .description
+            .clone()
+            .unwrap();
+        assert!(send.contains("`kumo-mcp upload ./report.pdf`"), "{send}");
+        assert!(!send.contains("Bearer"), "{send}");
+        let how = download_how("https://x/chat a", 7);
+        assert!(
+            how.contains("`kumo-mcp download --channel 'https://x/chat a' --message-id 7`"),
+            "{how}"
+        );
+        assert!(!how.contains("Bearer"), "{how}");
     }
 
     #[tokio::test]

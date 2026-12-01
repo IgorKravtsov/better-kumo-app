@@ -835,14 +835,19 @@ codex mcp add kumo --url http://office-mac.local:8788/mcp --bearer-token-env-var
   - **Receive.** `GET /attachment?channel=<channel>&message_id=<id>` returns the file of a message with its type and
     name; `get_attachment` gives this path in its `download`. Images and text files also come back in the tool's
     answer, as before.
-  - The agent learns both from the tools' descriptions and does it with curl, for example:
+  - The agent learns both from the tools' descriptions and runs `kumo-mcp` on its computer, which takes the server
+    and token saved with `kumo-mcp save-remote` (see *Background event watchers* below), so the agent never handles
+    the token:
 
     ```bash
-    printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
-      curl -fsS -K - -T ./report.pdf 'http://HOST:8788/files/report.pdf'          # → {"upload":"…",…}
-    printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
-      curl -fsS -K - -o photo.jpg 'http://HOST:8788/attachment?channel=<channel>&message_id=<id>'
+    kumo-mcp upload ./report.pdf                                   # → {"upload":"…",…}; pass the id in `uploads`
+    kumo-mcp download --channel '<channel>' --message-id <id>      # → {"path":"…","bytes":…,"type":"…"}
     ```
+
+    `download` saves into the current folder under the name the file was sent with (`--output FILE` to choose),
+    keeps only the last part of that name, and never replaces an existing file. Other clients can use the endpoints
+    directly with the token, for example
+    `printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -fsS -K - -T ./report.pdf 'http://HOST:8788/files/report.pdf'`.
 
   - `--read-only` refuses uploads (403); `--self-only` still sends them only to your notes channel.
 - One `serve-http` serves every agent that connects; keep it running (e.g. in a terminal or as a login item). Stop it
@@ -861,7 +866,7 @@ kumo-mcp token | ssh laptop kumo-mcp save-remote --url http://office-mac.local:8
 ```
 
 They go to `~/.config/kumowatch/mcp-remote.toml`, protected like `mcp-token` (mode 600 on macOS and Linux, refused if
-others can read it; on Windows your user folder's permissions); `--remote-file` keeps it elsewhere. After that `kumo-mcp watch --remote` takes the same rule options as `kumo-mcp watch` (`--people`,
+others can read it; on Windows your user folder's permissions); `--remote-file` keeps it elsewhere. After that `kumo-mcp upload` and `kumo-mcp download` move files (see above) and `kumo-mcp watch --remote` takes the same rule options as `kumo-mcp watch` (`--people`,
 `--kinds`, `--places`, `--label`, `--rules`; none = the saved rules on the office computer) and prints the same lines.
 This is what `check_events`' `next` tells an agent connected over HTTP to run: it starts the watcher without ever
 reading the token, so it never has to dig it out of its MCP configuration (which agents' safety checks rightly refuse).
