@@ -1492,6 +1492,11 @@ mod tests {
         );
         assert_eq!(target(meeting(Some("/m/t.md")), true), PathBuf::from("/m"));
         assert_eq!(target(meeting(None), false), PathBuf::from("/m"));
+        let old: super::OpenMeeting = serde_json::from_str(r#"{"name":"m"}"#).unwrap();
+        assert_eq!(
+            target(meeting(Some("/m/t.md")), old.folder),
+            PathBuf::from("/m/t.md")
+        );
     }
 
     #[test]
