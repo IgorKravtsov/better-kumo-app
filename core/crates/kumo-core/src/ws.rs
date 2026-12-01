@@ -187,6 +187,11 @@ pub enum Command {
         #[serde(rename = "userId", default)]
         user_id: String,
     },
+    /// Stops someone following you ("Unfollow me" on their profile card).
+    RemoveFollower {
+        #[serde(rename = "userId")]
+        user_id: String,
+    },
     NavigateToUser {
         #[serde(rename = "userId")]
         user_id: String,
@@ -267,6 +272,16 @@ pub struct UserStatusChange {
     pub message: String,
 }
 
+/// A Door: the Floor (`roomId`, the web client's name for a Floor), the Zone and the wall
+/// segment whose `behavior.type` is `door`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoorData {
+    pub room_id: String,
+    pub zone_id: String,
+    pub wall_segment_id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", content = "data", rename_all = "camelCase")]
 pub enum ClientOp {
@@ -279,6 +294,19 @@ pub enum ClientOp {
     Command(Command),
     SetUserStatus(UserStatusChange),
     Nudge {
+        #[serde(rename = "userId")]
+        user_id: String,
+    },
+    /// Opens a closed Door. Sent from outside the room it knocks instead: the server tells the
+    /// people inside (`notification` `doorKnock`) and the sender ("You knocked on the Door").
+    OpenDoor(DoorData),
+    CloseDoor(DoorData),
+    SetHandRaised {
+        #[serde(rename = "isHandRaised")]
+        is_hand_raised: bool,
+    },
+    /// Asks someone to follow you; they get `notification` `requestFollow {requesterId}`.
+    RequestFollow {
         #[serde(rename = "userId")]
         user_id: String,
     },
@@ -340,6 +368,18 @@ pub struct Entity {
     pub avatar_url: Option<String>,
     pub emoji: Option<String>,
     pub hand_raised_timestamp: Option<f64>,
+    /// Whom this person follows: absent leaves it as it was, `null` means nobody.
+    #[serde(default, deserialize_with = "present")]
+    pub following_user_id: Option<Option<String>>,
+}
+
+/// A field that may be absent (`None`), `null` (`Some(None)`) or set.
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -396,6 +436,18 @@ pub enum OfficeNotification {
         sender_id: Option<String>,
         #[serde(default)]
         sender_name: Option<String>,
+        /// The Floor, the Zone and the Door knocked on, and the knocker's name.
+        #[serde(default)]
+        room_id: Option<String>,
+        #[serde(default)]
+        zone_id: Option<String>,
+        #[serde(default)]
+        wall_segment_id: Option<String>,
+        #[serde(default)]
+        user_name: Option<String>,
+    },
+    RequestFollow {
+        requester_id: String,
     },
     Nudge {
         #[serde(default)]
@@ -570,6 +622,72 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_door_follow_and_hand_ops() {
+        let door = DoorData {
+            room_id: "f1".into(),
+            zone_id: "z1".into(),
+            wall_segment_id: "w1".into(),
+        };
+        round_trip(
+            ClientOp::OpenDoor(door.clone()),
+            r#"{"op":"openDoor","data":{"roomId":"f1","zoneId":"z1","wallSegmentId":"w1"}}"#,
+        );
+        round_trip(
+            ClientOp::CloseDoor(door),
+            r#"{"op":"closeDoor","data":{"roomId":"f1","zoneId":"z1","wallSegmentId":"w1"}}"#,
+        );
+        round_trip(
+            ClientOp::SetHandRaised {
+                is_hand_raised: true,
+            },
+            r#"{"op":"setHandRaised","data":{"isHandRaised":true}}"#,
+        );
+        round_trip(
+            ClientOp::RequestFollow {
+                user_id: "c1".into(),
+            },
+            r#"{"op":"requestFollow","data":{"userId":"c1"}}"#,
+        );
+        round_trip(
+            ClientOp::Command(Command::RemoveFollower {
+                user_id: "c1".into(),
+            }),
+            r#"{"op":"command","data":{"action":"removeFollower","userId":"c1"}}"#,
+        );
+        round_trip(
+            ClientOp::Command(Command::StopFollowing {
+                user_id: "c1".into(),
+            }),
+            r#"{"op":"command","data":{"action":"stopFollowing","userId":"c1"}}"#,
+        );
+        round_trip(
+            ClientOp::Join(JoinData {
+                room_name: Some("f2".into()),
+                password: Some("hunter2".into()),
+                ..JoinData::default()
+            }),
+            r#"{"op":"join","data":{"roomName":"f2","password":"hunter2"}}"#,
+        );
+    }
+
+    #[test]
+    fn entities_tell_absent_from_null_following() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<Entity>(v).unwrap();
+        assert_eq!(
+            parse(serde_json::json!({"id": "a"})).following_user_id,
+            None
+        );
+        assert_eq!(
+            parse(serde_json::json!({"id": "a", "followingUserId": null})).following_user_id,
+            Some(None)
+        );
+        assert_eq!(
+            parse(serde_json::json!({"id": "a", "followingUserId": "b"})).following_user_id,
+            Some(Some("b".into()))
+        );
+    }
+
+    #[test]
     fn web_platform_sends_no_platform() {
         let params = ConnectParams {
             ws_base_url: "wss://ws.kumospace.com".into(),
@@ -598,10 +716,8 @@ mod tests {
             .is_err()
         );
         assert!(
-            serde_json::from_str::<ClientOp>(
-                r#"{"op":"command","data":{"action":"removeFollower","userId":"c1"}}"#
-            )
-            .is_err()
+            serde_json::from_str::<ClientOp>(r#"{"op":"command","data":{"action":"fly"}}"#)
+                .is_err()
         );
     }
 
@@ -692,6 +808,30 @@ mod tests {
             OfficeNotification::DoorKnock {
                 sender_id: Some("c1".into()),
                 sender_name: None,
+                room_id: None,
+                zone_id: None,
+                wall_segment_id: None,
+                user_name: None,
+            }
+        );
+        assert_eq!(
+            parse(
+                serde_json::json!({"type":"doorKnock","senderId":"c1","roomId":"f1",
+                "zoneId":"z1","wallSegmentId":"w1","userName":"Amy"})
+            ),
+            OfficeNotification::DoorKnock {
+                sender_id: Some("c1".into()),
+                sender_name: None,
+                room_id: Some("f1".into()),
+                zone_id: Some("z1".into()),
+                wall_segment_id: Some("w1".into()),
+                user_name: Some("Amy".into()),
+            }
+        );
+        assert_eq!(
+            parse(serde_json::json!({"type":"requestFollow","requesterId":"c2"})),
+            OfficeNotification::RequestFollow {
+                requester_id: "c2".into()
             }
         );
         assert_eq!(
