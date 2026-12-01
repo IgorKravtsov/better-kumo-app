@@ -338,6 +338,10 @@ async fn main() -> anyhow::Result<()> {
             )
             .await
         }
+        Command::SaveRemote { url, remote_file } => remote::save(
+            &remote_file.clone().unwrap_or_else(remote::default_path),
+            url,
+        ),
         Command::Login => login(&options).await,
         Command::Check => check(options).await,
     }
