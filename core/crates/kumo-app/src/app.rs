@@ -813,15 +813,22 @@ impl App {
             {
                 main.push_prompt(PromptKind::Follow, id.clone(), name.clone());
             }
-            let scroll_to_avatars = show.contains("avatars");
-            if scroll_to_avatars {
+            // Settings scrolled to Avatars or to This computer (tray, idle, updates).
+            let scroll = if show.contains("avatars") {
+                Some(420.0)
+            } else if show.contains("desktop") {
+                Some(1380.0)
+            } else {
+                None
+            };
+            if scroll.is_some() {
                 main.settings_dialog.go_mut(true, now);
             }
             self.screen = Screen::Main(Box::new(main));
-            if scroll_to_avatars {
+            if let Some(y) = scroll {
                 return iced::widget::operation::scroll_to(
                     ui::settings::SETTINGS_SCROLL,
-                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 420.0 },
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
                 );
             }
             return Task::none();
