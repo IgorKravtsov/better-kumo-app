@@ -118,8 +118,8 @@ phones; `kumo-app` is UI and glue.
     agreement, and Kumo would be joining **Kumospace's** Agora project with tokens Kumospace issues for its own
     clients. Kumospace's App ID is in every `broadcastStarted`, but using it from a third-party client is outside
     any agreement Kumo has; it needs Kumospace's consent (or Kumospace shipping it).
-  - *Size.* The full native SDK with its extensions is tens of MB per platform (the full Windows/macOS packages are
-    roughly 30–60 MB unpacked; a "voice only" or minimal video build is smaller), on top of libwebrtc. A second
+  - *Size.* **Not measured (estimate):** the full native SDK with its extensions is tens of MB per platform; a
+    voice-only or minimal video build is smaller. It comes on top of libwebrtc. A second
     WebRTC-like stack in the process, with its own audio device module, would also fight libwebrtc for the
     microphone and speakers.
   - *Alternatives.* (a) Re-implement Agora's web protocol (its gateway signalling plus WebRTC, like the AgoraRTC
@@ -181,4 +181,5 @@ phones; `kumo-app` is UI and glue.
   saved); the browser hand-off comes back through the `kumospace://` handler. On Windows Kumo's installer takes the
   scheme over from the Kumospace app for the user.
 - `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
-  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture; build-mode edits apply to the demo Floor.
+  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture; `gallery` with `pinned`, `present`, `recording`, `recordings` shows the
+call extras; build-mode edits apply to the demo Floor.
