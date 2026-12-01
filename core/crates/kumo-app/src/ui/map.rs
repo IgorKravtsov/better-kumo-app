@@ -368,7 +368,7 @@ impl FloorView<'_> {
             let p = cam.to_screen(size, target);
             frame.stroke(
                 &Path::circle(p, 8.0),
-                Stroke::default().with_width(2.0).with_color(theme::ACCENT),
+                Stroke::default().with_width(2.0).with_color(theme::PRIMARY),
             );
         }
         if let Some(me) = self.map.me() {
@@ -381,7 +381,7 @@ impl FloorView<'_> {
                     &Path::circle(p, range as f32 * cam.zoom),
                     Color {
                         a: 0.06,
-                        ..theme::ACCENT
+                        ..theme::PRIMARY
                     },
                 );
             }

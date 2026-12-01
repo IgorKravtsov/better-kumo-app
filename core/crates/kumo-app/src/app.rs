@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use iced::animation::Animation;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::canvas::Cache;
 use iced::{Element, Point, Size, Subscription, Task, window};
@@ -14,6 +15,7 @@ use kumo_core::ws::{
     Availability, Command, Direction, JoinData, Position, SessionChatData, UserStatusChange,
 };
 
+use crate::anim;
 use crate::backend::{self, Backend, Event};
 use crate::images::{Images, Key as ImageKey, Loaded, Shape};
 use crate::settings::{Settings, SpaceRef};
@@ -24,6 +26,8 @@ const MESSAGE_PAGE: u32 = 120;
 const TOAST_TTL: Duration = Duration::from_secs(6);
 /// How fast displayed avatars catch up with the server's positions (per second).
 const SMOOTHING: f32 = 14.0;
+/// How fast the camera glides to a goal (per second).
+const CAMERA_EASE: f32 = 12.0;
 
 pub struct App {
     pub backend: Arc<Backend>,
@@ -74,14 +78,6 @@ pub enum SideTab {
     Talk,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChatFilter {
-    All,
-    Unread,
-    Channels,
-    Direct,
-}
-
 #[derive(Debug, Clone)]
 pub struct SessionLine {
     pub chat: SessionChat,
@@ -96,6 +92,15 @@ pub struct Toast {
     pub title: String,
     pub body: String,
     pub at: Instant,
+    /// Slides and fades in; out again before it is removed.
+    pub anim: Animation<bool>,
+}
+
+/// Collapsible groups of the sidebar's conversation list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    Channels,
+    Direct,
 }
 
 pub struct Thread {
@@ -124,12 +129,16 @@ pub struct Main {
     pub session_draft: String,
     pub session_public: bool,
     pub status_message: String,
-    pub status_open: bool,
+    pub status_menu: Animation<bool>,
+    pub people_panel: Animation<bool>,
+    pub thread_panel: Animation<bool>,
+    pub collapsed: HashSet<Section>,
+    /// Where the camera glides to after a button press (zoom, center on me).
+    pub camera_goal: Option<Camera>,
     // Chat
     pub self_id: String,
     pub connection: ConnectionState,
     pub channels: Vec<ChannelRow>,
-    pub filter: ChatFilter,
     pub chat_query: String,
     pub open: Option<String>,
     pub messages: Vec<MessageRow>,
@@ -166,11 +175,14 @@ impl Main {
             session_draft: String::new(),
             session_public: false,
             status_message: String::new(),
-            status_open: false,
+            status_menu: anim::toggle(false, anim::QUICK),
+            people_panel: anim::toggle(true, anim::PANEL),
+            thread_panel: anim::toggle(false, anim::PANEL),
+            collapsed: HashSet::new(),
+            camera_goal: None,
             self_id: String::new(),
             connection: ConnectionState::Offline,
             channels: Vec::new(),
-            filter: ChatFilter::All,
             chat_query: String::new(),
             open: None,
             messages: Vec::new(),
@@ -189,12 +201,23 @@ impl Main {
         self.overhead_cache.clear();
     }
 
-    fn animating(&self) -> bool {
+    fn avatars_moving(&self) -> bool {
         self.office.map.avatars_here().any(|a| {
             self.positions
                 .get(&a.id)
                 .is_some_and(|p| p.distance(Point::new(a.x as f32, a.y as f32)) > 0.5)
         })
+    }
+
+    fn animating(&self, now: Instant) -> bool {
+        (self.tab == Tab::Office && (self.avatars_moving() || self.camera_goal.is_some()))
+            || self.status_menu.is_animating(now)
+            || self.people_panel.is_animating(now)
+            || self.thread_panel.is_animating(now)
+    }
+
+    pub fn status_open(&self) -> bool {
+        self.status_menu.value()
     }
 
     pub fn unread_total(&self) -> u64 {
@@ -242,6 +265,8 @@ pub enum Message {
     Nudge(String),
     OpenDirect(String),
     ToggleStatus,
+    TogglePeople,
+    ToggleSection(Section),
     SetStatus(Availability),
     StatusNote(String),
     Emote(String),
@@ -250,7 +275,6 @@ pub enum Message {
     SessionPublic(bool),
     SessionSend,
     // Chat
-    Filter(ChatFilter),
     ChatQuery(String),
     OpenChannel(String),
     DirectOpened(Result<String, String>),
@@ -325,7 +349,34 @@ impl App {
                 display_name: "Demo floor".into(),
             };
             self.backend.start_demo(crate::demo::load(&dir));
-            self.screen = Screen::Main(Box::new(Main::new(space, self.settings.zoom)));
+            let mut main = Main::new(space, self.settings.zoom);
+            main.self_id = crate::demo::SELF_ID.into();
+            main.channels = crate::demo::channels();
+            if let Ok(url) = std::env::var("KUMO_DEMO_OPEN") {
+                main.tab = Tab::Chat;
+                main.messages = crate::demo::messages(&url);
+                main.open = Some(url);
+            }
+            // Opens panels at start, for screenshots of the demo.
+            let show = std::env::var("KUMO_DEMO_SHOW").unwrap_or_default();
+            let now = Instant::now();
+            if show.contains("settings") {
+                main.tab = Tab::Settings;
+            }
+            if show.contains("status") {
+                main.status_menu.go_mut(true, now);
+            }
+            if show.contains("thread")
+                && let Some(parent) = main.messages.iter().find(|m| m.reply_count > 0)
+            {
+                main.thread = Some(Thread {
+                    parent_id: parent.id,
+                    messages: crate::demo::replies(&parent.channel_url, parent.id),
+                    draft: String::new(),
+                });
+                main.thread_panel.go_mut(true, now);
+            }
+            self.screen = Screen::Main(Box::new(main));
             return Task::none();
         }
         if self.backend.session().is_none() {
@@ -368,11 +419,13 @@ impl App {
 
     fn toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
         self.next_toast += 1;
+        let now = Instant::now();
         self.toasts.push(Toast {
             id: self.next_toast,
             title: title.into(),
             body: body.into(),
-            at: Instant::now(),
+            at: now,
+            anim: anim::toggle(false, anim::QUICK).go(true, now),
         });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
@@ -455,9 +508,11 @@ impl App {
         };
         let Some(url) = m.open.clone() else { return };
         let limit = m.message_limit;
-        m.messages = backend
-            .with_chat(|c| c.messages(&url, limit).unwrap_or_default())
-            .unwrap_or_default();
+        m.messages = match backend.with_chat(|c| c.messages(&url, limit).unwrap_or_default()) {
+            Some(rows) => rows,
+            None if crate::demo::dir().is_some() => crate::demo::messages(&url),
+            None => Vec::new(),
+        };
         if let Some(t) = &mut m.thread {
             t.messages = backend
                 .with_chat(|c| c.thread(&url, t.parent_id).unwrap_or_default())
@@ -584,7 +639,12 @@ impl App {
             Message::Focused => self.focused = true,
             Message::Frame(now) => self.on_frame(now),
             Message::Tick => {
-                self.toasts.retain(|t| t.at.elapsed() < TOAST_TTL);
+                let now = Instant::now();
+                for t in &mut self.toasts {
+                    if t.anim.value() && now - t.at >= TOAST_TTL {
+                        t.anim.go_mut(false, now);
+                    }
+                }
                 if let Screen::Main(m) = &mut self.screen
                     && m.walk_target
                         .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(15))
@@ -592,7 +652,12 @@ impl App {
                     m.walk_target = None;
                 }
             }
-            Message::DismissToast(id) => self.toasts.retain(|t| t.id != id),
+            Message::DismissToast(id) => {
+                let now = Instant::now();
+                if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
+                    t.anim.go_mut(false, now);
+                }
+            }
             Message::OpenUrl(url) => {
                 if url.starts_with("https://") || url.starts_with("http://") {
                     let _ = open::that_detached(url);
@@ -828,7 +893,9 @@ impl App {
                 }
                 if key == Key::Named(Named::Escape) {
                     m.selected_person = None;
-                    m.status_open = false;
+                    if m.status_open() {
+                        m.status_menu.go_mut(false, Instant::now());
+                    }
                     return Task::none();
                 }
                 if let Some(d) = direction(&key)
@@ -853,9 +920,14 @@ impl App {
     }
 
     fn on_frame(&mut self, now: Instant) {
+        self.toasts
+            .retain(|t| t.anim.value() || t.anim.is_animating(now));
         let Screen::Main(m) = &mut self.screen else {
             return;
         };
+        if !m.thread_panel.value() && !m.thread_panel.is_animating(now) {
+            m.thread = None;
+        }
         let dt = m
             .last_frame
             .map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.1));
@@ -870,17 +942,33 @@ impl App {
                 *p = Point::new(p.x + (target.x - p.x) * k, p.y + (target.y - p.y) * k);
             }
         }
+        if let Some(goal) = m.camera_goal {
+            // Ease toward the goal; a fresh goal (another click) just retargets.
+            let k = 1.0 - (-CAMERA_EASE * dt).exp();
+            let zoom = m.camera.zoom + (goal.zoom - m.camera.zoom) * k;
+            let center = m.camera.center + (goal.center - m.camera.center) * k;
+            let done = (zoom - goal.zoom).abs() < 0.0005 && center.distance(goal.center) < 0.5;
+            m.camera = if done { goal } else { Camera { center, zoom } };
+            if done {
+                m.camera_goal = None;
+            }
+            m.redraw_map();
+        }
         if m.follow_me
             && let Some(me) = m.office.map.me()
             && let Some(p) = m.positions.get(&me.id).copied()
             && p != m.camera.center
         {
-            m.camera.center = p;
+            match &mut m.camera_goal {
+                Some(goal) => goal.center = p,
+                None => m.camera.center = p,
+            }
             m.redraw_map();
         }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
+        let now = Instant::now();
         let mut subs = vec![
             Subscription::run(backend::events).map(Message::Backend),
             iced::event::listen_with(|event, _status, _id| match event {
@@ -891,7 +979,7 @@ impl App {
         ];
         if let Screen::Main(m) = &self.screen {
             subs.push(keyboard::listen().map(Message::Key));
-            if m.tab == Tab::Office && (m.animating() || m.last_frame.is_none()) {
+            if m.animating(now) || (m.tab == Tab::Office && m.last_frame.is_none()) {
                 subs.push(window::frames().map(Message::Frame));
             }
             if !self.toasts.is_empty() || m.walk_target.is_some() {
@@ -899,6 +987,9 @@ impl App {
             }
         } else if !self.toasts.is_empty() {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
+        }
+        if self.toasts.iter().any(|t| t.anim.is_animating(now)) {
+            subs.push(window::frames().map(Message::Frame));
         }
         Subscription::batch(subs)
     }
@@ -934,21 +1025,32 @@ impl App {
                 MapEvent::Person(id) => {
                     m.selected_person = Some(id);
                     m.side = SideTab::People;
+                    if !m.people_panel.value() {
+                        m.people_panel.go_mut(true, Instant::now());
+                    }
                 }
             },
             Message::ZoomBy(factor) => {
-                let size = Size::new(1.0, 1.0);
-                m.camera.zoom_at(size, Point::new(0.5, 0.5), factor);
-                self.settings.zoom = m.camera.zoom;
+                let mut goal = m.camera_goal.unwrap_or(m.camera);
+                goal.zoom_at(Size::new(1.0, 1.0), Point::new(0.5, 0.5), factor);
+                m.camera_goal = Some(goal);
+                self.settings.zoom = goal.zoom;
                 self.settings.save(&backend.data_dir);
-                m.redraw_map();
             }
             Message::CenterOnMe => {
                 m.follow_me = true;
                 if let Some(me) = m.office.map.me() {
-                    m.camera.center = Point::new(me.x as f32, me.y as f32);
+                    let mut goal = m.camera_goal.unwrap_or(m.camera);
+                    goal.center = Point::new(me.x as f32, me.y as f32);
+                    m.camera_goal = Some(goal);
                 }
-                m.redraw_map();
+            }
+            Message::TogglePeople => {
+                let open = !m.people_panel.value();
+                m.people_panel.go_mut(open, Instant::now());
+            }
+            Message::ToggleSection(section) if !m.collapsed.remove(&section) => {
+                m.collapsed.insert(section);
             }
             Message::ChangeFloor(floor_id) => {
                 backend.send(ClientOp::Join(JoinData {
@@ -999,14 +1101,17 @@ impl App {
                 return self.update_main(Message::OpenChannel(url));
             }
             Message::DirectOpened(Err(e)) => self.toast("Could not open the conversation", e),
-            Message::ToggleStatus => m.status_open = !m.status_open,
+            Message::ToggleStatus => {
+                let open = !m.status_open();
+                m.status_menu.go_mut(open, Instant::now());
+            }
             Message::StatusNote(s) => m.status_message = s,
             Message::SetStatus(availability) => {
                 backend.send(ClientOp::SetUserStatus(UserStatusChange {
                     availability,
                     message: m.status_message.trim().to_string(),
                 }));
-                m.status_open = false;
+                m.status_menu.go_mut(false, Instant::now());
             }
             Message::Emote(emoji) => backend.send(ClientOp::Emote { emoji }),
             Message::Side(side) => m.side = side,
@@ -1054,7 +1159,6 @@ impl App {
                 });
                 m.session_draft.clear();
             }
-            Message::Filter(f) => m.filter = f,
             Message::ChatQuery(q) => m.chat_query = q,
             Message::OpenChannel(url) => {
                 if let Some(old) = m.open.replace(url.clone()) {
@@ -1062,6 +1166,7 @@ impl App {
                 }
                 m.tab = Tab::Chat;
                 m.thread = None;
+                m.thread_panel = anim::toggle(false, anim::PANEL);
                 m.editing = None;
                 m.draft.clear();
                 m.message_limit = MESSAGE_PAGE;
@@ -1147,6 +1252,7 @@ impl App {
                 let Some(url) = m.open.clone() else {
                     return Task::none();
                 };
+                m.thread_panel.go_mut(true, Instant::now());
                 m.thread = Some(Thread {
                     parent_id,
                     messages: backend
@@ -1166,7 +1272,7 @@ impl App {
                     );
                 }
             }
-            Message::CloseThread => m.thread = None,
+            Message::CloseThread => m.thread_panel.go_mut(false, Instant::now()),
             Message::ThreadDraft(s) => {
                 if let Some(t) = &mut m.thread {
                     t.draft = s;

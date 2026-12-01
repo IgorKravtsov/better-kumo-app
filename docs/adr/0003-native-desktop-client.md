@@ -29,6 +29,12 @@ phones; `kumo-app` is UI and glue.
   6000×4000). MSAA is off (`antialiasing(false)`): iced's 4× buffer is ~100 MB on a retina window. Measured on a real
   Floor (≈350 furniture items, 18 people, retina, release build): ~170 MB footprint, 0% CPU when idle; the Electron
   app on another Mac with the same space: ~300 MB RSS over its processes.
+- **Look and motion follow T3 Code** (`apps/web/src/index.css` of pingdotgg/t3code): black canvas, `#111` sidebar
+  and cards, hairlines in white at 8 %, muted grey secondary text, blue primary `oklch(0.571 0.21 264)`, 8 px
+  control radius, Inter at 13 px (bundled: Regular, Italic, Medium, SemiBold; OFL), lucide icons (bundled SVGs; ISC).
+  Layout: a sidebar with the conversation list in collapsible groups, a 52 px top bar, a centred 736 px chat column
+  with a floating composer card, glass controls over the map. Panels, menus and toasts move on T3's "drawer" curve
+  `cubic-bezier(0.32, 0.72, 0, 1)` (`anim::drawer`); the camera glides to zoom and "center on me" goals.
 - **Calls: our own Daily client in Rust (milestone D3)**, not daily-js in a hidden WebView. The call state machine
   already lives in `kumo-core::call` behind `MediaPort`; D3 adds a `kumo-daily` crate implementing it with WebRTC
   (`webrtc-rs` or LiveKit's `libwebrtc` bindings) and Daily's signalling, reverse-engineered from `daily-js`
@@ -49,4 +55,5 @@ phones; `kumo-app` is UI and glue.
   official app shows the user twice.
 - Sign-in uses Kumospace's own flows (password, `kumospace://login` links, or the session Better Kumo / `kumo-cli`
   saved). A `kumospace://` URL handler for the browser hand-off is still to do.
-- `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, for UI work.
+- `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
+  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels.

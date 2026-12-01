@@ -4,9 +4,11 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod anim;
 mod app;
 mod backend;
 mod demo;
+mod icons;
 mod images;
 mod memory;
 mod notify;
@@ -20,8 +22,11 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> iced::Result {
     memory::return_freed_memory_at_once();
-    iced::application(app::App::boot, app::App::update, app::App::view)
-        .title(app::App::title)
+    let mut app = iced::application(app::App::boot, app::App::update, app::App::view);
+    for font in theme::FONTS {
+        app = app.font(font);
+    }
+    app.title(app::App::title)
         .subscription(app::App::subscription)
         .theme(|_: &app::App| theme::theme())
         .default_font(theme::FONT)

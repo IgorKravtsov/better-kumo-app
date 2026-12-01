@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use kumo_core::chat::{ChannelRow, MemberRow, MessageRow, MessageState, ReactionRow};
 use kumo_core::space::SpaceState;
 use kumo_core::ws::ServerOp;
 use serde_json::{Value, json};
@@ -55,6 +56,214 @@ pub fn load(dir: &Path) -> SpaceState {
         state.apply(op);
     }
     state
+}
+
+/// A made-up chat for screenshots and UI work. No real people or messages.
+pub const SELF_ID: &str = "demo-me";
+
+fn member(id: &str, name: &str) -> MemberRow {
+    MemberRow {
+        user_id: id.into(),
+        nickname: name.into(),
+        profile_url: String::new(),
+        is_online: true,
+    }
+}
+
+pub fn channels() -> Vec<ChannelRow> {
+    let me = member(SELF_ID, "You");
+    let ch = |url: &str,
+              kind: &str,
+              title: &str,
+              unread: u64,
+              mentions: u64,
+              at: i64,
+              members: Vec<MemberRow>| ChannelRow {
+        url: url.into(),
+        custom_type: kind.into(),
+        raw_name: title.into(),
+        title: title.into(),
+        cover_url: String::new(),
+        member_count: members.len() as u64,
+        unread,
+        mentions,
+        frozen: false,
+        last_message_id: 0,
+        last_message_at: at,
+        last_message_text: String::new(),
+        last_sender_name: String::new(),
+        members,
+    };
+    let now = kumo_core::http::now_ms() as i64;
+    vec![
+        ch(
+            "demo-general",
+            "custom",
+            "general",
+            3,
+            0,
+            now - 60_000,
+            vec![
+                me.clone(),
+                member("a", "Avery Quinn"),
+                member("b", "Rowan Park"),
+            ],
+        ),
+        ch(
+            "demo-design",
+            "custom",
+            "design",
+            0,
+            0,
+            now - 3_600_000,
+            vec![me.clone(), member("a", "Avery Quinn")],
+        ),
+        ch(
+            "demo-launch",
+            "custom",
+            "launch-week",
+            5,
+            1,
+            now - 120_000,
+            vec![me.clone(), member("b", "Rowan Park")],
+        ),
+        ch(
+            "demo-random",
+            "custom",
+            "random",
+            0,
+            0,
+            now - 86_400_000,
+            vec![me.clone()],
+        ),
+        ch(
+            "demo-avery",
+            "user",
+            "Avery Quinn",
+            1,
+            0,
+            now - 30_000,
+            vec![me.clone(), member("a", "Avery Quinn")],
+        ),
+        ch(
+            "demo-rowan",
+            "user",
+            "Rowan Park",
+            0,
+            0,
+            now - 7_200_000,
+            vec![me.clone(), member("b", "Rowan Park")],
+        ),
+        ch(
+            "demo-sam",
+            "user",
+            "Sam Okafor",
+            0,
+            0,
+            now - 90_000_000,
+            vec![me, member("c", "Sam Okafor")],
+        ),
+    ]
+}
+
+pub fn messages(url: &str) -> Vec<MessageRow> {
+    let now = kumo_core::http::now_ms() as i64;
+    let msg = |id: i64,
+               ago_min: i64,
+               sender: &str,
+               name: &str,
+               text: &str,
+               reactions: Vec<ReactionRow>,
+               replies: u64| MessageRow {
+        channel_url: url.into(),
+        id,
+        state: MessageState::Sent,
+        kind: "user".into(),
+        created_at: now - ago_min * 60_000,
+        updated_at: 0,
+        sender_id: sender.into(),
+        sender_name: name.into(),
+        sender_avatar: String::new(),
+        text: text.into(),
+        parent_id: 0,
+        reply_count: replies,
+        reactions,
+        file_url: String::new(),
+        file_name: String::new(),
+        file_type: String::new(),
+    };
+    let r = |key: &str, ids: &[&str]| ReactionRow {
+        key: key.into(),
+        user_ids: ids.iter().map(|s| s.to_string()).collect(),
+    };
+    vec![
+        msg(
+            1,
+            1500,
+            "b",
+            "Rowan Park",
+            "Morning! Standup moved to **10:30** today.",
+            vec![],
+            0,
+        ),
+        msg(
+            2,
+            1498,
+            "a",
+            "Avery Quinn",
+            "Thanks — I'll be in the *Rose Office* after that.",
+            vec![r("👍", &["b", SELF_ID])],
+            0,
+        ),
+        msg(
+            3,
+            42,
+            "a",
+            "Avery Quinn",
+            "New build is up. Release notes: https://example.com/notes",
+            vec![],
+            2,
+        ),
+        msg(
+            4,
+            41,
+            "a",
+            "Avery Quinn",
+            "Can someone check the `kumo-app` memory numbers on Windows?",
+            vec![],
+            0,
+        ),
+        msg(
+            5,
+            12,
+            SELF_ID,
+            "You",
+            "On it. ~170 MB on a full floor on macOS, will compare.",
+            vec![r("🎉", &["a", "b"]), r("❤️", &["a"])],
+            0,
+        ),
+        msg(
+            6,
+            3,
+            "b",
+            "Rowan Park",
+            "Nice. Let's demo it in the launch-week sync ✨",
+            vec![],
+            0,
+        ),
+    ]
+}
+
+pub fn replies(url: &str, parent: i64) -> Vec<MessageRow> {
+    let mut rows: Vec<MessageRow> = messages(url).into_iter().take(2).collect();
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.id = 100 + i as i64;
+        r.parent_id = parent;
+        r.reactions.clear();
+    }
+    rows[0].text = "Looks great — the map feels instant now.".into();
+    rows[1].text = "Agreed. Shipping it to the team tomorrow.".into();
+    rows
 }
 
 #[cfg(test)]

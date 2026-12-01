@@ -1,22 +1,32 @@
+//! A conversation, laid out like a T3 Code thread: a centred 736 px column, messages without
+//! bubbles, a floating composer card with a round send button, and a thread panel that slides
+//! in from the right.
+
 use iced::widget::text::Span;
 use iced::widget::{
-    Id, Space, button, column, container, image, mouse_area, rich_text, row, rule, scrollable,
-    text, text_input,
+    Id, Space, button, column, container, image, mouse_area, rich_text, row, scrollable, text,
+    text_input,
 };
-use iced::{Alignment, Element, Font, Length, font};
+use iced::{Alignment, Color, Element, Font, Length, font};
 use kumo_core::chat::markdown::{self, Inline};
-use kumo_core::chat::{ChannelCategory, ChannelRow, ConnectionState, MessageRow, MessageState};
+use kumo_core::chat::{ChannelCategory, ChannelRow, MessageRow, MessageState};
 
-use crate::app::{App, ChatFilter, Main, Message};
+use crate::anim;
+use crate::app::{App, Main, Message, Thread};
+use crate::icons::{Icon, icon};
 use crate::images::{Images, Shape};
 use crate::theme;
-use crate::ui::widgets::{avatar, badge, bold, clock, day, heading, muted, same_day};
+use crate::ui::topbar;
+use crate::ui::widgets::{
+    avatar, clock, day, hline, icon_button, label, muted, same_day, subtle, title, vline,
+};
 
 pub const MESSAGES: Id = Id::new("messages");
 pub const PHOTO: Shape = Shape::Fit { w: 480, h: 360 };
-const QUICK_REACTIONS: [&str; 5] = ["👍", "❤️", "😂", "🎉", "👀"];
+const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 /// Messages from the same person within this many ms share one header.
 const GROUP_MS: i64 = 5 * 60 * 1000;
+const BODY: f32 = 14.0;
 
 /// The picture a file message shows inline, if it is an image.
 pub fn image_url(m: &MessageRow) -> Option<String> {
@@ -24,173 +34,106 @@ pub fn image_url(m: &MessageRow) -> Option<String> {
 }
 
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let mut panes = row![channel_list(app, m)];
-    panes = panes.push(conversation(app, m));
-    if let Some(t) = &m.thread {
-        panes = panes.push(thread(app, m, t));
-    }
-    panes.height(Length::Fill).into()
-}
-
-fn visible(m: &Main, c: &ChannelRow) -> bool {
-    let q = m.chat_query.trim().to_lowercase();
-    if !q.is_empty() && !c.title.to_lowercase().contains(&q) {
-        return false;
-    }
-    match m.filter {
-        ChatFilter::All => true,
-        ChatFilter::Unread => c.unread > 0,
-        ChatFilter::Channels => c.category() == ChannelCategory::Channel,
-        ChatFilter::Direct => matches!(
-            c.category(),
-            ChannelCategory::Direct | ChannelCategory::Group
-        ),
-    }
-}
-
-fn channel_list<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let chip = |label: &'static str, f: ChatFilter| {
-        button(text(label).size(12))
-            .padding([4, 9])
-            .style(theme::chip(m.filter == f))
-            .on_press(Message::Filter(f))
-    };
-    let mut channels: Vec<&ChannelRow> = m.channels.iter().filter(|c| visible(m, c)).collect();
-    channels.sort_by_key(|c| std::cmp::Reverse(c.last_message_at));
-    let list = column(channels.into_iter().map(|c| channel_row(app, m, c))).spacing(2);
-    let state = match m.connection {
-        ConnectionState::Online => None,
-        ConnectionState::Syncing => Some("Syncing…"),
-        ConnectionState::Connecting => Some("Connecting…"),
-        ConnectionState::Offline => Some("Offline — showing saved messages"),
-    };
-    let mut col = column![
-        text_input("Search conversations", &m.chat_query)
-            .on_input(Message::ChatQuery)
-            .padding(8)
-            .style(theme::input),
-        row![
-            chip("All", ChatFilter::All),
-            chip("Unread", ChatFilter::Unread),
-            chip("Channels", ChatFilter::Channels),
-            chip("Direct", ChatFilter::Direct),
-        ]
-        .spacing(4),
-    ]
-    .spacing(8);
-    if let Some(s) = state {
-        col = col.push(muted(s));
-    }
-    container(col.push(scrollable(list).height(Length::Fill)))
-        .width(300)
-        .height(Length::Fill)
-        .padding(12)
-        .style(theme::panel)
-        .into()
-}
-
-fn channel_row<'a>(app: &'a App, m: &'a Main, c: &'a ChannelRow) -> Element<'a, Message> {
-    let other = c.members.iter().find(|x| x.user_id != m.self_id);
-    let pic: Element<_> = match c.category() {
-        ChannelCategory::Channel => container(text("#").size(16).color(theme::MUTED))
-            .center_x(32)
-            .center_y(32)
-            .into(),
-        _ => avatar(
-            &app.images,
-            other.map_or("", |o| o.profile_url.as_str()),
-            &c.title,
-            32.0,
-        ),
-    };
-    let unread = c.unread > 0;
-    let mut title = text(&c.title).size(14);
-    if unread {
-        title = title.font(bold());
-    }
-    let preview = if c.last_message_text.is_empty() {
-        String::new()
-    } else if c.last_sender_name.is_empty() || c.category() == ChannelCategory::Direct {
-        markdown::summarize_images(&c.last_message_text)
-    } else {
-        format!(
-            "{}: {}",
-            c.last_sender_name,
-            markdown::summarize_images(&c.last_message_text)
-        )
-    };
-    let preview: String = preview
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(60)
-        .collect();
-    let mut line = row![
-        column![title, muted(preview)]
-            .spacing(1)
-            .width(Length::Fill),
-    ]
-    .align_y(Alignment::Center);
-    if unread {
-        line = line.push(badge(c.unread, c.mentions > 0));
-    }
-    let selected = m.open.as_deref() == Some(c.url.as_str());
-    button(row![pic, line].spacing(10).align_y(Alignment::Center))
-        .width(Length::Fill)
-        .padding([6, 6])
-        .style(theme::row(selected))
-        .on_press(Message::OpenChannel(c.url.clone()))
-        .into()
-}
-
-fn conversation<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let Some(url) = &m.open else {
-        return container(muted("Pick a conversation"))
-            .center(Length::Fill)
-            .into();
+        return column![
+            topbar(None, "Chat", "", vec![]),
+            empty(
+                Icon::MessageSquareText,
+                "No conversation open",
+                "Pick a channel or a person in the sidebar."
+            ),
+        ]
+        .into();
     };
     let channel = m.channels.iter().find(|c| &c.url == url);
-    let title = channel.map_or("", |c| c.title.as_str());
-    let members = channel.map_or(0, |c| c.member_count);
-    let header = container(
-        row![heading(title), muted(format!("{members} members")),]
-            .spacing(10)
-            .align_y(Alignment::Center),
-    )
-    .padding([12, 16]);
+    let mut body = row![conversation(app, m, channel)].height(Length::Fill);
+    let t = anim::progress(&m.thread_panel, std::time::Instant::now());
+    if let Some(thread) = &m.thread
+        && t > 0.001
+    {
+        body = body.push(
+            container(row![vline(), thread_panel(app, m, thread)])
+                .width(theme::THREAD_WIDTH * t)
+                .height(Length::Fill)
+                .clip(true),
+        );
+    }
+    let lead: Element<_> = match channel.map(ChannelRow::category) {
+        Some(ChannelCategory::Channel) | None => icon(Icon::Hash, 16.0, theme::SUBTLE).into(),
+        Some(_) => {
+            let other = channel.and_then(|c| c.members.iter().find(|x| x.user_id != m.self_id));
+            avatar(
+                &app.images,
+                other.map_or("", |o| o.profile_url.as_str()),
+                channel.map_or("", |c| c.title.as_str()),
+                22.0,
+            )
+        }
+    };
+    let subtitle = channel.map_or(String::new(), |c| {
+        if c.member_count == 1 {
+            "1 member".into()
+        } else {
+            format!("{} members", c.member_count)
+        }
+    });
+    column![
+        topbar(
+            Some(lead),
+            channel.map_or("", |c| c.title.as_str()),
+            subtitle,
+            vec![]
+        ),
+        body
+    ]
+    .into()
+}
 
-    let mut list = column![].spacing(2).padding([8, 16]);
+pub fn empty<'a>(glyph: Icon, heading: &'a str, hint: &'a str) -> Element<'a, Message> {
+    container(
+        column![
+            container(icon(glyph, 20.0, theme::MUTED))
+                .center_x(44)
+                .center_y(44)
+                .style(theme::card),
+            Space::new().height(6),
+            title(heading),
+            muted(hint),
+        ]
+        .spacing(6)
+        .align_x(Alignment::Center),
+    )
+    .center(Length::Fill)
+    .into()
+}
+
+fn conversation<'a>(
+    app: &'a App,
+    m: &'a Main,
+    channel: Option<&'a ChannelRow>,
+) -> Element<'a, Message> {
+    let mut list = column![].spacing(0).max_width(theme::CHAT_MAX_WIDTH);
     list = list.push(
         container(
             button(
                 text(if m.loading_older {
                     "Loading…"
                 } else {
-                    "Load older messages"
+                    "Load earlier messages"
                 })
-                .size(12),
+                .size(theme::TEXT_SM),
             )
             .padding([4, 10])
-            .style(theme::secondary)
+            .style(theme::ghost)
             .on_press(Message::LoadOlder),
         )
         .center_x(Length::Fill)
-        .padding(8),
+        .padding([16, 0]),
     );
     let mut prev: Option<&MessageRow> = None;
     for msg in &m.messages {
         if prev.is_none_or(|p| !same_day(p.created_at, msg.created_at)) {
-            list = list.push(
-                row![
-                    rule::horizontal(1),
-                    muted(day(msg.created_at)),
-                    rule::horizontal(1),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center)
-                .padding([10, 0]),
-            );
+            list = list.push(day_separator(msg.created_at));
         }
         let grouped = prev.is_some_and(|p| {
             p.sender_id == msg.sender_id
@@ -200,69 +143,137 @@ fn conversation<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         list = list.push(message(app, m, msg, grouped, true));
         prev = Some(msg);
     }
+    list = list.push(Space::new().height(12));
 
+    let url = m.open.as_deref().unwrap_or_default();
     let typing = m
         .typing
         .get(url)
         .filter(|n| !n.is_empty())
         .map(|names| format!("{} typing…", names.join(", ")))
         .unwrap_or_default();
-    let frozen = channel.is_some_and(|c| c.frozen);
-    let composer: Element<_> = if frozen {
-        container(muted("This chat is closed.")).padding(16).into()
+    let title = channel.map_or("", |c| c.title.as_str());
+    let composer: Element<_> = if channel.is_some_and(|c| c.frozen) {
+        container(muted("This chat is closed."))
+            .center_x(Length::Fill)
+            .padding(16)
+            .into()
     } else {
-        let mut bar = column![].spacing(4).padding([8, 16]);
-        if m.editing.is_some() {
-            bar = bar.push(
-                row![
-                    text("Editing message").size(12).color(theme::MENTION),
-                    button(text("Cancel").size(12))
-                        .padding([2, 8])
-                        .style(theme::secondary)
-                        .on_press(Message::CancelEdit),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        }
-        bar = bar.push(
-            row![
-                text_input(&format!("Message {title}"), &m.draft)
-                    .id("composer")
-                    .on_input(Message::Draft)
-                    .on_submit(Message::Send)
-                    .padding(10)
-                    .style(theme::input),
-                button(text("Send").size(13))
-                    .padding([10, 16])
-                    .style(theme::primary)
-                    .on_press_maybe((!m.draft.trim().is_empty()).then_some(Message::Send)),
-            ]
-            .spacing(8),
-        );
-        bar = bar.push(muted(typing));
-        bar.into()
+        composer_card(m, title, typing)
     };
 
     column![
-        header,
-        rule::horizontal(1),
-        scrollable(list)
+        scrollable(container(list).center_x(Length::Fill).padding([0, 24]))
             .id(MESSAGES)
             .anchor_bottom()
-            .height(Length::Fill),
+            .height(Length::Fill)
+            .style(theme::scrollbar),
         composer,
     ]
     .width(Length::Fill)
     .into()
 }
 
-fn thread<'a>(app: &'a App, m: &'a Main, t: &'a crate::app::Thread) -> Element<'a, Message> {
+fn composer_card<'a>(m: &'a Main, title: &'a str, typing: String) -> Element<'a, Message> {
+    let can_send = !m.draft.trim().is_empty();
+    let mut top = row![].spacing(8).align_y(Alignment::Center);
+    if m.editing.is_some() {
+        top = top.push(
+            row![
+                icon(Icon::Pencil, 12.0, theme::MENTION),
+                text("Editing").size(theme::TEXT_XS).color(theme::MENTION),
+                button(subtle("Cancel"))
+                    .padding([1, 6])
+                    .style(theme::ghost)
+                    .on_press(Message::CancelEdit),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    let card = container(
+        column![
+            top,
+            text_input(&format!("Message {title}"), &m.draft)
+                .id("composer")
+                .on_input(Message::Draft)
+                .on_submit(Message::Send)
+                .size(BODY)
+                .padding([6, 2])
+                .style(theme::bare_input),
+            row![
+                subtle(if typing.is_empty() {
+                    "Enter to send".to_string()
+                } else {
+                    typing
+                })
+                .width(Length::Fill),
+                button(
+                    container(icon(
+                        Icon::SendHorizontal,
+                        15.0,
+                        if can_send {
+                            Color::WHITE
+                        } else {
+                            theme::SUBTLE
+                        }
+                    ))
+                    .center_x(30)
+                    .center_y(30)
+                )
+                .padding(0)
+                .style(theme::send)
+                .on_press_maybe(can_send.then_some(Message::Send)),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(4),
+    )
+    .padding([10, 12])
+    .max_width(theme::CHAT_MAX_WIDTH)
+    .style(theme::composer);
+    container(card)
+        .center_x(Length::Fill)
+        .padding([0, 24])
+        .padding(iced::Padding {
+            top: 4.0,
+            bottom: 16.0,
+            left: 24.0,
+            right: 24.0,
+        })
+        .into()
+}
+
+fn day_separator<'a>(ms: i64) -> Element<'a, Message> {
+    row![
+        hline(),
+        container(subtle(day(ms)).font(theme::MEDIUM)).padding([0, 10]),
+        hline(),
+    ]
+    .align_y(Alignment::Center)
+    .padding([14, 0])
+    .into()
+}
+
+fn thread_panel<'a>(app: &'a App, m: &'a Main, t: &'a Thread) -> Element<'a, Message> {
     let parent = m.messages.iter().find(|r| r.id == t.parent_id);
-    let mut list = column![].spacing(4).padding([8, 12]);
+    let mut list = column![].spacing(0).padding([8, 4]);
     if let Some(p) = parent {
         list = list.push(message(app, m, p, false, false));
-        list = list.push(rule::horizontal(1));
+        let n = t.messages.len();
+        list = list.push(
+            row![
+                subtle(if n == 1 {
+                    "1 reply".to_string()
+                } else {
+                    format!("{n} replies")
+                }),
+                hline()
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .padding([8, 12]),
+        );
     }
     let mut prev: Option<&MessageRow> = None;
     for msg in &t.messages {
@@ -272,30 +283,39 @@ fn thread<'a>(app: &'a App, m: &'a Main, t: &'a crate::app::Thread) -> Element<'
         list = list.push(message(app, m, msg, grouped, false));
         prev = Some(msg);
     }
-    container(column![
-        row![
-            heading("Thread"),
-            Space::new().width(Length::Fill),
-            button(text("✕").size(14))
-                .style(theme::row(false))
-                .on_press(Message::CloseThread),
+    container(
+        column![
+            container(
+                row![
+                    title("Thread").width(Length::Fill),
+                    icon_button(Icon::X, Some(Message::CloseThread), "Close"),
+                ]
+                .align_y(Alignment::Center)
+            )
+            .height(theme::TOPBAR_HEIGHT)
+            .padding([0, 12])
+            .align_y(iced::alignment::Vertical::Center),
+            hline(),
+            scrollable(list)
+                .anchor_bottom()
+                .height(Length::Fill)
+                .style(theme::scrollbar),
+            container(
+                container(
+                    text_input("Reply…", &t.draft)
+                        .on_input(Message::ThreadDraft)
+                        .on_submit(Message::SendThread)
+                        .size(BODY)
+                        .padding([10, 12])
+                        .style(theme::bare_input)
+                )
+                .style(theme::composer)
+            )
+            .padding(12),
         ]
-        .align_y(Alignment::Center)
-        .padding([12, 12]),
-        rule::horizontal(1),
-        scrollable(list).anchor_bottom().height(Length::Fill),
-        container(
-            text_input("Reply", &t.draft)
-                .on_input(Message::ThreadDraft)
-                .on_submit(Message::SendThread)
-                .padding(10)
-                .style(theme::input)
-        )
-        .padding(12),
-    ])
-    .width(360)
+        .width(theme::THREAD_WIDTH - 1.0),
+    )
     .height(Length::Fill)
-    .style(theme::panel)
     .into()
 }
 
@@ -308,7 +328,7 @@ fn spans<'a>(app: &App, text: &str) -> Vec<Span<'a, String>> {
         .map(|inline| match inline {
             Inline::Text { text, style } => styled(Span::new(text), style),
             Inline::Link { text, url, style } => styled(Span::new(text), style)
-                .color(theme::ACCENT)
+                .color(theme::PRIMARY_HOVER)
                 .underline(true)
                 .link(url),
             Inline::Mention { user_id, kind } => {
@@ -320,8 +340,10 @@ fn spans<'a>(app: &App, text: &str) -> Vec<Span<'a, String>> {
                     other => other.to_string(),
                 };
                 Span::new(format!("@{name}"))
-                    .color(theme::MENTION)
-                    .font(bold())
+                    .color(theme::PRIMARY_HOVER)
+                    .background(theme::alpha(theme::PRIMARY, 0.14))
+                    .padding([0, 2])
+                    .font(theme::MEDIUM)
             }
         })
         .collect()
@@ -330,7 +352,7 @@ fn spans<'a>(app: &App, text: &str) -> Vec<Span<'a, String>> {
 fn styled<'a>(span: Span<'a, String>, style: markdown::Style) -> Span<'a, String> {
     let mut f = theme::FONT;
     if style.bold {
-        f.weight = font::Weight::Bold;
+        f.weight = font::Weight::Semibold;
     }
     if style.italic {
         f.style = font::Style::Italic;
@@ -340,7 +362,10 @@ fn styled<'a>(span: Span<'a, String>, style: markdown::Style) -> Span<'a, String
     }
     let mut span = span.font(f).strikethrough(style.strike);
     if style.code {
-        span = span.background(theme::PANEL_RAISED).padding([0, 3]);
+        span = span
+            .background(theme::white(0.07))
+            .padding([0, 4])
+            .size(13.0);
     }
     if style.highlight {
         span = span.color(theme::MENTION);
@@ -370,27 +395,40 @@ fn message<'a>(
     in_channel: bool,
 ) -> Element<'a, Message> {
     let mine = msg.sender_id == m.self_id;
-    let mut body = column![].spacing(3).width(Length::Fill);
+    let mut body = column![].spacing(4).width(Length::Fill);
     if !grouped {
         let mut head = row![
-            text(&msg.sender_name).size(14).font(bold()),
-            muted(clock(msg.created_at)),
+            text(&msg.sender_name)
+                .size(theme::TEXT)
+                .font(theme::SEMIBOLD),
+            subtle(clock(msg.created_at)),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
         match msg.state {
-            MessageState::Pending => head = head.push(muted("sending…")),
+            MessageState::Pending => head = head.push(subtle("Sending…")),
             MessageState::Failed => {
-                head = head.push(text("not sent").size(12).color(theme::DANGER))
+                head = head.push(
+                    text("Not sent")
+                        .size(theme::TEXT_XS)
+                        .color(theme::DESTRUCTIVE),
+                )
             }
             MessageState::Sent => {}
         }
         body = body.push(head);
     }
     if !msg.text.trim().is_empty() {
+        let color = if msg.state == MessageState::Sent {
+            theme::FOREGROUND
+        } else {
+            theme::MUTED
+        };
         body = body.push(
             rich_text(spans(app, &msg.text))
-                .size(14)
+                .size(BODY)
+                .line_height(1.5)
+                .color(color)
                 .on_link_click(Message::OpenUrl),
         );
     }
@@ -403,15 +441,14 @@ fn message<'a>(
             body = body.push(p);
         }
     } else if !msg.file_url.is_empty() {
+        let url = engine.as_ref().map_or(msg.file_url.clone(), |e| {
+            e.authorized_file_url(&msg.file_url)
+        });
         body = body.push(
-            button(text(format!("📎 {}", msg.file_name)).size(13))
-                .padding([4, 8])
-                .style(theme::secondary)
-                .on_press(Message::OpenUrl(
-                    engine.as_ref().map_or(msg.file_url.clone(), |e| {
-                        e.authorized_file_url(&msg.file_url)
-                    }),
-                )),
+            button(label(format!("📎  {}", msg.file_name)))
+                .padding([6, 10])
+                .style(theme::outline)
+                .on_press(Message::OpenUrl(url)),
         );
     }
     for url in markdown::parse(&msg.text).images {
@@ -419,19 +456,29 @@ fn message<'a>(
             body = body.push(p);
         }
     }
-    if !msg.reactions.is_empty() {
-        let chips = row(msg
-            .reactions
-            .iter()
-            .filter(|r| !r.user_ids.is_empty())
-            .map(|r| {
-                let me = r.user_ids.iter().any(|u| u == &m.self_id);
-                button(text(format!("{} {}", r.key, r.user_ids.len())).size(12))
-                    .padding([2, 8])
-                    .style(theme::chip(me))
-                    .on_press(Message::React(msg.id, r.key.clone()))
-                    .into()
-            }))
+    let reactions: Vec<_> = msg
+        .reactions
+        .iter()
+        .filter(|r| !r.user_ids.is_empty())
+        .collect();
+    if !reactions.is_empty() {
+        let chips = row(reactions.into_iter().map(|r| {
+            let me = r.user_ids.iter().any(|u| u == &m.self_id);
+            button(
+                row![
+                    text(&r.key).size(13),
+                    text(r.user_ids.len().to_string())
+                        .size(theme::TEXT_XS)
+                        .font(theme::MEDIUM)
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 8])
+            .style(theme::reaction(me))
+            .on_press(Message::React(msg.id, r.key.clone()))
+            .into()
+        }))
         .spacing(4);
         body = body.push(chips);
     }
@@ -442,47 +489,59 @@ fn message<'a>(
             format!("{} replies", msg.reply_count)
         };
         body = body.push(
-            button(text(label).size(12).color(theme::ACCENT))
-                .padding([2, 0])
-                .style(|_, _| button::Style::default())
-                .on_press(Message::OpenThread(msg.id)),
+            button(
+                row![
+                    icon(Icon::Reply, 13.0, theme::PRIMARY_HOVER),
+                    text(label).size(theme::TEXT_SM).font(theme::MEDIUM)
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 0])
+            .style(theme::link)
+            .on_press(Message::OpenThread(msg.id)),
         );
     }
 
     let left: Element<_> = if grouped {
-        Space::new().width(36).into()
+        container(if m.hovered_message == Some(msg.id) {
+            Element::from(subtle(clock(msg.created_at)).size(10))
+        } else {
+            Space::new().into()
+        })
+        .width(32)
+        .center_x(32)
+        .padding([3, 0])
+        .into()
     } else {
-        avatar(&app.images, &msg.sender_avatar, &msg.sender_name, 36.0)
+        avatar(&app.images, &msg.sender_avatar, &msg.sender_name, 32.0)
     };
-    let mut line = row![left, body].spacing(10);
+    let mut line = row![left, body].spacing(12);
     let hovered = m.hovered_message == Some(msg.id) && msg.state == MessageState::Sent;
     if hovered {
         let mut tools = row(QUICK_REACTIONS.iter().map(|e| {
             button(text(*e).size(14))
-                .padding([2, 5])
-                .style(theme::row(false))
+                .padding([3, 6])
+                .style(theme::ghost)
                 .on_press(Message::React(msg.id, (*e).to_string()))
                 .into()
         }))
-        .spacing(1)
+        .spacing(0)
         .align_y(Alignment::Center);
         if in_channel {
-            tools = tools.push(tool("Reply", Message::OpenThread(msg.id)));
+            tools = tools.push(tool(Icon::Reply, Message::OpenThread(msg.id), false));
         }
         if mine && in_channel {
-            tools = tools.push(tool("Edit", Message::Edit(msg.id)));
-            tools = tools.push(tool("Delete", Message::Delete(msg.id)));
+            tools = tools.push(tool(Icon::Pencil, Message::Edit(msg.id), false));
+            tools = tools.push(tool(Icon::TrashTwo, Message::Delete(msg.id), true));
         }
-        line = line.push(container(tools).padding(2).style(theme::card));
+        line = line.push(container(tools).padding(2).style(theme::popover(1.0)));
     }
     let content = container(line)
-        .padding([if grouped { 1 } else { 6 }, 6])
+        .padding([if grouped { 2 } else { 8 }, 10])
         .width(Length::Fill);
     let content = if hovered {
-        content.style(|_| container::Style {
-            background: Some(iced::Color::from_rgba(1.0, 1.0, 1.0, 0.03).into()),
-            ..container::Style::default()
-        })
+        content.style(theme::hovered_row)
     } else {
         content
     };
@@ -491,10 +550,18 @@ fn message<'a>(
         .into()
 }
 
-fn tool<'a>(label: &'static str, msg: Message) -> Element<'a, Message> {
-    button(text(label).size(12))
-        .padding([3, 8])
-        .style(theme::row(false))
-        .on_press(msg)
-        .into()
+fn tool<'a>(glyph: Icon, msg: Message, danger: bool) -> Element<'a, Message> {
+    button(
+        container(icon(glyph, 14.0, theme::MUTED))
+            .center_x(26)
+            .center_y(24),
+    )
+    .padding(0)
+    .style(if danger {
+        theme::ghost_danger
+    } else {
+        theme::ghost
+    })
+    .on_press(msg)
+    .into()
 }

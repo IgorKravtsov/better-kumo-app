@@ -1,34 +1,85 @@
-use iced::widget::{button, column, container, row, scrollable, text, toggler};
+//! Settings, after T3 Code's settings page: a narrow column of sections, each a card of rows
+//! separated by hairlines, with a label, a hint and a control on the right.
+
+use iced::widget::{Space, button, column, container, row, scrollable, text, toggler};
 use iced::{Alignment, Element, Length};
 
 use crate::app::{App, Main, Message, SettingKey};
+use crate::icons::Icon;
 use crate::theme;
-use crate::ui::widgets::{bold, heading, muted};
+use crate::ui::topbar;
+use crate::ui::widgets::{heading, hline, icon_label, label, muted, subtle};
+
+fn setting_row<'a>(
+    title: &'a str,
+    hint: impl text::IntoFragment<'a>,
+    control: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    container(
+        row![
+            column![label(title).font(theme::MEDIUM), muted(hint)]
+                .spacing(2)
+                .width(Length::Fill),
+            control.into(),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center),
+    )
+    .padding([12, 16])
+    .into()
+}
+
+fn section<'a>(
+    title: &'a str,
+    hint: &'a str,
+    rows: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut list = column![];
+    let n = rows.len();
+    for (i, r) in rows.into_iter().enumerate() {
+        list = list.push(r);
+        if i + 1 < n {
+            list = list.push(hline());
+        }
+    }
+    column![
+        if hint.is_empty() {
+            column![heading(title, theme::TITLE)]
+        } else {
+            column![heading(title, theme::TITLE), muted(hint)].spacing(2)
+        },
+        container(list).width(Length::Fill).style(theme::card),
+    ]
+    .spacing(10)
+    .into()
+}
 
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let s = &app.settings;
-    let switch = |label: &'static str, hint: &'static str, on: bool, key: SettingKey| {
-        row![
-            column![text(label).size(14), muted(hint)]
-                .spacing(2)
-                .width(Length::Fill),
-            toggler(on).on_toggle(move |_| Message::ToggleSetting(key)),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center)
+    let switch = |title: &'a str, hint: &'a str, on: bool, key: SettingKey| {
+        setting_row(
+            title,
+            hint,
+            toggler(on)
+                .size(18)
+                .style(theme::toggle)
+                .on_toggle(move |_| Message::ToggleSetting(key)),
+        )
     };
     let account = app.backend.session();
-    let section = |title: &'static str, body: Element<'a, Message>| {
-        container(column![heading(title), body].spacing(12))
-            .padding(18)
-            .width(Length::Fill)
-            .style(theme::card)
-    };
+    let who = account.as_ref().map_or("—".to_string(), |a| {
+        a.email.clone().unwrap_or(a.uid.clone())
+    });
     let content = column![
-        text("Settings").size(24).font(bold()),
+        column![
+            heading("Settings", 22.0),
+            muted("Notifications, the office and your account.")
+        ]
+        .spacing(4),
         section(
             "Notifications",
-            column![
+            "System notifications while Kumo is in the background, toasts while you use it.",
+            vec![
                 switch(
                     "Direct messages",
                     "DMs and group DMs",
@@ -49,70 +100,62 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 ),
                 switch(
                     "People joining your floor",
-                    "\"Amy joined the Floor\"",
+                    "\u{201c}Amy joined the Floor\u{201d}",
                     s.notify_floor_entries,
                     SettingKey::FloorEntries
                 ),
             ]
-            .spacing(14)
-            .into()
         ),
         section(
             "Office",
-            column![switch(
-                "Show names on the map",
-                "Names under every avatar",
+            "How the floor map looks.",
+            vec![switch(
+                "Names on the map",
+                "Show everyone's name under their avatar",
                 s.show_names,
                 SettingKey::Names
             )]
-            .into()
         ),
         section(
             "Account",
-            column![
-                muted(format!(
-                    "Signed in as {}",
-                    account
-                        .as_ref()
-                        .map_or("—", |a| a.email.as_deref().unwrap_or(a.uid.as_str()))
-                )),
-                muted(format!(
-                    "Space: {} (kumospace.com/{})",
-                    m.space.display_name, m.space.name
-                )),
-                row![
-                    button(text("Switch space").size(13))
-                        .padding([6, 12])
-                        .style(theme::secondary)
-                        .on_press(Message::SwitchSpace),
-                    button(text("Sign out").size(13))
-                        .padding([6, 12])
-                        .style(theme::secondary)
+            "",
+            vec![
+                setting_row(
+                    "Signed in",
+                    who,
+                    button(icon_label(Icon::LogOut, "Sign out", theme::MUTED))
+                        .padding([6, 10])
+                        .style(theme::outline)
                         .on_press(Message::SignOut),
-                ]
-                .spacing(8),
+                ),
+                setting_row(
+                    "Space",
+                    format!("{} · kumospace.com/{}", m.space.display_name, m.space.name),
+                    button(icon_label(Icon::Repeat, "Switch", theme::MUTED))
+                        .padding([6, 10])
+                        .style(theme::outline)
+                        .on_press(Message::SwitchSpace),
+                ),
             ]
-            .spacing(10)
-            .into()
         ),
-        section(
-            "About",
-            column![
-                muted(format!(
-                    "Kumo {} — native Kumospace client (Rust, iced)",
-                    env!("CARGO_PKG_VERSION")
-                )),
-                muted(format!("Data: {}", app.backend.data_dir.display())),
-                muted(format!("Images loading: {}", app.images.pending())),
-            ]
-            .spacing(4)
-            .into()
-        ),
+        column![
+            subtle(format!(
+                "Kumo {} · native Kumospace client · Rust and iced",
+                env!("CARGO_PKG_VERSION")
+            )),
+            subtle(format!("Data in {}", app.backend.data_dir.display())),
+        ]
+        .spacing(2),
+        Space::new().height(24),
     ]
-    .spacing(16)
-    .max_width(720);
-    scrollable(container(content).padding(24).center_x(Length::Fill))
-        .height(Length::Fill)
-        .width(Length::Fill)
-        .into()
+    .spacing(28)
+    .max_width(640);
+    column![
+        topbar(None, "Settings", "", vec![]),
+        scrollable(container(content).padding([32, 24]).center_x(Length::Fill))
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .style(theme::scrollbar),
+    ]
+    .into()
 }

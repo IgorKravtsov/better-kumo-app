@@ -106,13 +106,6 @@ impl Images {
         };
         self.entries.insert(key, entry);
     }
-
-    pub fn pending(&self) -> usize {
-        self.entries
-            .values()
-            .filter(|e| matches!(e, Entry::Loading))
-            .count()
-    }
 }
 
 impl Loader {

@@ -1,90 +1,163 @@
-use iced::widget::{Space, button, column, container, row, rule, scrollable, text, text_input};
-use iced::{Alignment, Element, Length};
+//! Sign-in and the space picker: a single centred card, T3 Code's auth layout.
+
+use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
+use iced::{Alignment, Color, Element, Length};
 
 use crate::app::{Message, SignIn, Spaces};
+use crate::icons::{Icon, icon};
 use crate::theme;
-use crate::ui::widgets::{bold, muted};
+use crate::ui::widgets::{heading, hline, label, muted, subtle};
+
+fn logo<'a>() -> Element<'a, Message> {
+    container(text("K").size(20).font(theme::SEMIBOLD).color(Color::WHITE))
+        .center_x(40)
+        .center_y(40)
+        .style(|_| container::Style {
+            background: Some(theme::PRIMARY.into()),
+            border: iced::Border {
+                radius: 10.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
 
 fn frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    container(container(content).padding(32).width(440).style(theme::card))
-        .center(Length::Fill)
+    container(
+        container(content)
+            .padding(28)
+            .width(400)
+            .style(theme::popover(1.0)),
+    )
+    .center(Length::Fill)
+    .into()
+}
+
+fn or<'a>() -> Element<'a, Message> {
+    row![hline(), subtle("or"), hline()]
+        .spacing(10)
+        .align_y(Alignment::Center)
         .into()
+}
+
+fn field<'a>(
+    placeholder: &'a str,
+    value: &'a str,
+    on_input: fn(String) -> Message,
+) -> text_input::TextInput<'a, Message> {
+    text_input(placeholder, value)
+        .on_input(on_input)
+        .size(theme::TEXT)
+        .padding([9, 12])
+        .style(theme::input)
 }
 
 pub fn view(form: &SignIn) -> Element<'_, Message> {
     let busy = form.busy;
-    let action = |label: &'static str, msg: Message, enabled: bool| {
-        button(text(label).width(Length::Fill).center())
-            .padding(10)
-            .width(Length::Fill)
-            .style(theme::primary)
-            .on_press_maybe((enabled && !busy).then_some(msg))
+    let primary = |label: &'static str, msg: Message, enabled: bool| {
+        button(
+            text(label)
+                .size(theme::TEXT)
+                .font(theme::MEDIUM)
+                .width(Length::Fill)
+                .center(),
+        )
+        .padding([9, 12])
+        .width(Length::Fill)
+        .style(theme::primary)
+        .on_press_maybe((enabled && !busy).then_some(msg))
     };
     let mut col = column![
-        text("Kumo").size(30).font(bold()).color(theme::ACCENT),
-        muted("A fast, native Kumospace client."),
+        logo(),
+        Space::new().height(4),
+        heading("Sign in to Kumo", 20.0),
+        muted("A fast, native client for your Kumospace office."),
         Space::new().height(8),
     ]
-    .spacing(10);
+    .spacing(6);
 
     if form.can_import {
         col = col.push(
             column![
-                action(
-                    "Continue with the account on this computer",
+                primary(
+                    "Continue with this computer's account",
                     Message::ImportSession,
                     true
                 ),
-                muted("Uses the sign-in saved by Better Kumo / kumo-cli."),
+                subtle("Uses the sign-in Better Kumo or kumo-cli saved here."),
             ]
             .spacing(6),
         );
-        col = col.push(rule::horizontal(1));
+        col = col
+            .push(Space::new().height(6))
+            .push(or())
+            .push(Space::new().height(6));
     }
 
     col = col.push(
         column![
-            text("Email and password").size(14).font(bold()),
-            text_input("Email", &form.email)
-                .on_input(Message::Email)
-                .padding(10)
-                .style(theme::input),
-            text_input("Password", &form.password)
-                .on_input(Message::Password)
+            field("Email", &form.email, Message::Email),
+            field("Password", &form.password, Message::Password)
                 .on_submit(Message::SignInWithPassword)
-                .secure(true)
-                .padding(10)
-                .style(theme::input),
-            action(
-                "Sign in",
-                Message::SignInWithPassword,
-                !form.email.trim().is_empty() && !form.password.is_empty()
-            ),
+                .secure(true),
+            if form.can_import {
+                button(
+                    text("Sign in")
+                        .size(theme::TEXT)
+                        .font(theme::MEDIUM)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                .padding([9, 12])
+                .width(Length::Fill)
+                .style(theme::outline)
+                .on_press_maybe(
+                    (!busy && !form.email.trim().is_empty() && !form.password.is_empty())
+                        .then_some(Message::SignInWithPassword),
+                )
+            } else {
+                primary(
+                    "Sign in",
+                    Message::SignInWithPassword,
+                    !form.email.trim().is_empty() && !form.password.is_empty(),
+                )
+            },
         ]
         .spacing(8),
     );
-    col = col.push(rule::horizontal(1));
+    col = col
+        .push(Space::new().height(6))
+        .push(or())
+        .push(Space::new().height(6));
     col = col.push(
         column![
-            text("Google, Microsoft or SSO").size(14).font(bold()),
-            muted(
-                "Paste a kumospace://login sign-in link: from Better Kumo on a device that is already signed in, or `kumo-cli transfer-token`."
+            label("Google, Microsoft or SSO").font(theme::MEDIUM),
+            subtle(
+                "Paste a kumospace://login link from Better Kumo on a device that is signed in, or from `kumo-cli transfer-token`."
             ),
-            button(text("Open kumospace.com sign-in").width(Length::Fill).center())
-                .padding(10)
-                .width(Length::Fill)
-                .style(theme::secondary)
-                .on_press(Message::OpenBrowserSignIn),
-            text_input("kumospace://login?token=…", &form.link)
-                .on_input(Message::Link)
-                .on_submit(Message::SignInWithLink)
-                .padding(10)
-                .style(theme::input),
-            action(
-                "Sign in with link",
-                Message::SignInWithLink,
-                !form.link.trim().is_empty()
-            ),
+            row![
+                field("kumospace://login?token=…", &form.link, Message::Link)
+                    .on_submit(Message::SignInWithLink),
+                button(text("Continue").size(theme::TEXT).font(theme::MEDIUM))
+                    .padding([9, 12])
+                    .style(theme::outline)
+                    .on_press_maybe(
+                        (!busy && !form.link.trim().is_empty()).then_some(Message::SignInWithLink)
+                    ),
+            ]
+            .spacing(8),
+            button(
+                row![
+                    text("Open kumospace.com sign-in").size(theme::TEXT_SM),
+                    icon(Icon::ChevronRight, 12.0, theme::PRIMARY_HOVER)
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+            )
+            .padding(0)
+            .style(theme::link)
+            .on_press(Message::OpenBrowserSignIn),
         ]
         .spacing(8),
     );
@@ -92,43 +165,55 @@ pub fn view(form: &SignIn) -> Element<'_, Message> {
         col = col.push(muted("Signing in…"));
     }
     if let Some(e) = &form.error {
-        col = col.push(text(e).size(13).color(theme::DANGER));
+        col = col.push(text(e).size(theme::TEXT_SM).color(theme::DESTRUCTIVE));
     }
     frame(col)
 }
 
 pub fn spaces(s: &Spaces) -> Element<'_, Message> {
-    let mut col = column![text("Choose a space").size(22).font(bold())].spacing(12);
+    let mut col = column![
+        logo(),
+        Space::new().height(4),
+        heading("Choose a space", 20.0),
+        muted("Kumo opens it next time by itself."),
+        Space::new().height(8),
+    ]
+    .spacing(6);
     if s.loading {
         col = col.push(muted("Loading your spaces…"));
     }
     if let Some(e) = &s.error {
-        col = col.push(text(e).size(13).color(theme::DANGER));
+        col = col.push(text(e).size(theme::TEXT_SM).color(theme::DESTRUCTIVE));
     }
     let list = column(s.list.iter().map(|space| {
         button(
             row![
                 column![
-                    text(&space.display_name).size(15).font(bold()),
-                    muted(format!("kumospace.com/{}", space.name)),
+                    label(&space.display_name).font(theme::MEDIUM),
+                    subtle(format!("kumospace.com/{}", space.name)),
                 ]
-                .spacing(2)
+                .spacing(1)
                 .width(Length::Fill),
-                text("→").color(theme::MUTED),
+                icon(Icon::ChevronRight, 14.0, theme::SUBTLE),
             ]
             .align_y(Alignment::Center),
         )
-        .padding(12)
+        .padding([9, 10])
         .width(Length::Fill)
         .style(theme::row(false))
         .on_press(Message::PickSpace(space.clone()))
         .into()
     }))
-    .spacing(4);
-    col = col.push(scrollable(list).height(Length::Shrink));
+    .spacing(2);
     col = col.push(
-        button(text("Sign out").size(13))
-            .style(theme::secondary)
+        scrollable(list)
+            .height(Length::Shrink)
+            .style(theme::scrollbar),
+    );
+    col = col.push(Space::new().height(8)).push(
+        button(text("Sign out").size(theme::TEXT_SM))
+            .padding([6, 10])
+            .style(theme::ghost)
             .on_press(Message::SignOut),
     );
     frame(col)

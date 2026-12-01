@@ -1,55 +1,103 @@
-//! Colours and widget styles. One dark theme in Kumospace's forest green.
+//! Design tokens and widget styles, after T3 Code's dark theme (`apps/web/src/index.css`):
+//! a black canvas, near-black cards and sidebar, hairline borders in white at 8 %, muted grey
+//! secondary text, one blue primary, 8 px control radius, Inter.
 
-use iced::widget::{button, container, text_input};
-use iced::{Background, Border, Color, Shadow, Theme, color, theme};
+use iced::widget::{button, container, scrollable, svg, text_input, toggler};
+use iced::{Background, Border, Color, Shadow, Theme, Vector, color, theme};
 
-/// The system UI family on each OS, so text (and its bold weight) matches the platform.
-pub const FONT: iced::Font = iced::Font::with_name(if cfg!(target_os = "macos") {
-    "Helvetica Neue"
-} else if cfg!(windows) {
-    "Segoe UI"
-} else {
-    "Noto Sans"
-});
+// ----- Type -----
 
-pub const FOREST: Color = color!(0x213433);
-pub const FOREST_DEEP: Color = color!(0x172524);
-pub const PANEL: Color = color!(0x1d2c2b);
-pub const PANEL_RAISED: Color = color!(0x26393a);
-pub const HOVER: Color = color!(0x2f4645);
-pub const ACCENT: Color = color!(0x92db7b);
-pub const INK: Color = color!(0x1b1f1f);
-pub const TEXT: Color = color!(0xe9efee);
-pub const MUTED: Color = color!(0x95a8a6);
-pub const DANGER: Color = color!(0xff6b6b);
-pub const MENTION: Color = color!(0xffcf5c);
+pub const FONT: iced::Font = iced::Font::with_name("Inter");
+pub const MEDIUM: iced::Font = iced::Font {
+    weight: iced::font::Weight::Medium,
+    ..FONT
+};
+pub const SEMIBOLD: iced::Font = iced::Font {
+    weight: iced::font::Weight::Semibold,
+    ..FONT
+};
+
+pub const FONTS: [&[u8]; 4] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Italic.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+];
+
+/// Sizes (px): T3 Code's dense UI scale.
+pub const TEXT: f32 = 13.0;
+pub const TEXT_SM: f32 = 12.0;
+pub const TEXT_XS: f32 = 11.0;
+pub const TITLE: f32 = 14.0;
+
+// ----- Colour -----
+
+pub const BACKGROUND: Color = color!(0x000000);
+/// Cards, sidebar, popovers: neutral-950 with 3 % white.
+pub const CARD: Color = color!(0x111111);
+pub const FOREGROUND: Color = color!(0xf5f5f5);
+pub const MUTED: Color = color!(0xa3a3a3);
+pub const SUBTLE: Color = color!(0x737373);
+pub const PRIMARY: Color = color!(0x346bf1);
+pub const PRIMARY_HOVER: Color = color!(0x4a7cf3);
+pub const SUCCESS: Color = color!(0x10b981);
+pub const WARNING: Color = color!(0xf59e0b);
+pub const DESTRUCTIVE: Color = color!(0xef4444);
+pub const MENTION: Color = color!(0xfbbf24);
+
+pub const fn white(alpha: f32) -> Color {
+    Color::from_rgba(1.0, 1.0, 1.0, alpha)
+}
+
+pub const BORDER: Color = white(0.08);
+pub const INPUT: Color = white(0.11);
+pub const HOVER: Color = white(0.045);
+pub const SELECTED: Color = white(0.07);
+
+// Map (the Floor's own art is light; these only fill gaps).
 pub const FLOOR_BASE: Color = color!(0xd9d4cc);
 pub const ZONE_FILL: Color = color!(0xece8e1);
-pub const ZONE_EDGE: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.18);
-pub const ROOM_LABEL_BG: Color = Color::from_rgba(0.13, 0.2, 0.2, 0.78);
-pub const NAME_BG: Color = Color::from_rgba(0.08, 0.1, 0.1, 0.72);
-pub const MAP_BG: Color = color!(0x101817);
+pub const ZONE_EDGE: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.16);
+pub const ROOM_LABEL_BG: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.62);
+pub const NAME_BG: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.66);
+pub const INK: Color = color!(0x18181b);
+pub const MAP_BG: Color = color!(0x0a0a0a);
+
+// ----- Geometry -----
+
+pub const RADIUS: f32 = 8.0;
+pub const RADIUS_LG: f32 = 12.0;
+pub const RADIUS_XL: f32 = 16.0;
+pub const SIDEBAR_WIDTH: f32 = 264.0;
+pub const PANEL_WIDTH: f32 = 288.0;
+pub const THREAD_WIDTH: f32 = 380.0;
+pub const TOPBAR_HEIGHT: f32 = 52.0;
+pub const CHAT_MAX_WIDTH: f32 = 736.0;
 
 pub fn theme() -> Theme {
     Theme::custom(
         "Kumo".to_string(),
         theme::Palette {
-            background: FOREST_DEEP,
-            text: TEXT,
-            primary: ACCENT,
-            success: ACCENT,
-            warning: MENTION,
-            danger: DANGER,
+            background: BACKGROUND,
+            text: FOREGROUND,
+            primary: PRIMARY,
+            success: SUCCESS,
+            warning: WARNING,
+            danger: DESTRUCTIVE,
         },
     )
 }
 
+pub fn alpha(c: Color, a: f32) -> Color {
+    Color { a: c.a * a, ..c }
+}
+
 pub fn availability(a: &str) -> Color {
     match a {
-        "available" => color!(0x4cd964),
-        "away" => color!(0xf5b041),
-        "focusing" => color!(0xe74c3c),
-        _ => color!(0x8a9493),
+        "available" => color!(0x22c55e),
+        "away" => color!(0xf59e0b),
+        "focusing" => color!(0xef4444),
+        _ => color!(0x737373),
     }
 }
 
@@ -62,15 +110,15 @@ pub fn availability_label(a: &str) -> &'static str {
     }
 }
 
-/// A stable colour per name for avatars without a photo.
+/// A stable, muted colour per name for avatars without a photo.
 pub fn initials_bg(name: &str) -> Color {
     const SET: [Color; 6] = [
-        color!(0x5b8def),
-        color!(0x9b59b6),
-        color!(0x16a085),
-        color!(0xe67e22),
-        color!(0xc0392b),
-        color!(0x2c3e50),
+        color!(0x3b5bdb),
+        color!(0x7048e8),
+        color!(0x0c8599),
+        color!(0xd9480f),
+        color!(0xc2255c),
+        color!(0x2b8a3e),
     ];
     let h = name
         .bytes()
@@ -78,147 +126,342 @@ pub fn initials_bg(name: &str) -> Color {
     SET[(h as usize) % SET.len()]
 }
 
-pub fn panel(_: &Theme) -> container::Style {
+fn border(color: Color, radius: f32) -> Border {
+    Border {
+        color,
+        width: 1.0,
+        radius: radius.into(),
+    }
+}
+
+const SOFT_SHADOW: Shadow = Shadow {
+    color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
+    offset: Vector::new(0.0, 8.0),
+    blur_radius: 24.0,
+};
+
+// ----- Surfaces -----
+
+pub fn app(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(PANEL)),
-        text_color: Some(TEXT),
+        background: Some(BACKGROUND.into()),
+        text_color: Some(FOREGROUND),
         ..container::Style::default()
     }
 }
 
-pub fn rail(_: &Theme) -> container::Style {
+pub fn sidebar(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(FOREST)),
-        text_color: Some(TEXT),
+        background: Some(CARD.into()),
+        text_color: Some(FOREGROUND),
         ..container::Style::default()
     }
 }
 
-pub fn card(_: &Theme) -> container::Style {
+pub fn hairline(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(PANEL_RAISED)),
-        text_color: Some(TEXT),
-        border: Border {
-            radius: 10.0.into(),
-            ..Border::default()
-        },
-        shadow: Shadow::default(),
+        background: Some(BORDER.into()),
         ..container::Style::default()
     }
 }
 
 pub fn map_bg(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(MAP_BG)),
+        background: Some(MAP_BG.into()),
         ..container::Style::default()
     }
 }
 
-pub fn toast(_: &Theme) -> container::Style {
+/// A card: near-black with a hairline border.
+pub fn card(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.1, 0.14, 0.14, 0.95))),
-        text_color: Some(TEXT),
-        border: Border {
-            radius: 10.0.into(),
-            width: 1.0,
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.12),
+        background: Some(CARD.into()),
+        text_color: Some(FOREGROUND),
+        border: border(BORDER, RADIUS_LG),
+        ..container::Style::default()
+    }
+}
+
+/// Popovers, menus, toasts; `t` fades them in (0 → 1).
+pub fn popover(t: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(alpha(color!(0x161616), t).into()),
+        text_color: Some(alpha(FOREGROUND, t)),
+        border: border(alpha(INPUT, t), RADIUS_LG),
+        shadow: Shadow {
+            color: alpha(SOFT_SHADOW.color, t),
+            ..SOFT_SHADOW
         },
         ..container::Style::default()
     }
 }
 
-pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let bg = match (selected, status) {
-            (true, _) => Color::from_rgba(0.57, 0.86, 0.48, 0.25),
-            (false, button::Status::Hovered) => HOVER,
-            _ => PANEL_RAISED,
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: TEXT,
-            border: Border {
-                radius: 12.0.into(),
-                width: if selected { 1.0 } else { 0.0 },
-                color: ACCENT,
-            },
-            ..button::Style::default()
-        }
+/// T3 Code's "glass" controls floating over content (the map).
+pub fn glass(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgba(0.07, 0.07, 0.07, 0.86).into()),
+        text_color: Some(FOREGROUND),
+        border: border(white(0.1), 999.0),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 16.0,
+        },
+        ..container::Style::default()
     }
 }
 
-/// Flat list rows and rail icons.
+pub fn composer(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(CARD.into()),
+        text_color: Some(FOREGROUND),
+        border: border(INPUT, RADIUS_XL),
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.3),
+            offset: Vector::new(0.0, 1.0),
+            blur_radius: 2.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+pub fn pill(bg: Color, fg: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(bg.into()),
+        text_color: Some(fg),
+        border: Border {
+            radius: 999.0.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+pub fn hovered_row(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(white(0.025).into()),
+        border: Border {
+            radius: RADIUS.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
+// ----- Buttons -----
+
+fn base(bg: Option<Color>, fg: Color, line: Option<Color>, radius: f32) -> button::Style {
+    button::Style {
+        background: bg.map(Background::Color),
+        text_color: fg,
+        border: Border {
+            color: line.unwrap_or(Color::TRANSPARENT),
+            width: if line.is_some() { 1.0 } else { 0.0 },
+            radius: radius.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Blue, with T3's 1 px inner highlight approximated by a lighter border.
+pub fn primary(_: &Theme, status: button::Status) -> button::Style {
+    match status {
+        button::Status::Disabled => base(
+            Some(alpha(PRIMARY, 0.4)),
+            alpha(Color::WHITE, 0.64),
+            None,
+            RADIUS,
+        ),
+        button::Status::Hovered => {
+            base(Some(PRIMARY_HOVER), Color::WHITE, Some(white(0.14)), RADIUS)
+        }
+        button::Status::Pressed => base(Some(alpha(PRIMARY, 0.85)), Color::WHITE, None, RADIUS),
+        button::Status::Active => base(Some(PRIMARY), Color::WHITE, Some(white(0.12)), RADIUS),
+    }
+}
+
+/// The round send button in the composer.
+pub fn send(_: &Theme, status: button::Status) -> button::Style {
+    let mut s = primary(&Theme::Dark, status);
+    s.border.radius = 999.0.into();
+    if matches!(status, button::Status::Disabled) {
+        s.background = Some(white(0.08).into());
+        s.text_color = SUBTLE;
+    }
+    s
+}
+
+pub fn outline(_: &Theme, status: button::Status) -> button::Style {
+    match status {
+        button::Status::Disabled => base(Some(white(0.02)), SUBTLE, Some(BORDER), RADIUS),
+        button::Status::Hovered | button::Status::Pressed => {
+            base(Some(white(0.07)), FOREGROUND, Some(INPUT), RADIUS)
+        }
+        button::Status::Active => base(Some(white(0.035)), FOREGROUND, Some(INPUT), RADIUS),
+    }
+}
+
+pub fn ghost(_: &Theme, status: button::Status) -> button::Style {
+    match status {
+        button::Status::Disabled => base(None, SUBTLE, None, RADIUS),
+        button::Status::Hovered | button::Status::Pressed => {
+            base(Some(HOVER), FOREGROUND, None, RADIUS)
+        }
+        button::Status::Active => base(None, MUTED, None, RADIUS),
+    }
+}
+
+pub fn ghost_danger(_: &Theme, status: button::Status) -> button::Style {
+    match status {
+        button::Status::Hovered | button::Status::Pressed => {
+            base(Some(HOVER), DESTRUCTIVE, None, RADIUS)
+        }
+        _ => base(None, MUTED, None, RADIUS),
+    }
+}
+
+/// Sidebar and list rows: transparent, hover 4.5 %, selected 7 %.
 pub fn row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let bg = match (selected, status) {
-            (true, _) => Some(Background::Color(HOVER)),
-            (false, button::Status::Hovered | button::Status::Pressed) => {
-                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.05)))
-            }
+            (true, _) => Some(SELECTED),
+            (false, button::Status::Hovered | button::Status::Pressed) => Some(HOVER),
             _ => None,
         };
-        button::Style {
-            background: bg,
-            text_color: TEXT,
+        base(bg, FOREGROUND, None, RADIUS)
+    }
+}
+
+/// Segmented-control items and filter chips.
+pub fn segment(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let (bg, fg, line) = match (selected, status) {
+            (true, _) => (Some(white(0.09)), FOREGROUND, Some(white(0.06))),
+            (false, button::Status::Hovered) => (Some(HOVER), FOREGROUND, None),
+            _ => (None, MUTED, None),
+        };
+        base(bg, fg, line, RADIUS - 2.0)
+    }
+}
+
+/// Round icon buttons on glass (map controls).
+pub fn glass_button(_: &Theme, status: button::Status) -> button::Style {
+    match status {
+        button::Status::Disabled => base(None, SUBTLE, None, 999.0),
+        button::Status::Hovered | button::Status::Pressed => {
+            base(Some(white(0.1)), FOREGROUND, None, 999.0)
+        }
+        button::Status::Active => base(None, FOREGROUND, None, 999.0),
+    }
+}
+
+/// Reaction chips under messages.
+pub fn reaction(mine: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, line) = if mine {
+            (
+                alpha(PRIMARY, if hovered { 0.28 } else { 0.18 }),
+                alpha(PRIMARY, 0.55),
+            )
+        } else {
+            (if hovered { white(0.08) } else { white(0.04) }, BORDER)
+        };
+        base(Some(bg), FOREGROUND, Some(line), 999.0)
+    }
+}
+
+pub fn link(_: &Theme, status: button::Status) -> button::Style {
+    let fg = match status {
+        button::Status::Hovered | button::Status::Pressed => PRIMARY_HOVER,
+        _ => color!(0x6b93f5),
+    };
+    base(None, fg, None, 0.0)
+}
+
+/// Plain, borderless buttons wrapping custom content (toasts, avatars).
+pub fn plain(_: &Theme, _: button::Status) -> button::Style {
+    base(None, FOREGROUND, None, 0.0)
+}
+
+// ----- Inputs -----
+
+pub fn input(_: &Theme, status: text_input::Status) -> text_input::Style {
+    let focused = matches!(status, text_input::Status::Focused { .. });
+    text_input::Style {
+        background: Background::Color(white(0.03)),
+        border: border(if focused { alpha(PRIMARY, 0.7) } else { INPUT }, RADIUS),
+        icon: SUBTLE,
+        placeholder: SUBTLE,
+        value: FOREGROUND,
+        selection: alpha(PRIMARY, 0.4),
+    }
+}
+
+/// The input inside the composer card: no box of its own.
+pub fn bare_input(_: &Theme, _: text_input::Status) -> text_input::Style {
+    text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border::default(),
+        icon: SUBTLE,
+        placeholder: SUBTLE,
+        value: FOREGROUND,
+        selection: alpha(PRIMARY, 0.4),
+    }
+}
+
+pub fn toggle(_: &Theme, status: toggler::Status) -> toggler::Style {
+    let on = matches!(
+        status,
+        toggler::Status::Active { is_toggled: true }
+            | toggler::Status::Hovered { is_toggled: true }
+            | toggler::Status::Disabled { is_toggled: true }
+    );
+    toggler::Style {
+        background: if on { PRIMARY } else { white(0.14) }.into(),
+        background_border_width: 0.0,
+        background_border_color: Color::TRANSPARENT,
+        foreground: Color::WHITE.into(),
+        foreground_border_width: 0.0,
+        foreground_border_color: Color::TRANSPARENT,
+        text_color: None,
+        border_radius: None,
+        padding_ratio: 0.1,
+    }
+}
+
+/// Thin overlay scrollbars like T3 Code's (white thumb, brighter while used).
+pub fn scrollbar(_: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let active = matches!(
+        status,
+        scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. }
+    );
+    let rail = scrollable::Rail {
+        background: None,
+        border: Border::default(),
+        scroller: scrollable::Scroller {
+            background: if active { white(0.36) } else { white(0.14) }.into(),
             border: Border {
-                radius: 8.0.into(),
+                radius: 3.0.into(),
                 ..Border::default()
             },
-            ..button::Style::default()
-        }
+        },
+    };
+    scrollable::Style {
+        container: container::Style::default(),
+        vertical_rail: rail,
+        horizontal_rail: rail,
+        gap: None,
+        auto_scroll: scrollable::AutoScroll {
+            background: CARD.into(),
+            border: border(INPUT, 999.0),
+            shadow: Shadow::default(),
+            icon: FOREGROUND,
+        },
     }
 }
 
-pub fn primary(_: &Theme, status: button::Status) -> button::Style {
-    let bg = match status {
-        button::Status::Hovered => color!(0xa8e595),
-        button::Status::Disabled => Color::from_rgba(0.57, 0.86, 0.48, 0.35),
-        _ => ACCENT,
-    };
-    button::Style {
-        background: Some(Background::Color(bg)),
-        text_color: INK,
-        border: Border {
-            radius: 8.0.into(),
-            ..Border::default()
-        },
-        ..button::Style::default()
-    }
-}
-
-pub fn secondary(_: &Theme, status: button::Status) -> button::Style {
-    let bg = match status {
-        button::Status::Hovered => HOVER,
-        button::Status::Disabled => PANEL,
-        _ => PANEL_RAISED,
-    };
-    button::Style {
-        background: Some(Background::Color(bg)),
-        text_color: if matches!(status, button::Status::Disabled) {
-            MUTED
-        } else {
-            TEXT
-        },
-        border: Border {
-            radius: 8.0.into(),
-            ..Border::default()
-        },
-        ..button::Style::default()
-    }
-}
-
-pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
-    let mut s = text_input::default(theme, status);
-    s.background = Background::Color(PANEL_RAISED);
-    s.border = Border {
-        radius: 8.0.into(),
-        width: 1.0,
-        color: match status {
-            text_input::Status::Focused { .. } => ACCENT,
-            _ => Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-        },
-    };
-    s.value = TEXT;
-    s.placeholder = MUTED;
-    s
+pub fn icon_color(c: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
+    move |_, _| svg::Style { color: Some(c) }
 }

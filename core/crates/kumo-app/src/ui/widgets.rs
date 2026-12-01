@@ -1,6 +1,10 @@
-use iced::widget::{Space, container, image, stack, text};
-use iced::{Background, Border, Color, Element, Length, alignment};
+//! Small building blocks in T3 Code's metrics: 13 px text, 8 px radius, hairlines, ghost icon
+//! buttons, count pills.
 
+use iced::widget::{Space, button, container, image, row, stack, text, tooltip};
+use iced::{Alignment, Border, Color, Element, Length, alignment};
+
+use crate::icons::{Icon, icon};
 use crate::images::{Images, Shape};
 use crate::theme;
 use crate::ui::map::initials;
@@ -11,93 +15,165 @@ pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -
         Some(img) => image(img.handle.clone()).width(size).height(size).into(),
         None => {
             let bg = theme::initials_bg(name);
-            container(text(initials(name)).size(size * 0.4).color(Color::WHITE))
-                .width(size)
-                .height(size)
-                .align_x(alignment::Horizontal::Center)
-                .align_y(alignment::Vertical::Center)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(bg)),
-                    border: Border {
-                        radius: (size / 2.0).into(),
-                        ..Border::default()
-                    },
-                    ..container::Style::default()
-                })
-                .into()
+            container(
+                text(initials(name))
+                    .size((size * 0.38).round())
+                    .font(theme::SEMIBOLD)
+                    .color(Color::WHITE),
+            )
+            .width(size)
+            .height(size)
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Center)
+            .style(move |_| container::Style {
+                background: Some(bg.into()),
+                border: Border {
+                    radius: (size / 2.0).into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            })
+            .into()
         }
     }
 }
 
-/// An avatar with an availability dot in its corner.
-pub fn avatar_with_status<'a, M: 'a>(
-    images: &'a Images,
-    url: &str,
-    name: &str,
-    availability: &str,
-    size: f32,
-) -> Element<'a, M> {
-    let dot = (size * 0.32).max(8.0);
-    let color = theme::availability(availability);
-    stack![
-        avatar(images, url, name, size),
-        container(
-            container(Space::new().width(dot).height(dot)).style(move |_| container::Style {
-                background: Some(Background::Color(color)),
-                border: Border {
-                    radius: (dot / 2.0).into(),
-                    width: 2.0,
-                    color: theme::PANEL,
-                },
-                ..container::Style::default()
-            })
-        )
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .align_x(alignment::Horizontal::Right)
-        .align_y(alignment::Vertical::Bottom)
-    ]
-    .into()
-}
-
-/// A small pill with a number (unread counts).
-pub fn badge<'a, M: 'a>(count: u64, strong: bool) -> Element<'a, M> {
-    let label = if count > 99 {
-        "99+".to_string()
-    } else {
-        count.to_string()
-    };
-    let bg = if strong {
-        theme::MENTION
-    } else {
-        theme::ACCENT
-    };
-    container(text(label).size(11).color(theme::INK))
-        .padding([1, 6])
+/// A coloured dot.
+pub fn dot<'a, M: 'a>(color: Color, size: f32, ring: Color) -> Element<'a, M> {
+    container(Space::new().width(size).height(size))
         .style(move |_| container::Style {
-            background: Some(Background::Color(bg)),
+            background: Some(color.into()),
             border: Border {
-                radius: 9.0.into(),
-                ..Border::default()
+                radius: (size / 2.0 + 2.0).into(),
+                width: if ring.a > 0.0 { 2.0 } else { 0.0 },
+                color: ring,
             },
             ..container::Style::default()
         })
         .into()
 }
 
+/// An avatar with an availability dot in its corner, ringed in `surface`.
+pub fn avatar_with_status<'a, M: 'a>(
+    images: &'a Images,
+    url: &str,
+    name: &str,
+    availability: &str,
+    size: f32,
+    surface: Color,
+) -> Element<'a, M> {
+    let d = (size * 0.34).clamp(7.0, 11.0);
+    stack![
+        avatar(images, url, name, size),
+        container(dot(theme::availability(availability), d, surface))
+            .width(Length::Fixed(size + 2.0))
+            .height(Length::Fixed(size + 2.0))
+            .align_x(alignment::Horizontal::Right)
+            .align_y(alignment::Vertical::Bottom)
+    ]
+    .into()
+}
+
+/// A count pill: neutral, or blue when it counts mentions.
+pub fn badge<'a, M: 'a>(count: u64, strong: bool) -> Element<'a, M> {
+    let label = if count > 99 {
+        "99+".to_string()
+    } else {
+        count.to_string()
+    };
+    let (bg, fg) = if strong {
+        (theme::PRIMARY, Color::WHITE)
+    } else {
+        (theme::white(0.1), theme::FOREGROUND)
+    };
+    container(text(label).size(theme::TEXT_XS).font(theme::MEDIUM))
+        .padding([1, 6])
+        .style(theme::pill(bg, fg))
+        .into()
+}
+
+pub fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(theme::TEXT)
+}
+
 pub fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(12).color(theme::MUTED)
+    text(s).size(theme::TEXT_SM).color(theme::MUTED)
 }
 
-pub fn heading<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(15).font(bold())
+pub fn subtle<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(theme::TEXT_XS).color(theme::SUBTLE)
 }
 
-pub fn bold() -> iced::Font {
-    iced::Font {
-        weight: iced::font::Weight::Bold,
-        ..theme::FONT
-    }
+pub fn title<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(theme::TITLE).font(theme::SEMIBOLD)
+}
+
+pub fn heading<'a>(s: impl text::IntoFragment<'a>, size: f32) -> text::Text<'a> {
+    text(s).size(size).font(theme::SEMIBOLD)
+}
+
+/// A 1 px horizontal rule in the border colour.
+pub fn hline<'a, M: 'a>() -> Element<'a, M> {
+    container(Space::new().width(Length::Fill).height(1))
+        .style(theme::hairline)
+        .into()
+}
+
+/// A 1 px vertical rule in the border colour.
+pub fn vline<'a, M: 'a>() -> Element<'a, M> {
+    container(Space::new().width(1).height(Length::Fill))
+        .style(theme::hairline)
+        .into()
+}
+
+/// A tooltip in a popover bubble.
+pub fn tip<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    hint: &'a str,
+    position: tooltip::Position,
+) -> Element<'a, M> {
+    tooltip(
+        content,
+        container(text(hint).size(theme::TEXT_SM))
+            .padding([5, 9])
+            .style(theme::popover(1.0)),
+        position,
+    )
+    .gap(6)
+    .into()
+}
+
+/// T3 Code's `icon-sm` ghost button: 28 px square, muted icon, accent on hover.
+pub fn icon_button<'a, M: Clone + 'a>(
+    glyph: Icon,
+    on_press: Option<M>,
+    hint: &'a str,
+) -> Element<'a, M> {
+    let color = if on_press.is_some() {
+        theme::MUTED
+    } else {
+        theme::SUBTLE
+    };
+    tip(
+        button(
+            container(icon(glyph, 16.0, color))
+                .center_x(28)
+                .center_y(28),
+        )
+        .padding(0)
+        .style(theme::ghost)
+        .on_press_maybe(on_press),
+        hint,
+        tooltip::Position::Bottom,
+    )
+}
+
+/// A button with a leading icon and a label.
+pub fn icon_label<'a, M: 'a>(glyph: Icon, label: &'a str, color: Color) -> Element<'a, M> {
+    row![icon(glyph, 15.0, color), text(label).size(theme::TEXT)]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 /// Local time of a millisecond timestamp, `HH:MM`.
