@@ -23,6 +23,8 @@ type Thumb = Arc<std::sync::Mutex<Option<(u32, Vec<u8>)>>>;
 /// it as its predecessor when it is created, and joins it on its own thread before opening the
 /// camera. Taking it at creation, not when the thread runs, keeps a thread from joining itself or
 /// skipping the one that still holds the camera.
+type StartThread = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>;
+
 struct Successors(std::sync::Mutex<Option<JoinHandle<()>>>);
 
 impl Successors {
@@ -30,18 +32,39 @@ impl Successors {
         Self(std::sync::Mutex::new(None))
     }
 
-    /// Spawns `body` to run after the last stopped thread has finished.
-    fn spawn(&self, body: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
+    /// Spawns `body` to run after the last stopped thread has finished. When no thread can be
+    /// started, the predecessor stays for the next attempt.
+    fn spawn(&self, body: impl FnOnce() + Send + 'static) -> std::io::Result<JoinHandle<()>> {
+        self.spawn_gated(None, body, start_thread)
+    }
+
+    /// For tests: the new thread waits for `gate` before anything else (so it can start as late
+    /// as a test likes), and `start` stands in for starting the thread (so it can fail).
+    fn spawn_gated(
+        &self,
+        gate: Option<std::sync::mpsc::Receiver<()>>,
+        body: impl FnOnce() + Send + 'static,
+        start: StartThread,
+    ) -> std::io::Result<JoinHandle<()>> {
         let previous = self.0.lock().ok().and_then(|mut s| s.take());
-        std::thread::Builder::new()
-            .name("kumo-camera".into())
-            .spawn(move || {
-                if let Some(previous) = previous {
-                    let _ = previous.join();
-                }
-                body();
-            })
-            .ok()
+        let pending = Arc::new(std::sync::Mutex::new(previous));
+        let inherited = pending.clone();
+        let spawned = start(Box::new(move || {
+            if let Some(gate) = gate {
+                let _ = gate.recv();
+            }
+            let previous = inherited.lock().ok().and_then(|mut p| p.take());
+            if let Some(previous) = previous {
+                let _ = previous.join();
+            }
+            body();
+        }));
+        if spawned.is_err()
+            && let Some(previous) = pending.lock().ok().and_then(|mut p| p.take())
+        {
+            self.stopped(previous);
+        }
+        spawned
     }
 
     fn stopped(&self, thread: JoinHandle<()>) {
@@ -54,6 +77,12 @@ impl Successors {
 
 static THREADS: Successors = Successors::new();
 
+fn start_thread(f: Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("kumo-camera".into())
+        .spawn(f)
+}
+
 pub struct Capture {
     running: Arc<AtomicBool>,
     /// Your own picture for your avatar, newest only; taken by the UI.
@@ -64,17 +93,28 @@ pub struct Capture {
 impl Capture {
     /// `on_error` runs on the capture thread, normally not once the capture was stopped (a stop
     /// racing the error can still let one through).
-    pub fn start(engine: Arc<WebRtcEngine>, on_error: impl Fn(String) + Send + 'static) -> Self {
+    pub fn start(
+        engine: Arc<WebRtcEngine>,
+        on_error: impl Fn(String) + Send + Sync + 'static,
+    ) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let thumb = Thumb::default();
         let (flag, latest) = (running.clone(), thumb.clone());
-        let thread = THREADS.spawn(move || {
+        let on_error = Arc::new(on_error);
+        let report = on_error.clone();
+        let thread = match THREADS.spawn(move || {
             if let Err(e) = run(&engine, &flag, &latest)
                 && flag.load(Ordering::SeqCst)
             {
-                on_error(e);
+                report(e);
             }
-        });
+        }) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                on_error(format!("The camera could not start: {e}"));
+                None
+            }
+        };
         Self {
             running,
             thumb,
@@ -176,13 +216,16 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    /// Start A, stop it while it holds "the camera", start B and stop it before its thread
-    /// runs, start C: B must wait for A, and C for B, with no thread joining itself.
+    /// A holds "the camera" and is stopped; B is created and stopped before its thread may run
+    /// (its gate opens only after C exists), then C is created. Taking the predecessor inside
+    /// the thread, as before, made B take its own handle here.
     #[test]
     fn each_capture_waits_for_the_one_before() {
+        let wait = std::time::Duration::from_secs(5);
         let chain = Successors::new();
         let (log_tx, log) = mpsc::channel::<&'static str>();
         let (release_a, a_waits) = mpsc::channel::<()>();
+        let (open_b, b_gate) = mpsc::channel::<()>();
 
         let tx = log_tx.clone();
         let a = chain
@@ -194,11 +237,18 @@ mod tests {
         chain.stopped(a);
 
         let tx = log_tx.clone();
-        let b = chain.spawn(move || tx.send("B ran").unwrap()).unwrap();
+        let b = chain
+            .spawn_gated(
+                Some(b_gate),
+                move || tx.send("B ran").unwrap(),
+                start_thread,
+            )
+            .unwrap();
         chain.stopped(b);
 
         let tx = log_tx.clone();
-        let c = chain.spawn(move || tx.send("C ran").unwrap()).unwrap();
+        let _c = chain.spawn(move || tx.send("C ran").unwrap()).unwrap();
+        open_b.send(()).unwrap();
 
         assert!(
             log.recv_timeout(std::time::Duration::from_millis(200))
@@ -206,8 +256,37 @@ mod tests {
             "nothing runs while A holds the camera"
         );
         release_a.send(()).unwrap();
-        c.join().unwrap();
-        let order: Vec<_> = log.try_iter().collect();
+        let order: Vec<_> = (0..3).map_while(|_| log.recv_timeout(wait).ok()).collect();
         assert_eq!(order, ["A done", "B ran", "C ran"]);
+    }
+
+    #[test]
+    fn a_failed_start_keeps_the_predecessor() {
+        let chain = Successors::new();
+        let (log_tx, log) = mpsc::channel::<&'static str>();
+        let (release_a, a_waits) = mpsc::channel::<()>();
+        let tx = log_tx.clone();
+        let a = chain
+            .spawn(move || {
+                a_waits.recv().unwrap();
+                tx.send("A done").unwrap();
+            })
+            .unwrap();
+        chain.stopped(a);
+
+        let failed = chain.spawn_gated(None, || {}, |_| Err(std::io::Error::other("no threads")));
+        assert!(failed.is_err());
+
+        let tx = log_tx.clone();
+        chain.spawn(move || tx.send("C ran").unwrap()).unwrap();
+        assert!(
+            log.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "C still waits for A"
+        );
+        release_a.send(()).unwrap();
+        let wait = std::time::Duration::from_secs(5);
+        let order: Vec<_> = (0..2).map_while(|_| log.recv_timeout(wait).ok()).collect();
+        assert_eq!(order, ["A done", "C ran"]);
     }
 }
