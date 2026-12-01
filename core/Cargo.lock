@@ -2215,6 +2215,7 @@ dependencies = [
  "kumo-devtools",
  "reqwest",
  "rmcp",
+ "rpassword",
  "schemars",
  "serde",
  "serde_json",

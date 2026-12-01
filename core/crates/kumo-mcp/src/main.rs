@@ -4,6 +4,7 @@ mod format;
 mod http;
 mod kumo;
 mod relay_events;
+mod remote;
 mod server;
 mod watch;
 
@@ -118,6 +119,30 @@ enum Command {
             help = "Several rules as a JSON array of {label, kinds, people, places}"
         )]
         rules: Option<String>,
+        #[arg(
+            long,
+            help = "Watch the kumo-mcp serve-http saved with `save-remote` instead of this computer's chat"
+        )]
+        remote: bool,
+        #[arg(
+            long,
+            requires = "remote",
+            help = "File saved by `save-remote` [default: ~/.config/kumowatch/mcp-remote.toml]"
+        )]
+        remote_file: Option<PathBuf>,
+    },
+    #[command(
+        about = "Save the URL and token of a kumo-mcp serve-http on another computer, for `watch --remote`",
+        long_about = "Save the URL and bearer token of a kumo-mcp serve-http on another computer, for `watch --remote`.\n\nThe token is read from stdin (pasted, or piped from `kumo-mcp token` on that computer) and saved with the URL in a private file (like the serve-http token), so an agent can start `kumo-mcp watch --remote` without ever seeing the token."
+    )]
+    SaveRemote {
+        #[arg(long, help = "The server's MCP URL, e.g. http://100.84.12.7:8788/mcp")]
+        url: String,
+        #[arg(
+            long,
+            help = "Where to save it [default: ~/.config/kumowatch/mcp-remote.toml]"
+        )]
+        remote_file: Option<PathBuf>,
     },
     #[command(about = "Sign in by importing the session from the running Kumospace desktop app")]
     Login,
@@ -228,7 +253,20 @@ async fn main() -> anyhow::Result<()> {
             places,
             label,
             rules,
+            remote,
+            remote_file,
         } => {
+            let args = watch::WatchArgs {
+                people: people.clone(),
+                kinds: kinds.clone(),
+                places: places.clone(),
+                label: label.clone(),
+                rules: rules.clone(),
+            };
+            if *remote {
+                let path = remote_file.clone().unwrap_or_else(remote::default_path);
+                return remote::watch(&path, args).await;
+            }
             let db_path = options.db_path.as_ref().map(|db| {
                 let stem = db.file_stem().unwrap_or_default().to_string_lossy();
                 db.with_file_name(format!("{stem}-watch.db"))
@@ -240,18 +278,12 @@ async fn main() -> anyhow::Result<()> {
             }));
             let watcher = connection.clone();
             tokio::spawn(async move { watcher.watch_access().await });
-            watch::watch(
-                connection,
-                watch::WatchArgs {
-                    people: people.clone(),
-                    kinds: kinds.clone(),
-                    places: places.clone(),
-                    label: label.clone(),
-                    rules: rules.clone(),
-                },
-            )
-            .await
+            watch::watch(connection, args).await
         }
+        Command::SaveRemote { url, remote_file } => remote::save(
+            &remote_file.clone().unwrap_or_else(remote::default_path),
+            url,
+        ),
         Command::Login => login(&options).await,
         Command::Check => check(options).await,
     }

@@ -357,8 +357,10 @@
     <div id="mcp-remote-codex-token"></div>
     <div id="mcp-remote-codex-token-windows"></div>
     <div id="mcp-remote-codex"></div>
+    <small>So agents there can watch for messages and office events as they happen (<code>kumo-mcp watch --remote</code>) without ever reading the token, save it once with kumo-mcp installed there and paste the token when asked. It comes with Better Kumo; if it is not on the PATH, use its full path: <code>/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp</code> on a Mac, <code>kumo-mcp.exe</code> in the Better Kumo folder on Windows. Each user keeps one saved server: saving another replaces it. After a new token, run it again.</small>
+    <div id="mcp-remote-save"></div>
   </div>
-  <p class="sub">Over HTTP agents can't attach files to messages. New token: <code id="mcp-remote-rotate">kumo-mcp token --rotate</code>, then restart the server, put the new token on the other computer (add Claude Code again, change <code>KUMO_MCP_TOKEN</code>) and restart its agents.</p>
+  <p class="sub">Over HTTP agents can't attach files to messages. New token: <code id="mcp-remote-rotate">kumo-mcp token --rotate</code>, then restart the server, put the new token on the other computer (add Claude Code again, change <code>KUMO_MCP_TOKEN</code>, run <code>kumo-mcp save-remote</code> again) and restart its agents.</p>
 </section>
 
 <section class="card" id="watch">
@@ -815,6 +817,7 @@ function showRemote(r) {
   $("mcp-remote-codex-token").replaceChildren(commandBox("export KUMO_MCP_TOKEN='<token>'"));
   $("mcp-remote-codex-token-windows").replaceChildren(commandBox('setx KUMO_MCP_TOKEN "<token>"'));
   $("mcp-remote-codex").replaceChildren(commandBox(r.codex));
+  $("mcp-remote-save").replaceChildren(commandBox(r.save));
   $("mcp-remote-url").textContent = r.network === "Tailscale"
     ? `The server listens only on this computer's Tailscale address, ${r.url}. The other computer must be on the same tailnet.`
     : r.network

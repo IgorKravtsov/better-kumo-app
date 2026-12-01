@@ -1024,20 +1024,20 @@ impl KumoServer {
     fn background_watch(&self, rules: Option<&[RuleParams]>) -> String {
         let how = "Start it once as a background command whose output lines reach you as they arrive (e.g. Claude Code's Monitor; never in the foreground) and keep it running. Every event arrives as one JSON line, so there is nothing to poll.";
         if self.options.remote {
-            let streams = match rules {
-                Some(rules) => format!(
-                    "/events takes one rule per stream, so for the rules of this call run one stream per query: {}.",
-                    rules
-                        .iter()
-                        .enumerate()
-                        .map(|(i, rule)| format!("`{}`", events_query(i, rule)))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                None => "Without a query it uses the saved rules; `?people=…&kinds=…&places=…` is one other rule.".to_string(),
+            let mut command = "kumo-mcp watch --remote".to_string();
+            if let Some(rules) = rules {
+                command.push_str(" --rules ");
+                command.push_str(&shell_quote(
+                    &serde_json::to_string(rules).unwrap_or_default(),
+                ));
+            }
+            let which = if rules.is_some() {
+                "the rules of this call"
+            } else {
+                "the rules saved on the server"
             };
             format!(
-                "To hear about events as they happen without blocking the conversation, stream GET /events from this server. {how} Use this MCP server's configured URL (same scheme, host, port and prefix) with /mcp replaced by /events, and send the bearer token from your MCP configuration on stdin so it stays out of the process list (POSIX shell): `printf 'header = \"Authorization: Bearer %s\"\\n' \"$TOKEN\" | curl -sN -K - 'URL' | grep --line-buffered -v '\"kind\":\"heartbeat\"'`. {streams} The grep drops the once-a-minute heartbeat lines, which would otherwise wake you for nothing. If it ends, start it again after a short pause; events in between are not replayed."
+                "To hear about events as they happen without blocking the conversation, run `{command}` in a POSIX shell (on Windows, Git Bash) on your computer (it watches {which}). {how} It finds this server and its token in a file the user saved once with `kumo-mcp save-remote`, so never look for the token in your MCP configuration. If `kumo-mcp` is not on the PATH, use the one installed with Better Kumo: '/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp' on a Mac, kumo-mcp.exe in the Better Kumo folder (usually 'C:/Program Files/Better Kumo') on Windows. It watches the server saved last, so if this server's chat is not the one you expect, ask the user to run `kumo-mcp save-remote` for it. If it is not installed or the command says nothing is saved, ask the user to set it up (Better Kumo → Settings → AI agents → Agents on another computer) and use check_events meanwhile. If it ends, start it again after a short pause; events in between are not replayed."
             )
         } else {
             let command = match rules {
@@ -1274,27 +1274,6 @@ async fn inline_images(kumo: &Kumo, messages: &[&MessageRow], remote: bool) -> V
     content
 }
 
-/// The `/events` query for one rule. The label is always sent: an empty query would mean the saved rules.
-fn events_query(index: usize, rule: &RuleParams) -> String {
-    let label = rule
-        .label
-        .clone()
-        .filter(|l| !l.trim().is_empty())
-        .unwrap_or_else(|| format!("rule {}", index + 1));
-    let mut parts = vec![format!("label={}", url_encode(&label))];
-    for (name, list) in [
-        ("people", &rule.people),
-        ("kinds", &rule.kinds),
-        ("places", &rule.places),
-    ] {
-        if let Some(list) = list.as_ref().filter(|l| !l.is_empty()) {
-            let values: Vec<String> = list.iter().map(|v| url_encode(v)).collect();
-            parts.push(format!("{name}={}", values.join(",")));
-        }
-    }
-    format!("?{}", parts.join("&"))
-}
-
 pub(crate) fn url_encode(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
@@ -1459,7 +1438,7 @@ impl ServerHandler for KumoServer {
             .with_server_info(Implementation::new("kumo-mcp", env!("CARGO_PKG_VERSION")))
             .with_instructions(if self.options.remote {
                 format!(
-                    "{INSTRUCTIONS} Background watchers can use streaming HTTP GET /events. Files move between your computer and this server over HTTP: PUT /files/<name> to attach them with `send_message`, GET /attachment to save one (see those tools)."
+                    "{INSTRUCTIONS} Background watchers run `kumo-mcp watch --remote` (see `check_events`), which streams GET /events. Files move between your computer and this server over HTTP: PUT /files/<name> to attach them with `send_message`, GET /attachment to save one (see those tools)."
                 )
             } else {
                 INSTRUCTIONS.to_string()
@@ -1614,12 +1593,13 @@ mod tests {
             )
         );
         let remote = server(true).background_watch(Some(&rules));
-        assert!(remote.contains("curl -sN -K -"), "{remote}");
-        assert!(
-            remote.contains("`?label=Amy%27s&people=u1&kinds=message`"),
-            "{remote}"
+        assert_eq!(
+            remote.split('`').nth(1),
+            Some(
+                r#"kumo-mcp watch --remote --rules '[{"label":"Amy'\''s","kinds":["message"],"people":["u1"]}]'"#
+            )
         );
-        assert!(!remote.contains("http://"), "{remote}");
+        assert!(!remote.contains("Bearer"), "{remote}");
     }
 
     #[test]

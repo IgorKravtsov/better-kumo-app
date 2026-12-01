@@ -25,7 +25,7 @@ use crate::server::{KumoServer, NotFound, RuleParams, rules_from, url_encode};
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:8788";
 pub const MCP_PATH: &str = "/mcp";
 const TOKEN_FILE: &str = "mcp-token";
-const MIN_TOKEN_LEN: usize = 32;
+pub const MIN_TOKEN_LEN: usize = 32;
 const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(60);
 const OFFICE_PIN: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -38,12 +38,9 @@ pub fn default_token_path() -> PathBuf {
 }
 
 pub fn load_token(path: &Path) -> anyhow::Result<Option<String>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    let Some(text) = read_private(path)? else {
+        return Ok(None);
     };
-    check_private(path)?;
     let token = text.trim().to_string();
     if token.len() < MIN_TOKEN_LEN {
         bail!(
@@ -55,15 +52,11 @@ pub fn load_token(path: &Path) -> anyhow::Result<Option<String>> {
 }
 
 #[cfg(unix)]
-fn check_private(path: &Path) -> anyhow::Result<()> {
+fn check_private(path: &Path, metadata: &std::fs::Metadata) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(path)
-        .with_context(|| format!("cannot read {}", path.display()))?
-        .permissions()
-        .mode();
-    if mode & 0o077 != 0 {
+    if metadata.permissions().mode() & 0o077 != 0 {
         bail!(
-            "{} can be read by other users; run `chmod 600 {}` or `kumo-mcp token --rotate`",
+            "{} can be read by other users; run `chmod 600 {}`",
             path.display(),
             path.display()
         );
@@ -72,7 +65,7 @@ fn check_private(path: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn check_private(_path: &Path) -> anyhow::Result<()> {
+fn check_private(_path: &Path, _metadata: &std::fs::Metadata) -> anyhow::Result<()> {
     Ok(())
 }
 
@@ -99,11 +92,7 @@ pub fn load_or_create_token(path: &Path) -> anyhow::Result<String> {
 
 pub fn create_token(path: &Path) -> anyhow::Result<String> {
     let token = random_hex()?;
-    let tmp = write_temp(path, &token)?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("cannot write {}", path.display()));
-    }
+    write_private(path, &token)?;
     Ok(token)
 }
 
@@ -111,6 +100,30 @@ fn random_hex() -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no system randomness: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn write_private(path: &Path, text: &str) -> anyhow::Result<()> {
+    let tmp = write_temp(path, text)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("cannot write {}", path.display()));
+    }
+    Ok(())
+}
+
+pub fn read_private(path: &Path) -> anyhow::Result<Option<String>> {
+    use std::io::Read;
+    let cannot = || format!("cannot read {}", path.display());
+    // One handle for the check and the read, so the file cannot be swapped in between.
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(cannot),
+    };
+    check_private(path, &file.metadata().with_context(cannot)?)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).with_context(cannot)?;
+    Ok(Some(text))
 }
 
 fn write_temp(path: &Path, token: &str) -> anyhow::Result<PathBuf> {
@@ -173,10 +186,23 @@ struct EventsQuery {
     kinds: Option<String>,
     places: Option<String>,
     label: Option<String>,
+    rules: Option<String>,
 }
 
 impl EventsQuery {
     fn rules(self) -> anyhow::Result<Option<WatchRules>> {
+        if let Some(json) = self.rules {
+            if self.people.is_some()
+                || self.kinds.is_some()
+                || self.places.is_some()
+                || self.label.is_some()
+            {
+                bail!("`rules` cannot be combined with people, kinds, places or label");
+            }
+            let params: Vec<RuleParams> = serde_json::from_str(&json)
+                .map_err(|e| anyhow::anyhow!("`rules` is not a JSON array of rules: {e}"))?;
+            return rules_from(&params).map(Some);
+        }
         if self.people.is_none()
             && self.kinds.is_none()
             && self.places.is_none()
@@ -434,6 +460,25 @@ mod tests {
                 .map(|p| p.id.as_str())
                 .collect::<Vec<_>>(),
             ["Lobby", "floor-1"]
+        );
+        let several = Query::<EventsQuery>::try_from_uri(
+            &format!(
+                "/events?rules={}",
+                url_encode(r#"[{"label":"A","people":["amy"]},{"kinds":["nudge"]}]"#)
+            )
+            .parse()
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(several.0.rules().unwrap().unwrap().rules.len(), 2);
+        assert!(
+            EventsQuery {
+                rules: Some("[]".into()),
+                label: Some("A".into()),
+                ..Default::default()
+            }
+            .rules()
+            .is_err()
         );
         assert!(
             EventsQuery {
