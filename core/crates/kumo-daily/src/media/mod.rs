@@ -1,0 +1,586 @@
+//! The WebRTC engine: LiveKit's `libwebrtc` bindings (Google's libwebrtc, prebuilt).
+//!
+//! - Microphone: a device audio track on libwebrtc's platform audio device module, so capture
+//!   goes through libwebrtc's audio processing (echo cancellation, noise suppression, gain
+//!   control — libwebrtc's defaults for device tracks).
+//! - Remote audio: played by the same audio device module (mixed, echo-cancelled against
+//!   the microphone).
+//! - Remote video: decoded frames converted to RGBA for the UI ([`WebRtcEngine::latest_frame`]).
+//! - Camera: libwebrtc has no camera capture; the app pushes frames
+//!   ([`WebRtcEngine::push_camera_frame`]).
+//! - Screen: libwebrtc's desktop capturer.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use libwebrtc::desktop_capturer::{
+    DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
+};
+use libwebrtc::media_stream_track::MediaStreamTrack;
+use libwebrtc::peer_connection::{
+    AnswerOptions, OfferOptions, PeerConnection as RtcPeerConnection,
+};
+use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
+use libwebrtc::peer_connection_factory::{
+    IceServer, IceTransportsType, PeerConnectionFactory, RtcConfiguration,
+};
+use libwebrtc::rtp_parameters::RtpEncodingParameters as RtcEncoding;
+use libwebrtc::rtp_transceiver::{RtpTransceiver, RtpTransceiverDirection, RtpTransceiverInit};
+use libwebrtc::session_description::{SdpType as RtcSdpType, SessionDescription};
+use libwebrtc::video_frame::{I420Buffer, VideoFormatType, VideoFrame, VideoRotation};
+use libwebrtc::video_source::VideoResolution;
+use libwebrtc::video_source::native::NativeVideoSource;
+use libwebrtc::video_stream::native::NativeVideoStream;
+use tokio::runtime::Handle;
+use tokio::task::JoinHandle;
+
+use crate::call::{LocalSource, MediaEngine};
+use crate::room::IceConfig;
+use crate::rtp::{Direction, MediaKind, RtpEncodingParameters};
+use crate::transport::{PeerConnection, Result, SdpType, TransportError};
+
+fn engine_err(e: impl std::fmt::Debug) -> TransportError {
+    TransportError::Engine(format!("{e:?}"))
+}
+
+/// An audio input or output device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub index: u16,
+    pub name: String,
+    pub guid: String,
+}
+
+/// A decoded video frame, RGBA (8 bits per channel, row-major, no padding).
+#[derive(Debug, Clone)]
+pub struct RgbaFrame {
+    pub width: u32,
+    pub height: u32,
+    pub data: Arc<Vec<u8>>,
+}
+
+/// Called when a new frame is available for `(peer_id, media_tag)`.
+pub type FrameListener = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+struct LocalTrack {
+    track: MediaStreamTrack,
+    video: Option<NativeVideoSource>,
+    stop: Option<Arc<AtomicBool>>,
+}
+
+struct RemoteVideo {
+    latest: Arc<Mutex<Option<RgbaFrame>>>,
+    task: JoinHandle<()>,
+}
+
+pub struct WebRtcEngine {
+    factory: PeerConnectionFactory,
+    runtime: Handle,
+    local: Mutex<HashMap<LocalSource, LocalTrack>>,
+    remote_video: Mutex<HashMap<(String, String), RemoteVideo>>,
+    listener: Mutex<Option<FrameListener>>,
+}
+
+impl WebRtcEngine {
+    /// Creates the factory and turns on the platform audio device module (capture and
+    /// playout through the system's default devices).
+    pub fn new(runtime: Handle) -> Arc<Self> {
+        let factory = PeerConnectionFactory::default();
+        if factory.acquire_platform_adm() {
+            factory.set_adm_playout_enabled(true);
+            factory.set_adm_recording_enabled(true);
+        }
+        Arc::new(Self {
+            factory,
+            runtime,
+            local: Mutex::default(),
+            remote_video: Mutex::default(),
+            listener: Mutex::default(),
+        })
+    }
+
+    pub fn recording_devices(&self) -> Vec<AudioDevice> {
+        (0..self.factory.recording_devices().max(0) as u16)
+            .map(|index| AudioDevice {
+                index,
+                name: self.factory.recording_device_name(index),
+                guid: self.factory.recording_device_guid(index),
+            })
+            .collect()
+    }
+
+    pub fn playout_devices(&self) -> Vec<AudioDevice> {
+        (0..self.factory.playout_devices().max(0) as u16)
+            .map(|index| AudioDevice {
+                index,
+                name: self.factory.playout_device_name(index),
+                guid: self.factory.playout_device_guid(index),
+            })
+            .collect()
+    }
+
+    pub fn set_recording_device(&self, guid: &str) -> bool {
+        self.factory.set_recording_device_by_guid(guid)
+    }
+
+    pub fn set_playout_device(&self, guid: &str) -> bool {
+        self.factory.set_playout_device_by_guid(guid)
+    }
+
+    /// Called (from a media thread) whenever a remote video track has a new frame.
+    pub fn set_frame_listener(&self, listener: Option<FrameListener>) {
+        *self.listener.lock().expect("listener") = listener;
+    }
+
+    /// The last decoded frame of a remote video track (`cam-video` or `screen-video`).
+    pub fn latest_frame(&self, peer_id: &str, media_tag: &str) -> Option<RgbaFrame> {
+        let videos = self.remote_video.lock().expect("remote video");
+        let video = videos.get(&(peer_id.to_string(), media_tag.to_string()))?;
+        video.latest.lock().expect("frame").clone()
+    }
+
+    /// Feeds a camera frame (RGBA) to the camera track, when the camera is on.
+    pub fn push_camera_frame(&self, width: u32, height: u32, rgba: &[u8]) -> bool {
+        let local = self.local.lock().expect("local");
+        let Some(source) = local
+            .get(&LocalSource::Camera)
+            .and_then(|t| t.video.as_ref())
+        else {
+            return false;
+        };
+        capture_rgba(
+            source,
+            width,
+            height,
+            rgba,
+            (width * 4) as usize,
+            VideoFormatType::ABGR,
+        )
+    }
+
+    fn open_screen(&self) -> Result<LocalTrack> {
+        let mut options = DesktopCapturerOptions::new(DesktopCaptureSourceType::Screen);
+        options.set_include_cursor(true);
+        let mut capturer = DesktopCapturer::new(options)
+            .ok_or_else(|| TransportError::Engine("no screen capturer".into()))?;
+        let source = NativeVideoSource::new(
+            VideoResolution {
+                width: 1920,
+                height: 1080,
+            },
+            true,
+        );
+        let track =
+            MediaStreamTrack::Video(self.factory.create_video_track("screen", source.clone()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (frame_source, stop_flag) = (source.clone(), stop.clone());
+        std::thread::Builder::new()
+            .name("kumo-screen-capture".into())
+            .spawn(move || {
+                let target = frame_source.clone();
+                capturer.start_capture(None, move |frame| {
+                    if let Ok(frame) = frame {
+                        // Desktop frames are 32-bit BGRA in memory (libyuv's "ARGB").
+                        let (w, h) = (frame.width().max(0) as u32, frame.height().max(0) as u32);
+                        capture_rgba(
+                            &target,
+                            w,
+                            h,
+                            frame.data(),
+                            frame.stride() as usize,
+                            VideoFormatType::ARGB,
+                        );
+                    }
+                });
+                while !stop_flag.load(Ordering::Relaxed) {
+                    capturer.capture_frame();
+                    std::thread::sleep(Duration::from_millis(66));
+                }
+            })
+            .map_err(engine_err)?;
+        Ok(LocalTrack {
+            track,
+            video: Some(source),
+            stop: Some(stop),
+        })
+    }
+}
+
+/// Converts a 32-bit frame to I420 and hands it to a video source.
+fn capture_rgba(
+    source: &NativeVideoSource,
+    width: u32,
+    height: u32,
+    data: &[u8],
+    stride: usize,
+    format: VideoFormatType,
+) -> bool {
+    if width == 0 || height == 0 || data.len() < stride * height as usize {
+        return false;
+    }
+    let mut buffer = I420Buffer::new(width, height);
+    let (sy, su, sv) = buffer.strides();
+    let (y, u, v) = buffer.data_mut();
+    let convert = match format {
+        VideoFormatType::ABGR => libwebrtc::native::yuv_helper::abgr_to_i420,
+        _ => libwebrtc::native::yuv_helper::argb_to_i420,
+    };
+    convert(
+        data,
+        stride as u32,
+        y,
+        sy,
+        u,
+        su,
+        v,
+        sv,
+        width as i32,
+        height as i32,
+    );
+    let frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
+    // `false` only means no sink consumes the source yet.
+    source.capture_frame(&frame);
+    true
+}
+
+fn ice_servers(ice: &IceConfig) -> Vec<IceServer> {
+    ice.ice_servers
+        .iter()
+        .map(|s| IceServer {
+            urls: s.urls.to_vec(),
+            username: s.username.clone().unwrap_or_default(),
+            password: s.credential.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+impl MediaEngine for WebRtcEngine {
+    type Pc = WebRtcPc;
+
+    async fn capability_offers(&self) -> std::result::Result<(String, String), TransportError> {
+        let mut offers = Vec::new();
+        for direction in [
+            RtpTransceiverDirection::RecvOnly,
+            RtpTransceiverDirection::SendOnly,
+        ] {
+            let pc = self
+                .factory
+                .create_peer_connection(RtcConfiguration::default())
+                .map_err(engine_err)?;
+            pc.add_transceiver_for_media(
+                libwebrtc::MediaType::Audio,
+                RtpTransceiverInit {
+                    direction,
+                    stream_ids: vec![],
+                    send_encodings: vec![],
+                },
+            )
+            .map_err(engine_err)?;
+            let l3t3 = RtcEncoding {
+                scalability_mode: Some("L3T3".into()),
+                ..Default::default()
+            };
+            pc.add_transceiver_for_media(
+                libwebrtc::MediaType::Video,
+                RtpTransceiverInit {
+                    direction,
+                    stream_ids: vec![],
+                    send_encodings: vec![l3t3],
+                },
+            )
+            .map_err(engine_err)?;
+            let offer = pc
+                .create_offer(OfferOptions::default())
+                .await
+                .map_err(engine_err)?;
+            pc.close();
+            offers.push(offer.to_string());
+        }
+        let send = offers.pop().unwrap_or_default();
+        let recv = offers.pop().unwrap_or_default();
+        Ok((recv, send))
+    }
+
+    fn create_peer_connection(
+        &self,
+        ice: &IceConfig,
+    ) -> std::result::Result<WebRtcPc, TransportError> {
+        let mut config = RtcConfiguration::default();
+        config.ice_servers = ice_servers(ice);
+        if ice.ice_transport_policy.as_deref() == Some("relay") {
+            config.ice_transport_type = IceTransportsType::Relay;
+        }
+        let pc = self
+            .factory
+            .create_peer_connection(config)
+            .map_err(engine_err)?;
+        Ok(WebRtcPc {
+            pc,
+            senders: Mutex::default(),
+            local: Mutex::default(),
+        })
+    }
+
+    fn open_source(
+        &self,
+        source: LocalSource,
+    ) -> std::result::Result<MediaStreamTrack, TransportError> {
+        let local = match source {
+            LocalSource::Microphone => LocalTrack {
+                track: MediaStreamTrack::Audio(
+                    self.factory.create_device_audio_track("microphone"),
+                ),
+                video: None,
+                stop: None,
+            },
+            LocalSource::Camera => {
+                let video = NativeVideoSource::new(
+                    VideoResolution {
+                        width: 640,
+                        height: 640,
+                    },
+                    false,
+                );
+                LocalTrack {
+                    track: MediaStreamTrack::Video(
+                        self.factory.create_video_track("camera", video.clone()),
+                    ),
+                    video: Some(video),
+                    stop: None,
+                }
+            }
+            LocalSource::Screen => self.open_screen()?,
+        };
+        let track = local.track.clone();
+        if let Some(old) = self.local.lock().expect("local").insert(source, local)
+            && let Some(stop) = old.stop
+        {
+            stop.store(true, Ordering::Relaxed);
+        }
+        Ok(track)
+    }
+
+    fn track_id(&self, track: &MediaStreamTrack) -> String {
+        track.id()
+    }
+
+    fn set_source_enabled(&self, source: LocalSource, enabled: bool) {
+        if let Some(t) = self.local.lock().expect("local").get(&source) {
+            t.track.set_enabled(enabled);
+        }
+    }
+
+    fn close_source(&self, source: LocalSource) {
+        if let Some(t) = self.local.lock().expect("local").remove(&source) {
+            t.track.set_enabled(false);
+            if let Some(stop) = t.stop {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn remote_track_added(&self, peer_id: &str, media_tag: &str, track: MediaStreamTrack) {
+        // Remote audio plays through the audio device module by itself.
+        let MediaStreamTrack::Video(video) = track else {
+            return;
+        };
+        let latest = Arc::new(Mutex::new(None));
+        let (slot, key) = (latest.clone(), (peer_id.to_string(), media_tag.to_string()));
+        let listener = self.listener.lock().expect("listener").clone();
+        let (peer, tag) = key.clone();
+        let task = self.runtime.spawn(async move {
+            let mut stream = NativeVideoStream::new(video);
+            while let Some(frame) = stream.next().await {
+                let (w, h) = (frame.buffer.width(), frame.buffer.height());
+                let mut data = vec![0u8; (w * h * 4) as usize];
+                // libyuv's "ABGR" is R, G, B, A in memory.
+                frame
+                    .buffer
+                    .to_argb(VideoFormatType::ABGR, &mut data, w * 4, w as i32, h as i32);
+                *slot.lock().expect("frame") = Some(RgbaFrame {
+                    width: w,
+                    height: h,
+                    data: Arc::new(data),
+                });
+                if let Some(listener) = &listener {
+                    listener(&peer, &tag);
+                }
+            }
+        });
+        if let Some(old) = self
+            .remote_video
+            .lock()
+            .expect("remote video")
+            .insert(key, RemoteVideo { latest, task })
+        {
+            old.task.abort();
+        }
+    }
+
+    fn remote_track_removed(&self, peer_id: &str, media_tag: &str) {
+        if let Some(v) = self
+            .remote_video
+            .lock()
+            .expect("remote video")
+            .remove(&(peer_id.to_string(), media_tag.to_string()))
+        {
+            v.task.abort();
+        }
+    }
+}
+
+/// One mediasoup transport's RTCPeerConnection.
+pub struct WebRtcPc {
+    pc: RtcPeerConnection,
+    senders: Mutex<Vec<RtpTransceiver>>,
+    /// The last description we set: this binding only exposes the *current* local
+    /// description, which is empty while an offer is pending.
+    local: Mutex<Option<String>>,
+}
+
+fn rtc_sdp_type(kind: SdpType) -> RtcSdpType {
+    match kind {
+        SdpType::Offer => RtcSdpType::Offer,
+        SdpType::Answer => RtcSdpType::Answer,
+    }
+}
+
+impl WebRtcPc {
+    fn transceiver(&self, mid: &str) -> Option<RtpTransceiver> {
+        self.pc
+            .transceivers()
+            .into_iter()
+            .find(|t| t.mid().as_deref() == Some(mid))
+    }
+}
+
+impl PeerConnection for WebRtcPc {
+    type Track = MediaStreamTrack;
+    type RemoteTrack = MediaStreamTrack;
+
+    fn add_send_transceiver(
+        &self,
+        track: &MediaStreamTrack,
+        stream_id: &str,
+        encodings: Option<&[RtpEncodingParameters]>,
+    ) -> Result<usize> {
+        let send_encodings = encodings
+            .unwrap_or_default()
+            .iter()
+            .map(|e| RtcEncoding {
+                active: e.active.unwrap_or(true),
+                max_bitrate: e.max_bitrate.map(u64::from),
+                max_framerate: e.max_framerate,
+                rid: e.rid.clone().unwrap_or_default(),
+                scale_resolution_down_by: e.scale_resolution_down_by,
+                scalability_mode: e.scalability_mode.clone(),
+                ..Default::default()
+            })
+            .collect();
+        let init = RtpTransceiverInit {
+            direction: RtpTransceiverDirection::SendOnly,
+            stream_ids: vec![stream_id.to_string()],
+            send_encodings,
+        };
+        let transceiver = self
+            .pc
+            .add_transceiver(track.clone(), init)
+            .map_err(engine_err)?;
+        let mut senders = self.senders.lock().expect("senders");
+        senders.push(transceiver);
+        Ok(senders.len() - 1)
+    }
+
+    async fn create_offer(&self) -> Result<String> {
+        Ok(self
+            .pc
+            .create_offer(OfferOptions::default())
+            .await
+            .map_err(engine_err)?
+            .to_string())
+    }
+
+    async fn create_answer(&self) -> Result<String> {
+        Ok(self
+            .pc
+            .create_answer(AnswerOptions::default())
+            .await
+            .map_err(engine_err)?
+            .to_string())
+    }
+
+    async fn set_local_description(&self, kind: SdpType, sdp: String) -> Result<()> {
+        let desc = SessionDescription::parse(&sdp, rtc_sdp_type(kind)).map_err(engine_err)?;
+        self.pc
+            .set_local_description(desc)
+            .await
+            .map_err(engine_err)?;
+        *self.local.lock().expect("local") = Some(sdp);
+        Ok(())
+    }
+
+    async fn set_remote_description(&self, kind: SdpType, sdp: String) -> Result<()> {
+        let desc = SessionDescription::parse(&sdp, rtc_sdp_type(kind)).map_err(engine_err)?;
+        self.pc
+            .set_remote_description(desc)
+            .await
+            .map_err(engine_err)
+    }
+
+    fn local_description(&self) -> Option<String> {
+        self.pc
+            .current_local_description()
+            .map(|d| d.to_string())
+            .or_else(|| self.local.lock().expect("local").clone())
+    }
+
+    fn transceiver_mid(&self, index: usize) -> Option<String> {
+        self.senders
+            .lock()
+            .expect("senders")
+            .get(index)
+            .and_then(RtpTransceiver::mid)
+    }
+
+    fn remote_track(&self, mid: &str) -> Option<MediaStreamTrack> {
+        self.transceiver(mid).and_then(|t| t.receiver().track())
+    }
+
+    fn set_direction(&self, _: &str, _: Direction) -> Result<()> {
+        // Not exposed by the bindings; the call pauses with pause-producer/close-consumer.
+        Err(TransportError::Engine(
+            "transceiver direction changes are not supported".into(),
+        ))
+    }
+
+    fn remove_sender(&self, mid: &str) -> Result<()> {
+        let t = self
+            .transceiver(mid)
+            .ok_or_else(|| TransportError::State(format!("no transceiver {mid}")))?;
+        // `removeTrack` also detaches the track; nulling it first (`replaceTrack(null)`, as
+        // Chrome111 does) makes this binding's `remove_track` dereference a null track.
+        self.pc.remove_track(t.sender()).map_err(engine_err)
+    }
+
+    fn stop_transceiver(&self, mid: &str) -> Result<()> {
+        match self.transceiver(mid) {
+            Some(t) => t.stop().map_err(engine_err),
+            None => Ok(()),
+        }
+    }
+
+    fn close(&self) {
+        self.pc.close();
+    }
+}
+
+/// `MediaKind` of a libwebrtc track.
+pub fn track_kind(track: &MediaStreamTrack) -> MediaKind {
+    match track {
+        MediaStreamTrack::Audio(_) => MediaKind::Audio,
+        MediaStreamTrack::Video(_) => MediaKind::Video,
+    }
+}

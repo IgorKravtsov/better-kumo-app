@@ -12,6 +12,8 @@
 pub mod call;
 pub mod device;
 pub mod h264;
+#[cfg(feature = "media")]
+pub mod media;
 pub mod ortc;
 pub mod port;
 pub mod room;
