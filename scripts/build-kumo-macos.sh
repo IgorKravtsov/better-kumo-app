@@ -18,8 +18,9 @@ case "$ARCH" in
   *) echo "KUMO_ARCH must be arm64 or x64" >&2; exit 2 ;;
 esac
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app --release ${TARGET:+--target "$TARGET"}
-install -m 755 "$ROOT/core/target/${TARGET:+$TARGET/}release/kumo" "$APP/Contents/MacOS/kumo"
+cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app -p kumo-mcp --release ${TARGET:+--target "$TARGET"}
+# kumo-mcp sits next to kumo: the built-in Relay sets AI agents up with the one beside it.
+for bin in kumo kumo-mcp; do install -m 755 "$ROOT/core/target/${TARGET:+$TARGET/}release/$bin" "$APP/Contents/MacOS/$bin"; done
 cp "$ROOT/packaging/kumo/Kumo.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST

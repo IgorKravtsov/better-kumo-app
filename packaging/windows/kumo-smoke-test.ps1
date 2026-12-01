@@ -16,11 +16,13 @@ function Wait-Until([scriptblock]$Condition, [string]$What) {
 }
 
 Install
-foreach ($f in 'Kumo.exe', 'unins000.exe') {
+foreach ($f in 'Kumo.exe', 'kumo-mcp.exe', 'unins000.exe') {
     if (-not (Test-Path (Join-Path $app $f))) { throw "missing $f" }
 }
 if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Kumo.lnk'))) { throw 'no Start menu shortcut' }
-if (Select-String -Path $exe -Pattern 'VCRUNTIME140' -SimpleMatch -Quiet) { throw 'linked to the VC++ runtime DLL' }
+if (Select-String -Path $exe, (Join-Path $app 'kumo-mcp.exe') -Pattern 'VCRUNTIME140' -SimpleMatch -Quiet) { throw 'linked to the VC++ runtime DLL' }
+& (Join-Path $app 'kumo-mcp.exe') --version
+if ($LASTEXITCODE -ne 0) { throw "kumo-mcp --version exited with $LASTEXITCODE" }
 Write-Host "Installed to $app"
 
 # A fresh data folder: the sign-in screen, no session of the runner's.

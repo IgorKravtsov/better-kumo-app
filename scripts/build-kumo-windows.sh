@@ -16,7 +16,7 @@ done
 command -v 7z > /dev/null || { echo "7z not found: install 7-Zip and add it to PATH" >&2; exit 1; }
 
 # Static CRT: a clean Windows has no VCRUNTIME140.dll.
-RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app --release
+RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app -p kumo-mcp --release
 mkdir -p "$DIST"
 
 # Git Bash would rewrite ISCC's /switches as paths.
@@ -27,6 +27,7 @@ echo "$DIST/Kumo-Windows-x64-$VERSION-Setup.exe"
 PORTABLE="$(mktemp -d)/Kumo"
 mkdir -p "$PORTABLE"
 cp "$BIN/kumo.exe" "$PORTABLE/Kumo.exe"
+cp "$BIN/kumo-mcp.exe" "$PORTABLE/kumo-mcp.exe"
 cp "$ROOT/LICENSE" "$PORTABLE/LICENSE.txt"
 rm -f "$DIST/Kumo-Windows-x64-$VERSION.zip"
 (cd "$(dirname "$PORTABLE")" && 7z a -tzip "$(cygpath -w "$DIST/Kumo-Windows-x64-$VERSION.zip")" "Kumo" > /dev/null)

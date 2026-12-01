@@ -51,6 +51,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#BinDir}\kumo.exe"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
+; The built-in Relay sets AI agents up with the kumo-mcp next to Kumo. One an agent holds is closed by
+; Restart Manager (CloseApplications=force), which, unlike taskkill /IM, leaves Better Kumo's alone.
+Source: "{#BinDir}\kumo-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [Icons]

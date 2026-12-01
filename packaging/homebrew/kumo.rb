@@ -18,6 +18,8 @@ cask "kumo" do
   depends_on macos: :ventura
 
   app "Kumo.app"
+  # Kumo.app/Contents/MacOS/kumo-mcp is not linked onto the PATH: the better-kumo cask already links
+  # one, and Homebrew refuses a second; Kumo's Settings sets agents up with the full path.
 
   uninstall quit: "com.igorkravtsov.kumo"
 

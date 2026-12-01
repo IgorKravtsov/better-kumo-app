@@ -135,18 +135,45 @@ fn remote(program: &str, address: Option<(&'static str, std::net::Ipv4Addr)>) ->
             "claude mcp add --scope user --transport http {SERVER} {url} --header \"Authorization: Bearer <token>\""
         ),
         codex: format!("codex mcp add {SERVER} --url {url} --bearer-token-env-var KUMO_MCP_TOKEN"),
-        save: SaveCommands {
-            macos: format!(
-                "'/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp' save-remote --url {url}"
-            ),
-            windows: format!(
-                "& \"$env:LOCALAPPDATA\\Programs\\Better Kumo\\kumo-mcp.exe\" save-remote --url '{url}'"
-            ),
-            linux: format!("kumo-mcp save-remote --url {url}"),
-        },
+        save: save_commands(&url, App::this()),
         url,
         serving: false,
         listen,
+    }
+}
+
+/// The app whose kumo-mcp the other computer most likely has: the one this Relay runs in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum App {
+    BetterKumo,
+    /// The native client, which runs the Relay inside itself.
+    Kumo,
+}
+
+impl App {
+    fn this() -> App {
+        let stem = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.file_stem().map(|s| s.to_string_lossy().into_owned()));
+        match stem {
+            Some(s) if s.eq_ignore_ascii_case("kumo") => App::Kumo,
+            _ => App::BetterKumo,
+        }
+    }
+}
+
+fn save_commands(url: &str, app: App) -> SaveCommands {
+    let (mac, win, linux) = match app {
+        App::BetterKumo => ("Better Kumo", "Better Kumo", "kumo-mcp"),
+        // The kumo package keeps its kumo-mcp beside the program: /usr/bin/kumo-mcp is better-kumo's.
+        App::Kumo => ("Kumo", "Kumo", "/usr/lib/kumo/kumo-mcp"),
+    };
+    SaveCommands {
+        macos: format!("'/Applications/{mac}.app/Contents/MacOS/kumo-mcp' save-remote --url {url}"),
+        windows: format!(
+            "& \"$env:LOCALAPPDATA\\Programs\\{win}\\kumo-mcp.exe\" save-remote --url '{url}'"
+        ),
+        linux: format!("{linux} save-remote --url {url}"),
     }
 }
 
@@ -483,6 +510,27 @@ mod tests {
             r.codex.contains("--url http://100.84.12.7:8788/mcp"),
             "{}",
             r.codex
+        );
+    }
+
+    #[test]
+    fn kumo_s_relay_points_the_other_computer_at_kumo_s_kumo_mcp() {
+        let save = save_commands("http://h:8788/mcp", App::Kumo);
+        assert_eq!(
+            save.macos,
+            "'/Applications/Kumo.app/Contents/MacOS/kumo-mcp' save-remote --url http://h:8788/mcp"
+        );
+        assert_eq!(
+            save.windows,
+            r#"& "$env:LOCALAPPDATA\Programs\Kumo\kumo-mcp.exe" save-remote --url 'http://h:8788/mcp'"#
+        );
+        assert_eq!(
+            save.linux,
+            "/usr/lib/kumo/kumo-mcp save-remote --url http://h:8788/mcp"
+        );
+        assert_eq!(
+            save_commands("u", App::BetterKumo).linux,
+            "kumo-mcp save-remote --url u"
         );
     }
 

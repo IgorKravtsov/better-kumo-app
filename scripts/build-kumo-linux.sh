@@ -9,20 +9,26 @@ VERSION="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/core/Cargo.toml" | he
 DEB_ARCH="$(dpkg --print-architecture)"
 case "$DEB_ARCH" in amd64) ARCH=x64 ;; *) ARCH="$DEB_ARCH" ;; esac
 
-cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app --release
+cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app -p kumo-mcp --release
 BIN="${CARGO_TARGET_DIR:-$ROOT/core/target}/release/kumo"
+MCP="$BIN-mcp"
 mkdir -p "$DIST"
 
 TAR="$(mktemp -d)/kumo-$VERSION"
 mkdir -p "$TAR"
 install -m 755 "$BIN" "$TAR/kumo"
+install -m 755 "$MCP" "$TAR/kumo-mcp"
 install -m 644 "$ROOT/packaging/linux/kumo.desktop" "$ROOT/LICENSE" "$TAR/"
 install -m 644 "$ROOT/packaging/kumo/linux/kumo-256.png" "$TAR/kumo.png"
 tar -C "$(dirname "$TAR")" -czf "$DIST/Kumo-Linux-$ARCH-$VERSION.tar.gz" "kumo-$VERSION"
 echo "$DIST/Kumo-Linux-$ARCH-$VERSION.tar.gz"
 
 ROOTFS="$(mktemp -d)/kumo_${VERSION}_$DEB_ARCH"
-install -Dm755 "$BIN" "$ROOTFS/usr/bin/kumo"
+# The program lives in /usr/lib/kumo with kumo-mcp beside it (the built-in Relay sets AI agents up with
+# the kumo-mcp next to the running program); /usr/bin/kumo-mcp belongs to the better-kumo package.
+install -Dm755 "$BIN" "$ROOTFS/usr/lib/kumo/kumo"
+install -Dm755 "$MCP" "$ROOTFS/usr/lib/kumo/kumo-mcp"
+mkdir -p "$ROOTFS/usr/bin" && ln -s ../lib/kumo/kumo "$ROOTFS/usr/bin/kumo"
 install -Dm644 "$ROOT/packaging/linux/kumo.desktop" "$ROOTFS/usr/share/applications/kumo.desktop"
 for size in 32 48 64 128 256 512; do
   install -Dm644 "$ROOT/packaging/kumo/linux/kumo-$size.png" "$ROOTFS/usr/share/icons/hicolor/${size}x${size}/apps/kumo.png"

@@ -676,7 +676,7 @@ as you. Instead of copying a message into the agent, say *"take Kirill's last me
 It runs on the computer where the agent runs. It needs a Kumospace sign-in and nothing else (Better Kumo doesn't have
 to be running).
 
-**Install.** Better Kumo from a release already includes it:
+**Install.** Better Kumo and Kumo from a release already include it:
 
 | Install | `kumo-mcp` |
 |---|---|
@@ -685,10 +685,15 @@ to be running).
 | Windows installer | `%LOCALAPPDATA%\Programs\Better Kumo\kumo-mcp.exe` |
 | Windows zip | `kumo-mcp.exe` next to `Better Kumo.exe` |
 | APT, Linux tarball | `/usr/bin/kumo-mcp`, or next to `better-kumo` |
+| Kumo, macOS (zip or Homebrew) | `/Applications/Kumo.app/Contents/MacOS/kumo-mcp` |
+| Kumo, Windows installer | `%LOCALAPPDATA%\Programs\Kumo\kumo-mcp.exe` |
+| Kumo, Windows zip | `kumo-mcp.exe` next to `Kumo.exe` |
+| Kumo, APT | `/usr/lib/kumo/kumo-mcp` (`/usr/bin/kumo-mcp` belongs to `better-kumo`, so both can be installed) |
+| Kumo, Linux tarball | next to `kumo` |
 | From source | `scripts/install-mcp.sh` (builds it into `~/.local/bin/kumo-mcp`) |
 
 **Sign in.** The first time it starts, it takes the sign-in from Kumospace desktop (started by Better Kumo, with the
-debugging port) or, failing that, from Better Kumo's own session. To do it by hand: `kumo-mcp login`. Check with
+debugging port) or, failing that, from the session of the Relay inside Better Kumo or Kumo. To do it by hand: `kumo-mcp login`. Check with
 `kumo-mcp check`: it prints who you are and how many conversations it sees.
 
 **Add it to your agent:**
