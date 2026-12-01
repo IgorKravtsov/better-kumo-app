@@ -12,6 +12,9 @@
 pub mod device;
 pub mod h264;
 pub mod ortc;
+pub mod room;
+pub mod roster;
 pub mod rtp;
 pub mod sdp;
+pub mod signal;
 pub mod transport;
