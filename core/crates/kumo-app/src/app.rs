@@ -299,6 +299,10 @@ pub struct Main {
     pub shortcuts_open: bool,
     /// Profile, photo, calendar and space administration (see `account`).
     pub account: crate::account::Account,
+    /// Build mode (see `build`).
+    pub build: crate::build::Build,
+    /// The furniture whose picture, text or link is showing.
+    pub shown: Option<crate::build::Shown>,
 }
 
 impl Main {
@@ -358,6 +362,8 @@ impl Main {
             pending_join: None,
             shortcuts_open: false,
             account: crate::account::Account::default(),
+            build: crate::build::Build::default(),
+            shown: None,
         }
     }
 
@@ -506,6 +512,8 @@ pub enum Message {
     CopyText(String),
     /// Profile, calendar and space administration.
     Account(crate::account::Msg),
+    /// Build mode and interactive furniture.
+    Build(crate::build::Msg),
     ImageLoaded(ImageKey, Result<Loaded, String>),
     // Sign-in
     Email(String),
@@ -829,6 +837,7 @@ impl App {
                 main.push_prompt(PromptKind::Follow, id.clone(), name.clone());
             }
             main.account.open(&main.office, None);
+            crate::build::demo_show(&mut main, &show);
             if show.contains("people") {
                 main.people_panel.go_mut(true, now);
                 main.selected_person = others.last().map(|(id, _)| id.clone());
@@ -980,7 +989,7 @@ impl App {
         }
     }
 
-    fn load_images(&mut self, keys: Vec<ImageKey>) -> Task<Message> {
+    pub(crate) fn load_images(&mut self, keys: Vec<ImageKey>) -> Task<Message> {
         let missing = self.images.missing(keys);
         Task::batch(missing.into_iter().map(|key| {
             let loader = self.images.loader();
@@ -996,6 +1005,7 @@ impl App {
             return Task::none();
         };
         let mut keys = ui::map::wanted_images(&m.office.map);
+        keys.extend(m.build.wanted_images());
         keys.extend(
             m.office
                 .people
@@ -1200,6 +1210,10 @@ impl App {
                 return iced::exit();
             }
             Message::Account(msg) => return self.update_account(msg),
+            Message::Build(msg) => {
+                let task = self.update_build(msg);
+                return Task::batch([task, self.want_office_images()]);
+            }
             Message::ImageLoaded(key, result) => {
                 let sprite = matches!(key.shape, Shape::Fit { .. });
                 self.images.finish(key, result);
@@ -1811,6 +1825,9 @@ impl App {
                 self.notify("Camera".into(), problem, false);
                 self.call = self.backend.calls.view();
             }
+            Event::Space(SpaceUpdate::OpenApp { furniture_id }) => {
+                return self.app_pushed(furniture_id);
+            }
             Event::Space(update) => self.on_space(update),
             Event::Chat(event) => return self.on_chat(event),
         }
@@ -2222,6 +2239,12 @@ impl App {
                 }
                 MapEvent::Door { zone, wall } => {
                     return self.update_main(Message::ToggleDoor(zone, wall));
+                }
+                MapEvent::Furniture(id) => {
+                    return self.update(Message::Build(crate::build::Msg::Interact(id)));
+                }
+                MapEvent::Build(action) => {
+                    return self.update(Message::Build(crate::build::Msg::Map(action)));
                 }
                 MapEvent::Person(id) => {
                     m.selected_person = Some(id);
@@ -2861,6 +2884,9 @@ pub fn shortcut(key: &Key) -> Option<Message> {
     };
     Some(match c.to_lowercase().as_str() {
         "o" => Message::ToggleMyDoor,
+        "e" => Message::Build(crate::build::Msg::Toggle),
+        "z" => Message::Build(crate::build::Msg::Undo),
+        "y" => Message::Build(crate::build::Msg::Redo),
         "h" => Message::GoHome,
         "m" => Message::ToggleMiniMap,
         "c" => Message::ToggleChat,

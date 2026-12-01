@@ -1,4 +1,5 @@
 pub mod account;
+pub mod build;
 pub mod chat;
 pub mod map;
 pub mod minimap;

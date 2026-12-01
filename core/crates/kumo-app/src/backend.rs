@@ -477,6 +477,118 @@ impl Backend {
         })
     }
 
+    /// Build mode's catalogs. The demo offers what is already on its Floor, and two plain
+    /// rooms.
+    pub fn build_catalogs(
+        &self,
+    ) -> impl Future<Output = Result<crate::build::Catalogs, String>> + Send + 'static + use<> {
+        use kumo_core::Catalog;
+        use kumo_core::space::build::{StockFurniture, StockWall, StockZone};
+        let api = self.api.clone();
+        let demo = self.space_snapshot_quiet().filter(|_| self.is_demo());
+        self.run(async move {
+            if let Some(state) = demo {
+                return Ok(crate::demo::catalogs(&state));
+            }
+            // Drafts are Kumospace staff's unfinished items (`includeDraft` is never sent).
+            let live = |v: &&serde_json::Value| v["isDraft"].as_bool() != Some(true);
+            let furniture = api
+                .stock_catalog(Catalog::Furniture)
+                .await
+                .map_err(|e| e.to_string())?;
+            let zones = api
+                .stock_catalog(Catalog::Zones)
+                .await
+                .map_err(|e| e.to_string())?;
+            let walls = api
+                .stock_catalog(Catalog::Walls)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(crate::build::Catalogs {
+                furniture: furniture
+                    .iter()
+                    .filter(live)
+                    .filter_map(StockFurniture::parse)
+                    .collect(),
+                zones: zones
+                    .iter()
+                    .filter(live)
+                    .filter_map(StockZone::parse)
+                    .collect(),
+                walls: walls
+                    .iter()
+                    .filter(live)
+                    .filter_map(StockWall::parse)
+                    .collect(),
+            })
+        })
+    }
+
+    /// A furniture edit; answers the new item's id for a creation. The demo applies it to
+    /// its own Floor.
+    pub fn edit_furniture(
+        &self,
+        space: String,
+        floor: String,
+        req: kumo_core::space::build::FurnitureRequest,
+        catalog: Arc<Vec<kumo_core::space::build::StockFurniture>>,
+    ) -> impl Future<Output = Result<Option<String>, String>> + Send + 'static + use<> {
+        let api = self.api.clone();
+        let demo = if self.is_demo() {
+            let id = crate::demo::new_id();
+            let mut answer = None;
+            self.demo_edit(|s| {
+                answer = kumo_core::space::build::apply_local(&mut s.map, &catalog, &req, &id);
+            });
+            Some(answer.ok_or_else(|| "That item is gone".to_string()))
+        } else {
+            None
+        };
+        self.run(async move {
+            if let Some(answer) = demo {
+                return answer.map(Some);
+            }
+            api.furniture(&space, &floor, &req)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn edit_zone(
+        &self,
+        space: String,
+        floor: String,
+        req: kumo_core::space::build::ZoneRequest,
+        templates: Arc<Vec<kumo_core::space::build::StockZone>>,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        let api = self.api.clone();
+        let demo = if self.is_demo() {
+            let id = crate::demo::new_id();
+            let mut done = false;
+            self.demo_edit(|s| {
+                done = kumo_core::space::build::apply_zone_local(&mut s.map, &templates, &req, &id);
+                if done {
+                    s.apply(kumo_core::ServerOp::Zones(serde_json::json!({})));
+                }
+            });
+            Some(if done {
+                Ok(())
+            } else {
+                Err("The demo cannot do that".to_string())
+            })
+        } else {
+            None
+        };
+        self.run(async move {
+            if let Some(answer) = demo {
+                return answer;
+            }
+            api.zone(&space, &floor, &req)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
     pub fn space_connected(&self) -> bool {
         self.space_snapshot_quiet().is_some_and(|s| s.connected)
     }

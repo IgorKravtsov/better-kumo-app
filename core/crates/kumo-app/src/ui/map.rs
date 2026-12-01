@@ -1,16 +1,19 @@
 //! The Floor, drawn on a canvas. World coordinates are Kumospace pixels; the camera maps them to
 //! the screen. Three layers: the static Floor (background, rooms, walls, furniture) from a
 //! cache that is redrawn only when the camera or the Floor changes, the avatars on every frame,
-//! and overhead furniture on top.
+//! and overhead furniture on top. The fog and build mode's outlines and previews are drawn
+//! with the labels.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use iced::mouse::{self, Cursor};
-use iced::widget::canvas::{self, Action, Cache, Frame, Geometry, Path, Stroke, Text};
+use iced::widget::canvas::{self, Action, Cache, Fill, Frame, Geometry, Path, Stroke, Text};
 use iced::widget::image::FilterMethod;
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, alignment, color};
-use kumo_core::space::{Avatar, FloorMap};
+use kumo_core::space::{Avatar, FloorMap, Fog, Furniture};
+
+use crate::build::{MapAction, Tab};
 
 use crate::icons::Icon;
 use crate::images::{Images, Key, Shape};
@@ -91,7 +94,47 @@ pub enum MapEvent {
         zone: String,
         wall: String,
     },
+    /// A click on interactive furniture.
+    Furniture(String),
+    /// Build mode.
+    Build(MapAction),
 }
+
+/// What is in hand in build mode, drawn under the cursor.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ghost {
+    Sprite {
+        url: String,
+        width: f64,
+        height: f64,
+    },
+    Room {
+        width: f64,
+        height: f64,
+    },
+}
+
+/// Build mode as the map needs it.
+pub struct BuildView<'a> {
+    pub tab: Tab,
+    pub selected: Option<&'a str>,
+    pub selected_zone: Option<&'a str>,
+    /// A tool is in hand: clicks place or set, they do not select.
+    pub tool: bool,
+    pub wall_tool: bool,
+    pub ghost: Option<Ghost>,
+}
+
+/// A press in build mode that may become a drag.
+#[derive(Debug, Clone)]
+enum Drag {
+    Furniture { id: String },
+    Zone { id: String },
+    Resize { id: String },
+}
+
+/// Resize handles are this many screen pixels around a room's bottom-right corner.
+const HANDLE: f32 = 14.0;
 
 /// Image keys the Floor needs, at the sizes it draws them.
 pub fn wanted_images(map: &FloorMap) -> Vec<Key> {
@@ -178,6 +221,10 @@ pub struct FloorView<'a> {
     /// Off: one click walks (the official app's "double-click to move" setting).
     pub double_click_to_walk: bool,
     pub layer: Layer,
+    /// Hosts see kiosks.
+    pub host: bool,
+    /// Build mode is on.
+    pub build: Option<BuildView<'a>>,
 }
 
 /// The Floor is drawn as four stacked canvases, because iced draws all meshes of a layer
@@ -201,6 +248,12 @@ pub struct Interaction {
     hovered: Option<String>,
     /// The Door under the cursor: Zone and wall segment.
     hovered_door: Option<(String, String)>,
+    /// Interactive furniture (or, in build mode, any furniture) under the cursor.
+    hovered_furniture: Option<String>,
+    /// Where the cursor is, for build mode's preview.
+    cursor: Option<Point>,
+    /// Build mode: what the press holds, and where it started (world).
+    drag: Option<(Drag, Point)>,
 }
 
 impl FloorView<'_> {
@@ -228,6 +281,411 @@ impl FloorView<'_> {
         self.map
             .door_at(f64::from(world.x), f64::from(world.y))
             .map(|(z, w)| (z.id.clone(), w.id.clone()))
+    }
+
+    fn furniture_under(&self, size: Size, screen: Point) -> Option<&Furniture> {
+        let world = self.camera.to_world(size, screen);
+        let f = self
+            .map
+            .furniture_at(f64::from(world.x), f64::from(world.y), self.host)?;
+        (self.build.is_some() || f.interactive()).then_some(f)
+    }
+
+    /// Any wall segment under a point (build mode's wall tool).
+    fn wall_under(&self, size: Size, screen: Point) -> Option<(String, String)> {
+        let world = self.camera.to_world(size, screen);
+        let (x, y) = (f64::from(world.x), f64::from(world.y));
+        self.map.zones.values().find_map(|z| {
+            z.walls
+                .iter()
+                .find(|w| !w.corner && w.contains(x, y))
+                .map(|w| (z.id.clone(), w.id.clone()))
+        })
+    }
+
+    /// The room whose bottom-right corner is under the cursor (build mode's resize).
+    fn handle_under(&self, size: Size, screen: Point) -> Option<String> {
+        self.map
+            .zones
+            .values()
+            .find(|z| {
+                let corner = self.camera.to_screen(
+                    size,
+                    Point::new((z.x + z.width) as f32, (z.y + z.height) as f32),
+                );
+                corner.distance(screen) <= HANDLE
+            })
+            .map(|z| z.id.clone())
+    }
+
+    fn footprint(&self, size: Size, f: &Furniture, dx: f32, dy: f32) -> Rectangle {
+        let (w, h) = if f.width > 0.0 && f.height > 0.0 {
+            (f.width, f.height)
+        } else {
+            (f.img_width, f.img_height)
+        };
+        self.camera
+            .rect(size, f.x + f64::from(dx), f.y + f64::from(dy), w, h)
+    }
+
+    /// The web client's fog: black at 30 % over what you cannot hear. One path, wound so
+    /// that the non-zero rule leaves the clear part out: the Floor clockwise, the clear
+    /// circle the other way, rooms clockwise again.
+    fn draw_fog(&self, frame: &mut Frame, size: Size) {
+        let me = self
+            .map
+            .me()
+            .map(|a| self.position(a))
+            .map(|p| (f64::from(p.x), f64::from(p.y)));
+        let fog = self.map.fog(me);
+        let Some(floor) = self.map.current_floor() else {
+            return;
+        };
+        let cam = self.camera;
+        let screen_rect =
+            |x: f64, y: f64, w: f64, h: f64| cam.rect(size, x + w / 2.0, y + h / 2.0, w, h);
+        let color = Color {
+            a: kumo_core::space::floor::FOG_ALPHA,
+            ..Color::BLACK
+        };
+        let floor_rect = screen_rect(0.0, 0.0, floor.width, floor.height);
+        let path = match fog {
+            Fog::Clear => return,
+            Fog::OutsideRoom { x, y, w, h } => Path::new(|p| {
+                clockwise(p, floor_rect);
+                counter_clockwise(p, screen_rect(x, y, w, h));
+            }),
+            Fog::Earshot { x, y, r } => Path::new(|p| {
+                // The Floor, grown to hold the circle when you stand near its edge.
+                let c = cam.to_screen(size, Point::new(x as f32, y as f32));
+                let r = r as f32 * cam.zoom;
+                let all = floor_rect.union(&Rectangle::new(
+                    Point::new(c.x - r, c.y - r),
+                    Size::new(2.0 * r, 2.0 * r),
+                ));
+                clockwise(p, all);
+                const STEPS: usize = 72;
+                for i in 0..=STEPS {
+                    let a = -(i as f32) / STEPS as f32 * std::f32::consts::TAU;
+                    let q = Point::new(c.x + r * a.cos(), c.y + r * a.sin());
+                    if i == 0 {
+                        p.move_to(q);
+                    } else {
+                        p.line_to(q);
+                    }
+                }
+                p.close();
+                for z in self.map.zones.values() {
+                    clockwise(p, screen_rect(z.x, z.y, z.width, z.height));
+                }
+            }),
+            Fog::Rooms => Path::new(|p| {
+                for z in self.map.zones.values() {
+                    clockwise(p, screen_rect(z.x, z.y, z.width, z.height));
+                }
+            }),
+        };
+        frame.fill(
+            &path,
+            Fill {
+                style: color.into(),
+                rule: canvas::fill::Rule::NonZero,
+            },
+        );
+    }
+
+    /// Hover on interactive furniture (the web client's white overlay), and in build mode the
+    /// selection, the drag in progress and the item in hand.
+    fn draw_furniture_marks(&self, frame: &mut Frame, size: Size, state: &Interaction) {
+        let white = Stroke::default().with_width(3.0).with_color(Color::WHITE);
+        let primary = Stroke::default()
+            .with_width(2.5)
+            .with_color(theme::t().primary);
+        let hovered = state
+            .hovered_furniture
+            .as_deref()
+            .and_then(|id| self.map.furniture_by_id(id));
+        let Some(build) = &self.build else {
+            if let Some(f) = hovered {
+                let r = self.footprint(size, f, 0.0, 0.0);
+                let path = Path::rounded_rectangle(
+                    r.position(),
+                    r.size(),
+                    (12.0 * self.camera.zoom).into(),
+                );
+                frame.fill(
+                    &path,
+                    Color {
+                        a: 0.4,
+                        ..Color::WHITE
+                    },
+                );
+                frame.stroke(&path, white);
+            }
+            return;
+        };
+        let world = state.cursor.map(|c| self.camera.to_world(size, c));
+        let moved = |from: Point| world.map_or(Vector::ZERO, |w| w - from);
+        match build.tab {
+            Tab::Furniture => {
+                if let Some(f) = hovered.filter(|_| !build.tool) {
+                    let r = self.footprint(size, f, 0.0, 0.0);
+                    frame.stroke(
+                        &Path::rectangle(r.position(), r.size()),
+                        Stroke::default().with_width(1.5).with_color(Color::WHITE),
+                    );
+                }
+                if let Some(f) = build.selected.and_then(|id| self.map.furniture_by_id(id)) {
+                    let r = self.footprint(size, f, 0.0, 0.0);
+                    frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+                }
+                if let Some((Drag::Furniture { id }, from)) = &state.drag
+                    && let Some(f) = self.map.furniture_by_id(id)
+                    && state.dragging
+                {
+                    let d = moved(*from);
+                    let r = self.camera.rect(
+                        size,
+                        f.x + f64::from(d.x),
+                        f.y + f64::from(d.y),
+                        f.img_width,
+                        f.img_height,
+                    );
+                    if let Some(img) =
+                        sprite_image(self.images, &f.image_url, f.img_width, f.img_height)
+                    {
+                        frame
+                            .draw_image(r, canvas::Image::new(img.handle.clone()).opacity(0.7_f32));
+                    }
+                    let r = self.footprint(size, f, d.x, d.y);
+                    frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+                }
+            }
+            Tab::Rooms => {
+                for z in self.map.zones.values() {
+                    let r = self.camera.rect(
+                        size,
+                        z.x + z.width / 2.0,
+                        z.y + z.height / 2.0,
+                        z.width,
+                        z.height,
+                    );
+                    let selected = build.selected_zone == Some(z.id.as_str());
+                    frame.stroke(
+                        &Path::rectangle(r.position(), r.size()),
+                        if selected {
+                            primary
+                        } else {
+                            Stroke::default().with_width(1.0).with_color(Color {
+                                a: 0.7,
+                                ..Color::WHITE
+                            })
+                        },
+                    );
+                    let corner = Point::new(r.x + r.width, r.y + r.height);
+                    frame.fill(
+                        &Path::circle(corner, 6.0),
+                        if selected {
+                            theme::t().primary
+                        } else {
+                            Color::WHITE
+                        },
+                    );
+                }
+                if let Some((drag, from)) = &state.drag
+                    && state.dragging
+                {
+                    let d = moved(*from);
+                    let outline = match drag {
+                        Drag::Zone { id } => self.map.zones.get(id).map(|z| {
+                            let x = kumo_core::space::build::snap(
+                                z.x + f64::from(d.x),
+                                kumo_core::space::build::GRID,
+                            );
+                            let y = kumo_core::space::build::snap(
+                                z.y + f64::from(d.y),
+                                kumo_core::space::build::GRID,
+                            );
+                            (x, y, z.width, z.height)
+                        }),
+                        Drag::Resize { id } => self.map.zones.get(id).map(|z| {
+                            let step = kumo_core::space::build::ROOM_STEP;
+                            let w = kumo_core::space::build::snap(z.width + f64::from(d.x), step)
+                                .max(step);
+                            let h = kumo_core::space::build::snap(z.height + f64::from(d.y), step)
+                                .max(step);
+                            (z.x, z.y, w, h)
+                        }),
+                        Drag::Furniture { .. } => None,
+                    };
+                    if let Some((x, y, w, h)) = outline {
+                        let r = self.camera.rect(size, x + w / 2.0, y + h / 2.0, w, h);
+                        frame.fill_rectangle(
+                            r.position(),
+                            r.size(),
+                            Color {
+                                a: 0.15,
+                                ..theme::t().primary
+                            },
+                        );
+                        frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+                    }
+                }
+            }
+        }
+        if build.wall_tool
+            && let Some(c) = state.cursor
+            && let Some((zone, wall)) = self.wall_under(size, c)
+            && let Some(w) = self
+                .map
+                .zones
+                .get(&zone)
+                .and_then(|z| z.walls.iter().find(|w| w.id == wall))
+        {
+            let r = self.camera.rect(size, w.x, w.y, w.width, w.height);
+            frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+        }
+        if let (Some(ghost), Some(w)) = (&build.ghost, world) {
+            let (x, y) = (f64::from(w.x), f64::from(w.y));
+            match ghost {
+                Ghost::Sprite { url, width, height } => {
+                    let r = self.camera.rect(size, x, y, *width, *height);
+                    match sprite_image(self.images, url, *width, *height) {
+                        Some(img) => frame
+                            .draw_image(r, canvas::Image::new(img.handle.clone()).opacity(0.7_f32)),
+                        None => frame.stroke(&Path::rectangle(r.position(), r.size()), primary),
+                    }
+                }
+                Ghost::Room { width, height } => {
+                    let r = self.camera.rect(size, x, y, *width, *height);
+                    frame.fill_rectangle(
+                        r.position(),
+                        r.size(),
+                        Color {
+                            a: 0.15,
+                            ..theme::t().primary
+                        },
+                    );
+                    frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+                }
+            }
+        }
+    }
+
+    /// Build mode's mouse: drag furniture or rooms, resize rooms by their corner, click to
+    /// select or to use the tool in hand. Dragging anything else pans.
+    fn update_build(
+        &self,
+        build: &BuildView<'_>,
+        state: &mut Interaction,
+        event: &mouse::Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<MapEvent>> {
+        let size = bounds.size();
+        let publish = |a: MapAction| Some(Action::publish(MapEvent::Build(a)).and_capture());
+        match event {
+            mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                let at = cursor.position_in(bounds)?;
+                let world = self.camera.to_world(size, at);
+                state.pressed = Some(at);
+                state.dragging = false;
+                state.drag = if build.tool {
+                    None
+                } else {
+                    match build.tab {
+                        Tab::Furniture => self
+                            .furniture_under(size, at)
+                            .map(|f| Drag::Furniture { id: f.id.clone() }),
+                        Tab::Rooms => self
+                            .handle_under(size, at)
+                            .map(|id| Drag::Resize { id })
+                            .or_else(|| {
+                                self.map
+                                    .zone_at(f64::from(world.x), f64::from(world.y))
+                                    .map(|z| Drag::Zone { id: z.id.clone() })
+                            }),
+                    }
+                }
+                .map(|d| (d, world));
+                Some(Action::capture())
+            }
+            mouse::Event::CursorMoved { .. } => {
+                let at = cursor.position_in(bounds);
+                state.cursor = at;
+                if let (Some(from), Some(at)) = (state.pressed, at) {
+                    if state.dragging || from.distance(at) > 4.0 {
+                        state.dragging = true;
+                        if state.drag.is_some() {
+                            return Some(Action::request_redraw().and_capture());
+                        }
+                        state.pressed = Some(at);
+                        return Some(Action::publish(MapEvent::Pan(at - from)).and_capture());
+                    }
+                    return None;
+                }
+                let hovered = match build.tab {
+                    Tab::Furniture => at
+                        .and_then(|p| self.furniture_under(size, p))
+                        .map(|f| f.id.clone()),
+                    Tab::Rooms => None,
+                };
+                if hovered != state.hovered_furniture || build.tool || build.tab == Tab::Rooms {
+                    state.hovered_furniture = hovered;
+                    return Some(Action::request_redraw());
+                }
+                None
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left) => {
+                let pressed = state.pressed.take()?;
+                let drag = state.drag.take();
+                let at = cursor.position_in(bounds).unwrap_or(pressed);
+                let world = self.camera.to_world(size, at);
+                if std::mem::take(&mut state.dragging) {
+                    let Some((drag, from)) = drag else {
+                        return Some(Action::capture());
+                    };
+                    let d = world - from;
+                    return match drag {
+                        Drag::Furniture { id } => {
+                            let f = self.map.furniture_by_id(&id)?;
+                            publish(MapAction::MoveFurniture {
+                                id,
+                                to: Point::new(f.x as f32 + d.x, f.y as f32 + d.y),
+                            })
+                        }
+                        Drag::Zone { id } => publish(MapAction::MoveZone { id, by: d }),
+                        Drag::Resize { id } => {
+                            let z = self.map.zones.get(&id)?;
+                            publish(MapAction::ResizeZone {
+                                id,
+                                size: Size::new(z.width as f32 + d.x, z.height as f32 + d.y),
+                            })
+                        }
+                    };
+                }
+                if build.wall_tool {
+                    return match self.wall_under(size, at) {
+                        Some((zone, wall)) => publish(MapAction::Wall { zone, wall }),
+                        None => Some(Action::capture()),
+                    };
+                }
+                if build.tool {
+                    return publish(MapAction::Click(world));
+                }
+                match build.tab {
+                    Tab::Furniture => publish(MapAction::SelectFurniture(
+                        self.furniture_under(size, at).map(|f| f.id.clone()),
+                    )),
+                    Tab::Rooms => publish(MapAction::SelectZone(
+                        self.map
+                            .zone_at(f64::from(world.x), f64::from(world.y))
+                            .map(|z| z.id.clone()),
+                    )),
+                }
+            }
+            _ => None,
+        }
     }
 
     /// A closed Door gets the official app's closed-door glyph; the hovered Door a ring.
@@ -340,7 +798,7 @@ impl FloorView<'_> {
             .map
             .furniture
             .iter()
-            .filter(|f| f.elevation < OVERHEAD_ELEVATION)
+            .filter(|f| f.elevation < OVERHEAD_ELEVATION && f.visible_to(self.host))
         {
             sprites.push((f.depth(floor.height), Sprite::Item(f)));
         }
@@ -425,7 +883,7 @@ impl FloorView<'_> {
             .map
             .furniture
             .iter()
-            .filter(|f| f.elevation >= OVERHEAD_ELEVATION)
+            .filter(|f| f.elevation >= OVERHEAD_ELEVATION && f.visible_to(self.host))
             .collect();
         let height = self.map.current_floor().map_or(0.0, |f| f.height);
         items.sort_by(|a, b| a.depth(height).total_cmp(&b.depth(height)));
@@ -692,6 +1150,23 @@ fn tiles(
     });
 }
 
+/// A rectangle as a closed path, clockwise on screen (y grows downwards).
+fn clockwise(p: &mut canvas::path::Builder, r: Rectangle) {
+    p.move_to(Point::new(r.x, r.y));
+    p.line_to(Point::new(r.x + r.width, r.y));
+    p.line_to(Point::new(r.x + r.width, r.y + r.height));
+    p.line_to(Point::new(r.x, r.y + r.height));
+    p.close();
+}
+
+fn counter_clockwise(p: &mut canvas::path::Builder, r: Rectangle) {
+    p.move_to(Point::new(r.x, r.y));
+    p.line_to(Point::new(r.x, r.y + r.height));
+    p.line_to(Point::new(r.x + r.width, r.y + r.height));
+    p.line_to(Point::new(r.x + r.width, r.y));
+    p.close();
+}
+
 fn label(frame: &mut Frame, text: &str, at: Point, size: f32, bg: Color, fg: Color) {
     let width = text.chars().count() as f32 * size * 0.58 + 12.0;
     let height = size + 8.0;
@@ -756,6 +1231,11 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
             return None;
         };
         let size = bounds.size();
+        if let Some(build) = &self.build
+            && !matches!(event, mouse::Event::WheelScrolled { .. })
+        {
+            return self.update_build(build, state, event, bounds, cursor);
+        }
         match event {
             mouse::Event::WheelScrolled { delta } => {
                 let at = cursor.position_in(bounds)?;
@@ -796,9 +1276,17 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                     (None, Some(p)) => self.door_under(size, p),
                     _ => None,
                 };
-                if hovered != state.hovered || door != state.hovered_door {
+                let furniture = match (&hovered, &door, at) {
+                    (None, None, Some(p)) => self.furniture_under(size, p).map(|f| f.id.clone()),
+                    _ => None,
+                };
+                if hovered != state.hovered
+                    || door != state.hovered_door
+                    || furniture != state.hovered_furniture
+                {
                     state.hovered = hovered;
                     state.hovered_door = door;
+                    state.hovered_furniture = furniture;
                     return Some(Action::request_redraw());
                 }
                 None
@@ -816,6 +1304,10 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 if let Some((zone, wall)) = self.door_under(size, at) {
                     state.last_click = None;
                     return Some(Action::publish(MapEvent::Door { zone, wall }).and_capture());
+                }
+                if let Some(f) = self.furniture_under(size, at) {
+                    state.last_click = None;
+                    return Some(Action::publish(MapEvent::Furniture(f.id.clone())).and_capture());
                 }
                 if !self.double_click_to_walk {
                     let world = self.camera.to_world(size, at);
@@ -862,6 +1354,10 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
             ],
             Layer::Labels => {
                 let mut frame = Frame::new(renderer, size);
+                if self.build.is_none() {
+                    self.draw_fog(&mut frame, size);
+                }
+                self.draw_furniture_marks(&mut frame, size, state);
                 self.draw_room_names(&mut frame, size);
                 self.draw_doors(&mut frame, size, state.hovered_door.as_ref());
                 self.draw_labels(&mut frame, size);
@@ -889,9 +1385,23 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         if state.dragging {
             return mouse::Interaction::Grabbing;
         }
+        if let Some(build) = &self.build {
+            return match cursor.position_in(bounds) {
+                Some(_) if build.tool => mouse::Interaction::Crosshair,
+                Some(p)
+                    if build.tab == Tab::Rooms && self.handle_under(bounds.size(), p).is_some() =>
+                {
+                    mouse::Interaction::ResizingDiagonallyDown
+                }
+                Some(_) if state.hovered_furniture.is_some() => mouse::Interaction::Grab,
+                Some(_) => mouse::Interaction::default(),
+                None => mouse::Interaction::default(),
+            };
+        }
         match cursor.position_in(bounds) {
             Some(p) if self.avatar_under(bounds.size(), p).is_some() => mouse::Interaction::Pointer,
             Some(_) if state.hovered_door.is_some() => mouse::Interaction::Pointer,
+            Some(_) if state.hovered_furniture.is_some() => mouse::Interaction::Pointer,
             Some(_) => mouse::Interaction::Crosshair,
             None => mouse::Interaction::default(),
         }

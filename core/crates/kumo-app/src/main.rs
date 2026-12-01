@@ -9,6 +9,7 @@ mod anim;
 mod app;
 mod backend;
 mod bridge;
+mod build;
 mod bundled;
 mod calls;
 #[cfg(feature = "calls")]

@@ -299,6 +299,9 @@ fn map_view<'a>(
         ]
         .into();
     }
+    let role = m.office.my_role();
+    let host = kumo_core::admin::is_admin(role) || role == Some("floorManager");
+    let can_build = kumo_core::space::build::can_build(role);
     let layer = |layer: Layer| -> Element<'a, MapEvent> {
         Canvas::new(FloorView {
             map,
@@ -315,6 +318,15 @@ fn map_view<'a>(
             walk_target: m.walk_target.map(|(p, _)| p),
             double_click_to_walk: app.settings.double_click_to_walk,
             layer,
+            host,
+            build: m.build.on.then(|| crate::ui::map::BuildView {
+                tab: m.build.tab,
+                selected: m.build.selected.as_deref(),
+                selected_zone: m.build.selected_zone.as_deref(),
+                tool: m.build.tool.is_some(),
+                wall_tool: matches!(m.build.tool, Some(crate::build::Tool::Wall { .. })),
+                ghost: m.build.ghost(),
+            }),
         })
         .width(Length::Fill)
         .height(Length::Fill)
@@ -380,6 +392,18 @@ fn map_view<'a>(
             Some(Message::ToggleMyDoor),
             hint,
             !zone.open,
+        )));
+    }
+    if can_build {
+        controls = controls.push(card(view_button(
+            Icon::Hammer,
+            Some(Message::Build(crate::build::Msg::Toggle)),
+            if m.build.on {
+                "Leave build mode (E)"
+            } else {
+                "Build mode (E)"
+            },
+            m.build.on,
         )));
     }
     controls = controls
@@ -602,6 +626,34 @@ fn map_view<'a>(
                 .padding(14)
                 .align_x(alignment::Horizontal::Right)
                 .align_y(alignment::Vertical::Bottom)
+                .into(),
+        );
+    }
+    if m.build.on {
+        layers.push(
+            container(crate::ui::build::panel(app, m))
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 64.0,
+                    left: 12.0,
+                    bottom: 90.0,
+                    right: 0.0,
+                })
+                .into(),
+        );
+    }
+    if let Some(card) = crate::ui::build::shown(app, m) {
+        layers.push(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 180.0,
+                    bottom: 96.0,
+                    ..Padding::ZERO
+                })
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
                 .into(),
         );
     }

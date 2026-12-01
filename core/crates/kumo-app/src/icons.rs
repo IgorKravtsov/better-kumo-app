@@ -10,6 +10,11 @@ use crate::theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
+    Hammer,
+    UndoTwo,
+    RedoTwo,
+    RotateCcw,
+    RotateCw,
     ArrowLeft,
     Bell,
     Calendar,
@@ -67,7 +72,12 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 54] = [
+    const ALL: [Icon; 59] = [
+        Icon::Hammer,
+        Icon::UndoTwo,
+        Icon::RedoTwo,
+        Icon::RotateCcw,
+        Icon::RotateCw,
         Icon::ArrowLeft,
         Icon::Bell,
         Icon::Calendar,
@@ -126,6 +136,11 @@ impl Icon {
 
     fn bytes(self) -> &'static [u8] {
         match self {
+            Icon::Hammer => include_bytes!("../assets/icons/hammer.svg"),
+            Icon::UndoTwo => include_bytes!("../assets/icons/undo-2.svg"),
+            Icon::RedoTwo => include_bytes!("../assets/icons/redo-2.svg"),
+            Icon::RotateCcw => include_bytes!("../assets/icons/rotate-ccw.svg"),
+            Icon::RotateCw => include_bytes!("../assets/icons/rotate-cw.svg"),
             Icon::ArrowLeft => include_bytes!("../assets/icons/arrow-left.svg"),
             Icon::Bell => include_bytes!("../assets/icons/bell.svg"),
             Icon::Calendar => include_bytes!("../assets/icons/calendar.svg"),
