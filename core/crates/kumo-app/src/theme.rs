@@ -3,11 +3,10 @@
 //! control radius, Inter. The active palette is global (`set_dark`), so every style and view
 //! reads the same tokens through `t()`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
 
 use iced::widget::{button, container, scrollable, svg, text_input, toggler};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color, theme};
-use serde::{Deserialize, Serialize};
 
 // ----- Type -----
 
@@ -36,36 +35,7 @@ pub const TITLE: f32 = 14.0;
 
 // ----- Palettes -----
 
-/// How the user wants Kumo to look.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemeMode {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
-impl ThemeMode {
-    pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ThemeMode::System => "System",
-            ThemeMode::Light => "Light",
-            ThemeMode::Dark => "Dark",
-        }
-    }
-
-    pub fn is_dark(self, system_dark: bool) -> bool {
-        match self {
-            ThemeMode::System => system_dark,
-            ThemeMode::Light => false,
-            ThemeMode::Dark => true,
-        }
-    }
-}
-
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tokens {
     pub dark: bool,
     pub background: Color,
@@ -77,6 +47,8 @@ pub struct Tokens {
     pub subtle: Color,
     pub primary: Color,
     pub primary_hover: Color,
+    /// Text and icons on the primary colour: white, or near-black on a light accent.
+    pub on_primary: Color,
     pub link: Color,
     pub destructive: Color,
     pub mention: Color,
@@ -95,7 +67,7 @@ pub struct Tokens {
     ink: Color,
 }
 
-const DARK: Tokens = Tokens {
+pub const DARK: Tokens = Tokens {
     dark: true,
     background: color!(0x000000),
     card: color!(0x111111),
@@ -105,6 +77,7 @@ const DARK: Tokens = Tokens {
     subtle: color!(0x737373),
     primary: color!(0x346bf1),
     primary_hover: color!(0x4a7cf3),
+    on_primary: Color::WHITE,
     link: color!(0x6b93f5),
     destructive: color!(0xef4444),
     mention: color!(0xfbbf24),
@@ -121,7 +94,7 @@ const DARK: Tokens = Tokens {
 };
 
 /// T3 Code's light theme: zinc greys, a white card, a deeper blue.
-const LIGHT: Tokens = Tokens {
+pub const LIGHT: Tokens = Tokens {
     dark: false,
     background: color!(0xfcfcfd),
     card: color!(0xf7f7f8),
@@ -131,6 +104,7 @@ const LIGHT: Tokens = Tokens {
     subtle: color!(0xa1a1aa),
     primary: color!(0x1b4ed8),
     primary_hover: color!(0x2c5ee6),
+    on_primary: Color::WHITE,
     link: color!(0x1b4ed8),
     destructive: color!(0xdc2626),
     mention: color!(0xb45309),
@@ -146,18 +120,126 @@ const LIGHT: Tokens = Tokens {
     ink: Color::BLACK,
 };
 
-static IS_DARK: AtomicBool = AtomicBool::new(true);
+static CURRENT: RwLock<Tokens> = RwLock::new(DARK);
 
-pub fn set_dark(dark: bool) {
-    IS_DARK.store(dark, Ordering::Relaxed);
+/// Makes `tokens` the active palette.
+pub fn set_tokens(tokens: Tokens) {
+    if let Ok(mut current) = CURRENT.write() {
+        *current = tokens;
+    }
 }
 
-/// The active palette.
-pub fn t() -> &'static Tokens {
-    if IS_DARK.load(Ordering::Relaxed) {
-        &DARK
+/// The active palette (a small `Copy` value).
+pub fn t() -> Tokens {
+    CURRENT.read().map(|c| *c).unwrap_or(DARK)
+}
+
+/// The colours a theme is made of; every other token is derived from them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Base {
+    pub dark: bool,
+    pub background: Color,
+    /// Sidebar, panels and cards.
+    pub surface: Color,
+    pub text: Color,
+    pub accent: Color,
+}
+
+/// Relative luminance (WCAG).
+pub fn luminance(c: Color) -> f32 {
+    let lin = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// White or near-black, whichever reads better on `bg`.
+pub fn on(bg: Color) -> Color {
+    let dark_text = color!(0x0b0b0c);
+    let contrast = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+    let l = luminance(bg);
+    if contrast(l, 1.0) >= contrast(l, luminance(dark_text)) {
+        Color::WHITE
     } else {
-        &LIGHT
+        dark_text
+    }
+}
+
+pub fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+impl Tokens {
+    /// A full palette from four colours, with T3 Code's proportions: hairlines and fills are
+    /// the text colour at low alpha, secondary text is the text mixed into the background.
+    pub fn derive(b: Base) -> Tokens {
+        let ink = |a: f32| Color { a, ..b.text };
+        let popover = if b.dark {
+            mix(b.surface, Color::WHITE, 0.02)
+        } else {
+            mix(b.surface, Color::WHITE, 0.7)
+        };
+        Tokens {
+            dark: b.dark,
+            background: b.background,
+            card: b.surface,
+            popover,
+            foreground: b.text,
+            muted: mix(b.text, b.background, 0.38),
+            subtle: mix(b.text, b.background, 0.56),
+            primary: b.accent,
+            primary_hover: mix(b.accent, Color::WHITE, 0.12),
+            on_primary: on(b.accent),
+            link: if b.dark {
+                mix(b.accent, Color::WHITE, 0.25)
+            } else {
+                b.accent
+            },
+            destructive: if b.dark {
+                color!(0xef4444)
+            } else {
+                color!(0xdc2626)
+            },
+            mention: if b.dark {
+                color!(0xfbbf24)
+            } else {
+                color!(0xb45309)
+            },
+            border: ink(if b.dark { 0.09 } else { 0.11 }),
+            input: ink(if b.dark { 0.13 } else { 0.18 }),
+            hover: ink(if b.dark { 0.05 } else { 0.06 }),
+            selected: ink(if b.dark { 0.08 } else { 0.09 }),
+            field: if b.dark {
+                ink(0.03)
+            } else {
+                mix(b.background, Color::WHITE, 0.8)
+            },
+            floating: popover,
+            map_bg: mix(b.background, b.text, 0.04),
+            scrim: Color::from_rgba(0.0, 0.0, 0.0, if b.dark { 0.55 } else { 0.28 }),
+            shadow: Color::from_rgba(0.0, 0.0, 0.0, if b.dark { 0.5 } else { 0.14 }),
+            ink: if b.dark { Color::WHITE } else { Color::BLACK },
+        }
+    }
+
+    /// The four colours this palette shows in a theme preview and starts an editor from.
+    pub fn base(&self) -> Base {
+        Base {
+            dark: self.dark,
+            background: self.background,
+            surface: self.card,
+            text: self.foreground,
+            accent: self.primary,
+        }
     }
 }
 
@@ -420,13 +502,13 @@ pub fn primary(_: &Theme, status: button::Status) -> button::Style {
     match status {
         button::Status::Disabled => base(
             Some(alpha(tk.primary, 0.4)),
-            alpha(Color::WHITE, 0.7),
+            alpha(tk.on_primary, 0.7),
             None,
             RADIUS,
         ),
-        button::Status::Hovered => base(Some(tk.primary_hover), Color::WHITE, Some(hi), RADIUS),
-        button::Status::Pressed => base(Some(alpha(tk.primary, 0.85)), Color::WHITE, None, RADIUS),
-        button::Status::Active => base(Some(tk.primary), Color::WHITE, Some(hi), RADIUS),
+        button::Status::Hovered => base(Some(tk.primary_hover), tk.on_primary, Some(hi), RADIUS),
+        button::Status::Pressed => base(Some(alpha(tk.primary, 0.85)), tk.on_primary, None, RADIUS),
+        button::Status::Active => base(Some(tk.primary), tk.on_primary, Some(hi), RADIUS),
     }
 }
 
@@ -649,10 +731,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modes_resolve() {
-        assert!(ThemeMode::Dark.is_dark(false));
-        assert!(!ThemeMode::Light.is_dark(true));
-        assert!(ThemeMode::System.is_dark(true));
-        assert!(!ThemeMode::System.is_dark(false));
+    fn text_on_the_accent_stays_readable() {
+        assert_eq!(on(color!(0x346bf1)), Color::WHITE);
+        assert_ne!(
+            on(color!(0x2dd4bf)),
+            Color::WHITE,
+            "light teal takes dark text"
+        );
+        assert_ne!(on(color!(0xfbbf24)), Color::WHITE);
+    }
+
+    #[test]
+    fn derived_palettes_keep_contrast() {
+        let dark = Tokens::derive(DARK.base());
+        assert!(dark.dark);
+        assert_eq!(dark.background, DARK.background);
+        // Secondary text sits between the text and the background.
+        assert!(dark.muted.r < dark.foreground.r && dark.muted.r > dark.background.r);
+        let light = Tokens::derive(LIGHT.base());
+        assert!(light.subtle.r > light.foreground.r);
+        assert_eq!(light.ink, Color::BLACK);
     }
 }

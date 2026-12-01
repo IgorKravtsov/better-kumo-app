@@ -7,7 +7,7 @@ use iced::widget::{
     Id, Space, button, column, container, image, mouse_area, rich_text, row, scrollable, text,
     text_input,
 };
-use iced::{Alignment, Color, Element, Font, Length, font};
+use iced::{Alignment, Element, Font, Length, font};
 use kumo_core::chat::markdown::{self, Inline};
 use kumo_core::chat::{ChannelCategory, ChannelRow, MessageRow, MessageState};
 
@@ -180,7 +180,7 @@ fn composer_card<'a>(m: &'a Main, title: &'a str, typing: String) -> Element<'a,
                         Icon::SendHorizontal,
                         15.0,
                         if can_send {
-                            Color::WHITE
+                            theme::t().on_primary
                         } else {
                             theme::t().subtle
                         }

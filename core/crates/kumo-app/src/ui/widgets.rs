@@ -87,7 +87,7 @@ pub fn badge<'a, M: 'a>(count: u64, strong: bool) -> Element<'a, M> {
         count.to_string()
     };
     let (bg, fg) = if strong {
-        (theme::t().primary, Color::WHITE)
+        (theme::t().primary, theme::t().on_primary)
     } else {
         (theme::tint(0.1), theme::t().foreground)
     };

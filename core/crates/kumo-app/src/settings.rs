@@ -35,7 +35,9 @@ pub struct Settings {
     pub notify_floor_entries: bool,
     pub show_names: bool,
     pub zoom: f32,
-    pub theme: crate::theme::ThemeMode,
+    /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
+    pub theme: String,
+    pub custom_themes: Vec<crate::themes::CustomTheme>,
 }
 
 impl Default for Settings {
@@ -48,7 +50,8 @@ impl Default for Settings {
             notify_floor_entries: false,
             show_names: true,
             zoom: 0.5,
-            theme: crate::theme::ThemeMode::System,
+            theme: crate::themes::SYSTEM.into(),
+            custom_themes: Vec::new(),
         }
     }
 }

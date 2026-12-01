@@ -15,6 +15,7 @@ mod notify;
 mod paths;
 mod settings;
 mod theme;
+mod themes;
 mod ui;
 
 #[global_allocator]

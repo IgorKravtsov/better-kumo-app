@@ -14,17 +14,22 @@ use crate::ui::widgets::{avatar, avatar_with_status, badge, dot, hline, muted, s
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let header = container(
         row![
-            container(text("K").size(13).font(theme::SEMIBOLD).color(Color::WHITE))
-                .center_x(24)
-                .center_y(24)
-                .style(|_| container::Style {
-                    background: Some(theme::t().primary.into()),
-                    border: iced::Border {
-                        radius: 6.0.into(),
-                        ..iced::Border::default()
-                    },
-                    ..container::Style::default()
-                }),
+            container(
+                text("K")
+                    .size(13)
+                    .font(theme::SEMIBOLD)
+                    .color(theme::t().on_primary)
+            )
+            .center_x(24)
+            .center_y(24)
+            .style(|_| container::Style {
+                background: Some(theme::t().primary.into()),
+                border: iced::Border {
+                    radius: 6.0.into(),
+                    ..iced::Border::default()
+                },
+                ..container::Style::default()
+            }),
             column![
                 text(&m.space.display_name)
                     .size(theme::TEXT)

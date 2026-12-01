@@ -1,7 +1,7 @@
 //! Sign-in and the space picker: a single centred card, T3 Code's auth layout.
 
 use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Element, Length};
 
 use crate::app::{Message, SignIn, Spaces};
 use crate::icons::{Icon, icon};
@@ -9,18 +9,23 @@ use crate::theme;
 use crate::ui::widgets::{heading, hline, label, muted, subtle};
 
 fn logo<'a>() -> Element<'a, Message> {
-    container(text("K").size(20).font(theme::SEMIBOLD).color(Color::WHITE))
-        .center_x(40)
-        .center_y(40)
-        .style(|_| container::Style {
-            background: Some(theme::t().primary.into()),
-            border: iced::Border {
-                radius: 10.0.into(),
-                ..iced::Border::default()
-            },
-            ..container::Style::default()
-        })
-        .into()
+    container(
+        text("K")
+            .size(20)
+            .font(theme::SEMIBOLD)
+            .color(theme::t().on_primary),
+    )
+    .center_x(40)
+    .center_y(40)
+    .style(|_| container::Style {
+        background: Some(theme::t().primary.into()),
+        border: iced::Border {
+            radius: 10.0.into(),
+            ..iced::Border::default()
+        },
+        ..container::Style::default()
+    })
+    .into()
 }
 
 fn frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

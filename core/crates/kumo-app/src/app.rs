@@ -37,8 +37,46 @@ pub struct App {
     pub toasts: Vec<Toast>,
     next_toast: u64,
     focused: bool,
-    /// The system's appearance, for `ThemeMode::System`.
+    /// The system's appearance, for the "system" theme.
     system_dark: bool,
+    /// A theme being made or edited; the app shows it live while it is open.
+    pub theme_editor: Option<ThemeDraft>,
+}
+
+/// The four colours of a theme under edit, as typed (hex).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemeDraft {
+    /// The custom theme being edited; `None` for a new one.
+    pub id: Option<String>,
+    pub name: String,
+    pub dark: bool,
+    /// Background, panels, text, accent.
+    pub colors: [String; 4],
+}
+
+impl ThemeDraft {
+    pub const SLOTS: [&'static str; 4] = ["Background", "Panels", "Text", "Accent"];
+
+    pub fn from_tokens(id: Option<String>, name: String, tokens: &crate::theme::Tokens) -> Self {
+        let b = tokens.base();
+        Self {
+            id,
+            name,
+            dark: b.dark,
+            colors: [b.background, b.surface, b.text, b.accent].map(crate::themes::to_hex),
+        }
+    }
+
+    pub fn base(&self) -> Option<crate::theme::Base> {
+        let c = |i: usize| crate::themes::parse_hex(&self.colors[i]);
+        Some(crate::theme::Base {
+            dark: self.dark,
+            background: c(0)?,
+            surface: c(1)?,
+            text: c(2)?,
+            accent: c(3)?,
+        })
+    }
 }
 
 pub enum Screen {
@@ -267,7 +305,15 @@ pub enum Message {
     SignOut,
     SignedOut,
     // Shell
-    SetTheme(crate::theme::ThemeMode),
+    SelectTheme(String),
+    NewTheme,
+    EditTheme(String),
+    DeleteTheme(String),
+    DraftName(String),
+    DraftDark(bool),
+    DraftColor(usize, String),
+    SaveTheme,
+    CancelTheme,
     SystemTheme(iced::theme::Mode),
     ToggleChat,
     CloseConversation,
@@ -347,6 +393,7 @@ impl App {
             next_toast: 0,
             focused: true,
             system_dark: true,
+            theme_editor: None,
         };
         app.apply_theme();
         let task = app.after_sign_in();
@@ -357,7 +404,15 @@ impl App {
     }
 
     fn apply_theme(&self) {
-        crate::theme::set_dark(self.settings.theme.is_dark(self.system_dark));
+        let tokens = match self.theme_editor.as_ref().and_then(ThemeDraft::base) {
+            Some(base) => crate::theme::Tokens::derive(base),
+            None => crate::themes::resolve(
+                &self.settings.theme,
+                &self.settings.custom_themes,
+                self.system_dark,
+            ),
+        };
+        crate::theme::set_tokens(tokens);
         if let Screen::Main(m) = &self.screen {
             // Labels on the map are drawn in theme colours.
             m.redraw_map();
@@ -417,6 +472,15 @@ impl App {
                     draft: String::new(),
                 });
                 main.thread_panel.go_mut(true, now);
+            }
+            if show.contains("editor") {
+                self.theme_editor = Some(ThemeDraft {
+                    id: None,
+                    name: "Lagoon".into(),
+                    dark: true,
+                    colors: ["#06141b", "#0b1f29", "#e2f1f5", "#2dd4bf"].map(String::from),
+                });
+                self.apply_theme();
             }
             self.screen = Screen::Main(Box::new(main));
             return Task::none();
@@ -657,9 +721,94 @@ impl App {
                     ..SignIn::default()
                 });
             }
-            Message::SetTheme(mode) => {
-                self.settings.theme = mode;
+            Message::SelectTheme(id) => {
+                self.settings.theme = id;
                 self.settings.save(&self.backend.data_dir);
+                self.apply_theme();
+            }
+            Message::NewTheme => {
+                let n = self.settings.custom_themes.len() + 1;
+                self.theme_editor = Some(ThemeDraft::from_tokens(
+                    None,
+                    format!("My theme {n}"),
+                    &crate::theme::t(),
+                ));
+                self.apply_theme();
+            }
+            Message::EditTheme(id) => {
+                if let Some(c) = self.settings.custom_themes.iter().find(|c| c.id == id) {
+                    self.theme_editor = Some(ThemeDraft {
+                        id: Some(c.id.clone()),
+                        name: c.name.clone(),
+                        dark: c.dark,
+                        colors: [
+                            c.background.clone(),
+                            c.surface.clone(),
+                            c.text.clone(),
+                            c.accent.clone(),
+                        ],
+                    });
+                    self.apply_theme();
+                }
+            }
+            Message::DeleteTheme(id) => {
+                self.settings.custom_themes.retain(|c| c.id != id);
+                if self.settings.theme == id {
+                    self.settings.theme = crate::themes::SYSTEM.into();
+                }
+                self.settings.save(&self.backend.data_dir);
+                self.apply_theme();
+            }
+            Message::DraftName(name) => {
+                if let Some(d) = &mut self.theme_editor {
+                    d.name = name;
+                }
+            }
+            Message::DraftDark(dark) => {
+                if let Some(d) = &mut self.theme_editor {
+                    // Switching light/dark starts from that side's defaults, keeping the accent.
+                    let accent = d.colors[3].clone();
+                    let base = if dark {
+                        crate::theme::DARK
+                    } else {
+                        crate::theme::LIGHT
+                    };
+                    *d = ThemeDraft::from_tokens(d.id.clone(), d.name.clone(), &base);
+                    d.colors[3] = accent;
+                }
+                self.apply_theme();
+            }
+            Message::DraftColor(slot, value) => {
+                if let Some(d) = &mut self.theme_editor
+                    && slot < 4
+                {
+                    d.colors[slot] = value;
+                }
+                self.apply_theme();
+            }
+            Message::SaveTheme => {
+                if let Some(d) = self.theme_editor.take()
+                    && let Some(base) = d.base()
+                {
+                    let id =
+                        d.id.unwrap_or_else(|| crate::themes::new_id(&self.settings.custom_themes));
+                    let name = if d.name.trim().is_empty() {
+                        "My theme".to_string()
+                    } else {
+                        d.name.trim().to_string()
+                    };
+                    let theme = crate::themes::CustomTheme::from_base(id.clone(), name, base);
+                    match self.settings.custom_themes.iter_mut().find(|c| c.id == id) {
+                        Some(existing) => *existing = theme,
+                        None => self.settings.custom_themes.push(theme),
+                    }
+                    self.settings.theme = id;
+                    self.settings.save(&self.backend.data_dir);
+                }
+                self.apply_theme();
+            }
+            Message::CancelTheme => {
+                self.theme_editor = None;
                 self.apply_theme();
             }
             Message::SystemTheme(mode) => {
@@ -1166,7 +1315,18 @@ impl App {
                 m.status_menu.go_mut(false, Instant::now());
                 m.settings_dialog.go_mut(true, Instant::now());
             }
-            Message::CloseSettings => m.settings_dialog.go_mut(false, Instant::now()),
+            Message::CloseSettings => {
+                m.settings_dialog.go_mut(false, Instant::now());
+                // Closing the dialog drops an unsaved theme and puts the chosen one back.
+                if self.theme_editor.take().is_some() {
+                    crate::theme::set_tokens(crate::themes::resolve(
+                        &self.settings.theme,
+                        &self.settings.custom_themes,
+                        self.system_dark,
+                    ));
+                    m.redraw_map();
+                }
+            }
             Message::ToggleMapMenu(menu) => {
                 m.map_menu = if m.map_menu == Some(menu) {
                     None

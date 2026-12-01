@@ -42,8 +42,12 @@ phones; `kumo-app` is UI and glue.
   (floors, people, center on me, zoom) run down the top right, Settings is a dialog over the office.
 - **Avatars match the official app:** 160 × 160 world px with a 40 px corner radius (measured on the live app's
   `div._avatar`, 2026-12-01), a one-letter tile when there is no photo, a dark name plate over the bottom edge.
-- **Light, dark or system theme** (Settings → Appearance; the system's changes are followed live). Light uses
-  T3 Code's light palette and white floating controls like the official app.
+- **Themes: pick one or make your own** (Settings → Theme). System follows the OS between Kumo Light and Kumo
+  Dark (T3 Code's palettes, changes followed live); six more are built in (Office, Paper, Forest, Midnight,
+  Arctic, Rose). A custom theme is four colours (background, panels, text, accent) plus light or dark, saved in
+  `settings.json`; every other token is derived from them (`Tokens::derive`: hairlines and fills are the text at
+  low alpha, secondary text is the text mixed into the background, text on the accent picks white or near-black
+  by WCAG contrast). The editor shows the draft on the whole app while it is open.
 - **Calls: our own Daily client in Rust (milestone D3)**, not daily-js in a hidden WebView. The call state machine
   already lives in `kumo-core::call` behind `MediaPort`; D3 adds a `kumo-daily` crate implementing it with WebRTC
   (`webrtc-rs` or LiveKit's `libwebrtc` bindings) and Daily's signalling, reverse-engineered from `daily-js`
