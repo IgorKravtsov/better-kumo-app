@@ -424,6 +424,13 @@ jobs:
         with:
           name: kumo-linux
           path: dist
+      # For the kumo-mcp.sh that settings and docs link to; the job has no checkout otherwise.
+      - uses: actions/checkout@v7
+        with:
+          path: src
+          sparse-checkout: scripts/kumo-mcp.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Publish to GitHub Pages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -439,6 +446,7 @@ jobs:
           mkdir -p site/apt/pool/main/b/better-kumo site/apt/pool/main/k/kumo site/apt/dists/stable/main/binary-amd64
           cp dist/better-kumo_*.deb site/apt/pool/main/b/better-kumo/
           cp dist/kumo_*.deb site/apt/pool/main/k/kumo/
+          install -m 644 src/scripts/kumo-mcp.sh site/kumo-mcp.sh
           touch site/.nojekyll
           cd site/apt
           apt-ftparchive packages pool > dists/stable/main/binary-amd64/Packages

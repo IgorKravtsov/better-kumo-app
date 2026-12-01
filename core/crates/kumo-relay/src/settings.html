@@ -63,9 +63,9 @@
 .badge.added,.badge.done{background:var(--ok-soft);color:var(--ok)}
 .badge.recording,.badge.failed{color:var(--danger)}
 .badge.transcribing{background:var(--accent-soft);color:var(--accent)}
-.meeting{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+.meeting{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 .meeting:first-child{border-top:0;padding-top:0}
-.meeting-text{flex:1;min-width:0}
+.meeting-text{flex:1 1 200px;min-width:0}
 .meeting-title{font-weight:600}
 .meeting small{display:block;margin-top:2px}
 .meeting small.error{color:var(--danger)}
@@ -269,10 +269,12 @@
 <section class="card" id="recordings-unavailable" hidden><p class="sub" style="margin:0">Recordings need the Kumospace desktop app on this computer.</p></section>
 <section class="card" id="recordings-card" hidden>
   <div id="meeting-list"></div>
-  <div class="actions" id="transcribe-actions" style="margin-top:12px" hidden>
-    <button id="transcribe">Transcribe the rest</button>
+  <div class="actions" style="margin-top:12px">
+    <button type="button" class="secondary" id="open-recordings-folder">Open folder</button>
+    <button id="transcribe" hidden>Transcribe the rest</button>
   </div>
   <div class="message" id="list-message"></div>
+  <div class="message" id="open-message"></div>
 </section>
 </section>
 
@@ -369,6 +371,15 @@
   <div class="step-head"><h2>Agents on another computer</h2><span class="pill">Optional</span></div>
   <p class="sub">For an agent on your laptop or another machine: it uses this computer's chat over Tailscale. Chat and token travel as plain HTTP, so use Tailscale or a network you trust.</p>
   <p class="where" id="mcp-remote-url"></p>
+  <div class="os-pick">
+    <span>The other computer runs</span>
+    <div class="seg" id="remote-os">
+      <button type="button" data-os="macos">macOS</button>
+      <button type="button" data-os="windows">Windows</button>
+      <button type="button" data-os="linux">Linux</button>
+    </div>
+    <span class="muted-note">Steps 3 and 4 show its commands.</span>
+  </div>
 
   <div class="step" id="step-serve">
     <div class="step-num">1</div>
@@ -392,14 +403,6 @@
     <div class="step-num">3</div>
     <div class="step-body">
       <div class="step-head"><span class="step-title">Connect the agent</span><span class="pill where-there">On the other computer</span></div>
-      <div class="os-pick">
-        <span>The other computer runs</span>
-        <div class="seg" id="remote-os">
-          <button type="button" data-os="macos">macOS</button>
-          <button type="button" data-os="windows">Windows</button>
-          <button type="button" data-os="linux">Linux</button>
-        </div>
-      </div>
       <p class="step-text">Paste the token in place of <code>&lt;token&gt;</code>, run it there in <span data-os-only="macos">Terminal</span><span data-os-only="windows">PowerShell</span><span data-os-only="linux">a terminal</span>, then start a new agent session. Better Kumo can't see the other computer, so it can't tell whether this step is done.</p>
       <div class="seg" id="remote-agent">
         <button type="button" data-agent="claude" class="on">Claude Code</button>
@@ -432,6 +435,11 @@
       <p class="step-text muted-note" data-os-only="macos">Needs Better Kumo installed there; the command uses the kumo-mcp inside the app (installed with Homebrew, plain <code>kumo-mcp</code> works too).</p>
       <p class="step-text muted-note" data-os-only="windows">Needs Better Kumo installed there; the installer puts kumo-mcp.exe in <code>%LOCALAPPDATA%\Programs\Better Kumo</code>. From the zip, use the kumo-mcp.exe next to Better Kumo.exe.</p>
       <p class="step-text muted-note" data-os-only="linux">Needs Better Kumo installed there: the APT package puts kumo-mcp on the PATH; from the tarball, use the kumo-mcp next to better-kumo.</p>
+      <details data-os-only="linux">
+        <summary>No kumo-mcp there? Install it with the same step</summary>
+        <p class="step-text">Instead of the command above, for a server over SSH or a computer without Better Kumo (x86-64 with glibc): it installs kumo-mcp into <code>~/.local/bin</code> (no sudo, no desktop libraries), then saves this server and asks for the token. Run it as the user whose agents will use it, not as root; run it again to update kumo-mcp.</p>
+        <div id="mcp-remote-linux-install"></div>
+      </details>
     </div>
   </div>
 
@@ -769,20 +777,20 @@ function meetingRow(m) {
   const badge = document.createElement("span");
   badge.className = `badge ${m.state.state}`;
   badge.textContent = STATES[m.state.state] || m.state.state;
-  const open = document.createElement("button");
-  open.type = "button";
-  open.className = "secondary";
-  open.textContent = m.transcript ? "Open" : "Folder";
-  open.title = m.transcript || m.dir;
-  open.addEventListener("click", async () => {
-    try {
-      await call({ method: "POST", path: "/settings/meetings/open", body: { name: m.name } });
-    } catch (e) {
-      $("list-message").textContent = String(e.message || e);
-      $("list-message").className = "message error";
-    }
-  });
-  side.append(badge, open);
+  const button = (label, path, folder) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "secondary";
+    b.textContent = label;
+    b.title = path;
+    b.addEventListener("click", async () => {
+      await openFrom({ method: "POST", path: "/settings/meetings/open", body: { name: m.name, folder } });
+    });
+    return b;
+  };
+  side.append(badge);
+  if (m.transcript) side.append(button("Open", m.transcript, false));
+  side.append(button("Folder", m.dir, true));
   row.append(text, side);
   return row;
 }
@@ -799,7 +807,7 @@ function showList(list) {
   } else {
     $("meeting-list").replaceChildren(...list.map(meetingRow));
   }
-  $("transcribe-actions").hidden = !list.some((m) => m.state.state === "failed" || m.state.state === "not_transcribed");
+  $("transcribe").hidden = !list.some((m) => m.state.state === "failed" || m.state.state === "not_transcribed");
 }
 
 async function refreshList() {
@@ -812,6 +820,19 @@ async function refreshList() {
     $("list-message").className = "message error";
   }
 }
+
+// Not in list-message: the next list poll would clear a failure to open.
+async function openFrom(request) {
+  $("open-message").textContent = "";
+  try {
+    await call(request);
+  } catch (e) {
+    $("open-message").textContent = String(e.message || e);
+    $("open-message").className = "message error";
+  }
+}
+
+$("open-recordings-folder").addEventListener("click", () => openFrom({ method: "POST", path: "/settings/meetings/folder/open" }));
 
 $("transcribe").addEventListener("click", async () => {
   $("list-message").textContent = "";
@@ -967,6 +988,7 @@ function showRemoteOs() {
   for (const b of document.querySelectorAll("#remote-os button")) b.classList.toggle("on", b.dataset.os === remoteOs);
   for (const el of document.querySelectorAll("#mcp-remote [data-os-only]")) el.hidden = !el.dataset.osOnly.split(" ").includes(remoteOs);
   if (remoteSave) $("mcp-remote-save").replaceChildren(commandBox(remoteSave[remoteOs]));
+  if (remoteSave) $("mcp-remote-linux-install").replaceChildren(commandBox(remoteSave.linux_install));
 }
 for (const b of document.querySelectorAll("#remote-os button")) {
   b.addEventListener("click", () => { remoteOs = b.dataset.os; showRemoteOs(); });

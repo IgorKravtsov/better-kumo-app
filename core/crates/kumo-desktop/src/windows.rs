@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context;
-use tao::dpi::LogicalSize;
+use tao::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, Position};
 use tao::event_loop::{EventLoopProxy, EventLoopWindowTarget};
 use tao::window::{Window, WindowBuilder, WindowId};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
@@ -16,6 +16,7 @@ use crate::actions;
 const GUIDE: &str = include_str!("guide.html");
 const MIN_WIDTH: f64 = 720.0;
 const MIN_HEIGHT: f64 = 480.0;
+const SMALLEST: LogicalSize<f64> = LogicalSize::new(320.0, 240.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -34,10 +35,11 @@ struct Open {
     webview: WebView,
     loaded: Arc<AtomicBool>,
     sent: Option<String>,
-    /// The last size while neither maximized, full screen nor minimized, kept when it becomes one.
-    ordinary_size: Option<LogicalSize<f64>>,
-    /// The size the window was shrunk to so it fits its display; not saved over the size asked for.
+    /// Saved on close instead of a maximized, full-screen or minimized frame.
+    ordinary: Option<Frame>,
+    /// Shrunk to fit a smaller display; saving it would lose the size the user chose.
     fitted: Option<LogicalSize<f64>>,
+    requested: LogicalSize<f64>,
 }
 
 pub struct Windows {
@@ -77,25 +79,196 @@ fn may_navigate(kind: Kind, settings_page: &str, loaded: bool, url: &str) -> boo
     }
 }
 
-/// A size remembered on a larger display is shrunk to the display the window opened on.
-fn fit_to_display(window: &Window) -> Option<LogicalSize<f64>> {
-    let monitor = window.current_monitor()?;
-    let screen: LogicalSize<f64> = monitor.size().to_logical(monitor.scale_factor());
-    let size: LogicalSize<f64> = window.inner_size().to_logical(window.scale_factor());
-    let fitted = LogicalSize::new(
-        size.width.min(screen.width - 40.0).max(MIN_WIDTH),
-        size.height.min(screen.height - 80.0).max(MIN_HEIGHT),
+/// Desktop coordinates where every display's rectangle lines up: points on macOS, pixels
+/// elsewhere (dividing each display's pixels by its own scale would overlap mixed-DPI displays).
+fn per_physical(scale: f64) -> f64 {
+    if cfg!(target_os = "macos") {
+        1.0 / scale
+    } else {
+        1.0
+    }
+}
+
+fn native_position(x: f64, y: f64) -> Position {
+    if cfg!(target_os = "macos") {
+        LogicalPosition::new(x, y).into()
+    } else {
+        PhysicalPosition::new(x.round() as i32, y.round() as i32).into()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Rect {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
+    }
+
+    fn overlap(&self, other: &Rect) -> f64 {
+        let w = (self.x + self.width).min(other.x + other.width) - self.x.max(other.x);
+        let h = (self.y + self.height).min(other.y + other.height) - self.y.max(other.y);
+        w.max(0.0) * h.max(0.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Display {
+    area: Rect,
+    /// Desktop units per logical pixel.
+    scale: f64,
+}
+
+impl Display {
+    fn of(monitor: &tao::monitor::MonitorHandle) -> Self {
+        let scale = monitor.scale_factor();
+        let k = per_physical(scale);
+        let (position, size) = (monitor.position(), monitor.size());
+        Self {
+            area: Rect {
+                x: f64::from(position.x) * k,
+                y: f64::from(position.y) * k,
+                width: f64::from(size.width) * k,
+                height: f64::from(size.height) * k,
+            },
+            scale: scale * k,
+        }
+    }
+}
+
+/// Moves the window's outer frame onto the display that holds its top-left corner, else the one
+/// it overlaps most, else `fallback`, and fits the inner size, kept in logical pixels, to it.
+/// The corner decides first because a remembered size may be larger than the display it was on.
+fn place(
+    outer: Rect,
+    frame: (f64, f64),
+    inner: LogicalSize<f64>,
+    min: LogicalSize<f64>,
+    displays: &[Display],
+    fallback: Display,
+) -> (Rect, LogicalSize<f64>) {
+    let display = displays
+        .iter()
+        .copied()
+        .find(|d| d.area.contains(outer.x, outer.y))
+        .or_else(|| {
+            displays
+                .iter()
+                .copied()
+                .map(|d| (d.area.overlap(&outer), d))
+                .filter(|(overlap, _)| *overlap > 0.0)
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, d)| d)
+        })
+        .unwrap_or(fallback);
+    let (area, k) = (display.area, display.scale);
+    // On a display smaller than the minimum (1280x720 at 200%) fitting wins, down to the size
+    // `show` restores, so what is saved here opens the same.
+    let fit =
+        |want: f64, room: f64, min: f64, floor: f64| want.min(room).max(min.min(room).max(floor));
+    let inner = LogicalSize::new(
+        fit(
+            inner.width,
+            (area.width - frame.0) / k - 40.0,
+            min.width,
+            SMALLEST.width,
+        ),
+        fit(
+            inner.height,
+            (area.height - frame.1) / k - 80.0,
+            min.height,
+            SMALLEST.height,
+        ),
     );
-    if fitted.width >= size.width && fitted.height >= size.height {
+    let (width, height) = (inner.width * k + frame.0, inner.height * k + frame.1);
+    let clamp = |at: f64, start: f64, room: f64, len: f64| at.min(start + room - len).max(start);
+    let outer = Rect {
+        x: clamp(outer.x, area.x, area.width, width),
+        y: clamp(outer.y, area.y, area.height, height),
+        width,
+        height,
+    };
+    (outer, inner)
+}
+
+/// Moves and shrinks a new window onto a display; returns the size when it had to shrink.
+fn fit_to_display(window: &Window, min: LogicalSize<f64>) -> Option<LogicalSize<f64>> {
+    let fallback = window
+        .current_monitor()
+        .or_else(|| window.primary_monitor())?;
+    let fallback = Display::of(&fallback);
+    let k = per_physical(window.scale_factor());
+    let (outer_size, inner_size) = (window.outer_size(), window.inner_size());
+    let frame = (
+        f64::from(outer_size.width.saturating_sub(inner_size.width)) * k,
+        f64::from(outer_size.height.saturating_sub(inner_size.height)) * k,
+    );
+    let inner: LogicalSize<f64> = inner_size.to_logical(window.scale_factor());
+    let (placed, fitted) = match window.outer_position() {
+        Ok(position) => {
+            let outer = Rect {
+                x: f64::from(position.x) * k,
+                y: f64::from(position.y) * k,
+                width: f64::from(outer_size.width) * k,
+                height: f64::from(outer_size.height) * k,
+            };
+            let displays: Vec<Display> = window
+                .available_monitors()
+                .map(|m| Display::of(&m))
+                .collect();
+            let (placed, fitted) = place(outer, frame, inner, min, &displays, fallback);
+            (
+                Some(placed).filter(|p| (p.x, p.y) != (outer.x, outer.y)),
+                fitted,
+            )
+        }
+        // Wayland does not tell a window where it is.
+        Err(_) => (
+            None,
+            place(fallback.area, frame, inner, min, &[], fallback).1,
+        ),
+    };
+    if let Some(placed) = placed {
+        window.set_outer_position(native_position(placed.x, placed.y));
+    }
+    if fitted.width >= inner.width && fitted.height >= inner.height {
         return None;
+    }
+    if fitted.width < min.width || fitted.height < min.height {
+        window.set_min_inner_size(Some(LogicalSize::new(
+            fitted.width.min(min.width),
+            fitted.height.min(min.height),
+        )));
     }
     window.set_inner_size(fitted);
     Some(fitted)
 }
 
-fn ordinary_size(window: &Window) -> Option<LogicalSize<f64>> {
+fn frame(window: &Window) -> Option<Frame> {
     let special = window.is_maximized() || window.is_minimized() || window.fullscreen().is_some();
-    (!special).then(|| window.inner_size().to_logical(window.scale_factor()))
+    if special {
+        return None;
+    }
+    let k = per_physical(window.scale_factor());
+    Some(Frame {
+        position: window
+            .outer_position()
+            .ok()
+            .map(|p| (f64::from(p.x) * k, f64::from(p.y) * k)),
+        size: window.inner_size().to_logical(window.scale_factor()),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Frame {
+    /// Outer top-left corner in desktop coordinates (see [`per_physical`]).
+    position: Option<(f64, f64)>,
+    size: LogicalSize<f64>,
 }
 
 /// WebView2's default data folder is next to the program, which is not writable under Program Files.
@@ -149,21 +322,27 @@ impl Windows {
             return Ok(());
         }
         let first = self.open.is_empty();
-        let (title, width, height) = match kind {
-            Kind::Guide => ("Set up Better Kumo", 880.0, 620.0),
-            Kind::Settings => {
-                let (width, height) = crate::settings::settings_window_size(&self.settings_path)
-                    .unwrap_or((880.0, 640.0));
-                ("Better Kumo Settings", width, height)
-            }
+        let (title, width, height, position) = match kind {
+            Kind::Guide => ("Set up Better Kumo", 880.0, 620.0, None),
+            Kind::Settings => match crate::settings::settings_window(&self.settings_path) {
+                Some(f) => ("Better Kumo Settings", f.width, f.height, f.position),
+                None => ("Better Kumo Settings", 880.0, 640.0, None),
+            },
         };
+        // A size saved below the minimum was chosen on a small display, which lowered it.
+        let min = LogicalSize::new(
+            MIN_WIDTH.min(width).max(SMALLEST.width),
+            MIN_HEIGHT.min(height).max(SMALLEST.height),
+        );
+        let requested = LogicalSize::new(width.max(min.width), height.max(min.height));
         let builder = WindowBuilder::new()
             .with_title(title)
-            .with_inner_size(LogicalSize::new(
-                width.max(MIN_WIDTH),
-                height.max(MIN_HEIGHT),
-            ))
-            .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT));
+            .with_inner_size(requested)
+            .with_min_inner_size(min);
+        let builder = match position {
+            Some((x, y)) => builder.with_position(native_position(x, y)),
+            None => builder,
+        };
         #[cfg(target_os = "macos")]
         let builder = {
             use tao::platform::macos::WindowBuilderExtMacOS;
@@ -173,7 +352,7 @@ impl Windows {
                 .with_fullsize_content_view(true)
         };
         let window = builder.build(target).context("cannot open a window")?;
-        let fitted = fit_to_display(&window);
+        let fitted = fit_to_display(&window, min);
         let loaded = Arc::new(AtomicBool::new(false));
         let webview = self.webview(kind, port, section, &window, proxy, loaded.clone())?;
         if first {
@@ -193,8 +372,9 @@ impl Windows {
                 webview,
                 loaded,
                 sent: None,
-                ordinary_size: None,
+                ordinary: None,
                 fitted,
+                requested,
             },
         );
         Ok(())
@@ -251,11 +431,11 @@ impl Windows {
         webview.context("cannot start the system WebView")
     }
 
-    pub fn track_size(&mut self, id: WindowId) {
+    pub fn track_frame(&mut self, id: WindowId) {
         if let Some(open) = self.open.get_mut(&id)
-            && let Some(size) = ordinary_size(&open.window)
+            && let Some(frame) = frame(&open.window)
         {
-            open.ordinary_size = Some(size);
+            open.ordinary = Some(frame);
         }
     }
 
@@ -266,19 +446,24 @@ impl Windows {
         if open.kind != Kind::Settings {
             return;
         }
-        let Some(size) = ordinary_size(&open.window).or(open.ordinary_size) else {
+        let Some(Frame { position, size }) = frame(&open.window).or(open.ordinary) else {
             return;
         };
         let near = |a: f64, b: f64| (a - b).abs() < 1.0;
-        if open
+        let size = if open
             .fitted
             .is_some_and(|f| near(f.width, size.width) && near(f.height, size.height))
         {
-            return;
-        }
-        if let Err(e) =
-            crate::settings::set_settings_window_size(&self.settings_path, size.width, size.height)
-        {
+            open.requested
+        } else {
+            size
+        };
+        let frame = crate::settings::WindowFrame {
+            width: size.width,
+            height: size.height,
+            position,
+        };
+        if let Err(e) = crate::settings::set_settings_window(&self.settings_path, frame) {
             eprintln!("settings: {e:#}");
         }
     }
@@ -407,6 +592,107 @@ mod tests {
         ] {
             assert!(!may_navigate(Kind::Guide, &page, true, url), "{url}");
         }
+    }
+
+    #[test]
+    fn a_remembered_frame_stays_on_a_display() {
+        let rect = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let main = Display {
+            area: rect(0.0, 0.0, 1512.0, 982.0),
+            scale: 1.0,
+        };
+        // A 200% display left of a 100% one, in pixels as on Windows.
+        let left = Display {
+            area: rect(-3840.0, 0.0, 3840.0, 2160.0),
+            scale: 2.0,
+        };
+        let size = LogicalSize::new;
+        const MIN: LogicalSize<f64> = LogicalSize::new(MIN_WIDTH, MIN_HEIGHT);
+        let no_frame = (0.0, 0.0);
+
+        let on_left = rect(-3000.0, 200.0, 2400.0, 1800.0);
+        assert_eq!(
+            place(
+                on_left,
+                no_frame,
+                size(1200.0, 900.0),
+                MIN,
+                &[main, left],
+                main
+            ),
+            (on_left, size(1200.0, 900.0))
+        );
+        assert_eq!(
+            place(on_left, no_frame, size(1200.0, 900.0), MIN, &[main], main),
+            (rect(0.0, 82.0, 1200.0, 900.0), size(1200.0, 900.0))
+        );
+        // The title bar counts: the outer frame ends at the display's edge.
+        assert_eq!(
+            place(
+                rect(1000.0, 500.0, 900.0, 728.0),
+                (0.0, 28.0),
+                size(900.0, 700.0),
+                MIN,
+                &[main],
+                main
+            ),
+            (rect(612.0, 254.0, 900.0, 728.0), size(900.0, 700.0))
+        );
+        assert_eq!(
+            place(
+                rect(-2500.0, 0.0, 2400.0, 1400.0),
+                no_frame,
+                size(2400.0, 1400.0),
+                MIN,
+                &[main],
+                main
+            ),
+            (rect(0.0, 0.0, 1472.0, 902.0), size(1472.0, 902.0))
+        );
+        // The saved corner is still on its display, though the saved size overlaps another more.
+        let right = Display {
+            area: rect(1512.0, 0.0, 3000.0, 1600.0),
+            scale: 1.0,
+        };
+        assert_eq!(
+            place(
+                rect(100.0, 0.0, 3000.0, 900.0),
+                no_frame,
+                size(3000.0, 900.0),
+                MIN,
+                &[main, right],
+                main
+            ),
+            (rect(40.0, 0.0, 1472.0, 900.0), size(1472.0, 900.0))
+        );
+        let tiny = Display {
+            area: rect(0.0, 0.0, 600.0, 400.0),
+            scale: 2.0,
+        };
+        assert_eq!(
+            place(tiny.area, no_frame, size(880.0, 640.0), MIN, &[tiny], tiny),
+            (rect(0.0, 0.0, 640.0, 480.0), size(320.0, 240.0))
+        );
+        let small = Display {
+            area: rect(0.0, 0.0, 1280.0, 720.0),
+            scale: 2.0,
+        };
+        assert_eq!(
+            place(
+                small.area,
+                no_frame,
+                size(880.0, 640.0),
+                MIN,
+                &[small],
+                small
+            ),
+            (rect(0.0, 0.0, 1200.0, 560.0), size(600.0, 280.0))
+        );
     }
 
     #[test]

@@ -510,7 +510,7 @@ The menu (clicking a status line does what *Open Kumospace*, *Settings → Phone
 | **Meetings: listening** | What meeting recording is doing (§6.5) |
 | **Open Kumospace** | Brings Kumospace to the front |
 | **Start recording now** | Records until you click **Stop recording**; enabled once the meetings module is installed |
-| **Settings…** | Opens the Settings window: General, Phones (pairing codes, §6.3), Meetings, Recordings, AI agents (MCP); it opens at the size it had when last closed. Every switch is here: *Start at login*, *Keep Kumospace open* (on by default: opens Kumospace again whenever it is closed; saved in `~/.config/kumowatch/better-kumo.json`), *Install updates automatically*, *Start recording automatically*, *Let AI agents use my chat* |
+| **Settings…** | Opens the Settings window: General, Phones (pairing codes, §6.3), Meetings, Recordings, AI agents (MCP); it opens where and at the size it was when last closed, moved and shrunk onto a display if that one is gone or smaller. Every switch is here: *Start at login*, *Keep Kumospace open* (on by default: opens Kumospace again whenever it is closed; saved in `~/.config/kumowatch/better-kumo.json`), *Install updates automatically*, *Start recording automatically*, *Let AI agents use my chat* |
 | **Help → Setup guide…** | Opens the Setup guide again |
 | **Help → Report a problem…** | Opens Settings → *Report a problem*: write a title and what happened there, and **Open GitHub…** opens a new issue with them filled in. The recent log (names, ids, the space and paths it recognizes removed) goes with it only if you switch it on after reading it there, and is then also saved as a `better-kumo-log-….txt` file to drop onto the issue with screenshots. The phone apps have the same under *You → Report a problem* |
 | **Help → Open log** | Opens the log file (paths below). |
@@ -691,6 +691,17 @@ to be running).
 | Kumo, APT | `/usr/lib/kumo/kumo-mcp` (`/usr/bin/kumo-mcp` belongs to `better-kumo`, so both can be installed) |
 | Kumo, Linux tarball | next to `kumo` |
 | From source | `scripts/install-mcp.sh` (builds it into `~/.local/bin/kumo-mcp`) |
+
+On a Linux computer without Better Kumo (a server over SSH, no desktop; x86-64 with glibc), install `kumo-mcp` alone
+into `~/.local/bin` (`/usr/local/bin` as root), with no sudo and no desktop libraries; run it as the user whose agents
+use it (`--url` saves the server for that user), and again to update:
+
+```sh
+curl -fsSL https://igorkravtsov.github.io/better-kumo-app/kumo-mcp.sh | sh
+curl -fsSL https://igorkravtsov.github.io/better-kumo-app/kumo-mcp.sh | sh -s -- --url http://office-mac.local:8788/mcp  # and save that server
+```
+
+It is [`scripts/kumo-mcp.sh`](../scripts/kumo-mcp.sh); `--version X.Y.Z` and `--dir DIR` change what and where.
 
 **Sign in.** The first time it starts, it takes the sign-in from Kumospace desktop (started by Better Kumo, with the
 debugging port) or, failing that, from the session of the Relay inside Better Kumo or Kumo. To do it by hand: `kumo-mcp login`. Check with
