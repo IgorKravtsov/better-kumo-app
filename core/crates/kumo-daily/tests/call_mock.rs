@@ -110,6 +110,8 @@ struct Script {
     acks: Vec<Value>,
     /// From this connection on, `join-for-sig` gets no answer.
     hang_from: Option<usize>,
+    /// The socket is dropped, unanswered, on the n-th (from 1) request of this name.
+    drop_at: Option<(&'static str, usize)>,
 }
 
 fn two_peers() -> Value {
@@ -132,6 +134,7 @@ async fn serve_scripted(
     mut drops: mpsc::UnboundedReceiver<()>,
 ) {
     let input = data("mediasoup-inputs.json");
+    let mut received: HashMap<String, usize> = HashMap::new();
     for connection in 0.. {
         let (sock, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
@@ -150,6 +153,15 @@ async fn serve_scripted(
                 data["_kTs"] = ts.clone();
                 json!({"tag": "soup", "msgData": data})
             };
+            let count = received.entry(msg_str.clone()).or_default();
+            *count += 1;
+            if script
+                .drop_at
+                .is_some_and(|(m, n)| m == msg_str && n == *count)
+            {
+                let _ = seen.send(v);
+                break;
+            }
             let failing = script.fail.get_mut(msg_str.as_str()).filter(|n| **n > 0);
             if let Some(n) = failing {
                 *n -= 1;
@@ -629,4 +641,33 @@ async fn a_send_transport_broken_mid_produce_is_replaced() {
     );
     h.call.leave();
     expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
+}
+
+#[tokio::test]
+async fn a_socket_lost_during_the_last_sfu_join_reconnects() {
+    let mut h = start(Script {
+        fail: HashMap::from([("join-as-new-peer", 3)]),
+        drop_at: Some(("join-as-new-peer", 4)),
+        ..Default::default()
+    })
+    .await;
+    // Three refusals, then the socket goes during the last attempt: that does not end the
+    // call; the rejoin joins the SFU.
+    for _ in 0..4 {
+        expect_msg(&mut h.seen, "join-as-new-peer").await;
+    }
+    let reconnected = tokio::time::timeout(Duration::from_secs(10), async {
+        expect_event(&mut h.events, |e| {
+            matches!(e, CallEvent::Reconnected | CallEvent::Left { .. })
+        })
+        .await
+    })
+    .await
+    .unwrap();
+    assert_eq!(reconnected, CallEvent::Reconnected);
+    expect_msg(&mut h.seen, "join-as-new-peer").await;
+    expect_msg(&mut h.seen, "send-track").await;
+    h.call.leave();
+    let left = expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
+    assert_eq!(left, CallEvent::Left { reason: None });
 }

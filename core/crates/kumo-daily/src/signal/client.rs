@@ -35,6 +35,9 @@ pub enum SignalError {
     Timeout(String),
     #[error("request canceled")]
     Canceled,
+    /// The socket was lost (or the client was reconnecting) before the answer came.
+    #[error("signalling socket lost")]
+    Lost,
     #[error("{0}")]
     Server(String),
 }
@@ -132,7 +135,7 @@ impl SignalClient {
     }
 
     /// A mediasoup request (`sendSoupMsg`): resolves with the answer's `msgData`, or fails
-    /// on timeout, cancellation (socket lost) or an `error` in the answer.
+    /// on timeout, cancellation, a lost socket or an `error` in the answer.
     pub async fn request(&self, msg_str: &str, data: Value) -> Result<Value, SignalError> {
         let (reply, rx) = oneshot::channel();
         self.commands
@@ -144,7 +147,7 @@ impl SignalClient {
             .map_err(|_| SignalError::Closed)?;
         match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(SignalError::Canceled),
+            Ok(Err(_)) => Err(SignalError::Lost),
             Err(_) => Err(SignalError::Timeout(msg_str.to_string())),
         }
     }
@@ -315,7 +318,7 @@ impl Task {
                     opened = &mut open => break opened,
                     cmd = commands.recv() => match cmd {
                         Some(Command::Request { reply, .. }) => {
-                            let _ = reply.send(Err(SignalError::Canceled));
+                            let _ = reply.send(Err(SignalError::Lost));
                         }
                         Some(Command::Send { .. }) => {}
                         Some(Command::Presence(p)) => presence = Some(p),
@@ -373,7 +376,7 @@ impl Task {
                         let mut data = data;
                         data["_sendTs"] = json!(ts);
                         if ws.send(Message::text(proto::frame(&msg_str, data, None))).await.is_err() {
-                            let _ = reply.send(Err(SignalError::Closed));
+                            let _ = reply.send(Err(SignalError::Lost));
                             return Exit::Lost;
                         }
                         self.pending.insert(ts, reply);
@@ -484,7 +487,7 @@ impl Task {
 
     fn cancel_pending(&mut self) {
         for (_, reply) in self.pending.drain() {
-            let _ = reply.send(Err(SignalError::Canceled));
+            let _ = reply.send(Err(SignalError::Lost));
         }
     }
 }

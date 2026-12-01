@@ -524,6 +524,37 @@ fn sig_err(e: SignalError) -> String {
     e.to_string()
 }
 
+/// Why joining the SFU failed, and whether because the signalling socket was lost.
+#[derive(Debug)]
+struct JoinFailure {
+    lost: bool,
+    message: String,
+}
+
+impl std::fmt::Display for JoinFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<String> for JoinFailure {
+    fn from(message: String) -> Self {
+        Self {
+            lost: false,
+            message,
+        }
+    }
+}
+
+impl From<SignalError> for JoinFailure {
+    fn from(e: SignalError) -> Self {
+        Self {
+            lost: e == SignalError::Lost,
+            message: e.to_string(),
+        }
+    }
+}
+
 impl<E: MediaEngine> CallTask<E> {
     async fn run(
         mut self,
@@ -730,7 +761,8 @@ impl<E: MediaEngine> CallTask<E> {
     }
 
     /// [`Self::join_sfu`], and after a failure a clean slate and a retry 2, 4 and 8 s later;
-    /// then the call ends (`Some(reason)`) so the call machine recovers it.
+    /// then the call ends (`Some(reason)`) so the call machine recovers it. A failure because
+    /// the socket was lost does not count: the rejoin after the reconnect starts afresh.
     async fn try_join_sfu(&mut self, retry: &mut SfuRetry) -> Option<String> {
         retry.at = None;
         let Err(e) = self.join_sfu().await else {
@@ -741,17 +773,21 @@ impl<E: MediaEngine> CallTask<E> {
         let _ = self
             .events
             .send(CallEvent::Error(format!("joining the SFU: {e}")));
-        retry.failures += 1;
+        if !e.lost {
+            retry.failures += 1;
+        }
         if retry.failures > SFU_RETRIES {
             return Some(format!("could not join the SFU: {e}"));
         }
-        retry.at = Some(tokio::time::Instant::now() + SFU_RETRY_BASE * (1 << (retry.failures - 1)));
+        retry.at =
+            Some(tokio::time::Instant::now() + SFU_RETRY_BASE * (1 << (retry.failures.max(1) - 1)));
         None
     }
 
     /// `joinRoom`: `join-as-new-peer`, load the device, publish, open the receive transport.
-    async fn join_sfu(&mut self) -> Result<(), String> {
+    async fn join_sfu(&mut self) -> Result<(), JoinFailure> {
         let answer = self
+            .signal
             .request(
                 soup::JOIN_AS_NEW_PEER,
                 json!({ "sigAuthz": self.sig_authz }),
@@ -796,12 +832,13 @@ impl<E: MediaEngine> CallTask<E> {
         Ok(())
     }
 
-    async fn create_transport(&self, direction: &str) -> Result<TransportOptions, String> {
+    async fn create_transport(&self, direction: &str) -> Result<TransportOptions, JoinFailure> {
         let answer = self
+            .signal
             .request(soup::CREATE_TRANSPORT, json!({ "direction": direction }))
             .await?;
         serde_json::from_value(answer.get("transportOptions").cloned().unwrap_or_default())
-            .map_err(|e| format!("transportOptions: {e}"))
+            .map_err(|e| format!("transportOptions: {e}").into())
     }
 
     fn close_sfu(&mut self) {
@@ -925,7 +962,7 @@ impl<E: MediaEngine> CallTask<E> {
 
     async fn produce(&mut self, engine: &Arc<E>, source: LocalSource) -> Result<(), String> {
         if self.sfu.as_ref().is_some_and(|s| s.send.is_none()) {
-            let options = self.create_transport("send").await?;
+            let options = self.create_transport("send").await.map_err(|e| e.message)?;
             let pc = engine
                 .create_peer_connection(&self.ice)
                 .map_err(|e| e.to_string())?;
