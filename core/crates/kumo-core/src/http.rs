@@ -1,4 +1,5 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 use crate::error::{CoreError, Result};
 
@@ -6,6 +7,7 @@ pub type HttpClient = reqwest::Client;
 
 pub const USER_AGENT: &str = concat!("kumowatch/", env!("CARGO_PKG_VERSION"));
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn build_http_client() -> Result<reqwest::Client> {
     let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()
@@ -19,9 +21,35 @@ pub fn build_http_client() -> Result<reqwest::Client> {
         .map_err(|e| CoreError::Network(e.to_string()))
 }
 
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default()
+/// In the browser: `fetch`, which picks its own certificates and timeouts, and sends the
+/// browser's own User-Agent.
+#[cfg(target_arch = "wasm32")]
+pub fn build_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .build()
+        .map_err(|e| CoreError::Network(e.to_string()))
+}
+
+pub use crate::platform::now_ms;
+
+/// Reads a response body of at most `limit` bytes; `Ok(None)` when it is longer. Natively it
+/// stops reading at the limit; `fetch` in the browser reads the whole body first.
+pub async fn body_up_to(res: reqwest::Response, limit: usize) -> reqwest::Result<Option<Vec<u8>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut res = res;
+        let mut body = Vec::new();
+        while let Some(chunk) = res.chunk().await? {
+            if body.len() + chunk.len() > limit {
+                return Ok(None);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(Some(body))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let body = res.bytes().await?;
+        Ok((body.len() <= limit).then(|| body.to_vec()))
+    }
 }

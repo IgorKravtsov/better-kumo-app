@@ -1,3 +1,6 @@
+// The browser runs one thread: Arcs of non-Send values are fine there.
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+
 pub mod admin;
 pub mod api;
 pub mod app_session;
@@ -13,9 +16,11 @@ pub mod error;
 pub mod events;
 pub mod http;
 pub mod invite;
+pub mod platform;
 pub mod profile;
 pub mod recording;
 pub mod sendbird;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod session_file;
 pub mod space;
 pub mod ws;
@@ -30,6 +35,9 @@ pub use channel::{ChannelKind, ChannelUrl};
 pub use client::{ChatConfig, ChatConfigChannel, KumoApi};
 pub use config::KumoConfig;
 pub use error::{CoreError, Result};
+#[cfg(target_arch = "wasm32")]
+pub use platform::LocalStorageSessionStore;
+#[cfg(not(target_arch = "wasm32"))]
 pub use session_file::FileSessionStore;
 pub use space::{SpaceConnection, SpaceEvent};
 pub use ws::{ClientOp, ConnectParams, Platform, ServerOp, TeleportTarget};

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
+use crate::platform::{BoxFuture, MaybeSend, MaybeSync};
 use tokio::sync::mpsc;
 
 use super::store::DirectoryUser;
@@ -27,11 +27,11 @@ pub struct ChatConnection {
     pub events: mpsc::Receiver<SbEvent>,
 }
 
-pub trait ChatTransport: Send + Sync {
+pub trait ChatTransport: MaybeSend + MaybeSync {
     fn connect<'a>(&'a self, space_name: &'a str) -> ChatCall<'a, ChatConnection>;
 }
 
-pub trait ChatLink: Send + Sync {
+pub trait ChatLink: MaybeSend + MaybeSync {
     fn close(&self) -> BoxFuture<'_, ()>;
 
     fn send_message<'a>(

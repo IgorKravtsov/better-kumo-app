@@ -3,13 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use crate::platform::time::{Instant, sleep_until, timeout};
+use crate::platform::{WebSocket, WsMessage};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, sleep_until, timeout};
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use super::frame::Frame;
 use super::model::{LoginInfo, SbMessage};
@@ -181,18 +178,15 @@ pub fn connect_url(params: &SocketParams) -> String {
 
 impl SendbirdSocket {
     pub async fn connect(params: &SocketParams) -> Result<Connected> {
-        let mut request = connect_url(params).into_client_request()?;
         let protocol = encode_component(&json!({ "token": params.access_token }).to_string());
-        request.headers_mut().insert(
-            "Sec-WebSocket-Protocol",
-            HeaderValue::from_str(&protocol).map_err(|e| CoreError::Socket(e.to_string()))?,
-        );
-        let (mut ws, _) = tokio_tungstenite::connect_async(request).await?;
+        let mut ws = WebSocket::connect_with_protocol(&connect_url(params), &protocol).await?;
 
         let login = timeout(LOGIN_TIMEOUT, async {
             while let Some(msg) = ws.next().await {
-                let Message::Text(text) = msg? else { continue };
-                for frame in Frame::decode_all(text.as_str()) {
+                let WsMessage::Text(text) = msg? else {
+                    continue;
+                };
+                for frame in Frame::decode_all(&text) {
                     if frame.code == "LOGI" {
                         if frame.is_error() {
                             return Err(CoreError::Sendbird {
@@ -216,7 +210,7 @@ impl SendbirdSocket {
         let (event_tx, event_rx) = mpsc::channel(1024);
         let ping_every = Duration::from_secs(login.ping_interval.unwrap_or(15).max(5));
         let pong_wait = Duration::from_secs(login.pong_timeout.unwrap_or(5).max(2));
-        tokio::spawn(run(ws, cmd_rx, event_tx, ping_every, pong_wait));
+        crate::platform::spawn(run(ws, cmd_rx, event_tx, ping_every, pong_wait));
 
         Ok(Connected {
             socket: SendbirdSocket {
@@ -404,9 +398,7 @@ impl SendbirdSocket {
 }
 
 async fn run(
-    mut ws: tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
+    mut ws: WebSocket,
     mut commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<SbEvent>,
     ping_every: Duration,
@@ -421,13 +413,12 @@ async fn run(
         tokio::select! {
             msg = ws.next() => {
                 let text = match msg {
-                    Some(Ok(Message::Text(t))) => t,
-                    Some(Ok(Message::Close(f))) => break format!("closed {:?}", f.map(|f| u16::from(f.code))),
-                    Some(Ok(_)) => continue,
+                    Some(Ok(WsMessage::Text(t))) => t,
+                    Some(Ok(WsMessage::Close(code))) => break format!("closed {code:?}"),
                     Some(Err(e)) => break e.to_string(),
                     None => break "stream ended".into(),
                 };
-                for frame in Frame::decode_all(text.as_str()) {
+                for frame in Frame::decode_all(&text) {
                     if frame.code == "PONG" {
                         pong_deadline = None;
                         continue;
@@ -450,20 +441,20 @@ async fn run(
                         if let (Some(tx), Some(id)) = (ack, frame.req_id()) {
                             pending.insert(id.to_string(), tx);
                         }
-                        if let Err(e) = ws.send(Message::text(frame.encode())).await {
+                        if let Err(e) = ws.send_text(frame.encode()).await {
                             break e.to_string();
                         }
                         next_ping = Instant::now() + ping_every;
                     }
                     Some(Command::Close) | None => {
-                        let _ = ws.close(None).await;
+                        ws.close(None).await;
                         break "closed by client".into();
                     }
                 }
             }
             _ = sleep_until(next_ping) => {
                 let ping = Frame::new("PING", json!({ "id": now_ms(), "active": 1, "req_id": "" }));
-                if let Err(e) = ws.send(Message::text(ping.encode())).await {
+                if let Err(e) = ws.send_text(ping.encode()).await {
                     break e.to_string();
                 }
                 next_ping = Instant::now() + ping_every;
