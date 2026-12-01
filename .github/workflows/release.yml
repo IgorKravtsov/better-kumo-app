@@ -329,6 +329,7 @@ jobs:
           path: src
           sparse-checkout: scripts/kumo-mcp.sh
           sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Publish to GitHub Pages
         env:
           GH_TOKEN: ${{ github.token }}

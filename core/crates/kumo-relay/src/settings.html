@@ -437,7 +437,7 @@
       <p class="step-text muted-note" data-os-only="linux">Needs Better Kumo installed there: the APT package puts kumo-mcp on the PATH; from the tarball, use the kumo-mcp next to better-kumo.</p>
       <details data-os-only="linux">
         <summary>No kumo-mcp there? Install it with the same step</summary>
-        <p class="step-text">Instead of the command above, for a server over SSH or a computer without Better Kumo (x86-64): it installs kumo-mcp into <code>~/.local/bin</code> (no sudo, no desktop libraries), then saves this server and asks for the token. Run it again to update kumo-mcp.</p>
+        <p class="step-text">Instead of the command above, for a server over SSH or a computer without Better Kumo (x86-64 with glibc): it installs kumo-mcp into <code>~/.local/bin</code> (no sudo, no desktop libraries), then saves this server and asks for the token. Run it as the user whose agents will use it, not as root; run it again to update kumo-mcp.</p>
         <div id="mcp-remote-linux-install"></div>
       </details>
     </div>

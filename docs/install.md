@@ -687,8 +687,9 @@ to be running).
 | APT, Linux tarball | `/usr/bin/kumo-mcp`, or next to `better-kumo` |
 | From source | `scripts/install-mcp.sh` (builds it into `~/.local/bin/kumo-mcp`) |
 
-On a Linux computer without Better Kumo (a server over SSH, no desktop; x86-64), install `kumo-mcp` alone into
-`~/.local/bin` (`/usr/local/bin` as root), with no sudo and no desktop libraries; run it again to update:
+On a Linux computer without Better Kumo (a server over SSH, no desktop; x86-64 with glibc), install `kumo-mcp` alone
+into `~/.local/bin` (`/usr/local/bin` as root), with no sudo and no desktop libraries; run it as the user whose agents
+use it (`--url` saves the server for that user), and again to update:
 
 ```sh
 curl -fsSL https://igorkravtsov.github.io/better-kumo-app/kumo-mcp.sh | sh
