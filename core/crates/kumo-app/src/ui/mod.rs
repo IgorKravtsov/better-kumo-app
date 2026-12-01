@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod map;
+pub mod minimap;
 pub mod office;
 pub mod settings;
 pub mod sidebar;
@@ -131,6 +132,25 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             .translate(move |_, _| Vector::new(0.0, (1.0 - settings_t) * 10.0));
         layers.push(modal(
             stack![scrim, container(dialog).center(Length::Fill).padding(40)].into(),
+        ));
+    }
+    let floor_dialog = match (&m.password, m.shortcuts_open) {
+        (Some(p), _) => Some((office::password_dialog(p), Message::CancelPassword)),
+        (None, true) => Some((office::shortcuts_dialog(app), Message::ToggleShortcuts)),
+        _ => None,
+    };
+    if let Some((dialog, close)) = floor_dialog {
+        let scrim = mouse_area(
+            container(Space::new().width(Length::Fill).height(Length::Fill))
+                .style(theme::scrim(1.0)),
+        )
+        .on_press(close);
+        layers.push(modal(
+            stack![
+                scrim,
+                container(opaque(dialog)).center(Length::Fill).padding(40)
+            ]
+            .into(),
         ));
     }
     if app.better_kumo_conflict {

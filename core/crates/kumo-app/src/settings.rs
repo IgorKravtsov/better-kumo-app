@@ -37,6 +37,12 @@ pub struct Settings {
     /// Room names over the map. Off by default: the official app has none, and they cover
     /// the name plates at the doors.
     pub show_rooms: bool,
+    /// Walk with a double click, as the official app does by default; off, one click walks.
+    pub double_click_to_walk: bool,
+    /// Single-key shortcuts on the map (`?` lists them), as in the official app.
+    pub keyboard_shortcuts: bool,
+    /// The mini-map in the map's bottom right corner (`M`).
+    pub show_minimap: bool,
     pub zoom: f32,
     /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
     pub theme: String,
@@ -58,6 +64,9 @@ impl Default for Settings {
             notify_floor_entries: false,
             show_names: true,
             show_rooms: false,
+            double_click_to_walk: true,
+            keyboard_shortcuts: true,
+            show_minimap: false,
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
@@ -116,6 +125,8 @@ mod tests {
         let loaded = Settings::load(&dir);
         assert_eq!(loaded.zoom, 1.0);
         assert!(loaded.notify_messages);
+        assert!(loaded.double_click_to_walk && loaded.keyboard_shortcuts);
+        assert!(!loaded.show_minimap);
         let _ = fs::remove_dir_all(dir);
     }
 }

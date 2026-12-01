@@ -238,11 +238,12 @@ milestone is usable on its own.
 - [x] Avatars with photos, availability rings, names, emoji and raised hands; smooth movement; earshot circle.
 - [x] Walk: double-click, arrow keys / WASD; zoom (wheel, buttons), pan (drag), follow me; floor switcher.
 - [x] Nearby and Public Chat.
-- [ ] Doors (open / close, knock prompt), closed and password rooms (`ROOM_PASSWORD_REQUIRED` prompt).
-- [ ] Follow requests, being followed, stop following; Go to someone on another Floor.
+- [x] Doors (open / close, knock prompt), closed and password rooms (`ROOM_PASSWORD_REQUIRED` prompt).
+- [x] Follow requests, being followed, stop following; Go to someone on another Floor.
 - [ ] Interactive furniture (`interactFurniture`, `openApp`: custom links, images, text, sticky notes, sound effects,
       broadcast stages), kiosks.
-- [ ] Mini-map, fog, room labels toggle, double-click setting, keyboard shortcuts, hand raise.
+- [x] Mini-map, room labels toggle, double-click setting, keyboard shortcuts, hand raise.
+- [ ] Fog (the Floor's `features.fog`).
 
 ## D3. Calls (own Daily client)
 

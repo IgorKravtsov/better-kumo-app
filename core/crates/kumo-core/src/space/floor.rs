@@ -36,6 +36,15 @@ pub struct FloorInfo {
     pub audio_range: Option<f64>,
     pub background: Option<Tile>,
     pub thumbnail: Option<String>,
+    /// `privacySettings.type`: `open`, `password` (non-members type a password to enter) or
+    /// `closed` (admins and Floor managers only).
+    pub privacy: String,
+}
+
+impl FloorInfo {
+    pub fn needs_password(&self) -> bool {
+        self.privacy == "password"
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -68,6 +77,17 @@ pub struct ZoneShape {
 impl ZoneShape {
     pub fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+
+    /// The room's Door (the web client opens and closes the first one).
+    pub fn door(&self) -> Option<&Wall> {
+        self.walls.iter().find(|w| w.door)
+    }
+}
+
+impl Wall {
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        (x - self.x).abs() <= self.width / 2.0 && (y - self.y).abs() <= self.height / 2.0
     }
 }
 
@@ -122,6 +142,8 @@ pub struct Avatar {
     pub emoji: Option<String>,
     pub hand_raised: bool,
     pub is_self: bool,
+    /// The census key of the person this one follows.
+    pub following: Option<String>,
 }
 
 /// Everything needed to draw the current Floor. Big collections sit behind `Arc` so a snapshot
@@ -164,6 +186,43 @@ impl FloorMap {
         self.avatars
             .values()
             .filter(move |a| floor.is_none() || a.floor_id == floor)
+    }
+
+    /// Whom I follow.
+    pub fn following(&self) -> Option<&Avatar> {
+        self.me()
+            .and_then(|me| me.following.as_deref())
+            .and_then(|id| self.avatars.get(id))
+    }
+
+    /// People following me.
+    pub fn followers(&self) -> Vec<&Avatar> {
+        let Some(me) = self.self_id.as_deref() else {
+            return Vec::new();
+        };
+        let mut list: Vec<&Avatar> = self
+            .avatars
+            .values()
+            .filter(|a| a.following.as_deref() == Some(me))
+            .collect();
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        list
+    }
+
+    /// The Door under a point: the zone and the wall segment.
+    pub fn door_at(&self, x: f64, y: f64) -> Option<(&ZoneShape, &Wall)> {
+        self.zones.values().find_map(|z| {
+            z.walls
+                .iter()
+                .find(|w| w.door && w.contains(x, y))
+                .map(|w| (z, w))
+        })
+    }
+
+    /// The room I am in, if it has a Door.
+    pub fn my_door(&self) -> Option<(&ZoneShape, &Wall)> {
+        let zone = self.zones.get(self.me()?.zone_id.as_deref()?)?;
+        Some((zone, zone.door()?))
     }
 
     pub fn zone_at(&self, x: f64, y: f64) -> Option<&ZoneShape> {
@@ -309,6 +368,9 @@ impl FloorMap {
             if let Some(t) = e.hand_raised_timestamp {
                 a.hand_raised = t > 0.0;
             }
+            if let Some(f) = &e.following_user_id {
+                a.following = f.clone().filter(|s| !s.is_empty());
+            }
             changed |= *a != before;
         }
         changed
@@ -364,6 +426,10 @@ fn parse_floor(v: &Value) -> Option<FloorInfo> {
             .as_str()
             .or(v["thumbnails"]["small"].as_str())
             .map(String::from),
+        privacy: v["privacySettings"]["type"]
+            .as_str()
+            .unwrap_or("open")
+            .to_string(),
     })
 }
 
@@ -539,6 +605,57 @@ mod tests {
             "a home on a deleted floor"
         );
         assert_eq!(map.entry_point("nobody"), Some(("f1".into(), None)));
+    }
+
+    #[test]
+    fn finds_doors_and_follows() {
+        let mut map = FloorMap::default();
+        map.set_config(&json!({"rooms": [
+            {"id": "f1", "privacySettings": {"type": "open"}},
+            {"id": "f2", "privacySettings": {"type": "password"}},
+            {"id": "f3"}
+        ]}));
+        assert!(!map.floors[0].needs_password());
+        assert!(map.floors[1].needs_password());
+        assert_eq!(map.floors[2].privacy, "open");
+        map.apply_zones(&json!({"created": {"z1": {
+            "id": "z1", "x": 100, "y": 100, "width": 400, "height": 300, "status": "closed",
+            "wallSegments": [
+                {"id": "w0", "x": 0, "y": 0, "width": 40, "height": 40, "behavior": {"type": "none"}},
+                {"id": "w1", "x": 200, "y": 300, "width": 80, "height": 40, "behavior": {"type": "door"}}
+            ]
+        }}}));
+        let (zone, door) = map.door_at(310.0, 395.0).unwrap();
+        assert_eq!(
+            (zone.id.as_str(), door.id.as_str(), zone.open),
+            ("z1", "w1", false)
+        );
+        assert!(
+            map.door_at(100.0, 100.0).is_none(),
+            "a plain wall is no door"
+        );
+        map.apply_entities(&entities(json!([
+            {"id": "me", "type": "user", "self": true, "roomName": "f1", "zoneId": "z1", "name": "Me"},
+            {"id": "amy", "type": "user", "roomName": "f1", "name": "Amy", "followingUserId": "me"},
+            {"id": "bob", "type": "user", "roomName": "f1", "name": "Bob"}
+        ])));
+        assert_eq!(map.my_door().unwrap().1.id, "w1");
+        let followers: Vec<&str> = map.followers().iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(followers, vec!["amy"]);
+        map.apply_entities(&entities(json!([{"id": "me", "followingUserId": "bob"}])));
+        assert_eq!(map.following().unwrap().name, "Bob");
+        map.apply_entities(&entities(json!([{"id": "amy", "x": 5, "y": 5}])));
+        assert_eq!(
+            map.followers().len(),
+            1,
+            "a position frame keeps the follow"
+        );
+        map.apply_entities(&entities(json!([
+            {"id": "amy", "followingUserId": null},
+            {"id": "me", "followingUserId": null}
+        ])));
+        assert!(map.followers().is_empty());
+        assert!(map.following().is_none());
     }
 
     #[test]

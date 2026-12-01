@@ -86,6 +86,11 @@ pub enum MapEvent {
     Pan(Vector),
     Walk(Point),
     Person(String),
+    /// A click on a Door: its Zone and wall segment.
+    Door {
+        zone: String,
+        wall: String,
+    },
 }
 
 /// Image keys the Floor needs, at the sizes it draws them.
@@ -166,6 +171,8 @@ pub struct FloorView<'a> {
     pub show_names: bool,
     pub show_rooms: bool,
     pub walk_target: Option<Point>,
+    /// Off: one click walks (the official app's "double-click to move" setting).
+    pub double_click_to_walk: bool,
     pub layer: Layer,
 }
 
@@ -188,6 +195,8 @@ pub struct Interaction {
     dragging: bool,
     last_click: Option<(Instant, Point)>,
     hovered: Option<String>,
+    /// The Door under the cursor: Zone and wall segment.
+    hovered_door: Option<(String, String)>,
 }
 
 impl FloorView<'_> {
@@ -208,6 +217,50 @@ impl FloorView<'_> {
             .map(|(a, p)| (a, p.distance(world)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(a, _)| a)
+    }
+
+    fn door_under(&self, size: Size, screen: Point) -> Option<(String, String)> {
+        let world = self.camera.to_world(size, screen);
+        self.map
+            .door_at(f64::from(world.x), f64::from(world.y))
+            .map(|(z, w)| (z.id.clone(), w.id.clone()))
+    }
+
+    /// A closed Door gets the official app's closed-door glyph; the hovered Door a ring.
+    fn draw_doors(&self, frame: &mut Frame, size: Size, hovered: Option<&(String, String)>) {
+        let cam = self.camera;
+        let full = Rectangle::new(Point::ORIGIN, size);
+        for z in self.map.zones.values() {
+            for w in z.walls.iter().filter(|w| w.door) {
+                let r = cam.rect(size, w.x, w.y, w.width, w.height);
+                if r.intersection(&full).is_none() {
+                    continue;
+                }
+                if hovered.is_some_and(|(hz, hw)| *hz == z.id && *hw == w.id) {
+                    frame.stroke(
+                        &Path::rounded_rectangle(r.position(), r.size(), 4.0.into()),
+                        Stroke::default()
+                            .with_width(2.0)
+                            .with_color(theme::t().primary),
+                    );
+                }
+                if z.open {
+                    continue;
+                }
+                let side = (56.0 * cam.zoom).clamp(16.0, 30.0);
+                let at = r.center();
+                frame.fill(&Path::circle(at, side / 2.0 + 1.5), Color::WHITE);
+                frame.fill(&Path::circle(at, side / 2.0), theme::ROOM_LABEL_BG);
+                let icon = side * 0.6;
+                frame.draw_svg(
+                    Rectangle::new(
+                        Point::new(at.x - icon / 2.0, at.y - icon / 2.0),
+                        Size::new(icon, icon),
+                    ),
+                    iced::advanced::svg::Svg::new(Icon::DoorClosed.handle()).color(Color::WHITE),
+                );
+            }
+        }
     }
 
     fn draw_floor(&self, frame: &mut Frame, size: Size) {
@@ -722,8 +775,13 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 let hovered = at
                     .and_then(|p| self.avatar_under(size, p))
                     .map(|a| a.id.clone());
-                if hovered != state.hovered {
+                let door = match (&hovered, at) {
+                    (None, Some(p)) => self.door_under(size, p),
+                    _ => None,
+                };
+                if hovered != state.hovered || door != state.hovered_door {
                     state.hovered = hovered;
+                    state.hovered_door = door;
                     return Some(Action::request_redraw());
                 }
                 None
@@ -737,6 +795,14 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 if let Some(a) = self.avatar_under(size, at) {
                     state.last_click = None;
                     return Some(Action::publish(MapEvent::Person(a.id.clone())).and_capture());
+                }
+                if let Some((zone, wall)) = self.door_under(size, at) {
+                    state.last_click = None;
+                    return Some(Action::publish(MapEvent::Door { zone, wall }).and_capture());
+                }
+                if !self.double_click_to_walk {
+                    let world = self.camera.to_world(size, at);
+                    return Some(Action::publish(MapEvent::Walk(world)).and_capture());
                 }
                 let now = Instant::now();
                 let double = state
@@ -780,6 +846,7 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
             Layer::Labels => {
                 let mut frame = Frame::new(renderer, size);
                 self.draw_room_names(&mut frame, size);
+                self.draw_doors(&mut frame, size, state.hovered_door.as_ref());
                 self.draw_labels(&mut frame, size);
                 if let Some(a) = state
                     .hovered
@@ -807,6 +874,7 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         }
         match cursor.position_in(bounds) {
             Some(p) if self.avatar_under(bounds.size(), p).is_some() => mouse::Interaction::Pointer,
+            Some(_) if state.hovered_door.is_some() => mouse::Interaction::Pointer,
             Some(_) => mouse::Interaction::Crosshair,
             None => mouse::Interaction::default(),
         }

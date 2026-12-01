@@ -177,6 +177,11 @@ pub enum SpaceUpdate {
     FloorEntry {
         message: String,
     },
+    /// Someone asks you to follow them (`notification` `requestFollow`).
+    FollowRequest {
+        requester_id: String,
+        sender_name: Option<String>,
+    },
     Notice(String),
     Error {
         code: String,
@@ -607,6 +612,15 @@ impl SpaceState {
                 data["notificationType"] = Value::from("doorKnock");
                 self.sound(data, now)
             }
+            Ok(OfficeNotification::RequestFollow { requester_id }) => {
+                if self.is_me(&requester_id) {
+                    return Vec::new();
+                }
+                vec![SpaceUpdate::FollowRequest {
+                    sender_name: self.name_of(&requester_id),
+                    requester_id,
+                }]
+            }
             Ok(OfficeNotification::Nudge { sender_id }) => {
                 if sender_id.as_deref().is_some_and(|id| self.is_me(id)) {
                     return Vec::new();
@@ -648,7 +662,12 @@ impl SpaceState {
                 return Vec::new();
             }
         }
-        let sender_name = self.sender_name(&data);
+        let sender_name = self.sender_name(&data).or_else(|| {
+            data["userName"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .map(String::from)
+        });
         vec![SpaceUpdate::Sound { data, sender_name }]
     }
 
@@ -1276,6 +1295,44 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn follow_requests_name_the_requester() {
+        let mut state = office();
+        assert_eq!(
+            frame(
+                &mut state,
+                r#"{"op":"notification","data":{"type":"requestFollow","requesterId":"c-amy"}}"#
+            ),
+            vec![SpaceUpdate::FollowRequest {
+                requester_id: "c-amy".into(),
+                sender_name: Some("Amy".into()),
+            }]
+        );
+        assert!(
+            frame(
+                &mut state,
+                r#"{"op":"notification","data":{"type":"requestFollow","requesterId":"c-me-phone"}}"#
+            )
+            .is_empty(),
+            "my own request from another device"
+        );
+    }
+
+    #[test]
+    fn a_knock_by_a_stranger_is_named_from_the_frame() {
+        let mut state = office();
+        let updates = frame(
+            &mut state,
+            r#"{"op":"notification","data":{"type":"doorKnock","senderId":"c-guest","roomId":"f1","zoneId":"z1","wallSegmentId":"w1","userName":"Guest"}}"#,
+        );
+        let [SpaceUpdate::Sound { data, sender_name }] = updates.as_slice() else {
+            panic!("expected one knock, got {updates:?}");
+        };
+        assert_eq!(sender_name.as_deref(), Some("Guest"));
+        assert_eq!(data["zoneId"], "z1");
+        assert_eq!(data["wallSegmentId"], "w1");
     }
 
     #[test]

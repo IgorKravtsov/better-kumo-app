@@ -832,7 +832,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         ),
         section(
             "Office",
-            "How the floor map looks.",
+            "How the floor map looks and works.",
             vec![
                 switch(
                     "Names on the map",
@@ -845,6 +845,24 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                     "Off by default, as in the Kumospace app: they can cover the name plates",
                     s.show_rooms,
                     SettingKey::RoomNames
+                ),
+                switch(
+                    "Double-click to walk",
+                    "Off: one click walks",
+                    s.double_click_to_walk,
+                    SettingKey::DoubleClickWalk
+                ),
+                switch(
+                    "Mini-map",
+                    "The whole Floor in the map's corner (M)",
+                    s.show_minimap,
+                    SettingKey::MiniMap
+                ),
+                switch(
+                    "Keyboard shortcuts",
+                    "Single keys on the map: O Door, H Home, M mini-map… (? lists them)",
+                    s.keyboard_shortcuts,
+                    SettingKey::Shortcuts
                 )
             ]
         ),

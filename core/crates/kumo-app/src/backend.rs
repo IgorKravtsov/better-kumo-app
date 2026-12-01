@@ -351,6 +351,14 @@ impl Backend {
     }
 
     pub fn send(&self, op: ClientOp) {
+        if let Ok(mut demo) = self.demo.lock()
+            && let Some(state) = demo.as_mut()
+        {
+            if crate::demo::echo(state, &op) {
+                let _ = self.tx.send(Event::SpaceChanged);
+            }
+            return;
+        }
         if let Ok(space) = self.space.lock()
             && let Some(s) = space.as_ref()
         {

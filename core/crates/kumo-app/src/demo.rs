@@ -5,9 +5,10 @@
 
 use std::path::Path;
 
+use kumo_core::ClientOp;
 use kumo_core::chat::{ChannelRow, MemberRow, MessageRow, MessageState, ReactionRow};
 use kumo_core::space::SpaceState;
-use kumo_core::ws::ServerOp;
+use kumo_core::ws::{Command, ServerOp};
 use serde_json::{Value, json};
 
 pub const ENV: &str = "KUMO_DEMO_FLOOR";
@@ -56,6 +57,67 @@ pub fn load(dir: &Path) -> SpaceState {
         state.apply(op);
     }
     state
+}
+
+/// Plays the server's part for what the user does on the demo Floor: Doors open and close,
+/// hands go up, follows start and stop, and walking jumps to the spot. Returns whether the
+/// office changed.
+pub fn echo(state: &mut SpaceState, op: &ClientOp) -> bool {
+    let me = state.map.self_id.clone().unwrap_or_default();
+    match op {
+        ClientOp::OpenDoor(d) | ClientOp::CloseDoor(d) => {
+            let open = matches!(op, ClientOp::OpenDoor(_));
+            let inside = state.map.me().and_then(|a| a.zone_id.as_deref()) == Some(&d.zone_id);
+            if open && !inside {
+                // A knock: nobody is behind a demo Door.
+                return false;
+            }
+            if let Some(z) = std::sync::Arc::make_mut(&mut state.map.zones).get_mut(&d.zone_id) {
+                z.open = open;
+            }
+            if let Some(z) = state.zones.get_mut(&d.zone_id) {
+                z.open = open;
+            }
+            true
+        }
+        ClientOp::SetHandRaised { is_hand_raised } => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| a.hand_raised = *is_hand_raised)
+            .is_some(),
+        ClientOp::Command(Command::FollowUser { user_id }) => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| a.following = Some(user_id.clone()))
+            .is_some(),
+        ClientOp::Command(Command::StopFollowing { .. }) => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| a.following = None)
+            .is_some(),
+        ClientOp::Command(Command::RemoveFollower { user_id }) => state
+            .map
+            .avatars
+            .get_mut(user_id)
+            .map(|a| a.following = None)
+            .is_some(),
+        ClientOp::Command(Command::Destination(p)) => {
+            let zone = state.map.zone_at(p.x(), p.y()).map(|z| z.id.clone());
+            state
+                .map
+                .avatars
+                .get_mut(&me)
+                .map(|a| {
+                    (a.x, a.y) = (p.x(), p.y());
+                    a.zone_id = zone;
+                })
+                .is_some()
+        }
+        _ => false,
+    }
 }
 
 /// A made-up chat for screenshots and UI work. No real people or messages.
@@ -297,5 +359,56 @@ mod tests {
         assert_eq!(s.map.furniture.len(), 1);
         assert_eq!(s.me().unwrap().name, "Me");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn echoes_doors_hands_and_follows() {
+        use kumo_core::ws::DoorData;
+        let mut s = SpaceState::default();
+        for (name, data) in [
+            (
+                "zones",
+                json!({"created": {"z1": {"id": "z1", "x": 0, "y": 0, "width": 50, "height": 50,
+                    "wallSegments": [{"id": "w1", "x": 25, "y": 50, "width": 20, "height": 10,
+                        "behavior": {"type": "door"}}]}}}),
+            ),
+            (
+                "entities",
+                json!([{"id": "me", "type": "user", "self": true, "x": 5, "y": 5, "roomName": "f1", "zoneId": "z1"},
+                       {"id": "amy", "type": "user", "x": 90, "y": 90, "roomName": "f1", "followingUserId": "me"}]),
+            ),
+        ] {
+            s.apply(op(name, data).unwrap());
+        }
+        let door = DoorData {
+            room_id: "f1".into(),
+            zone_id: "z1".into(),
+            wall_segment_id: "w1".into(),
+        };
+        assert!(echo(&mut s, &ClientOp::CloseDoor(door.clone())));
+        assert!(!s.map.zones["z1"].open);
+        assert!(echo(&mut s, &ClientOp::OpenDoor(door.clone())));
+        assert!(s.map.zones["z1"].open);
+        assert!(echo(
+            &mut s,
+            &ClientOp::SetHandRaised {
+                is_hand_raised: true
+            }
+        ));
+        assert!(s.map.me().unwrap().hand_raised);
+        assert!(echo(
+            &mut s,
+            &ClientOp::Command(Command::RemoveFollower {
+                user_id: "amy".into()
+            })
+        ));
+        assert!(s.map.followers().is_empty());
+        let out = kumo_core::ws::Position::new(80.0, 80.0).unwrap();
+        assert!(echo(&mut s, &ClientOp::Command(Command::Destination(out))));
+        assert_eq!(s.map.me().unwrap().zone_id, None);
+        assert!(
+            !echo(&mut s, &ClientOp::OpenDoor(door)),
+            "from outside it knocks"
+        );
     }
 }

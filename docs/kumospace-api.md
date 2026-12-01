@@ -142,7 +142,22 @@ The shared protocol package defines further client ops that mobile **never calls
 | `setUserStatus` | `{availability: available\|away\|focusing, message, setBy?}` | status |
 | `nudge` | `{userId: <census id>}` | nudge someone |
 | `chat` | `{message, range: "nearby", zoneId?, participantIds}`. `zoneId` is your own zone (`usersMap[censusSelf.id].zoneId`), left out outside a zone. `participantIds` are the sorted Firebase uids of everyone on the floor who shares your zone, or, when neither of you is in a zone, who stands within `roomConfig.room.audioRange` (`"room"` means the whole floor); empty without an `audioRange`. The web client does not add its own message locally; it lists every `notification` `chat`, its own included, so the server echoes it back to the sender **(inferred)** (`SpacePage-BfLB7cqw.js`, `permissions-8azH2ERc.js`, 2026-11-18) | Nearby Chat |
-| `emote`, `setHandRaised`, `requestFollow`, `muteParticipant`, `openDoor`/`closeDoor`, … | | other UI actions |
+| `openDoor` / `closeDoor` | `{roomId: <Floor id>, zoneId, wallSegmentId}`; the wall segment is the Zone's first one with `behavior.type: "door"` | a click on a Door (or the `O` key for your own room's Door) sends `openDoor` when the Zone's `status` is `closed`, else `closeDoor` (guests may not close). Sent from **outside** the room, `openDoor` knocks: the people inside get `notification` `doorKnock` and the sender sees "You knocked on the Door" **(inferred: the web client has no separate knock op)**. The knock prompt's "Open Door" sends `openDoor` only when the knock's `roomId`/`zoneId` are yours and the room is closed |
+| `setHandRaised` | `{isHandRaised: bool}` | raise or lower your hand (`!self.handRaisedTimestamp`) |
+| `requestFollow` | `{userId: <census id>}` | ask someone on your Floor to follow you; they get `notification` `requestFollow {requesterId}` and answer with `command followUser {userId: requesterId}` |
+| `command` | `{action: "stopFollowing", userId: <whom you follow>}` / `{action: "removeFollower", userId: <your follower>}` | "Unfollow" / "Unfollow me" on a profile card. Follow, unfollow and request follow are offered only for people on your Floor. Who follows whom is the entity field `followingUserId` (census id) |
+| `join` | `{roomName, password, destination?}` | a password Floor (`rooms[].privacySettings.type == "password"`): "This Floor requires a password". Members and Floor managers skip the prompt; the server answers others with `error` `ROOM_PASSWORD_REQUIRED` (or `ROOM_PASSWORD_INCORRECT`) |
+| `emote`, `muteParticipant`, … | | other UI actions |
+
+Doors, follows, hands and the password Floor above were read from the live web bundle (`SpacePage-BqaQev5S.js`,
+`SharedSettingsModal-BefivC9k.js`, `WebSocketProvider-BEBMJbmZ.js`, 2026-12-01, over CDP, read-only). A Zone's Door state is
+its `status` (`open`/`closed`) in `zones` deltas; a closed room keeps video and presentations private to it.
+
+Keyboard shortcuts of the web client (same date, enum `Ip`): `+`/`-` zoom, `1` camera, `2` microphone, `3`/`4`/`5`
+available/away/focusing, `e` edit mode, `h` Home (`command destination` to `spawnHomes[uid]` on its Floor, else `join
+{roomName, destination}`), `m` map window, `c` Chat panel, `g` Gallery, `?` (or `/`) the shortcuts window, `:` emoji panel,
+`o` your room's Door, `f` find people, `z`/`y` undo/redo, `Esc` closes windows. The setting `keyboardShortcutsEnabled`
+turns them off; `doubleClickToMove` switches walking between double and single click.
 
 Walking with the keyboard (web client, `SpacePage-BqaQev5S.js`, read 2026-12-01): arrow keys and WASD send
 `command {action: "north"|"south"|"east"|"west", isActive: true}` on key down (not on repeats) and the same with
@@ -246,8 +261,8 @@ handler *uses*; the server may send more.
 | `leave` | `{message}` | toast |
 | `config`, `social` | `{message, shouldPushNotify?}` | toast, except messages containing "nudged you" or "knocked on the door" (those come as `nudge` and `doorKnock` too); `shouldPushNotify` raises an OS notification |
 | `chat`, `private` | `{senderId, recipientId?, range?, message}` | session chat (see above) |
-| `doorKnock` | `{senderId, roomId, zoneId, wallSegmentId, userName}` | knock prompt; "You knocked on the Door" when the sender is you |
-| `requestFollow` | `{requesterId}` | follow request prompt |
+| `doorKnock` | `{senderId, roomId, zoneId, wallSegmentId, userName}` | knock prompt "<name> knocked on the Door" with Message and Open Door; "You knocked on the Door" when the sender is you. `roomId` is the Floor |
+| `requestFollow` | `{requesterId}` | "<name> requested you to follow", with Message and Follow (`command followUser {userId: requesterId}`) |
 | `nudge` | `{senderId}` | nudge prompt. A nudge can therefore arrive as `notification.nudge`, as `playSound {notificationType:"nudge"}` and as a `social` message |
 | `meetingDurationWarning` | `{endTime, zoneId}` | meeting-ends-soon prompt |
 

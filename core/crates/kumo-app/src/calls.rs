@@ -291,6 +291,7 @@ mod tests {
                 emoji: None,
                 hand_raised: false,
                 is_self,
+                ..Avatar::default()
             },
         )
     }
