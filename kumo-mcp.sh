@@ -12,7 +12,8 @@ say() { printf '%s\n' "$*"; }
 fail() { printf 'kumo-mcp.sh: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<USAGE
-Installs kumo-mcp on x86-64 Linux; run it again to update.
+Installs kumo-mcp on x86-64 Linux with glibc; run it again to update.
+Run it as the user whose agents use kumo-mcp: --url saves the server for that user.
   --url URL        then save this server: kumo-mcp save-remote --url URL (asks for the token)
   --version X.Y.Z  install this version instead of the latest
   --dir DIR        install into DIR (default: $dir)
@@ -21,9 +22,9 @@ USAGE
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --url) [ $# -ge 2 ] || fail "--url needs a value"; url="$2"; shift ;;
-    --version) [ $# -ge 2 ] || fail "--version needs a value"; version="${2#v}"; shift ;;
-    --dir) [ $# -ge 2 ] || fail "--dir needs a value"; dir="$2"; shift ;;
+    --url) [ -n "${2:-}" ] || fail "--url needs a value"; url="$2"; shift ;;
+    --version) version="${2:-}"; version="${version#v}"; [ -n "$version" ] || fail "--version needs a value"; shift ;;
+    --dir) [ -n "${2:-}" ] || fail "--dir needs a value"; dir="$2"; shift ;;
     -h | --help) usage; exit 0 ;;
     *) fail "unknown option: $1 (see --help)" ;;
   esac
@@ -65,27 +66,32 @@ get "https://github.com/$REPO/releases/download/v$version/Better-Kumo-Linux-x64-
 tar -xzf "$tmp/kumo.tar.gz" -C "$tmp" "better-kumo-$version/kumo-mcp" || fail "the download is not a Better Kumo archive."
 
 mkdir -p "$dir"
+dir="$(cd "$dir" && pwd -P)"
+[ ! -d "$dir/kumo-mcp" ] || fail "$dir/kumo-mcp is a directory."
 # A unique name in the same directory, so a running kumo-mcp keeps its file and the swap is atomic.
 staged="$(mktemp "$dir/.kumo-mcp.XXXXXX")"
 cp "$tmp/better-kumo-$version/kumo-mcp" "$staged"
 chmod 755 "$staged"
+"$staged" --version > /dev/null 2>&1 || fail "kumo-mcp does not run here (it needs x86-64 Linux with glibc, e.g. not Alpine)."
 mv -f "$staged" "$dir/kumo-mcp"
 staged=""
 say "Installed $dir/kumo-mcp ($version)."
 
-case ":$PATH:" in
-  *":$dir:"*) ;;
-  *)
-    say ""
+found="$(command -v kumo-mcp 2> /dev/null || true)"
+if [ "$found" != "$dir/kumo-mcp" ]; then
+  say ""
+  if [ -n "$found" ]; then
+    say "Agents would run another kumo-mcp, $found, which comes first on your PATH. Put $dir before it:"
+  else
     say "$dir is not on your PATH, so agents can't run kumo-mcp by name. Add it:"
-    case "${SHELL:-}" in
-      */zsh) say "  echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;;
-      */fish) say "  fish_add_path $dir" ;;
-      *) say "  echo 'export PATH=\"$dir:\$PATH\"' >> ~/.bashrc" ;;
-    esac
-    say "then open a new terminal."
-    ;;
-esac
+  fi
+  case "${SHELL:-}" in
+    */zsh) say "  echo 'export PATH=\"$dir:\$PATH\"' >> ~/.zshrc" ;;
+    */fish) say "  fish_add_path --move \"$dir\"" ;;
+    *) say "  echo 'export PATH=\"$dir:\$PATH\"' >> ~/.bashrc" ;;
+  esac
+  say "then open a new terminal."
+fi
 
 if [ -n "$url" ]; then
   say ""
@@ -93,6 +99,6 @@ if [ -n "$url" ]; then
   if (: < /dev/tty) 2> /dev/null; then
     "$dir/kumo-mcp" save-remote --url "$url" < /dev/tty
   else
-    say "No terminal to ask for the token. Run: $dir/kumo-mcp save-remote --url $url"
+    fail "kumo-mcp is installed, but there is no terminal to ask for the token. Run: $dir/kumo-mcp save-remote --url '$url'"
   fi
 fi
