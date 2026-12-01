@@ -3573,6 +3573,7 @@ dependencies = [
  "jiff",
  "jpeg-decoder",
  "kumo-core",
+ "kumo-daily",
  "kumo-relay",
  "libmimalloc-sys",
  "mimalloc",

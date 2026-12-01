@@ -849,6 +849,21 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             ]
         ),
         section(
+            "Calls",
+            if crate::calls::AVAILABLE {
+                "Kumo's own Daily client: no browser engine."
+            } else {
+                "This build of Kumo has no calls."
+            },
+            vec![switch(
+                "Join calls on the Floor",
+                "Hear the people in earshot and talk with the mic, like the Kumospace app. \
+                 Colleagues see you in the call while this is on.",
+                s.join_calls,
+                SettingKey::Calls
+            )]
+        ),
+        section(
             "Account",
             "",
             vec![

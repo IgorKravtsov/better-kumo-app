@@ -44,6 +44,8 @@ pub struct App {
     /// Better Kumo is running: Kumo asks before starting its own copy of the Relay.
     pub better_kumo_conflict: bool,
     pub start_at_login: bool,
+    /// The Floor's call as the call machine sees it (see `calls`).
+    pub call: kumo_core::call::CallView,
 }
 
 /// The four colours of a theme under edit, as typed (hex).
@@ -320,6 +322,8 @@ pub enum Message {
     KeepBetterKumo,
     BetterKumoGone,
     ToggleStartAtLogin,
+    ToggleMic,
+    ToggleScreenShare,
     /// Opens one of the Relay's pages (Settings, pairing) in the browser.
     OpenRelayPage(&'static str),
     Look(crate::look::Edit),
@@ -394,6 +398,7 @@ pub enum SettingKey {
     FloorEntries,
     Names,
     RoomNames,
+    Calls,
 }
 
 impl App {
@@ -414,6 +419,7 @@ impl App {
             theme_editor: None,
             better_kumo_conflict: false,
             start_at_login: crate::bundled::start_at_login(),
+            call: Default::default(),
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
@@ -803,6 +809,11 @@ impl App {
                 }
             }
             Message::KeepBetterKumo => self.better_kumo_conflict = false,
+            Message::ToggleMic => self.backend.calls.set_mic(!self.call.mic_on),
+            Message::ToggleScreenShare => {
+                let on = !self.backend.calls.sharing_screen();
+                self.backend.calls.set_screen_share(on);
+            }
             Message::ToggleStartAtLogin => {
                 let on = !self.start_at_login;
                 match crate::bundled::set_start_at_login(on) {
@@ -959,13 +970,38 @@ impl App {
                     SettingKey::FloorEntries => &mut s.notify_floor_entries,
                     SettingKey::Names => &mut s.show_names,
                     SettingKey::RoomNames => &mut s.show_rooms,
+                    SettingKey::Calls => &mut s.join_calls,
                 };
                 *flag = !*flag;
                 s.save(&self.backend.data_dir);
+                if key == SettingKey::Calls {
+                    if self.settings.join_calls {
+                        self.join_call_when_ready();
+                    } else {
+                        self.backend.calls.leave();
+                        self.call = Default::default();
+                    }
+                }
             }
             message => return self.update_main(message),
         }
         Task::none()
+    }
+
+    /// In the Floor's call, as the official app is, once the office has given its credentials
+    /// and the user has turned calls on.
+    fn join_call_when_ready(&mut self) {
+        let Screen::Main(m) = &self.screen else {
+            return;
+        };
+        if self.settings.join_calls
+            && crate::calls::AVAILABLE
+            && m.office.call.is_some()
+            && !self.backend.calls.active()
+            && !self.backend.calls.handed_off()
+        {
+            self.backend.calls.start(&self.backend);
+        }
     }
 
     fn sign_in(&mut self, f: impl FnOnce(&mut SignIn)) {
@@ -1043,8 +1079,10 @@ impl App {
                 if layout_changed {
                     m.redraw_map();
                 }
+                self.join_call_when_ready();
                 return self.want_office_images();
             }
+            Event::CallChanged => self.call = self.backend.calls.view(),
             Event::Space(update) => self.on_space(update),
             Event::Chat(event) => return self.on_chat(event),
         }

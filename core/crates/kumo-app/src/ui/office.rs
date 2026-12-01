@@ -72,6 +72,60 @@ fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a
 
 /// A dock item: an icon over a label, like the official app's call bar.
 #[allow(clippy::too_many_arguments)]
+/// Why a call button does nothing yet, or `None` when it works.
+fn call_hint(app: &App) -> Option<&'static str> {
+    use kumo_core::call::CallPhase;
+    if !crate::calls::AVAILABLE {
+        return Some("This build of Kumo has no calls");
+    }
+    if !app.settings.join_calls {
+        return Some("Turn on calls in Settings → Calls");
+    }
+    match app.call.phase {
+        CallPhase::Joined => None,
+        CallPhase::Failed { .. } => Some("The call failed; it tries again"),
+        _ => Some("Joining the call…"),
+    }
+}
+
+fn mic_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+    let hint = call_hint(app);
+    let on = hint.is_none() && app.call.mic_on;
+    dock_item(
+        if on { Icon::Mic } else { Icon::MicOff },
+        "Mic",
+        if on { t().foreground } else { t().destructive },
+        hint.is_none().then_some(Message::ToggleMic),
+        false,
+        hint,
+        compact,
+    )
+}
+
+fn present_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+    let hint = call_hint(app);
+    let on = hint.is_none() && app.backend.calls.sharing_screen();
+    dock_item(
+        if on {
+            Icon::MonitorUp
+        } else {
+            Icon::Presentation
+        },
+        if on { "Stop" } else { "Present" },
+        if on {
+            t().primary
+        } else if hint.is_none() {
+            t().foreground
+        } else {
+            t().subtle
+        },
+        hint.is_none().then_some(Message::ToggleScreenShare),
+        on,
+        hint,
+        compact,
+    )
+}
+
 fn dock_item<'a>(
     glyph: Icon,
     label_text: &'a str,
@@ -314,7 +368,7 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
                 Some(SOON),
                 compact
             ),
-            dock_item(Icon::MicOff, "Mic", red, None, false, Some(SOON), compact),
+            mic_item(app, compact),
             status_item,
             dock_item(
                 Icon::Smile,
@@ -325,15 +379,7 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
                 None,
                 compact
             ),
-            dock_item(
-                Icon::Presentation,
-                "Present",
-                off,
-                None,
-                false,
-                Some(SOON),
-                compact
-            ),
+            present_item(app, compact),
             dock_item(
                 Icon::CircleDot,
                 "Record",

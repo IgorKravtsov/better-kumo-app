@@ -99,8 +99,60 @@ fn availability(s: &SpaceState, key: &str, fallback: &str) -> (String, bool) {
     }
 }
 
+/// Kumo's side of the call, as page.js reads it from Daily.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PageCall {
+    pub joined: bool,
+    pub mic: bool,
+    pub handed_off: bool,
+}
+
+impl PageCall {
+    pub fn of(calls: &crate::calls::Calls) -> Self {
+        let view = calls.view();
+        Self {
+            joined: view.phase == kumo_core::call::CallPhase::Joined,
+            mic: view.mic_on,
+            handed_off: calls.handed_off(),
+        }
+    }
+}
+
+/// The people a phone that takes the call over hears: your room's (page.js `call().peers`).
+fn call_peers(s: &SpaceState) -> Vec<String> {
+    let me = s.map.me();
+    let Some(zone) = me.and_then(|m| m.zone_id.as_ref()) else {
+        return Vec::new();
+    };
+    s.map
+        .avatars_here()
+        .filter(|a| !a.is_self && a.zone_id.as_ref() == Some(zone))
+        .map(|a| a.id.clone())
+        .collect()
+}
+
+fn call_room_name(s: &SpaceState) -> String {
+    s.map
+        .me()
+        .and_then(|m| m.zone_id.as_ref())
+        .and_then(|z| s.map.zones.get(z))
+        .map(|z| z.name.clone())
+        .unwrap_or_default()
+}
+
+/// `window.__kumo.call()`: the Floor call's credentials, for a phone to take it over.
+pub fn page_call(s: &SpaceState) -> Value {
+    let (Some(creds), Some(me)) = (s.call_credentials(), s.map.me()) else {
+        return Value::Null;
+    };
+    json!({
+        "url": creds.url, "token": creds.token, "selfId": me.id,
+        "peers": call_peers(s), "roomName": call_room_name(s),
+    })
+}
+
 /// `window.__kumo.state()`. Null until Kumo stands on a Floor.
-pub fn page_state(s: &SpaceState) -> Value {
+pub fn page_state(s: &SpaceState, call: PageCall) -> Value {
     let map = &s.map;
     let Some(floor) = map.current_floor() else {
         return Value::Null;
@@ -130,11 +182,19 @@ pub fn page_state(s: &SpaceState) -> Value {
             "id": z.id, "name": z.name, "x": z.x, "y": z.y, "w": z.width, "h": z.height, "open": z.open,
         })).collect::<Vec<_>>(),
         "people": people,
-        "audio": false,
+        "audio": call.joined && call.mic,
         "video": false,
-        "earshot": [],
-        "inCall": false,
-        "call": null,
+        "earshot": if call.joined {
+            map.in_earshot().iter().map(|a| a.id.clone()).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        },
+        "inCall": call.joined,
+        "call": if (call.joined || call.handed_off) && s.call_credentials().is_some() {
+            json!({"roomName": call_room_name(s), "peers": call_peers(s)})
+        } else {
+            Value::Null
+        },
     })
 }
 
@@ -269,15 +329,32 @@ impl KumoPage {
             return Ok(Value::Bool(true));
         }
         let value = match e {
-            "window.__kumo.state()" => snapshot().map(|s| page_state(&s)).unwrap_or(Value::Null),
+            "window.__kumo.state()" => snapshot()
+                .map(|s| page_state(&s, PageCall::of(&backend.calls)))
+                .unwrap_or(Value::Null),
             "window.__kumo.census()" => snapshot().map(|s| page_census(&s)).unwrap_or(Value::Null),
             "window.__kumo.nearby()" => snapshot()
                 .map(|s| page_nearby(&s, &backend.nearby.snapshot()))
                 .unwrap_or(Value::Null),
             "window.__kumo.home()" => snapshot().map(|s| page_home(&s)).unwrap_or(Value::Null),
-            // No Daily client yet: never in a call, nothing to hand off.
-            "window.__kumo.call()" => Value::Null,
-            "window.__kumo.handoff()" | "window.__kumo.reclaim()" => Value::Bool(false),
+            "window.__kumo.call()" => snapshot().map(|s| page_call(&s)).unwrap_or(Value::Null),
+            // As page.js: a phone can take the call while there is one to take.
+            "window.__kumo.handoff()" => {
+                let callable = snapshot().is_some_and(|s| s.call_credentials().is_some());
+                if callable {
+                    backend.calls.hand_off();
+                    backend.notify(crate::backend::Event::CallChanged);
+                }
+                Value::Bool(callable)
+            }
+            "window.__kumo.reclaim()" => {
+                let had = backend.calls.reclaim();
+                if had {
+                    // Joins again on the office update, when calls are on.
+                    backend.notify(crate::backend::Event::SpaceChanged);
+                }
+                Value::Bool(had)
+            }
             "window.__kumo.broadcastShown()" => Value::Bool(false),
             "location.pathname" => {
                 Value::from(format!("/{}", backend.space_name().unwrap_or_default()))
@@ -329,8 +406,15 @@ impl KumoPage {
             }
             return Ok(Value::Bool(sent));
         }
-        if call_args(e, "media").is_some() {
-            return Ok(Value::Bool(false));
+        if let Some(args) = call_args(e, "media") {
+            // Kumo has no camera yet; the microphone follows the phone.
+            if !backend.calls.active() {
+                return Ok(Value::Bool(false));
+            }
+            if let Some(audio) = args.first().and_then(Value::as_bool) {
+                backend.calls.set_mic(audio);
+            }
+            return Ok(Value::Bool(true));
         }
         if let Some(args) = call_args(e, "personOf") {
             let id = args.first().and_then(Value::as_str).unwrap_or_default();
@@ -421,7 +505,8 @@ mod tests {
     #[test]
     fn the_relay_reads_kumos_state_as_the_desktop_app_s() {
         let s = office();
-        let state = DesktopState::from_page(page_state(&s)).expect("parses like page.js output");
+        let state = DesktopState::from_page(page_state(&s, PageCall::default()))
+            .expect("parses like page.js output");
         assert_eq!(state.floor_id.as_deref(), Some("f1"));
         assert_eq!(state.people.len(), 2);
         assert!(state.people.iter().any(|p| p.is_self));
@@ -431,6 +516,47 @@ mod tests {
             Some("away"),
             "from the census"
         );
+    }
+
+    #[test]
+    fn the_phone_sees_kumo_s_call_and_can_take_it_over() {
+        let mut s = office();
+        assert_eq!(page_call(&s), Value::Null, "no credentials yet");
+        s.apply(
+            ServerOp::parse(
+                r#"{"op":"room","data":{"roomName":"f1","dailyUrl":"https://k.daily.co/r","dailyToken":"t"}}"#,
+            )
+            .unwrap(),
+        );
+        let call = page_call(&s);
+        assert_eq!(call["url"], "https://k.daily.co/r");
+        assert_eq!(call["selfId"], "me");
+        assert_eq!(call["peers"], json!(["amy"]));
+        assert_eq!(call["roomName"], "Rose");
+
+        let out = DesktopState::from_page(page_state(&s, PageCall::default())).unwrap();
+        assert!(
+            !out.in_call && out.call.is_none(),
+            "not joined: nothing to show"
+        );
+
+        let joined = PageCall {
+            joined: true,
+            mic: true,
+            handed_off: false,
+        };
+        let state = DesktopState::from_page(page_state(&s, joined)).unwrap();
+        assert!(state.in_call && state.audio);
+        assert_eq!(state.earshot, ["amy"]);
+        assert_eq!(state.call.unwrap().peers, ["amy"]);
+
+        let handed = PageCall {
+            handed_off: true,
+            ..PageCall::default()
+        };
+        let state = DesktopState::from_page(page_state(&s, handed)).unwrap();
+        assert!(!state.in_call, "Kumo left the call to the phone");
+        assert_eq!(state.call.unwrap().room_name, "Rose");
     }
 
     #[test]

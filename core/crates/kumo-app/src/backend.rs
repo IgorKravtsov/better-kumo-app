@@ -27,6 +27,9 @@ pub enum Event {
     Space(SpaceUpdate),
     /// The office changed; take a fresh `space_snapshot`. Coalesced: at most one is queued.
     SpaceChanged,
+    /// The call changed; read `calls.view()`.
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    CallChanged,
 }
 
 static EVENTS: Mutex<Option<UnboundedReceiver<Event>>> = Mutex::new(None);
@@ -57,6 +60,8 @@ pub struct Backend {
     pub bundled: Arc<crate::bundled::Bundled>,
     /// Nearby Chat as the phone's Desktop screen shows it.
     pub nearby: Arc<crate::bridge::NearbyLog>,
+    /// The Floor's call (see `calls`).
+    pub calls: Arc<crate::calls::Calls>,
 }
 
 impl Backend {
@@ -90,6 +95,7 @@ impl Backend {
             demo: Mutex::new(None),
             bundled: Arc::new(crate::bundled::Bundled::default()),
             nearby: Arc::new(crate::bridge::NearbyLog::default()),
+            calls: Arc::default(),
         }))
     }
 
@@ -104,6 +110,15 @@ impl Backend {
     {
         let handle = self.rt.spawn(fut);
         async move { handle.await.map_err(|e| e.to_string())? }
+    }
+
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    pub fn handle(&self) -> tokio::runtime::Handle {
+        self.rt.handle().clone()
+    }
+
+    pub fn notify(&self, event: Event) {
+        let _ = self.tx.send(event);
     }
 
     pub fn session(&self) -> Option<AuthSession> {
@@ -195,6 +210,7 @@ impl Backend {
                 tx: self.tx.clone(),
                 dirty: self.space_dirty.clone(),
                 nearby: self.nearby.clone(),
+                calls: Arc::downgrade(&self.calls),
             }),
         });
         if let Ok(mut slot) = self.space.lock() {
@@ -228,6 +244,7 @@ impl Backend {
 
     pub fn stop(&self) {
         let _rt = self.rt.enter();
+        self.calls.leave();
         if let Some(space) = self.space.lock().ok().and_then(|mut s| s.take()) {
             space.stop();
         }
@@ -357,10 +374,16 @@ struct SpaceBridge {
     tx: UnboundedSender<Event>,
     dirty: Arc<AtomicBool>,
     nearby: Arc<crate::bridge::NearbyLog>,
+    calls: std::sync::Weak<crate::calls::Calls>,
 }
 
 impl SpaceListener for SpaceBridge {
     fn on_space(&self, update: SpaceUpdate) {
+        if matches!(update, SpaceUpdate::Changed | SpaceUpdate::Call(_))
+            && let Some(calls) = self.calls.upgrade()
+        {
+            calls.office_changed();
+        }
         match update {
             SpaceUpdate::Changed => {
                 if !self.dirty.swap(true, Ordering::SeqCst) {

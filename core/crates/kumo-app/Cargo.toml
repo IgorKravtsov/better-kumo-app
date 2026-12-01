@@ -9,6 +9,12 @@ description = "Kumo: a native Kumospace desktop client"
 name = "kumo"
 path = "src/main.rs"
 
+[features]
+default = ["calls"]
+# Calls through Kumo's own Daily client (kumo-daily) and LiveKit's prebuilt libwebrtc, which the
+# build downloads. Without it Kumo is the office and chat only.
+calls = ["dep:kumo-daily", "kumo-daily/media"]
+
 [dependencies]
 bytes = "1.12.1"
 anyhow = "1.0.104"
@@ -20,6 +26,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 jiff = "0.2.16"
 jpeg-decoder = { version = "0.3.2", default-features = false }
 kumo-core.workspace = true
+kumo-daily = { path = "../kumo-daily", optional = true }
 kumo-relay = { path = "../kumo-relay" }
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 mimalloc = { version = "0.1.52", default-features = false }

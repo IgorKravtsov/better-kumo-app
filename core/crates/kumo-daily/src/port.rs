@@ -42,6 +42,16 @@ impl<E: MediaEngine> DailyMedia<E> {
         self
     }
 
+    /// Shares the screen in every call this port has joined (the state machine knows only mic
+    /// and camera). A call joined later starts without sharing.
+    pub fn set_screen_share(&self, on: bool) {
+        for slot in self.slots.lock().expect("slots").values() {
+            if let Some(call) = &slot.call {
+                call.set_screen_share(on);
+            }
+        }
+    }
+
     fn with_slot(&self, attempt: u64, f: impl FnOnce(&mut Slot)) {
         if let Some(slot) = self.slots.lock().expect("slots").get_mut(&attempt) {
             f(slot);

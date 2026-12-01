@@ -9,6 +9,7 @@ mod app;
 mod backend;
 mod bridge;
 mod bundled;
+mod calls;
 mod demo;
 mod icons;
 mod images;

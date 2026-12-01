@@ -43,6 +43,9 @@ pub struct Settings {
     pub custom_themes: Vec<crate::themes::CustomTheme>,
     /// How avatars and name plates look (Settings → Avatars).
     pub avatar: crate::look::AvatarLook,
+    /// Be in the Floor's call (hear people in earshot, talk with the mic on), as the official
+    /// app always is. Off until turned on: colleagues see you in the call.
+    pub join_calls: bool,
 }
 
 impl Default for Settings {
@@ -58,6 +61,7 @@ impl Default for Settings {
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
+            join_calls: false,
             avatar: crate::look::AvatarLook::official(),
         }
     }
