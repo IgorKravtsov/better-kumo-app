@@ -9,14 +9,18 @@ use iced::widget::{
     Canvas, Space, button, column, container, float, opaque, row, scrollable, stack, text,
     text_input, tooltip,
 };
-use iced::{Alignment, Color, Element, Length, Padding, Vector, alignment};
+use iced::{Alignment, Color, Element, Length, Padding, Vector, alignment, color};
 use kumo_core::space::{Person, SessionChat};
 
 use crate::anim;
-use crate::app::{Anchor, App, Main, MapMenu, Message, SideTab};
+use crate::app::{
+    Anchor, App, Main, MapMenu, Message, PasswordPrompt, Prompt, PromptChoice, PromptKind,
+    SettingKey, SideTab,
+};
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
 use crate::ui::map::{FloorView, Layer, MapEvent};
+use crate::ui::minimap::{self, MiniMap};
 use crate::ui::sidebar::{search_field, status_menu};
 use crate::ui::widgets::{avatar_with_status, badge, clock, dot, label, muted, subtle, tip, vline};
 
@@ -27,7 +31,8 @@ const SOON: &str = "Calls arrive with Kumo's own Daily client (milestone D3)";
 
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let t = anim::progress(&m.people_panel, Instant::now());
-    let map = iced::widget::responsive(move |size| map_view(app, m, size.width < COMPACT_BELOW));
+    let map =
+        iced::widget::responsive(move |size| map_view(app, m, size.width < COMPACT_BELOW, size));
     let mut body = row![map].height(Length::Fill);
     if t > 0.001 {
         body = body.push(
@@ -120,7 +125,12 @@ fn dock_item<'a>(
     }
 }
 
-fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message> {
+fn map_view<'a>(
+    app: &'a App,
+    m: &'a Main,
+    compact: bool,
+    view_size: iced::Size,
+) -> Element<'a, Message> {
     let map = &m.office.map;
     if map.current_floor().is_none() {
         let msg = if m.office.connected {
@@ -148,6 +158,7 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
             show_names: app.settings.show_names,
             show_rooms: app.settings.show_rooms,
             walk_target: m.walk_target.map(|(p, _)| p),
+            double_click_to_walk: app.settings.double_click_to_walk,
             layer,
         })
         .width(Length::Fill)
@@ -183,6 +194,10 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
         .align_y(Alignment::Center),
     )
     .padding([7, 12]);
+    let mut top_left = column![place].spacing(8);
+    if let Some(chip) = follow_chip(m) {
+        top_left = top_left.push(chip);
+    }
 
     // Top right: view controls, one column, as in the official app.
     let people_open = m.people_panel.value();
@@ -194,6 +209,19 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
             Some(Message::ToggleMapMenu(MapMenu::Floors)),
             "Floors",
             floors_open,
+        )));
+    }
+    if let Some((zone, _)) = map.my_door() {
+        let (glyph, hint) = if zone.open {
+            (Icon::DoorOpen, "Close the Door (O)")
+        } else {
+            (Icon::DoorClosed, "Open the Door (O)")
+        };
+        controls = controls.push(card(view_button(
+            glyph,
+            Some(Message::ToggleMyDoor),
+            hint,
+            !zone.open,
         )));
     }
     controls = controls
@@ -214,6 +242,16 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
             app.settings.show_rooms,
         )))
         .push(card(view_button(
+            Icon::Map,
+            Some(Message::ToggleMiniMap),
+            if app.settings.show_minimap {
+                "Hide the mini-map (M)"
+            } else {
+                "Show the mini-map (M)"
+            },
+            app.settings.show_minimap,
+        )))
+        .push(card(view_button(
             Icon::LocateFixed,
             Some(Message::CenterOnMe),
             "Center on me",
@@ -230,7 +268,13 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
                 ),
             ]
             .spacing(2),
-        ));
+        ))
+        .push(card(view_button(
+            Icon::Keyboard,
+            Some(Message::ToggleShortcuts),
+            "Keyboard shortcuts (?)",
+            m.shortcuts_open,
+        )));
     let mut right: Element<_> = controls.into();
     if floors_open {
         let list = column(map.floors.iter().map(|f| {
@@ -301,6 +345,7 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
         ))
         .on_press(Message::ToggleStatus(Anchor::Dock));
     let reactions_open = m.map_menu == Some(MapMenu::Reactions);
+    let hand_raised = map.me().is_some_and(|a| a.hand_raised);
     let red = t().destructive;
     let off = t().subtle;
     let dock = card(
@@ -323,6 +368,23 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
                 Some(Message::ToggleMapMenu(MapMenu::Reactions)),
                 reactions_open,
                 None,
+                compact
+            ),
+            dock_item(
+                Icon::Hand,
+                if hand_raised { "Lower" } else { "Hand" },
+                if hand_raised {
+                    color!(0xc9a800)
+                } else {
+                    t().foreground
+                },
+                Some(Message::ToggleHand),
+                hand_raised,
+                Some(if hand_raised {
+                    "Lower your hand"
+                } else {
+                    "Raise your hand"
+                }),
                 compact
             ),
             dock_item(
@@ -372,7 +434,7 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
             .clip(true)
             .style(theme::map_bg)
             .into(),
-        container(place)
+        container(top_left)
             .width(Length::Fill)
             .padding(12)
             .align_x(alignment::Horizontal::Left)
@@ -391,6 +453,37 @@ fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message
             .into(),
         chat_button(m),
     ];
+    if app.settings.show_minimap {
+        let mini = Canvas::new(MiniMap {
+            map,
+            positions: &m.positions,
+            camera: m.camera,
+            view: view_size,
+        })
+        .width(minimap::WIDTH)
+        .height(minimap::height(map));
+        layers.push(
+            container(card(mini))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(14)
+                .align_x(alignment::Horizontal::Right)
+                .align_y(alignment::Vertical::Bottom)
+                .into(),
+        );
+    }
+    if !m.prompts.is_empty() {
+        layers.push(
+            container(column(m.prompts.iter().map(|p| prompt_card(m, p))).spacing(8))
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 12.0,
+                    ..Padding::ZERO
+                })
+                .align_x(alignment::Horizontal::Center)
+                .into(),
+        );
+    }
 
     // Popovers above the dock.
     let above_dock = |content: Element<'a, Message>| -> Element<'a, Message> {
@@ -649,7 +742,14 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
 }
 
 fn person_card<'a>(m: &'a Main, p: &'a Person) -> Element<'a, Message> {
-    let act = |glyph: Icon, label: &'static str, msg: Message| {
+    let map = &m.office.map;
+    let me = map.self_id.as_deref();
+    let i_follow = map.me().and_then(|a| a.following.as_deref()) == Some(p.key.as_str());
+    let follows_me =
+        me.is_some() && map.avatars.get(&p.key).and_then(|a| a.following.as_deref()) == me;
+    // The web client follows only people on your Floor.
+    let same_floor = p.floor_id.is_some() && p.floor_id.as_deref() == map.current_floor_id();
+    let act = |glyph: Icon, label: &'static str, msg: Option<Message>| {
         button(
             row![
                 icon(glyph, 13.0, theme::t().muted),
@@ -661,7 +761,26 @@ fn person_card<'a>(m: &'a Main, p: &'a Person) -> Element<'a, Message> {
         .width(Length::Fill)
         .padding([6, 8])
         .style(theme::outline)
-        .on_press(msg)
+        .on_press_maybe(msg)
+    };
+    let follow = if follows_me {
+        act(
+            Icon::Users,
+            "Unfollow me",
+            Some(Message::RemoveFollower(p.key.clone())),
+        )
+    } else if i_follow {
+        act(
+            Icon::Users,
+            "Unfollow",
+            Some(Message::StopFollowing(p.key.clone())),
+        )
+    } else {
+        act(
+            Icon::Users,
+            "Follow",
+            same_floor.then(|| Message::Follow(p.key.clone())),
+        )
     };
     container(
         column![
@@ -674,15 +793,25 @@ fn person_card<'a>(m: &'a Main, p: &'a Person) -> Element<'a, Message> {
                 act(
                     Icon::MessageCircle,
                     "Message",
-                    Message::OpenDirect(p.uid.clone())
+                    Some(Message::OpenDirect(p.uid.clone()))
                 ),
-                act(Icon::LocateFixed, "Go to", Message::GoTo(p.key.clone())),
+                act(
+                    Icon::LocateFixed,
+                    "Go to",
+                    Some(Message::GoTo(p.key.clone()))
+                ),
             ]
             .spacing(6),
             row![
-                act(Icon::Users, "Follow", Message::Follow(p.key.clone())),
-                act(Icon::Bell, "Nudge", Message::Nudge(p.key.clone())),
+                follow,
+                act(Icon::Bell, "Nudge", Some(Message::Nudge(p.key.clone()))),
             ]
+            .spacing(6),
+            row![act(
+                Icon::Hand,
+                "Request follow",
+                (same_floor && !follows_me).then(|| Message::RequestFollow(p.key.clone())),
+            )]
             .spacing(6),
         ]
         .spacing(8),
@@ -766,4 +895,226 @@ fn talk(m: &Main) -> Element<'_, Message> {
     ]
     .spacing(10)
     .into()
+}
+
+/// Under "where you are": whom you follow, and who follows you, with a way out of each.
+fn follow_chip(m: &Main) -> Option<Element<'_, Message>> {
+    let map = &m.office.map;
+    let small = |label: &'static str, msg: Message| {
+        button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([3, 8])
+            .style(theme::outline)
+            .on_press(msg)
+    };
+    let mut lines = column![].spacing(6);
+    let mut any = false;
+    if let Some(leader) = map.following() {
+        any = true;
+        lines = lines.push(
+            row![
+                icon(Icon::Users, 14.0, t().primary),
+                text(format!("Following {}", leader.name)).size(theme::TEXT_SM),
+                small("Stop", Message::StopFollowing(leader.id.clone())),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    let followers = map.followers();
+    if let Some(first) = followers.first() {
+        any = true;
+        let who = match followers.len() {
+            1 => format!("{} is following you", first.name),
+            n => format!("{n} people are following you"),
+        };
+        let mut line = row![
+            icon(Icon::Users, 14.0, t().muted),
+            text(who).size(theme::TEXT_SM),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if followers.len() == 1 {
+            line = line.push(small(
+                "Unfollow me",
+                Message::RemoveFollower(first.id.clone()),
+            ));
+        }
+        lines = lines.push(line);
+    }
+    any.then(|| card(lines).padding([6, 10]).into())
+}
+
+/// A knock or a follow request, with the official app's actions.
+fn prompt_card<'a>(m: &'a Main, p: &'a Prompt) -> Element<'a, Message> {
+    let choice = |label: &'static str, c: PromptChoice, primary: bool| {
+        button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([5, 10])
+            .style(if primary {
+                theme::primary
+            } else {
+                theme::outline
+            })
+            .on_press(Message::Prompt(p.id, c))
+    };
+    let (glyph, title, accept) = match &p.kind {
+        PromptKind::Knock { zone, .. } => {
+            let mine = m
+                .office
+                .map
+                .my_door()
+                .filter(|(z, _)| !z.open && zone.as_deref().is_none_or(|k| k == z.id));
+            (
+                Icon::DoorClosed,
+                format!("{} knocked on the Door", p.name),
+                mine.map(|_| "Open Door"),
+            )
+        }
+        PromptKind::Follow => (
+            Icon::Users,
+            format!("{} requested you to follow", p.name),
+            Some("Follow"),
+        ),
+    };
+    let mut actions = row![].spacing(6);
+    if !p.uid.is_empty() {
+        actions = actions.push(choice("Message", PromptChoice::Message, false));
+    }
+    if let Some(label) = accept {
+        actions = actions.push(choice(label, PromptChoice::Accept, true));
+    }
+    container(opaque(
+        row![
+            icon(glyph, 16.0, t().primary),
+            text(title)
+                .size(theme::TEXT)
+                .font(theme::MEDIUM)
+                .width(Length::Fill),
+            actions,
+            button(icon(Icon::X, 14.0, t().muted))
+                .padding(4)
+                .style(theme::plain)
+                .on_press(Message::Prompt(p.id, PromptChoice::Dismiss)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    ))
+    .padding([8, 12])
+    .width(460)
+    .style(theme::popover(1.0))
+    .into()
+}
+
+/// `ROOM_PASSWORD_REQUIRED`: the official app's "This Floor requires a password".
+pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
+    let mut body = column![
+        text("This Floor requires a password")
+            .size(theme::TITLE)
+            .font(theme::SEMIBOLD),
+    ]
+    .spacing(12)
+    .width(360);
+    if p.wrong {
+        body = body.push(
+            text("That password is not right. Try again.")
+                .size(theme::TEXT_SM)
+                .color(t().destructive),
+        );
+    }
+    body = body.push(
+        container(
+            text_input("Password", &p.draft)
+                .secure(true)
+                .on_input(Message::PasswordDraft)
+                .on_submit(Message::SubmitPassword)
+                .size(theme::TEXT)
+                .padding([9, 12])
+                .style(theme::bare_input),
+        )
+        .style(theme::composer),
+    );
+    body = body.push(
+        row![
+            Space::new().width(Length::Fill),
+            button(text("Cancel").size(theme::TEXT).font(theme::MEDIUM))
+                .padding([7, 14])
+                .style(theme::outline)
+                .on_press(Message::CancelPassword),
+            button(text("Join").size(theme::TEXT).font(theme::MEDIUM))
+                .padding([7, 14])
+                .style(theme::primary)
+                .on_press_maybe((!p.draft.is_empty()).then_some(Message::SubmitPassword)),
+        ]
+        .spacing(8),
+    );
+    container(body)
+        .padding(20)
+        .style(theme::popover(1.0))
+        .into()
+}
+
+/// The shortcuts Kumo has, laid out like the official app's "Keyboard shortcuts" window.
+pub const SHORTCUTS: [(&str, &str); 14] = [
+    ("W A S D / arrows", "Walk"),
+    ("+ / −", "Zoom in / out"),
+    ("H", "Go Home"),
+    ("O", "Open or close the Door of your room"),
+    ("M", "Show or hide the mini-map"),
+    ("C", "Show or hide Chat"),
+    ("F", "Find people"),
+    (":", "Reactions"),
+    ("3", "Set status to Available"),
+    ("4", "Set status to Away"),
+    ("5", "Set status to Focusing"),
+    ("Esc", "Close menus"),
+    ("?", "Show keyboard shortcuts"),
+    ("Double-click", "Walk there (Settings → Office)"),
+];
+
+pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
+    let key = |k: &'static str| {
+        container(text(k).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([2, 8])
+            .style(theme::card)
+    };
+    let rows = column(SHORTCUTS.iter().map(|(k, what)| {
+        row![
+            container(key(k)).width(150),
+            text(*what).size(theme::TEXT).width(Length::Fill),
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    }))
+    .spacing(8);
+    let mut body = column![
+        row![
+            text("Keyboard shortcuts")
+                .size(theme::TITLE)
+                .font(theme::SEMIBOLD)
+                .width(Length::Fill),
+            button(icon(Icon::X, 14.0, t().muted))
+                .padding(4)
+                .style(theme::plain)
+                .on_press(Message::ToggleShortcuts),
+        ]
+        .align_y(Alignment::Center),
+        rows,
+    ]
+    .spacing(14)
+    .width(420);
+    if !app.settings.keyboard_shortcuts {
+        body = body.push(
+            row![
+                muted("Single-key shortcuts are off.").width(Length::Fill),
+                button(text("Turn on").size(theme::TEXT_SM).font(theme::MEDIUM))
+                    .padding([4, 10])
+                    .style(theme::outline)
+                    .on_press(Message::ToggleSetting(SettingKey::Shortcuts)),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    container(body)
+        .padding(20)
+        .style(theme::popover(1.0))
+        .into()
 }
