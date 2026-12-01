@@ -925,7 +925,7 @@ function showServing(r) {
   state.className = r.serving ? "pill ok" : "pill warn";
   state.textContent = r.serving ? "✓ Running" : "No answer";
   $("serve-text").textContent = r.serving
-    ? "kumo-mcp answers on the address above. Keep its Terminal window open; when you close it, agents on the other computer lose your chat."
+    ? "kumo-mcp answers on the address above. Keep its Terminal window open; when you close it, agents on the other computer lose your chat. If you started it with --token-file, add the same option to the token commands."
     : "Nothing answers on the address above. Run this in Terminal and leave it open: it makes this computer's chat reachable on the address above. If macOS asks, allow incoming connections. If the address changes, reopen this page and run the new commands.";
 }
 
