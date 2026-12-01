@@ -1071,6 +1071,10 @@ impl App {
         self.backend
             .calls
             .set_audio_rules(&self.call, self.deafened(), &presenters);
+        if !m.office.connected {
+            // A new connection starts without it, as the web client resends it once ready.
+            self.network_sent = None;
+        }
         if let Some(q) = self.call.network
             && self.network_sent != Some(q)
             && m.office.connected
