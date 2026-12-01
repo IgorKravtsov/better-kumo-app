@@ -206,7 +206,7 @@ mod platform {
     /// ARGB32 in network byte order, as StatusNotifierItem wants it.
     fn pixmap(unread: bool) -> Vec<ksni::Icon> {
         let (mut data, w, h) = icon_rgba(unread);
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             px.rotate_right(1);
         }
         vec![ksni::Icon {
