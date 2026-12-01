@@ -723,9 +723,9 @@ fn main() {
             Event::LoopDestroyed => windows.remember_sizes(),
             Event::WindowEvent {
                 window_id,
-                event: WindowEvent::Resized(_),
+                event: WindowEvent::Resized(_) | WindowEvent::Moved(_),
                 ..
-            } => windows.track_size(*window_id),
+            } => windows.track_frame(*window_id),
             _ => {}
         }
         if let Event::NewEvents(StartCause::Init) = event {

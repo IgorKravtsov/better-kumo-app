@@ -38,22 +38,43 @@ pub fn set_setup_guide_done(path: &Path) -> anyhow::Result<()> {
     set(path, SETUP_GUIDE_DONE, Value::Bool(true))
 }
 
-/// The Settings window's last size in logical pixels, as it was closed.
-pub fn settings_window_size(path: &Path) -> Option<(f64, f64)> {
-    let size = read(path);
-    let size = size.get(SETTINGS_WINDOW_SIZE)?;
-    let width = size.get("width")?.as_f64()?;
-    let height = size.get("height")?.as_f64()?;
-    (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
-        .then_some((width, height))
+/// The Settings window as it was closed: inner size in logical pixels, outer corner in the
+/// desktop coordinates of `windows::per_physical`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowFrame {
+    pub width: f64,
+    pub height: f64,
+    /// Absent in older settings files.
+    pub position: Option<(f64, f64)>,
 }
 
-pub fn set_settings_window_size(path: &Path, width: f64, height: f64) -> anyhow::Result<()> {
-    set(
-        path,
-        SETTINGS_WINDOW_SIZE,
-        json!({ "width": width.round(), "height": height.round() }),
-    )
+pub fn settings_window(path: &Path) -> Option<WindowFrame> {
+    let frame = read(path);
+    let frame = frame.get(SETTINGS_WINDOW_SIZE)?;
+    let width = frame.get("width")?.as_f64()?;
+    let height = frame.get("height")?.as_f64()?;
+    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let position = frame
+        .get("x")
+        .and_then(Value::as_f64)
+        .zip(frame.get("y").and_then(Value::as_f64))
+        .filter(|(x, y)| x.is_finite() && y.is_finite());
+    Some(WindowFrame {
+        width,
+        height,
+        position,
+    })
+}
+
+pub fn set_settings_window(path: &Path, frame: WindowFrame) -> anyhow::Result<()> {
+    let mut value = json!({ "width": frame.width.round(), "height": frame.height.round() });
+    if let Some((x, y)) = frame.position {
+        value["x"] = json!(x.round());
+        value["y"] = json!(y.round());
+    }
+    set(path, SETTINGS_WINDOW_SIZE, value)
 }
 
 /// Whether the Setup guide opens by itself. The first run writes `false`, so the relay.toml that
@@ -141,17 +162,31 @@ mod tests {
     }
 
     #[test]
-    fn remembers_the_settings_window_size() {
+    fn remembers_the_settings_window() {
         let path = temp_path("window");
-        assert_eq!(settings_window_size(&path), None);
-        set_settings_window_size(&path, 1000.4, 720.0).unwrap();
-        assert_eq!(settings_window_size(&path), Some((1000.0, 720.0)));
+        assert_eq!(settings_window(&path), None);
+        let frame = |position| WindowFrame {
+            width: 1000.0,
+            height: 720.0,
+            position,
+        };
+        set_settings_window(
+            &path,
+            WindowFrame {
+                width: 1000.4,
+                ..frame(Some((-1200.4, 30.0)))
+            },
+        )
+        .unwrap();
+        assert_eq!(settings_window(&path), Some(frame(Some((-1200.0, 30.0)))));
+        set_settings_window(&path, frame(None)).unwrap();
+        assert_eq!(settings_window(&path), Some(frame(None)));
         std::fs::write(
             &path,
             r#"{"settings_window_size": {"width": -1, "height": 5}}"#,
         )
         .unwrap();
-        assert_eq!(settings_window_size(&path), None);
+        assert_eq!(settings_window(&path), None);
     }
 
     #[test]
@@ -159,7 +194,17 @@ mod tests {
         let path = temp_path("broken");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{ \"keep_kumospace_open\": false,").unwrap();
-        assert!(set_settings_window_size(&path, 900.0, 700.0).is_err());
+        assert!(
+            set_settings_window(
+                &path,
+                WindowFrame {
+                    width: 900.0,
+                    height: 700.0,
+                    position: None
+                }
+            )
+            .is_err()
+        );
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "{ \"keep_kumospace_open\": false,"

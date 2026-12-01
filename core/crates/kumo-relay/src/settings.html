@@ -63,9 +63,9 @@
 .badge.added,.badge.done{background:var(--ok-soft);color:var(--ok)}
 .badge.recording,.badge.failed{color:var(--danger)}
 .badge.transcribing{background:var(--accent-soft);color:var(--accent)}
-.meeting{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+.meeting{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 .meeting:first-child{border-top:0;padding-top:0}
-.meeting-text{flex:1;min-width:0}
+.meeting-text{flex:1 1 200px;min-width:0}
 .meeting-title{font-weight:600}
 .meeting small{display:block;margin-top:2px}
 .meeting small.error{color:var(--danger)}
@@ -269,10 +269,12 @@
 <section class="card" id="recordings-unavailable" hidden><p class="sub" style="margin:0">Recordings need the Kumospace desktop app on this computer.</p></section>
 <section class="card" id="recordings-card" hidden>
   <div id="meeting-list"></div>
-  <div class="actions" id="transcribe-actions" style="margin-top:12px" hidden>
-    <button id="transcribe">Transcribe the rest</button>
+  <div class="actions" style="margin-top:12px">
+    <button type="button" class="secondary" id="open-recordings-folder">Open folder</button>
+    <button id="transcribe" hidden>Transcribe the rest</button>
   </div>
   <div class="message" id="list-message"></div>
+  <div class="message" id="open-message"></div>
 </section>
 </section>
 
@@ -769,20 +771,20 @@ function meetingRow(m) {
   const badge = document.createElement("span");
   badge.className = `badge ${m.state.state}`;
   badge.textContent = STATES[m.state.state] || m.state.state;
-  const open = document.createElement("button");
-  open.type = "button";
-  open.className = "secondary";
-  open.textContent = m.transcript ? "Open" : "Folder";
-  open.title = m.transcript || m.dir;
-  open.addEventListener("click", async () => {
-    try {
-      await call({ method: "POST", path: "/settings/meetings/open", body: { name: m.name } });
-    } catch (e) {
-      $("list-message").textContent = String(e.message || e);
-      $("list-message").className = "message error";
-    }
-  });
-  side.append(badge, open);
+  const button = (label, path, folder) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "secondary";
+    b.textContent = label;
+    b.title = path;
+    b.addEventListener("click", async () => {
+      await openFrom({ method: "POST", path: "/settings/meetings/open", body: { name: m.name, folder } });
+    });
+    return b;
+  };
+  side.append(badge);
+  if (m.transcript) side.append(button("Open", m.transcript, false));
+  side.append(button("Folder", m.dir, true));
   row.append(text, side);
   return row;
 }
@@ -799,7 +801,7 @@ function showList(list) {
   } else {
     $("meeting-list").replaceChildren(...list.map(meetingRow));
   }
-  $("transcribe-actions").hidden = !list.some((m) => m.state.state === "failed" || m.state.state === "not_transcribed");
+  $("transcribe").hidden = !list.some((m) => m.state.state === "failed" || m.state.state === "not_transcribed");
 }
 
 async function refreshList() {
@@ -812,6 +814,19 @@ async function refreshList() {
     $("list-message").className = "message error";
   }
 }
+
+// Not in list-message: the next list poll would clear a failure to open.
+async function openFrom(request) {
+  $("open-message").textContent = "";
+  try {
+    await call(request);
+  } catch (e) {
+    $("open-message").textContent = String(e.message || e);
+    $("open-message").className = "message error";
+  }
+}
+
+$("open-recordings-folder").addEventListener("click", () => openFrom({ method: "POST", path: "/settings/meetings/folder/open" }));
 
 $("transcribe").addEventListener("click", async () => {
   $("list-message").textContent = "";
