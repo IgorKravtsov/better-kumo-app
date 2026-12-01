@@ -3490,6 +3490,7 @@ dependencies = [
  "sysinfo",
  "tokio",
  "url",
+ "winresource",
 ]
 
 [[package]]

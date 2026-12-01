@@ -1,0 +1,30 @@
+cask "kumo" do
+  arch arm: "arm64", intel: "x64"
+
+  version "@VERSION@"
+  sha256 arm:   "@SHA256_ARM64@",
+         intel: "@SHA256_X64@"
+
+  url "https://github.com/IgorKravtsov/better-kumo-app/releases/download/v#{version}/Kumo-macOS-#{arch}-#{version}.zip"
+  name "Kumo"
+  desc "Native Kumospace desktop client"
+  homepage "https://github.com/IgorKravtsov/better-kumo-app"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on macos: :ventura
+
+  app "Kumo.app"
+
+  uninstall quit: "com.igorkravtsov.kumo"
+
+  zap trash: "~/Library/Application Support/Kumo"
+
+  caveats <<~EOS
+    Kumo is not notarized by Apple. The first time, open it from Applications, then allow it in
+    System Settings → Privacy & Security → Open Anyway (or right-click it → Open).
+  EOS
+end

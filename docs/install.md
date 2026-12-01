@@ -947,6 +947,29 @@ after you change the relay's secret; remove them with `DELETE` or by deleting th
 To try it without Kumospace, `cargo run -p kumo-relay --example demo_relay` serves a made-up office on port 8788 whose
 earshot, call and connection change every 15 s, with a nudge each round; it prints the secret to use.
 
+### 6.8 Kumo, the native Kumospace client (optional)
+
+Kumo is a Kumospace desktop client of its own (Rust, no browser engine): the office map, chats and people in a native
+window. It is a separate app from Better Kumo and needs neither it nor Kumospace desktop; sign in from its first
+screen. Every release has it next to Better Kumo, under the same version.
+
+- **macOS** (13+): `brew install --cask kumo` (after `brew tap igorkravtsov/tap` and `brew trust igorkravtsov/tap`
+  as in §6.1), or download `Kumo-macOS-arm64-<version>.zip` (Apple Silicon) or `Kumo-macOS-x64-<version>.zip` (Intel)
+  and move `Kumo.app` to `/Applications`. Not notarized: the first time, right-click it → **Open**, or System Settings
+  → Privacy & Security → **Open Anyway**.
+- **Windows** (10/11, x64): run `Kumo-Windows-x64-<version>-Setup.exe` (no administrator rights needed; a newer one
+  updates it), or unzip `Kumo-Windows-x64-<version>.zip` and run `Kumo.exe`.
+- **Linux** (x64): with the APT repository from §6.1, `sudo apt install kumo`; or `sudo apt install ./kumo_<version>_amd64.deb`
+  from the release. Other distributions: unpack `Kumo-Linux-x64-<version>.tar.gz` and run `kumo`; it needs
+  `libxkbcommon`, the X11 or Wayland client libraries and, for the GPU, Vulkan or EGL (without them it draws in
+  software).
+
+Kumo keeps its sign-in, chat cache and settings in `~/Library/Application Support/Kumo` (macOS), `%APPDATA%\Kumo`
+(Windows) or `~/.local/share/kumo` (Linux). It does not update itself: update it like any app of its channel
+(`brew upgrade --cask kumo`, `sudo apt upgrade`, or the new installer). To build it yourself: `cargo run --release -p kumo-app`
+in `core/`, or `scripts/build-kumo-macos.sh`, `scripts/build-kumo-windows.sh`, `scripts/build-kumo-linux.sh` for the
+packages.
+
 ## 7. Notifications
 
 ### 7.1 Choose what reaches you
@@ -1041,6 +1064,7 @@ bell means off.
 | Better Kumo, Homebrew | **Update in Terminal** in its menu, or `brew upgrade --cask better-kumo`, then start it again |
 | Better Kumo, APT | **Update in Terminal** in its menu, or `sudo apt update && sudo apt upgrade`, then start it again |
 | Better Kumo, by hand | Quit it, replace the app with the one from the new release (or your own build), start it again |
+| Kumo (§6.8) | `brew upgrade --cask kumo`, `sudo apt upgrade`, or run the new `Kumo-Windows-x64-<version>-Setup.exe` |
 | Relay as a service (§6.4) | `git pull && scripts/install-relay.sh` (on the office Mac) |
 | `kumo-mcp` from source (§6.6) | `git pull && scripts/install-mcp.sh` |
 | iOS via TestFlight | `git pull && scripts/build-ios-testflight.sh`, then update in the TestFlight app |
@@ -1070,6 +1094,8 @@ Updates keep sign-in, chat cache and settings on all platforms.
 - **Better Kumo installed by hand:** turn off *Start at login*, quit it and delete the app (`/Applications/Better Kumo.app`, the
   Windows folder, or `~/.local/bin/better-kumo`). Then delete its files: `~/.local/share/kumowatch-relay`,
   `~/.config/kumowatch/relay.toml` and, on macOS, `~/Library/Logs/kumowatch` (§6.1 lists the Windows paths).
+- **Kumo (§6.8):** `brew uninstall --cask --zap kumo`, `sudo apt remove kumo`, or Settings → Apps → *Kumo* →
+  Uninstall on Windows. Its data folder (§6.8) stays, except with `--zap`.
 - **Relay service without the tray app (§6.4):**
 
   ```sh

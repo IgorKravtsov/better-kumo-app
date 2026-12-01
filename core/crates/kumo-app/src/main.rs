@@ -37,6 +37,26 @@ fn main() -> iced::Result {
         // MSAA costs a 4×-sampled window-sized buffer (~100 MB on a retina screen); avatars and
         // their rings are images with soft edges instead.
         .antialiasing(false)
-        .window_size((1440.0, 900.0))
+        .window(window())
         .run()
+}
+
+fn window() -> iced::window::Settings {
+    iced::window::Settings {
+        size: iced::Size::new(1440.0, 900.0),
+        // macOS takes the Dock icon from the app bundle; Windows and Linux show this one.
+        #[cfg(not(target_os = "macos"))]
+        icon: iced::window::icon::from_file_data(
+            include_bytes!("../../../../packaging/kumo/linux/kumo-256.png"),
+            None,
+        )
+        .ok(),
+        // Wayland matches the window to kumo.desktop by this id (X11 by its WM class).
+        #[cfg(target_os = "linux")]
+        platform_specific: iced::window::settings::PlatformSpecific {
+            application_id: "kumo".to_owned(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }

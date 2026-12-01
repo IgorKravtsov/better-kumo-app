@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kumo
+Comment=Native Kumospace desktop client
+Exec=kumo
+Icon=kumo
+Terminal=false
+Categories=Network;Chat;InstantMessaging;
+StartupNotify=true
+StartupWMClass=kumo
