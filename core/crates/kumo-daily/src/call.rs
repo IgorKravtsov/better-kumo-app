@@ -1,0 +1,914 @@
+//! A Daily call over the SFU, as daily-js's `SoupSFU` runs it: room lookup, signalling,
+//! `join-as-new-peer`, one send and one receive transport, producers for the local sources and
+//! consumers only for the participants the caller subscribes to (Kumospace: earshot).
+//!
+//! Media is pluggable ([`MediaEngine`]); without an engine the call still joins signalling and
+//! the SFU and reports participants and their tracks (see `examples/daily_probe.rs`).
+
+use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::device::{Device, local_rtp_capabilities};
+use crate::room::{IceConfig, RoomClient, RoomError, RoomUrl};
+use crate::roster::{Participant, Roster};
+use crate::rtp::{DtlsParameters, MediaKind, RtpCapabilities};
+use crate::sdp;
+use crate::sdp::remote::CodecOptions;
+use crate::signal::proto::{self, soup, tags};
+use crate::signal::{SignalClient, SignalConfig, SignalError, SignalEvent};
+use crate::transport::{
+    Connector, ConsumerParameters, PeerConnection, ProduceOptions, RecvTransport, SendTransport,
+    TransportError, TransportOptions,
+};
+
+/// A local media source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum LocalSource {
+    Microphone,
+    Camera,
+    Screen,
+}
+
+impl LocalSource {
+    pub fn media_tag(self) -> &'static str {
+        match self {
+            LocalSource::Microphone => tags::CAM_AUDIO,
+            LocalSource::Camera => tags::CAM_VIDEO,
+            LocalSource::Screen => tags::SCREEN_VIDEO,
+        }
+    }
+
+    pub fn kind(self) -> MediaKind {
+        match self {
+            LocalSource::Microphone => MediaKind::Audio,
+            _ => MediaKind::Video,
+        }
+    }
+
+    /// daily-js's `getCodecOptions`.
+    fn codec_options(self) -> CodecOptions {
+        match self {
+            LocalSource::Microphone => CodecOptions {
+                opus_fec: Some(true),
+                ..Default::default()
+            },
+            LocalSource::Camera => CodecOptions {
+                video_google_start_bitrate: Some(1000),
+                ..Default::default()
+            },
+            LocalSource::Screen => CodecOptions::default(),
+        }
+    }
+}
+
+/// Media tags we consume from others.
+pub const CONSUMED_TAGS: [&str; 4] = [
+    tags::CAM_AUDIO,
+    tags::CAM_VIDEO,
+    tags::SCREEN_VIDEO,
+    tags::SCREEN_AUDIO,
+];
+
+/// A WebRTC engine: PeerConnections, local capture and remote playback/rendering.
+pub trait MediaEngine: Send + Sync + 'static {
+    type Pc: PeerConnection + 'static;
+
+    /// A recvonly and a sendonly offer with one audio and one video transceiver
+    /// (Chrome111's `getNativeRtpCapabilities`).
+    fn capability_offers(
+        &self,
+    ) -> impl Future<Output = Result<(String, String), TransportError>> + Send;
+    fn create_peer_connection(&self, ice: &IceConfig) -> Result<Self::Pc, TransportError>;
+    /// Opens a capture device (or the screen) and returns its track.
+    fn open_source(
+        &self,
+        source: LocalSource,
+    ) -> Result<<Self::Pc as PeerConnection>::Track, TransportError>;
+    fn track_id(&self, track: &<Self::Pc as PeerConnection>::Track) -> String;
+    /// Mutes without renegotiating (the track sends silence / black).
+    fn set_source_enabled(&self, source: LocalSource, enabled: bool);
+    fn close_source(&self, source: LocalSource);
+    fn remote_track_added(
+        &self,
+        peer_id: &str,
+        media_tag: &str,
+        track: <Self::Pc as PeerConnection>::RemoteTrack,
+    );
+    fn remote_track_removed(&self, peer_id: &str, media_tag: &str);
+}
+
+/// Placeholder engine for signalling-only calls.
+pub enum NoMedia {}
+
+/// Never constructed (see [`NoMedia`]).
+pub enum NoPc {}
+
+impl PeerConnection for NoPc {
+    type Track = ();
+    type RemoteTrack = ();
+    fn add_send_transceiver(
+        &self,
+        _: &(),
+        _: &str,
+        _: Option<&[crate::rtp::RtpEncodingParameters]>,
+    ) -> crate::transport::Result<usize> {
+        match *self {}
+    }
+    async fn create_offer(&self) -> crate::transport::Result<String> {
+        match *self {}
+    }
+    async fn create_answer(&self) -> crate::transport::Result<String> {
+        match *self {}
+    }
+    async fn set_local_description(
+        &self,
+        _: crate::transport::SdpType,
+        _: String,
+    ) -> crate::transport::Result<()> {
+        match *self {}
+    }
+    async fn set_remote_description(
+        &self,
+        _: crate::transport::SdpType,
+        _: String,
+    ) -> crate::transport::Result<()> {
+        match *self {}
+    }
+    fn local_description(&self) -> Option<String> {
+        match *self {}
+    }
+    fn transceiver_mid(&self, _: usize) -> Option<String> {
+        match *self {}
+    }
+    fn remote_track(&self, _: &str) -> Option<()> {
+        match *self {}
+    }
+    fn set_direction(&self, _: &str, _: crate::rtp::Direction) -> crate::transport::Result<()> {
+        match *self {}
+    }
+    fn remove_sender(&self, _: &str) -> crate::transport::Result<()> {
+        match *self {}
+    }
+    fn stop_transceiver(&self, _: &str) -> crate::transport::Result<()> {
+        match *self {}
+    }
+    fn close(&self) {
+        match *self {}
+    }
+}
+
+impl MediaEngine for NoMedia {
+    type Pc = NoPc;
+    async fn capability_offers(&self) -> Result<(String, String), TransportError> {
+        match *self {}
+    }
+    fn create_peer_connection(&self, _: &IceConfig) -> Result<NoPc, TransportError> {
+        match *self {}
+    }
+    fn open_source(&self, _: LocalSource) -> Result<(), TransportError> {
+        match *self {}
+    }
+    fn track_id(&self, _: &()) -> String {
+        match *self {}
+    }
+    fn set_source_enabled(&self, _: LocalSource, _: bool) {
+        match *self {}
+    }
+    fn close_source(&self, _: LocalSource) {
+        match *self {}
+    }
+    fn remote_track_added(&self, _: &str, _: &str, _: ()) {
+        match *self {}
+    }
+    fn remote_track_removed(&self, _: &str, _: &str) {
+        match *self {}
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct JoinOptions {
+    /// `dailyUrl`, e.g. `https://kumospace.daily.co/<id>`.
+    pub url: String,
+    /// `dailyToken`.
+    pub token: String,
+    pub mic: bool,
+    pub camera: bool,
+    /// `https://gs.daily.co` unless testing.
+    pub lookup_base: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{code}: {message}")]
+pub struct JoinError {
+    /// `exp-token`, `nbf-token`, `no-room`, `exp-room`, `connection`, …
+    pub code: String,
+    pub message: String,
+}
+
+impl JoinError {
+    fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl From<RoomError> for JoinError {
+    fn from(e: RoomError) -> Self {
+        match e {
+            RoomError::NoRoom => JoinError::new("no-room", e.to_string()),
+            RoomError::Refused(code) => {
+                JoinError::new(&code, format!("room lookup refused: {code}"))
+            }
+            other => JoinError::new("connection", other.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallEvent {
+    Joined {
+        local_id: String,
+    },
+    /// Everyone in the call, the local participant first.
+    Participants(Vec<Participant>),
+    /// The SFU's loudest participant and its volume.
+    ActiveSpeaker {
+        peer_id: String,
+        volume: f64,
+    },
+    Reconnecting,
+    Reconnected,
+    /// A non-fatal problem (a track could not be sent or received).
+    Error(String),
+    /// The call ended (left, or the connection could not be kept).
+    Left {
+        reason: Option<String>,
+    },
+}
+
+enum Command {
+    SetInputs { mic: bool, camera: bool },
+    SetScreen(bool),
+    Subscribe(Vec<String>),
+    Leave,
+}
+
+/// A joined call. Dropping it does not leave; call [`DailyCall::leave`].
+#[derive(Clone)]
+pub struct DailyCall {
+    commands: mpsc::UnboundedSender<Command>,
+    local_id: String,
+}
+
+impl DailyCall {
+    /// Looks the room up, joins signalling, then (in the background) joins the SFU and
+    /// publishes the requested inputs.
+    pub async fn join<E: MediaEngine>(
+        options: JoinOptions,
+        engine: Option<Arc<E>>,
+        http: reqwest::Client,
+    ) -> Result<(Self, mpsc::UnboundedReceiver<CallEvent>), JoinError> {
+        let url =
+            RoomUrl::parse(&options.url).map_err(|e| JoinError::new("bad-url", e.to_string()))?;
+        let rooms = match &options.lookup_base {
+            Some(base) => RoomClient::with_base(http, base.clone()),
+            None => RoomClient::new(http),
+        };
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let info = rooms.check(&url, &session_id, &options.token).await?;
+        if let Some(err) = info.token_error() {
+            return Err(JoinError::new(
+                err,
+                format!("meeting token rejected: {err}"),
+            ));
+        }
+        if info.need_to_request == Some(true) && info.access_level.as_deref() == Some("none") {
+            return Err(JoinError::new(
+                "unauthorized",
+                "not allowed to join this room",
+            ));
+        }
+        let ice = match info.ice_config.clone() {
+            Some(ice) => ice,
+            None => rooms
+                .ice(&url)
+                .await
+                .unwrap_or_else(|_| IceConfig::google_stun()),
+        };
+        let props = info.join_props.clone().unwrap_or_default();
+        let presence = proto::local_presence(
+            &session_id,
+            props.u.as_deref(),
+            props.ud.as_deref(),
+            options.mic,
+            options.camera,
+        );
+        let worker = info
+            .worker
+            .clone()
+            .ok_or_else(|| JoinError::new("connection", "no signalling worker"))?;
+        let (signal, signal_events) = SignalClient::connect(SignalConfig {
+            wss_uri: worker.wss_uri,
+            mtg_str: info.mtg_str(&url),
+            session_id: session_id.clone(),
+            sig_authz: info.sig_authz.clone().unwrap_or_default(),
+            presence,
+        })
+        .await
+        .map_err(|e| JoinError::new("connection", e.to_string()))?;
+
+        let (events, events_rx) = mpsc::unbounded_channel();
+        let (commands, commands_rx) = mpsc::unbounded_channel();
+        let local = Participant {
+            id: session_id.clone(),
+            user_id: props.ud.clone(),
+            name: props.u.clone(),
+            is_local: true,
+            audio_on: options.mic,
+            video_on: options.camera,
+            ..Default::default()
+        };
+        let task = CallTask {
+            engine,
+            connector: Arc::new(SignalConnector(signal.clone())),
+            signal,
+            roster: Roster::new(local),
+            mic: options.mic,
+            camera: options.camera,
+            screen: false,
+            wanted: BTreeSet::new(),
+            ice,
+            sig_authz: info.sig_authz.clone().unwrap_or_default(),
+            sfu: None,
+            events,
+        };
+        tokio::spawn(task.run(signal_events, commands_rx));
+        Ok((
+            Self {
+                commands,
+                local_id: session_id,
+            },
+            events_rx,
+        ))
+    }
+
+    /// Our Daily session id.
+    pub fn local_id(&self) -> &str {
+        &self.local_id
+    }
+
+    pub fn set_inputs(&self, mic: bool, camera: bool) {
+        let _ = self.commands.send(Command::SetInputs { mic, camera });
+    }
+
+    pub fn set_screen_share(&self, on: bool) {
+        let _ = self.commands.send(Command::SetScreen(on));
+    }
+
+    /// Receive media only from these participants (Daily session ids).
+    pub fn subscribe(&self, participant_ids: Vec<String>) {
+        let _ = self.commands.send(Command::Subscribe(participant_ids));
+    }
+
+    pub fn leave(&self) {
+        let _ = self.commands.send(Command::Leave);
+    }
+}
+
+struct SignalConnector(SignalClient);
+
+impl Connector for SignalConnector {
+    fn connect(
+        &self,
+        transport_id: String,
+        dtls: DtlsParameters,
+    ) -> BoxFuture<'static, crate::transport::Result<()>> {
+        let signal = self.0.clone();
+        Box::pin(async move {
+            signal
+                .request(
+                    soup::CONNECT_TRANSPORT,
+                    json!({ "transportId": transport_id, "dtlsParameters": dtls }),
+                )
+                .await
+                .map(|_| ())
+                .map_err(|e| TransportError::Signal(e.to_string()))
+        })
+    }
+}
+
+struct Producer {
+    id: String,
+    local_id: String,
+    paused: bool,
+}
+
+struct Consumer {
+    id: String,
+    local_id: String,
+}
+
+struct Sfu<P: PeerConnection> {
+    device: Device,
+    send: Option<SendTransport<P>>,
+    recv: Option<RecvTransport<P>>,
+    producers: HashMap<LocalSource, Producer>,
+    consumers: HashMap<(String, String), Consumer>,
+}
+
+struct CallTask<E: MediaEngine> {
+    engine: Option<Arc<E>>,
+    connector: Arc<SignalConnector>,
+    signal: SignalClient,
+    roster: Roster,
+    mic: bool,
+    camera: bool,
+    screen: bool,
+    wanted: BTreeSet<String>,
+    ice: IceConfig,
+    sig_authz: String,
+    sfu: Option<Sfu<E::Pc>>,
+    events: mpsc::UnboundedSender<CallEvent>,
+}
+
+fn sig_err(e: SignalError) -> String {
+    e.to_string()
+}
+
+impl<E: MediaEngine> CallTask<E> {
+    async fn run(
+        mut self,
+        mut signal_events: mpsc::UnboundedReceiver<SignalEvent>,
+        mut commands: mpsc::UnboundedReceiver<Command>,
+    ) {
+        let reason = loop {
+            tokio::select! {
+                ev = signal_events.recv() => match ev {
+                    Some(SignalEvent::Joined(ack)) => {
+                        if let Some(authz) = ack.sig_authz {
+                            self.sig_authz = authz;
+                        }
+                        let _ = self.events.send(CallEvent::Joined { local_id: self.roster.local().id.clone() });
+                        self.emit_participants();
+                        if let Err(e) = self.join_sfu().await {
+                            let _ = self.events.send(CallEvent::Error(format!("joining the SFU: {e}")));
+                        }
+                    }
+                    Some(SignalEvent::Presence { peer_id, presence, .. }) => {
+                        if self.roster.apply_presence(&peer_id, presence.as_ref()) {
+                            self.emit_participants();
+                        }
+                        if presence.is_none() {
+                            self.drop_consumers_of(&peer_id).await;
+                        }
+                        self.sync_consumers().await;
+                    }
+                    Some(SignalEvent::Soup(s)) => {
+                        if let Some(update) = &s.tracks
+                            && self.roster.apply_tracks(update)
+                        {
+                            self.emit_participants();
+                        }
+                        for id in &s.consumers_closed {
+                            self.drop_consumer_by_id(id).await;
+                        }
+                        if let Some((peer_id, volume)) = s.active_speaker.clone() {
+                            let _ = self.events.send(CallEvent::ActiveSpeaker { peer_id, volume });
+                        }
+                        if s.tracks.is_some() || !s.consumers_closed.is_empty() {
+                            self.sync_consumers().await;
+                        }
+                    }
+                    Some(SignalEvent::AppMessage { .. }) => {}
+                    Some(SignalEvent::Reconnecting) => {
+                        let _ = self.events.send(CallEvent::Reconnecting);
+                        self.close_sfu();
+                    }
+                    Some(SignalEvent::Reconnected(ack)) => {
+                        if let Some(authz) = ack.sig_authz {
+                            self.sig_authz = authz;
+                        }
+                        let _ = self.events.send(CallEvent::Reconnected);
+                        if let Err(e) = self.join_sfu().await {
+                            let _ = self.events.send(CallEvent::Error(format!("rejoining the SFU: {e}")));
+                        }
+                    }
+                    Some(SignalEvent::Ended(reason)) => break Some(reason),
+                    None => break Some("signalling ended".into()),
+                },
+                cmd = commands.recv() => match cmd {
+                    Some(Command::SetInputs { mic, camera }) => {
+                        (self.mic, self.camera) = (mic, camera);
+                        self.update_presence();
+                        self.sync_producers().await;
+                    }
+                    Some(Command::SetScreen(on)) => {
+                        self.screen = on;
+                        self.update_presence();
+                        self.sync_producers().await;
+                    }
+                    Some(Command::Subscribe(ids)) => {
+                        self.wanted = ids.into_iter().collect();
+                        self.sync_consumers().await;
+                    }
+                    Some(Command::Leave) | None => {
+                        self.close_sfu();
+                        self.signal.leave().await;
+                        break None;
+                    }
+                },
+            }
+        };
+        self.close_sfu();
+        let _ = self.events.send(CallEvent::Left { reason });
+    }
+
+    fn emit_participants(&self) {
+        let _ = self
+            .events
+            .send(CallEvent::Participants(self.roster.snapshot()));
+    }
+
+    fn update_presence(&mut self) {
+        let local = self.roster.local_mut();
+        local.audio_on = self.mic;
+        local.video_on = self.camera;
+        local.screen_on = self.screen;
+        let mut presence = proto::local_presence(
+            &local.id,
+            local.name.as_deref(),
+            local.user_id.as_deref(),
+            self.mic,
+            self.camera,
+        );
+        if self.screen {
+            presence["screenVideo"] = json!(true);
+        }
+        self.signal.set_presence(presence);
+        self.emit_participants();
+    }
+
+    async fn request(&self, msg: &str, data: Value) -> Result<Value, String> {
+        self.signal.request(msg, data).await.map_err(sig_err)
+    }
+
+    /// `joinRoom`: `join-as-new-peer`, load the device, publish, open the receive transport.
+    async fn join_sfu(&mut self) -> Result<(), String> {
+        let answer = self
+            .request(
+                soup::JOIN_AS_NEW_PEER,
+                json!({ "sigAuthz": self.sig_authz }),
+            )
+            .await?;
+        let Some(engine) = self.engine.clone() else {
+            return Ok(());
+        };
+        let router: RtpCapabilities = serde_json::from_value(
+            answer
+                .get("routerRtpCapabilities")
+                .cloned()
+                .unwrap_or_default(),
+        )
+        .map_err(|e| format!("routerRtpCapabilities: {e}"))?;
+        let (recv_offer, send_offer) = engine
+            .capability_offers()
+            .await
+            .map_err(|e| e.to_string())?;
+        let native_recv =
+            local_rtp_capabilities(&sdp::parse(&recv_offer), &[]).map_err(|e| e.to_string())?;
+        let native_send =
+            local_rtp_capabilities(&sdp::parse(&send_offer), &[]).map_err(|e| e.to_string())?;
+        let device = Device::load(&router, native_recv, native_send).map_err(|e| e.to_string())?;
+        self.sfu = Some(Sfu {
+            device,
+            send: None,
+            recv: None,
+            producers: HashMap::new(),
+            consumers: HashMap::new(),
+        });
+        self.sync_producers().await;
+        let options = self.create_transport("recv").await?;
+        let pc = engine
+            .create_peer_connection(&self.ice)
+            .map_err(|e| e.to_string())?;
+        if let Some(sfu) = self.sfu.as_mut() {
+            sfu.recv = Some(RecvTransport::new(options, pc));
+        }
+        self.sync_consumers().await;
+        Ok(())
+    }
+
+    async fn create_transport(&self, direction: &str) -> Result<TransportOptions, String> {
+        let answer = self
+            .request(soup::CREATE_TRANSPORT, json!({ "direction": direction }))
+            .await?;
+        serde_json::from_value(answer.get("transportOptions").cloned().unwrap_or_default())
+            .map_err(|e| format!("transportOptions: {e}"))
+    }
+
+    fn close_sfu(&mut self) {
+        if let Some(sfu) = self.sfu.take() {
+            if let Some(engine) = &self.engine {
+                for (peer, tag) in sfu.consumers.keys() {
+                    engine.remote_track_removed(peer, tag);
+                }
+                for source in sfu.producers.keys() {
+                    engine.close_source(*source);
+                }
+            }
+            if let Some(t) = &sfu.send {
+                t.close();
+            }
+            if let Some(t) = &sfu.recv {
+                t.close();
+            }
+        }
+    }
+
+    fn wants(&self, source: LocalSource) -> bool {
+        match source {
+            LocalSource::Microphone => self.mic,
+            LocalSource::Camera => self.camera,
+            LocalSource::Screen => self.screen,
+        }
+    }
+
+    /// Creates, pauses, resumes or closes producers to match the inputs.
+    async fn sync_producers(&mut self) {
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        for source in [
+            LocalSource::Microphone,
+            LocalSource::Camera,
+            LocalSource::Screen,
+        ] {
+            let wanted = self.wants(source);
+            let Some(sfu) = self.sfu.as_mut() else {
+                return;
+            };
+            match (sfu.producers.get_mut(&source), wanted) {
+                (None, true) => {
+                    if let Err(e) = self.produce(&engine, source).await {
+                        engine.close_source(source);
+                        let _ = self.events.send(CallEvent::Error(format!(
+                            "sending {}: {e}",
+                            source.media_tag()
+                        )));
+                    }
+                }
+                (Some(p), true) if p.paused => {
+                    p.paused = false;
+                    let id = p.id.clone();
+                    engine.set_source_enabled(source, true);
+                    self.signal
+                        .send(soup::RESUME_PRODUCER, json!({ "producerId": id }));
+                }
+                (Some(p), false) if source == LocalSource::Microphone && !p.paused => {
+                    // daily-js keeps the microphone producer and pauses it.
+                    p.paused = true;
+                    let id = p.id.clone();
+                    engine.set_source_enabled(source, false);
+                    self.signal
+                        .send(soup::PAUSE_PRODUCER, json!({ "producerId": id }));
+                }
+                (Some(_), false) if source != LocalSource::Microphone => {
+                    // Cameras and screens are released so the device indicator goes off.
+                    let p = sfu.producers.remove(&source).expect("present");
+                    self.signal
+                        .send(soup::CLOSE_PRODUCER, json!({ "producerId": p.id }));
+                    if let Some(send) = sfu.send.as_mut() {
+                        let _ = send.stop(&p.local_id).await;
+                    }
+                    engine.close_source(source);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn produce(&mut self, engine: &Arc<E>, source: LocalSource) -> Result<(), String> {
+        if self.sfu.as_ref().is_some_and(|s| s.send.is_none()) {
+            let options = self.create_transport("send").await?;
+            let pc = engine
+                .create_peer_connection(&self.ice)
+                .map_err(|e| e.to_string())?;
+            if let Some(sfu) = self.sfu.as_mut() {
+                sfu.send = Some(SendTransport::new(
+                    options,
+                    pc,
+                    uuid::Uuid::new_v4().to_string(),
+                ));
+            }
+        }
+        let track = engine.open_source(source).map_err(|e| e.to_string())?;
+        let track_id = engine.track_id(&track);
+        let connector = self.connector.clone();
+        let sfu = self.sfu.as_mut().ok_or("not in the SFU")?;
+        let send = sfu.send.as_mut().ok_or("no send transport")?;
+        let produced = send
+            .produce(
+                &mut sfu.device,
+                ProduceOptions {
+                    track: &track,
+                    track_id: &track_id,
+                    kind: source.kind(),
+                    encodings: None,
+                    codec_options: Some(source.codec_options()),
+                    codec: None,
+                },
+                connector.as_ref(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let transport_id = send.id().to_string();
+        let local = self.roster.local();
+        let answer = self
+            .signal
+            .request(
+                soup::SEND_TRACK,
+                json!({
+                    "transportId": transport_id,
+                    "kind": source.kind(),
+                    "rtpParameters": produced.rtp_parameters,
+                    "paused": false,
+                    "appData": {
+                        "mediaTag": source.media_tag(),
+                        "is_owner": false,
+                        "user_id": local.user_id.clone().unwrap_or_default(),
+                        "user_name": local.name.clone().unwrap_or_default(),
+                        "paused": false,
+                    },
+                }),
+            )
+            .await
+            .map_err(sig_err)?;
+        let id = answer
+            .pointer("/producerInfo/id")
+            .and_then(Value::as_str)
+            .ok_or("send-track answer without producerInfo.id")?
+            .to_string();
+        if let Some(sfu) = self.sfu.as_mut() {
+            sfu.producers.insert(
+                source,
+                Producer {
+                    id,
+                    local_id: produced.local_id,
+                    paused: false,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// `updateTrackSubscriptions`: consume what wanted participants publish, close the rest.
+    async fn sync_consumers(&mut self) {
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let Some(sfu) = self.sfu.as_ref() else {
+            return;
+        };
+        if sfu.recv.is_none() {
+            return;
+        }
+        let mut desired: BTreeSet<(String, String)> = BTreeSet::new();
+        for p in self.roster.remote().filter(|p| self.wanted.contains(&p.id)) {
+            for tag in p
+                .tracks
+                .iter()
+                .filter(|t| CONSUMED_TAGS.contains(&t.as_str()))
+            {
+                desired.insert((p.id.clone(), tag.clone()));
+            }
+        }
+        let stale: Vec<(String, String)> = sfu
+            .consumers
+            .keys()
+            .filter(|k| !desired.contains(*k))
+            .cloned()
+            .collect();
+        let missing: Vec<(String, String)> = desired
+            .into_iter()
+            .filter(|k| !sfu.consumers.contains_key(k))
+            .collect();
+        for key in stale {
+            self.close_consumer(&engine, &key).await;
+        }
+        for (peer, tag) in missing {
+            if let Err(e) = self.consume(&engine, &peer, &tag).await {
+                let _ = self
+                    .events
+                    .send(CallEvent::Error(format!("receiving {tag} of {peer}: {e}")));
+            }
+        }
+    }
+
+    async fn consume(&mut self, engine: &Arc<E>, peer: &str, tag: &str) -> Result<(), String> {
+        let caps = self
+            .sfu
+            .as_ref()
+            .ok_or("not in the SFU")?
+            .device
+            .rtp_capabilities()
+            .clone();
+        let answer = self
+            .request(
+                soup::RECV_TRACK,
+                json!({ "mediaTag": tag, "mediaPeerId": peer, "rtpCapabilities": caps }),
+            )
+            .await?;
+        let params: ConsumerParameters = serde_json::from_value(
+            answer
+                .get("consumerParameters")
+                .cloned()
+                .unwrap_or_default(),
+        )
+        .map_err(|e| format!("consumerParameters: {e}"))?;
+        let connector = self.connector.clone();
+        let sfu = self.sfu.as_mut().ok_or("not in the SFU")?;
+        let recv = sfu.recv.as_mut().ok_or("no receive transport")?;
+        let consumed = match recv.consume(&sfu.device, &params, connector.as_ref()).await {
+            Ok(c) => c,
+            Err(e) => {
+                self.signal
+                    .send(soup::CLOSE_CONSUMER, json!({ "consumerId": params.id }));
+                return Err(e.to_string());
+            }
+        };
+        sfu.consumers.insert(
+            (peer.to_string(), tag.to_string()),
+            Consumer {
+                id: params.id.clone(),
+                local_id: consumed.local_id,
+            },
+        );
+        if let Some(track) = consumed.track {
+            engine.remote_track_added(peer, tag, track);
+        }
+        self.request(soup::RESUME_CONSUMER, json!({ "consumerId": params.id }))
+            .await?;
+        Ok(())
+    }
+
+    async fn close_consumer(&mut self, engine: &Arc<E>, key: &(String, String)) {
+        let Some(sfu) = self.sfu.as_mut() else {
+            return;
+        };
+        let Some(c) = sfu.consumers.remove(key) else {
+            return;
+        };
+        self.signal
+            .send(soup::CLOSE_CONSUMER, json!({ "consumerId": c.id }));
+        if let Some(recv) = sfu.recv.as_mut() {
+            let _ = recv.stop(&c.local_id).await;
+        }
+        engine.remote_track_removed(&key.0, &key.1);
+    }
+
+    async fn drop_consumers_of(&mut self, peer: &str) {
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let keys: Vec<_> = self
+            .sfu
+            .iter()
+            .flat_map(|s| s.consumers.keys())
+            .filter(|(p, _)| p == peer)
+            .cloned()
+            .collect();
+        for key in keys {
+            self.close_consumer(&engine, &key).await;
+        }
+    }
+
+    /// The SFU closed a consumer (its producer went away).
+    async fn drop_consumer_by_id(&mut self, id: &str) {
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let Some(sfu) = self.sfu.as_mut() else {
+            return;
+        };
+        let Some(key) = sfu
+            .consumers
+            .iter()
+            .find(|(_, c)| c.id == id)
+            .map(|(k, _)| k.clone())
+        else {
+            return;
+        };
+        let c = sfu.consumers.remove(&key).expect("present");
+        if let Some(recv) = sfu.recv.as_mut() {
+            let _ = recv.stop(&c.local_id).await;
+        }
+        engine.remote_track_removed(&key.0, &key.1);
+    }
+}

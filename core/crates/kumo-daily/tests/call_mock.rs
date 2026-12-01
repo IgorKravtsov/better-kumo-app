@@ -1,0 +1,300 @@
+//! A whole call against a mock Daily (room lookup over HTTP, signalling + SFU over a local
+//! WebSocket) with a scripted media engine: join, publish the microphone, subscribe to a
+//! participant in earshot, mute, unsubscribe, leave.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{FakePc, data};
+use futures_util::{SinkExt, StreamExt};
+use kumo_daily::call::{CallEvent, DailyCall, JoinOptions, LocalSource, MediaEngine};
+use kumo_daily::room::IceConfig;
+use kumo_daily::transport::TransportError;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+
+#[derive(Default)]
+struct FakeEngine {
+    log: Mutex<Vec<String>>,
+}
+
+impl MediaEngine for FakeEngine {
+    type Pc = FakePc;
+
+    async fn capability_offers(&self) -> Result<(String, String), TransportError> {
+        let native = data("mediasoup-inputs.json")["nativeOffer"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        Ok((native.replace("a=sendonly", "a=recvonly"), native))
+    }
+    fn create_peer_connection(&self, _: &IceConfig) -> Result<FakePc, TransportError> {
+        let input = data("mediasoup-inputs.json");
+        let pc = FakePc::default();
+        {
+            let mut s = pc.0.lock().unwrap();
+            s.offers
+                .push_back(input["sendOfferAudio"].as_str().unwrap().to_string());
+            s.answers
+                .push_back(input["recvAnswers"][0].as_str().unwrap().to_string());
+        }
+        Ok(pc)
+    }
+    fn open_source(&self, source: LocalSource) -> Result<(), TransportError> {
+        self.log.lock().unwrap().push(format!("open {source:?}"));
+        Ok(())
+    }
+    fn track_id(&self, _: &()) -> String {
+        "track-mic".into()
+    }
+    fn set_source_enabled(&self, source: LocalSource, enabled: bool) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("enabled {source:?} {enabled}"));
+    }
+    fn close_source(&self, source: LocalSource) {
+        self.log.lock().unwrap().push(format!("close {source:?}"));
+    }
+    fn remote_track_added(&self, peer_id: &str, media_tag: &str, track: String) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("added {peer_id} {media_tag} {track}"));
+    }
+    fn remote_track_removed(&self, peer_id: &str, media_tag: &str) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("removed {peer_id} {media_tag}"));
+    }
+}
+
+async fn serve_lookup(listener: TcpListener, wss: String) {
+    let (mut sock, _) = listener.accept().await.unwrap();
+    let mut buf = vec![0u8; 8192];
+    let _ = sock.read(&mut buf).await.unwrap();
+    let body = json!({
+        "roomName": "Room1", "needToRequest": false, "accessLevel": "full", "sigAuthz": "authz-1",
+        "worker": {"workerId": "w-1", "wssUri": wss},
+        "joinProps": {"u": "Ada", "ud": "entity-1"},
+        "iceConfig": {"iceServers": []}
+    })
+    .to_string();
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    sock.write_all(resp.as_bytes()).await.unwrap();
+}
+
+async fn send(ws: &mut WebSocketStream<TcpStream>, v: Value) {
+    ws.send(Message::text(v.to_string())).await.unwrap();
+}
+
+/// The mock SFU: answers requests and reports every frame it got on `seen`.
+async fn serve_daily(listener: TcpListener, seen: mpsc::UnboundedSender<Value>) {
+    let input = data("mediasoup-inputs.json");
+    let (sock, _) = listener.accept().await.unwrap();
+    let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+    while let Some(Ok(msg)) = ws.next().await {
+        let Message::Text(text) = msg else { continue };
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let ts = v["msgData"]["_sendTs"].clone();
+        let answer = |data: Value| {
+            let mut data = data;
+            data["_kTs"] = ts.clone();
+            json!({"tag": "soup", "msgData": data})
+        };
+        match v["msgStr"].as_str().unwrap() {
+            "join-for-sig" => {
+                send(&mut ws, json!({"msgStr": "sig-ack", "topology": "sfu", "mtgSession": {"id": "m1"},
+                    "presences": [{"id": "p1", "name": "Bo", "user_id": "entity-2", "audioState": ""},
+                                  {"id": "p2", "name": "Cy", "user_id": "entity-3"}]})).await;
+            }
+            "join-as-new-peer" => {
+                send(
+                    &mut ws,
+                    answer(json!({"routerRtpCapabilities": input["routerRtpCapabilities"]})),
+                )
+                .await;
+                send(&mut ws, json!({"tag": "soup", "msgData": {"tracks": [["p1", "cam-audio"], ["p2", "cam-audio"]]}})).await;
+            }
+            "create-transport" => {
+                let mut options = input["transport"].clone();
+                options["id"] = json!(format!("t-{}", v["msgData"]["direction"].as_str().unwrap()));
+                send(&mut ws, answer(json!({"transportOptions": options}))).await;
+            }
+            "connect-transport" | "resume-consumer" => send(&mut ws, answer(json!({}))).await,
+            "send-track" => send(&mut ws, answer(json!({"producerInfo": {"id": "prod-1"}}))).await,
+            "recv-track" => {
+                let mut c = input["consumerAudio"].clone();
+                c["id"] = json!("cons-p1");
+                send(&mut ws, answer(json!({"consumerParameters": c}))).await;
+            }
+            _ => {}
+        }
+        let done = v["msgStr"] == "sig-presence" && v["msgData"] == "sig-disconnect";
+        let _ = seen.send(v);
+        if done {
+            break;
+        }
+    }
+}
+
+async fn expect_msg(seen: &mut mpsc::UnboundedReceiver<Value>, msg_str: &str) -> Value {
+    loop {
+        let v = tokio::time::timeout(Duration::from_secs(5), seen.recv())
+            .await
+            .expect(msg_str)
+            .expect("frame");
+        if v["msgStr"] == msg_str {
+            return v;
+        }
+    }
+}
+
+async fn expect_event(
+    events: &mut mpsc::UnboundedReceiver<CallEvent>,
+    f: impl Fn(&CallEvent) -> bool,
+) -> CallEvent {
+    loop {
+        let e = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("event")
+            .expect("event");
+        if f(&e) {
+            return e;
+        }
+    }
+}
+
+#[tokio::test]
+async fn joins_publishes_subscribes_by_earshot_and_leaves() {
+    let lookup = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let lookup_base = format!("http://{}", lookup.local_addr().unwrap());
+    let daily = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let wss = format!("ws://{}/w-1", daily.local_addr().unwrap());
+    tokio::spawn(serve_lookup(lookup, wss));
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    let server = tokio::spawn(serve_daily(daily, seen_tx));
+
+    let engine = Arc::new(FakeEngine::default());
+    let options = JoinOptions {
+        url: "https://kumospace.daily.co/Room1".into(),
+        token: "token".into(),
+        mic: true,
+        camera: false,
+        lookup_base: Some(lookup_base),
+    };
+    let (call, mut events) = DailyCall::join(options, Some(engine.clone()), reqwest::Client::new())
+        .await
+        .unwrap();
+
+    let join = expect_msg(&mut seen, "join-for-sig").await;
+    assert_eq!(join["mtgStr"], "kumospace/Room1");
+    assert_eq!(join["msgData"]["presence"]["user_id"], "entity-1");
+    assert_eq!(join["msgData"]["presence"]["audioState"], "");
+    expect_event(&mut events, |e| matches!(e, CallEvent::Joined { .. })).await;
+    assert_eq!(
+        expect_msg(&mut seen, "join-as-new-peer").await["msgData"]["sigAuthz"],
+        "authz-1"
+    );
+
+    // The microphone is published on a send transport.
+    assert_eq!(
+        expect_msg(&mut seen, "create-transport").await["msgData"]["direction"],
+        "send"
+    );
+    let connect = expect_msg(&mut seen, "connect-transport").await;
+    assert_eq!(connect["msgData"]["transportId"], "t-send");
+    assert_eq!(connect["msgData"]["dtlsParameters"]["role"], "client");
+    let produced = expect_msg(&mut seen, "send-track").await;
+    assert_eq!(produced["msgData"]["kind"], "audio");
+    assert_eq!(produced["msgData"]["appData"]["mediaTag"], "cam-audio");
+    assert_eq!(produced["msgData"]["appData"]["user_id"], "entity-1");
+    assert_eq!(
+        produced["msgData"]["rtpParameters"]["codecs"][0]["mimeType"],
+        "audio/opus"
+    );
+    assert_eq!(
+        produced["msgData"]["rtpParameters"]["codecs"][0]["parameters"]["useinbandfec"],
+        1
+    );
+    assert_eq!(
+        expect_msg(&mut seen, "create-transport").await["msgData"]["direction"],
+        "recv"
+    );
+
+    let e = expect_event(
+        &mut events,
+        |e| matches!(e, CallEvent::Participants(p) if p.len() == 3 && p[1].has_track("cam-audio")),
+    )
+    .await;
+    let CallEvent::Participants(ps) = e else {
+        unreachable!()
+    };
+    assert!(ps[0].is_local && ps[0].audio_on);
+    assert_eq!(ps[1].user_id.as_deref(), Some("entity-2"));
+
+    // Only p1 is in earshot: one consumer, for p1.
+    call.subscribe(vec!["p1".into()]);
+    let recv = expect_msg(&mut seen, "recv-track").await;
+    assert_eq!(recv["msgData"]["mediaPeerId"], "p1");
+    assert_eq!(recv["msgData"]["mediaTag"], "cam-audio");
+    assert_eq!(
+        recv["msgData"]["rtpCapabilities"]["codecs"][0]["mimeType"],
+        "audio/opus"
+    );
+    assert_eq!(
+        expect_msg(&mut seen, "connect-transport").await["msgData"]["transportId"],
+        "t-recv"
+    );
+    assert_eq!(
+        expect_msg(&mut seen, "resume-consumer").await["msgData"]["consumerId"],
+        "cons-p1"
+    );
+
+    // Mute: the producer is paused, not closed.
+    call.set_inputs(false, false);
+    assert_eq!(
+        expect_msg(&mut seen, "sig-presence").await["msgData"].get("audioState"),
+        None
+    );
+    assert_eq!(
+        expect_msg(&mut seen, "pause-producer").await["msgData"]["producerId"],
+        "prod-1"
+    );
+
+    // p1 leaves earshot.
+    call.subscribe(vec![]);
+    assert_eq!(
+        expect_msg(&mut seen, "close-consumer").await["msgData"]["consumerId"],
+        "cons-p1"
+    );
+
+    call.leave();
+    expect_msg(&mut seen, "close-connection").await;
+    expect_event(&mut events, |e| {
+        matches!(e, CallEvent::Left { reason: None })
+    })
+    .await;
+    server.await.unwrap();
+    let log = engine.log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        [
+            "open Microphone",
+            "added p1 cam-audio track-0",
+            "enabled Microphone false",
+            "removed p1 cam-audio",
+            "close Microphone",
+        ]
+    );
+}

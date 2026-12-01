@@ -1,0 +1,140 @@
+//! [`kumo_core::call::MediaPort`] over [`DailyCall`]: what the call state machine drives.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use kumo_core::call::{AudioLevel, MediaJoin, MediaPort, MediaSink};
+use tokio::runtime::Handle;
+
+use crate::call::{CallEvent, DailyCall, JoinOptions, MediaEngine};
+
+#[derive(Default)]
+struct Slot {
+    call: Option<DailyCall>,
+    inputs: Option<(bool, bool)>,
+    subscribed: Option<Vec<String>>,
+}
+
+/// Joins Daily calls natively for the call state machine.
+pub struct DailyMedia<E: MediaEngine> {
+    runtime: Handle,
+    http: reqwest::Client,
+    engine: Option<Arc<E>>,
+    lookup_base: Option<String>,
+    slots: Arc<Mutex<HashMap<u64, Slot>>>,
+}
+
+impl<E: MediaEngine> DailyMedia<E> {
+    /// `engine: None` joins signalling and the SFU without media (participants only).
+    pub fn new(runtime: Handle, http: reqwest::Client, engine: Option<Arc<E>>) -> Self {
+        Self {
+            runtime,
+            http,
+            engine,
+            lookup_base: None,
+            slots: Arc::default(),
+        }
+    }
+
+    /// For tests: a room-lookup server other than `https://gs.daily.co`.
+    pub fn with_lookup_base(mut self, base: impl Into<String>) -> Self {
+        self.lookup_base = Some(base.into());
+        self
+    }
+
+    fn with_slot(&self, attempt: u64, f: impl FnOnce(&mut Slot)) {
+        if let Some(slot) = self.slots.lock().expect("slots").get_mut(&attempt) {
+            f(slot);
+        }
+    }
+}
+
+impl<E: MediaEngine> MediaPort for DailyMedia<E> {
+    fn join(&self, request: MediaJoin, sink: MediaSink) {
+        let attempt = request.attempt;
+        self.slots
+            .lock()
+            .expect("slots")
+            .insert(attempt, Slot::default());
+        let options = JoinOptions {
+            url: request.url,
+            token: request.token,
+            mic: request.mic,
+            camera: request.camera,
+            lookup_base: self.lookup_base.clone(),
+        };
+        let (engine, http, slots) = (self.engine.clone(), self.http.clone(), self.slots.clone());
+        self.runtime.spawn(async move {
+            let (call, mut events) = match DailyCall::join(options, engine, http).await {
+                Ok(joined) => joined,
+                Err(e) => {
+                    slots.lock().expect("slots").remove(&attempt);
+                    sink.join_failed(e.code, e.message);
+                    return;
+                }
+            };
+            {
+                let mut slots = slots.lock().expect("slots");
+                let Some(slot) = slots.get_mut(&attempt) else {
+                    // Left while joining.
+                    call.leave();
+                    return;
+                };
+                if let Some((mic, camera)) = slot.inputs {
+                    call.set_inputs(mic, camera);
+                }
+                if let Some(ids) = slot.subscribed.clone() {
+                    call.subscribe(ids);
+                }
+                slot.call = Some(call);
+            }
+            let mut ids: Vec<String> = Vec::new();
+            while let Some(event) = events.recv().await {
+                match event {
+                    CallEvent::Joined { .. } => sink.joined(),
+                    CallEvent::Participants(ps) => {
+                        ids = ps.iter().map(|p| p.id.clone()).collect();
+                        sink.participants(ps.iter().map(|p| p.to_media()).collect());
+                    }
+                    CallEvent::ActiveSpeaker { peer_id, volume } => sink.audio_levels(
+                        ids.iter()
+                            .map(|id| AudioLevel {
+                                participant_id: id.clone(),
+                                level: if *id == peer_id { volume as f32 } else { 0.0 },
+                            })
+                            .collect(),
+                    ),
+                    CallEvent::Error(message) => sink.error(message),
+                    CallEvent::Reconnecting | CallEvent::Reconnected => {}
+                    CallEvent::Left { .. } => {
+                        slots.lock().expect("slots").remove(&attempt);
+                        sink.left();
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    fn leave(&self, attempt: u64) {
+        if let Some(slot) = self.slots.lock().expect("slots").remove(&attempt)
+            && let Some(call) = slot.call
+        {
+            call.leave();
+        }
+    }
+
+    fn set_inputs(&self, attempt: u64, mic: bool, camera: bool) {
+        self.with_slot(attempt, |slot| match &slot.call {
+            Some(call) => call.set_inputs(mic, camera),
+            None => slot.inputs = Some((mic, camera)),
+        });
+    }
+
+    fn subscribe(&self, attempt: u64, participant_ids: Vec<String>) {
+        self.with_slot(attempt, |slot| match &slot.call {
+            Some(call) => call.subscribe(participant_ids),
+            None => slot.subscribed = Some(participant_ids),
+        });
+    }
+}

@@ -53,11 +53,36 @@ phones; `kumo-app` is UI and glue.
   `settings.json`; every other token is derived from them (`Tokens::derive`: hairlines and fills are the text at
   low alpha, secondary text is the text mixed into the background, text on the accent picks white or near-black
   by WCAG contrast). The editor shows the draft on the whole app while it is open.
-- **Calls: our own Daily client in Rust (milestone D3)**, not daily-js in a hidden WebView. The call state machine
-  already lives in `kumo-core::call` behind `MediaPort`; D3 adds a `kumo-daily` crate implementing it with WebRTC
-  (`webrtc-rs` or LiveKit's `libwebrtc` bindings) and Daily's signalling, reverse-engineered from `daily-js`
-  (`{"msgStr": "sig-…"}` frames, mediasoup-style transports). Until then the mic, camera and share buttons are shown
-  disabled with an explanation.
+- **Calls: our own Daily client in Rust (milestone D3)**, not daily-js in a hidden WebView: `core/crates/kumo-daily`,
+  written from daily-js 0.92.2's call machine (protocol in `docs/kumospace-api.md` §5).
+  - **Layers.** `room` (lookup, ICE), `signal` (the signalling socket and mediasoup requests), a port of the
+    mediasoup-client 3.21.0 inside daily-js (`ortc`, `sdp`, `device`, `transport`), `roster`, `call` (`DailyCall`:
+    the SFU join, producers, proximity consumers) and `port` (`DailyMedia`, which implements the existing
+    `kumo_core::call::MediaPort`, so the call state machine and the phones' FFI are unchanged).
+  - **mediasoup-client is ported, not reimplemented**, and checked against the real thing: a Node script drives
+    mediasoup-client 3.21.0's Device, Transport and Chrome111 handler with a scripted RTCPeerConnection, and the Rust
+    port must produce the same capabilities, produce parameters and remote SDPs byte for byte
+    (`tests/data/gen-mediasoup-fixtures.cjs`). Its quirks are kept on purpose (H.264 negotiation rewriting the
+    router's capabilities, header extensions keyed by id, `a=rtcp-fb:… transport-cc ` with a trailing space), since
+    the SFU expects what Chrome sends. The SDP model is shaped like sdp-transform's objects; local descriptions are
+    parsed for what mediasoup-client reads and edited as text (Opus `stereo`), never rewritten wholesale.
+  - **WebRTC: LiveKit's `libwebrtc` crate (0.4.2)**, i.e. Google's libwebrtc, prebuilt and downloaded at build time,
+    behind the `media` feature (off by default, so CI and the phones never download it). It brings what a call needs
+    and `webrtc-rs` lacks: codecs incl. hardware ones, the platform audio device module with libwebrtc's audio
+    processing (echo cancellation, noise suppression, gain control) on the microphone and playout of remote audio,
+    device enumeration and selection, and a desktop capturer for screen share. Costs: ~2 min and a large download
+    on a clean build, a binary that grows by tens of MB, and `-ObjC` at link time on Apple targets (kumo-daily's
+    `build.rs` does it for its tests; `kumo-app` must add the same when it enables `media`). It has no camera capture:
+    the app feeds camera frames (`WebRtcEngine::push_camera_frame`), and no transceiver `direction`, so muting pauses
+    the producer (`pause-producer`, track disabled) and leaving earshot closes the consumer instead of renegotiating.
+  - **Engine-agnostic orchestration.** `DailyCall` is generic over a `MediaEngine` (PeerConnections, sources, remote
+    tracks); without one (`NoMedia`) it still joins signalling and the SFU and reports participants and tracks
+    (`examples/daily_probe.rs`). The microphone producer is paused when muted (as daily-js does); camera and screen
+    producers are closed so the device is released.
+  - **Verified offline only**: unit tests, the mediasoup fixtures, mock lookup and signalling servers, a whole call
+    against a mock SFU (`tests/call_mock.rs`), and libwebrtc accepting every synthesised description
+    (`tests/media_libwebrtc.rs`, `--features media`). Nothing has joined a real Daily room: a join is visible to the
+    user's colleagues. Until `kumo-app` wires `DailyMedia` in, its mic, camera and share buttons stay disabled.
 
 ## Considered options
 
