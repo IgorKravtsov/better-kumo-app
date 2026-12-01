@@ -211,6 +211,43 @@ floor with `x, y`), `users.userSelf`, `space.zones` (rects on the current floor)
 (`width, height`), `space.spaceConfig.rooms` (floors), `daily.mediaEnabledState`, `daily.call` (the Daily call object).
 `kumo-relay` uses this over CDP to mirror nudges and to drive the desktop avatar from the phone, and `window.__kumo.nearby()` reads `chat.session.messages` for the phone's Nearby Chat.
 
+### Build mode, furniture apps and fog (web client, read 2026-12-01)
+
+Read from `SpacePage-BqaQev5S.js` and `WebSocketProvider-BEBMJbmZ.js` (downloaded read-only from the desktop app over
+DevTools). Kumo has sent none of these to the real service; they run against the offline demo, which plays the
+server. Build-mode edits are REST calls (the client token as for every `/v1` call); the server then sends everyone on
+the Floor fresh `furniture` / `zones` frames. `{floor}` is the Floor id (`roomConfig.room.id`).
+
+| What | Request |
+|---|---|
+| Catalogs | `GET /v1/stockFurniture`, `GET /v1/zoneTemplates`, `GET /v1/stockWalls` (the web client adds `includeDraft=true` for Kumospace staff only; Kumo never does and drops `isDraft` items). Paged like other lists (`limit`, `next` from `metadata.next`) **(inferred: Kumo asks for `limit=200`)** |
+| Place furniture | `POST /v1/spaces/{space}/rooms/{floor}/furniture/ {x, y, stockFurnitureId, rotation}` (trailing slash as sent); answers the new item with its `id` |
+| Move / rotate / change furniture | `PUT …/furniture/{id}` with only the changed fields: `{x, y}`, `{rotation}`, `{stockFurnitureId}` (another variant), `{behavior}` |
+| Delete furniture | `DELETE …/furniture/{id}` |
+| Undo / redo | the web client's `editHistory` slice keeps `{action: create\|update\|delete, furnitureId, undo, redo}`; undo of a delete re-creates the item with `POST` and renames the history to the new id. Furniture only: rooms have no undo |
+| New room | `POST …/zones {x, y, stockZoneId, orientation}` from a room template (centred on the click) |
+| Move / resize / edit a room | `PUT …/zones/{id}` with `{x, y, moveFurnitureWithZone}` (the "move furniture with room" setting, on by default), `{x, y, width, height}`, or the settings form `{displayName, type, muteOnEnter, editorIds}`; `{stockBackgroundId}` sets its floor |
+| Delete a room | `DELETE …/zones/{id}`, with `?deleteFurniture=true` to take its furniture too |
+| Wall or Door | `PUT …/zones/{zone}/walls/{segment} {stockWallId}` puts a catalog wall or Door on one wall segment |
+
+Who may edit: the web client's `df(space, floor, zone, censusSelf)` allows owners, admins and Floor managers anywhere,
+and members in rooms that list them in `editorIds`. **Kumo offers build mode to owners, admins and Floor managers.**
+
+**Furniture apps.** A click on furniture runs its `behavior.type`'s handler. For every type but `none`,
+`customImage` and `pictureFrame` the client sends `interactFurniture {furnitureId, roomId: <Floor>}`; the server does
+`soundEffect` and `drink` itself (sound for the people near it, a drink in your hand) and answers `error
+NOT_IN_FURNITURE_RANGE` when you are too far away. `link` opens `behavior.data.url`; `customImage` / `pictureFrame` open
+`data.href` when there is one; `customText` and `stickyNote` hold `data.text`; `kiosk` (`data.tutorial`) is shown to
+hosts only; games and players (chess, Tetris, whiteboards, YouTube, …) are embedded pages. A window's "Share Nearby"
+sends `pushApp {furnitureId, roomId}`; the people near you get `openApp {furnitureId}` and their client opens that
+furniture's window. **Kumo:** links open in the browser, pictures, texts, notes and kiosks in a card, sound effects
+and drinks go to the server, embedded games are not built in (their link opens when they have one).
+
+**Fog.** When the Floor's `features.fog` is on (and the "show range" setting), the scene's fog manager covers what
+you cannot hear with black at 30 %: in a room, everything outside it (the room cut at the Floor's edge); in the
+common area with a numeric `audioRange`, everything outside the circle of that radius around you, and every room; with
+`audioRange: "room"`, every room. In build mode the fog instead dims the rooms you may not edit (none for admins).
+
 ### Ops the client HANDLES (`useHandleWebSocketMessages`, L1725475–1725640)
 | op | Handling |
 |---|---|
@@ -260,7 +297,7 @@ handler *uses*; the server may send more.
 | `userProfiles` / `updateUserProfile` | profiles | stored |
 | `notification` | see the types below | |
 | `broadcastStarted` / `broadcastEnded` | Broadcast object / `{broadcastId}` | see above |
-| `openApp` | `{furnitureId}` | opens a furniture app |
+| `openApp` | `{furnitureId}` | someone near you shared a furniture app (`pushApp`); opens its window |
 | `hostMute` | none | local "host muted you" event |
 | `playSound` | `{notificationType, url?, …}` | plays it if that sound type is enabled |
 | `cursorPositionV2` | cursor positions | shared cursors (frequent) |
