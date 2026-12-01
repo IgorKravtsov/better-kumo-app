@@ -269,8 +269,9 @@
 <section class="card" id="recordings-unavailable" hidden><p class="sub" style="margin:0">Recordings need the Kumospace desktop app on this computer.</p></section>
 <section class="card" id="recordings-card" hidden>
   <div id="meeting-list"></div>
-  <div class="actions" id="transcribe-actions" style="margin-top:12px" hidden>
-    <button id="transcribe">Transcribe the rest</button>
+  <div class="actions" style="margin-top:12px">
+    <button id="transcribe" hidden>Transcribe the rest</button>
+    <button type="button" class="secondary" id="open-recordings-folder">Open folder</button>
   </div>
   <div class="message" id="list-message"></div>
 </section>
@@ -769,20 +770,25 @@ function meetingRow(m) {
   const badge = document.createElement("span");
   badge.className = `badge ${m.state.state}`;
   badge.textContent = STATES[m.state.state] || m.state.state;
-  const open = document.createElement("button");
-  open.type = "button";
-  open.className = "secondary";
-  open.textContent = m.transcript ? "Open" : "Folder";
-  open.title = m.transcript || m.dir;
-  open.addEventListener("click", async () => {
-    try {
-      await call({ method: "POST", path: "/settings/meetings/open", body: { name: m.name } });
-    } catch (e) {
-      $("list-message").textContent = String(e.message || e);
-      $("list-message").className = "message error";
-    }
-  });
-  side.append(badge, open);
+  const button = (label, path, folder) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "secondary";
+    b.textContent = label;
+    b.title = path;
+    b.addEventListener("click", async () => {
+      try {
+        await call({ method: "POST", path: "/settings/meetings/open", body: { name: m.name, folder } });
+      } catch (e) {
+        $("list-message").textContent = String(e.message || e);
+        $("list-message").className = "message error";
+      }
+    });
+    return b;
+  };
+  side.append(badge);
+  if (m.transcript) side.append(button("Open", m.transcript, false));
+  side.append(button("Folder", m.dir, true));
   row.append(text, side);
   return row;
 }
@@ -799,7 +805,7 @@ function showList(list) {
   } else {
     $("meeting-list").replaceChildren(...list.map(meetingRow));
   }
-  $("transcribe-actions").hidden = !list.some((m) => m.state.state === "failed" || m.state.state === "not_transcribed");
+  $("transcribe").hidden = !list.some((m) => m.state.state === "failed" || m.state.state === "not_transcribed");
 }
 
 async function refreshList() {
@@ -812,6 +818,15 @@ async function refreshList() {
     $("list-message").className = "message error";
   }
 }
+
+$("open-recordings-folder").addEventListener("click", async () => {
+  try {
+    await call({ method: "POST", path: "/settings/meetings/folder/open" });
+  } catch (e) {
+    $("list-message").textContent = String(e.message || e);
+    $("list-message").className = "message error";
+  }
+});
 
 $("transcribe").addEventListener("click", async () => {
   $("list-message").textContent = "";

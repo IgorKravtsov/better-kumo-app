@@ -543,6 +543,8 @@ async fn transcribe_meetings(
 #[derive(serde::Deserialize)]
 struct OpenMeeting {
     name: String,
+    #[serde(default)]
+    folder: bool,
 }
 
 async fn open_meeting(
@@ -552,7 +554,7 @@ async fn open_meeting(
     body: Bytes,
 ) -> LocalResult<StatusCode> {
     local_call(&peer, &headers, s.config.port())?;
-    let OpenMeeting { name } = serde_json::from_slice(&body)
+    let OpenMeeting { name, folder } = serde_json::from_slice(&body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
     let meeting = listed(&s.relay)
         .await?
@@ -562,7 +564,10 @@ async fn open_meeting(
             StatusCode::BAD_REQUEST,
             format!("no meeting named \"{name}\""),
         ))?;
-    let path = meeting.transcript.unwrap_or(meeting.dir);
+    let path = match meeting.transcript {
+        Some(transcript) if !folder => transcript,
+        _ => meeting.dir,
+    };
     open::that_detached(&path)
         .map_err(|e| rejected(anyhow::anyhow!("cannot open {}: {e}", path.display())))?;
     Ok(StatusCode::NO_CONTENT)
