@@ -30,6 +30,7 @@ mod theme;
 mod themes;
 mod tray;
 mod ui;
+mod updater;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -37,6 +38,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() -> iced::Result {
     memory::return_freed_memory_at_once();
     let args: Vec<String> = std::env::args().collect();
+    // Started by the Kumo an update replaced: let it quit first.
+    updater::wait_for_previous(&args);
     // One Kumo per data folder: a second launch (a `kumospace://` link on Windows and Linux,
     // or simply opening Kumo again) hands its arguments to the running one and quits.
     if let desktop::Instance::Handed = desktop::claim(&paths::data_dir(), &args) {
@@ -47,6 +50,7 @@ fn main() -> iced::Result {
     }
     #[cfg(target_os = "macos")]
     macos::before_launch();
+    updater::clean_up();
     let mut app = iced::application(app::App::boot, app::App::update, app::App::view);
     for font in theme::FONTS {
         app = app.font(font);

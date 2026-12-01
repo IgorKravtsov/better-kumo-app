@@ -29,6 +29,7 @@ jpeg-decoder = { version = "0.3.2", default-features = false }
 kumo-core.workspace = true
 kumo-daily = { path = "../kumo-daily", optional = true }
 kumo-relay = { path = "../kumo-relay" }
+minisign-verify = "0.3.0"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 mimalloc = { version = "0.1.52", default-features = false }
 # The camera for calls (libwebrtc has no capture): AVFoundation, Media Foundation, V4L2.

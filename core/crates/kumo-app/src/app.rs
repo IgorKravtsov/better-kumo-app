@@ -64,6 +64,9 @@ pub struct App {
     tray: Option<crate::tray::Tray>,
     /// Kumo set Away because nobody was at the computer (see `idle`).
     idle_away: bool,
+    pub update: crate::updater::UpdateState,
+    /// How this copy of Kumo gets a newer version.
+    pub update_way: crate::updater::Way,
 }
 
 /// The four colours of a theme under edit, as typed (hex).
@@ -482,6 +485,13 @@ pub enum Message {
     IdleCheck,
     IdleRead(Option<u64>),
     IdleMinutes(u32),
+    /// Looks for a newer Kumo; `true` when the user asked (a failure is then shown).
+    UpdateCheck(bool),
+    UpdateChecked(bool, Result<String, String>),
+    UpdateInstall,
+    UpdateProgress(u8),
+    UpdateInstalled(Result<(), String>),
+    CopyText(String),
     ImageLoaded(ImageKey, Result<Loaded, String>),
     // Sign-in
     Email(String),
@@ -656,13 +666,22 @@ impl App {
             window: None,
             tray: None,
             idle_away: false,
+            update: Default::default(),
+            update_way: crate::updater::Install::current().way(),
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
         let task = app.after_sign_in();
+        let first_check = Task::perform(tokio::time::sleep(crate::updater::FIRST_CHECK), |_| {
+            Message::UpdateCheck(false)
+        });
         (
             app,
-            Task::batch([task, iced::system::theme().map(Message::SystemTheme)]),
+            Task::batch([
+                task,
+                iced::system::theme().map(Message::SystemTheme),
+                first_check,
+            ]),
         )
     }
 
@@ -1010,6 +1029,92 @@ impl App {
                 return Task::perform(crate::idle::idle_seconds(), Message::IdleRead);
             }
             Message::IdleRead(seconds) => return self.on_idle(seconds),
+            Message::UpdateCheck(clicked) => {
+                use crate::updater::UpdateState as U;
+                let busy = matches!(
+                    self.update,
+                    U::Checking | U::Downloading { .. } | U::Restarting(_)
+                );
+                if busy || self.update_way == crate::updater::Way::Never {
+                    return Task::none();
+                }
+                self.update = U::Checking;
+                let fut = self
+                    .backend
+                    .run(crate::updater::latest_version(self.backend.http.clone()));
+                return Task::perform(fut, move |r| Message::UpdateChecked(clicked, r));
+            }
+            Message::UpdateChecked(clicked, result) => {
+                use crate::updater::{UpdateState as U, VERSION, is_newer};
+                let before = std::mem::take(&mut self.update);
+                self.update = match result {
+                    Ok(latest) if is_newer(&latest, VERSION) => {
+                        if before != U::Available(latest.clone()) && !clicked {
+                            self.toast(
+                                format!("Kumo {latest} is available"),
+                                "Settings → This computer → Updates.",
+                            );
+                        }
+                        U::Available(latest)
+                    }
+                    Ok(_) => U::UpToDate,
+                    Err(e) if clicked => U::Failed(e),
+                    // A failed background check keeps what was known.
+                    Err(_) => before,
+                };
+            }
+            Message::UpdateInstall => {
+                use crate::updater::UpdateState as U;
+                let U::Available(version) = &self.update else {
+                    return Task::none();
+                };
+                let version = version.clone();
+                self.update = U::Downloading {
+                    version: version.clone(),
+                    percent: 0,
+                };
+                let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+                let fut = self.backend.run(crate::updater::install(
+                    self.backend.http.clone(),
+                    version,
+                    move |p| {
+                        let _ = tx.unbounded_send(p);
+                    },
+                ));
+                return Task::batch([
+                    Task::run(rx, Message::UpdateProgress),
+                    Task::perform(fut, Message::UpdateInstalled),
+                ]);
+            }
+            Message::UpdateProgress(p) => {
+                if let crate::updater::UpdateState::Downloading { percent, .. } = &mut self.update {
+                    *percent = p;
+                }
+            }
+            Message::UpdateInstalled(result) => {
+                use crate::updater::UpdateState as U;
+                let version = match &self.update {
+                    U::Downloading { version, .. } => version.clone(),
+                    _ => String::new(),
+                };
+                match result {
+                    Ok(()) => {
+                        eprintln!("kumo: update {version} installed, restarting");
+                        self.update = U::Restarting(version);
+                        // macOS starts the new app here; on Windows Setup starts it.
+                        crate::updater::relaunch();
+                        return iced::exit();
+                    }
+                    Err(e) => {
+                        eprintln!("kumo: update {version} failed: {e}");
+                        self.update = U::Failed(e);
+                    }
+                }
+            }
+            Message::CopyText(text) => {
+                self.toast("Copied", text.clone());
+                return iced::clipboard::write(text);
+            }
             Message::IdleMinutes(minutes) => {
                 self.settings.away_when_idle_minutes = minutes;
                 self.settings.save(&self.backend.data_dir);
@@ -1956,6 +2061,12 @@ impl App {
             if self.wants_video() {
                 // About 15 pictures a second: enough for faces in avatar circles.
                 subs.push(iced::time::every(Duration::from_millis(66)).map(|_| Message::VideoTick));
+            }
+            if self.update_way != crate::updater::Way::Never {
+                subs.push(
+                    iced::time::every(crate::updater::CHECK_EVERY)
+                        .map(|_| Message::UpdateCheck(false)),
+                );
             }
             if self.settings.away_when_idle_minutes > 0 {
                 subs.push(iced::time::every(crate::idle::CHECK_EVERY).map(|_| Message::IdleCheck));
