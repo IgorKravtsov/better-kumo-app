@@ -35,6 +35,15 @@ phones; `kumo-app` is UI and glue.
   Layout: a sidebar with the conversation list in collapsible groups, a 52 px top bar, a centred 736 px chat column
   with a floating composer card, glass controls over the map. Panels, menus and toasts move on T3's "drawer" curve
   `cubic-bezier(0.32, 0.72, 0, 1)` (`anim::drawer`); the camera glides to zoom and "center on me" goals.
+- **The office never closes; the controls sit where the official app has them.** The Floor is always on screen.
+  Chat (the conversation list, then the open conversation, then a thread) slides in as columns to its left; the
+  Chat button at the bottom left shows and hides them. The call dock (Camera, Mic, status, React, Present,
+  Record, Gallery, Pop-out; icon over label, icons only on a narrow map) is at the bottom centre, view controls
+  (floors, people, center on me, zoom) run down the top right, Settings is a dialog over the office.
+- **Avatars match the official app:** 160 × 160 world px with a 40 px corner radius (measured on the live app's
+  `div._avatar`, 2026-12-01), a one-letter tile when there is no photo, a dark name plate over the bottom edge.
+- **Light, dark or system theme** (Settings → Appearance; the system's changes are followed live). Light uses
+  T3 Code's light palette and white floating controls like the official app.
 - **Calls: our own Daily client in Rust (milestone D3)**, not daily-js in a hidden WebView. The call state machine
   already lives in `kumo-core::call` behind `MediaPort`; D3 adds a `kumo-daily` crate implementing it with WebRTC
   (`webrtc-rs` or LiveKit's `libwebrtc` bindings) and Daily's signalling, reverse-engineered from `daily-js`

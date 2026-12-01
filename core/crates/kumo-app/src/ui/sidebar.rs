@@ -6,7 +6,7 @@ use iced::{Alignment, Color, Element, Length, Radians};
 use kumo_core::chat::{ChannelCategory, ChannelRow};
 use kumo_core::ws::Availability;
 
-use crate::app::{App, Main, Message, Section, Tab};
+use crate::app::{Anchor, App, Main, Message, Section};
 use crate::icons::{Icon, icon};
 use crate::theme;
 use crate::ui::widgets::{avatar, avatar_with_status, badge, dot, hline, muted, subtle};
@@ -18,7 +18,7 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 .center_x(24)
                 .center_y(24)
                 .style(|_| container::Style {
-                    background: Some(theme::PRIMARY.into()),
+                    background: Some(theme::t().primary.into()),
                     border: iced::Border {
                         radius: 6.0.into(),
                         ..iced::Border::default()
@@ -45,25 +45,6 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         &m.chat_query,
         Message::ChatQuery,
     ))
-    .padding([0, 8]);
-
-    let nav = column![
-        nav_row(
-            Icon::Map,
-            "Office",
-            m.tab == Tab::Office,
-            0,
-            Message::Tab(Tab::Office)
-        ),
-        nav_row(
-            Icon::MessageCircle,
-            "Chat",
-            m.tab == Tab::Chat && m.open.is_none(),
-            m.unread_total(),
-            Message::Tab(Tab::Chat)
-        ),
-    ]
-    .spacing(1)
     .padding([0, 8]);
 
     let q = m.chat_query.trim().to_lowercase();
@@ -96,8 +77,7 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         header,
         search,
         Space::new().height(8),
-        nav,
-        Space::new().height(12),
+        Space::new().height(4),
         scrollable(list.padding([0, 8]))
             .height(Length::Fill)
             .style(theme::scrollbar),
@@ -107,39 +87,6 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     .width(theme::SIDEBAR_WIDTH)
     .height(Length::Fill)
     .into()
-}
-
-fn nav_row<'a>(
-    glyph: Icon,
-    label: &'a str,
-    selected: bool,
-    count: u64,
-    msg: Message,
-) -> Element<'a, Message> {
-    let color = if selected {
-        theme::FOREGROUND
-    } else {
-        theme::MUTED
-    };
-    let mut r = row![
-        icon(glyph, 16.0, color),
-        text(label)
-            .size(theme::TEXT)
-            .font(theme::MEDIUM)
-            .color(color)
-            .width(Length::Fill),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
-    if count > 0 {
-        r = r.push(badge(count, false));
-    }
-    button(r)
-        .width(Length::Fill)
-        .padding([7, 10])
-        .style(theme::row(selected))
-        .on_press(msg)
-        .into()
 }
 
 fn group<'a>(m: &Main, section: Section, title: &'a str, count: usize) -> Element<'a, Message> {
@@ -154,11 +101,11 @@ fn group<'a>(m: &Main, section: Section, title: &'a str, count: usize) -> Elemen
                 } else {
                     -std::f32::consts::FRAC_PI_2
                 }))
-                .style(theme::icon_color(theme::SUBTLE)),
+                .style(theme::icon_color(theme::t().subtle)),
             text(title)
                 .size(theme::TEXT_SM)
                 .font(theme::MEDIUM)
-                .color(theme::SUBTLE)
+                .color(theme::t().subtle)
                 .width(Length::Fill),
             subtle(count.to_string()),
         ]
@@ -173,16 +120,16 @@ fn group<'a>(m: &Main, section: Section, title: &'a str, count: usize) -> Elemen
 }
 
 fn conversation<'a>(app: &'a App, m: &'a Main, c: &'a ChannelRow) -> Element<'a, Message> {
-    let selected = m.tab == Tab::Chat && m.open.as_deref() == Some(c.url.as_str());
+    let selected = m.conversation.value() && m.open.as_deref() == Some(c.url.as_str());
     let unread = c.unread > 0;
     let lead: Element<_> = match c.category() {
         ChannelCategory::Channel => container(icon(
             Icon::Hash,
             14.0,
             if unread {
-                theme::FOREGROUND
+                theme::t().foreground
             } else {
-                theme::SUBTLE
+                theme::t().subtle
             },
         ))
         .center_x(20)
@@ -202,9 +149,9 @@ fn conversation<'a>(app: &'a App, m: &'a Main, c: &'a ChannelRow) -> Element<'a,
         .size(theme::TEXT)
         .font(if unread { theme::MEDIUM } else { theme::FONT })
         .color(if unread || selected {
-            theme::FOREGROUND
+            theme::t().foreground
         } else {
-            theme::MUTED
+            theme::t().muted
         })
         .width(Length::Fill)
         .wrapping(text::Wrapping::None);
@@ -232,7 +179,7 @@ fn footer<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 name,
                 availability,
                 28.0,
-                theme::CARD,
+                theme::t().card,
             ),
             column![
                 text(name)
@@ -249,14 +196,16 @@ fn footer<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     )
     .width(Length::Fill)
     .padding([6, 8])
-    .style(theme::row(m.status_open()))
-    .on_press(Message::ToggleStatus);
+    .style(theme::row(
+        m.status_open() && m.status_anchor == Anchor::Sidebar,
+    ))
+    .on_press(Message::ToggleStatus(Anchor::Sidebar));
     container(
         row![
             status,
             crate::ui::widgets::icon_button(
                 Icon::Settings,
-                Some(Message::Tab(Tab::Settings)),
+                Some(Message::OpenSettings),
                 "Settings"
             ),
         ]
@@ -281,10 +230,10 @@ pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
                 ),
                 text(a.label())
                     .size(theme::TEXT)
-                    .color(fade(theme::FOREGROUND))
+                    .color(fade(theme::t().foreground))
                     .width(Length::Fill),
                 if current {
-                    Element::from(icon(Icon::ChevronRight, 14.0, fade(theme::SUBTLE)))
+                    Element::from(icon(Icon::ChevronRight, 14.0, fade(theme::t().subtle)))
                 } else {
                     Space::new().width(14).into()
                 },
@@ -299,7 +248,7 @@ pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
     };
     container(
         column![
-            container(muted("Set a status").color(fade(theme::MUTED))).padding([4, 10]),
+            container(muted("Set a status").color(fade(theme::t().muted))).padding([4, 10]),
             container(
                 text_input("What are you working on?", &m.status_message)
                     .on_input(Message::StatusNote)
@@ -316,7 +265,7 @@ pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
             button(crate::ui::widgets::icon_label(
                 Icon::Repeat,
                 "Switch space",
-                fade(theme::MUTED)
+                fade(theme::t().muted)
             ))
             .width(Length::Fill)
             .padding([7, 10])
@@ -325,7 +274,7 @@ pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
             button(crate::ui::widgets::icon_label(
                 Icon::LogOut,
                 "Sign out",
-                fade(theme::MUTED)
+                fade(theme::t().muted)
             ))
             .width(Length::Fill)
             .padding([7, 10])
@@ -348,7 +297,7 @@ pub fn search_field<'a>(
 ) -> Element<'a, Message> {
     container(
         row![
-            icon(Icon::Search, 14.0, theme::SUBTLE),
+            icon(Icon::Search, 14.0, theme::t().subtle),
             text_input(placeholder, value)
                 .on_input(on_input)
                 .size(theme::TEXT)
@@ -360,9 +309,9 @@ pub fn search_field<'a>(
     )
     .padding([0, 10])
     .style(|_| container::Style {
-        background: Some(theme::white(0.03).into()),
+        background: Some(theme::tint(0.03).into()),
         border: iced::Border {
-            color: theme::INPUT,
+            color: theme::t().input,
             width: 1.0,
             radius: theme::RADIUS.into(),
         },

@@ -37,6 +37,8 @@ pub struct App {
     pub toasts: Vec<Toast>,
     next_toast: u64,
     focused: bool,
+    /// The system's appearance, for `ThemeMode::System`.
+    system_dark: bool,
 }
 
 pub enum Screen {
@@ -65,11 +67,18 @@ pub struct Spaces {
     pub auto: bool,
 }
 
+/// Where the status menu opens from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
-    Office,
-    Chat,
-    Settings,
+pub enum Anchor {
+    Sidebar,
+    Dock,
+}
+
+/// Small menus of the map's floating controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapMenu {
+    Floors,
+    Reactions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +120,13 @@ pub struct Thread {
 
 pub struct Main {
     pub space: SpaceRef,
-    pub tab: Tab,
+    /// The chat column (sidebar and conversation); the official app's Chat button.
+    pub chat_panel: Animation<bool>,
+    /// The open conversation, docked next to the map.
+    pub conversation: Animation<bool>,
+    pub settings_dialog: Animation<bool>,
+    pub status_anchor: Anchor,
+    pub map_menu: Option<MapMenu>,
     // Office
     pub office: SpaceState,
     pub camera: Camera,
@@ -155,7 +170,11 @@ impl Main {
     fn new(space: SpaceRef, zoom: f32) -> Self {
         Self {
             space,
-            tab: Tab::Office,
+            chat_panel: anim::toggle(true, anim::PANEL),
+            conversation: anim::toggle(false, anim::PANEL),
+            settings_dialog: anim::toggle(false, anim::QUICK),
+            status_anchor: Anchor::Sidebar,
+            map_menu: None,
             office: SpaceState::default(),
             camera: Camera {
                 zoom,
@@ -176,7 +195,7 @@ impl Main {
             session_public: false,
             status_message: String::new(),
             status_menu: anim::toggle(false, anim::QUICK),
-            people_panel: anim::toggle(true, anim::PANEL),
+            people_panel: anim::toggle(false, anim::PANEL),
             thread_panel: anim::toggle(false, anim::PANEL),
             collapsed: HashSet::new(),
             camera_goal: None,
@@ -210,8 +229,12 @@ impl Main {
     }
 
     fn animating(&self, now: Instant) -> bool {
-        (self.tab == Tab::Office && (self.avatars_moving() || self.camera_goal.is_some()))
+        self.avatars_moving()
+            || self.camera_goal.is_some()
             || self.status_menu.is_animating(now)
+            || self.chat_panel.is_animating(now)
+            || self.conversation.is_animating(now)
+            || self.settings_dialog.is_animating(now)
             || self.people_panel.is_animating(now)
             || self.thread_panel.is_animating(now)
     }
@@ -244,7 +267,13 @@ pub enum Message {
     SignOut,
     SignedOut,
     // Shell
-    Tab(Tab),
+    SetTheme(crate::theme::ThemeMode),
+    SystemTheme(iced::theme::Mode),
+    ToggleChat,
+    CloseConversation,
+    OpenSettings,
+    CloseSettings,
+    ToggleMapMenu(MapMenu),
     Key(keyboard::Event),
     Unfocused,
     Focused,
@@ -264,7 +293,7 @@ pub enum Message {
     Follow(String),
     Nudge(String),
     OpenDirect(String),
-    ToggleStatus,
+    ToggleStatus(Anchor),
     TogglePeople,
     ToggleSection(Section),
     SetStatus(Availability),
@@ -317,9 +346,22 @@ impl App {
             toasts: Vec::new(),
             next_toast: 0,
             focused: true,
+            system_dark: true,
         };
+        app.apply_theme();
         let task = app.after_sign_in();
-        (app, task)
+        (
+            app,
+            Task::batch([task, iced::system::theme().map(Message::SystemTheme)]),
+        )
+    }
+
+    fn apply_theme(&self) {
+        crate::theme::set_dark(self.settings.theme.is_dark(self.system_dark));
+        if let Screen::Main(m) = &self.screen {
+            // Labels on the map are drawn in theme colours.
+            m.redraw_map();
+        }
     }
 
     pub fn title(&self) -> String {
@@ -353,7 +395,7 @@ impl App {
             main.self_id = crate::demo::SELF_ID.into();
             main.channels = crate::demo::channels();
             if let Ok(url) = std::env::var("KUMO_DEMO_OPEN") {
-                main.tab = Tab::Chat;
+                main.conversation = anim::toggle(true, anim::PANEL);
                 main.messages = crate::demo::messages(&url);
                 main.open = Some(url);
             }
@@ -361,7 +403,7 @@ impl App {
             let show = std::env::var("KUMO_DEMO_SHOW").unwrap_or_default();
             let now = Instant::now();
             if show.contains("settings") {
-                main.tab = Tab::Settings;
+                main.settings_dialog.go_mut(true, now);
             }
             if show.contains("status") {
                 main.status_menu.go_mut(true, now);
@@ -615,16 +657,14 @@ impl App {
                     ..SignIn::default()
                 });
             }
-            Message::Tab(tab) => {
-                if let Screen::Main(m) = &mut self.screen {
-                    m.tab = tab;
-                    m.redraw_map();
-                    if tab == Tab::Chat
-                        && let Some(url) = m.open.clone()
-                    {
-                        self.backend.with_chat(|c| c.open(&url));
-                    }
-                }
+            Message::SetTheme(mode) => {
+                self.settings.theme = mode;
+                self.settings.save(&self.backend.data_dir);
+                self.apply_theme();
+            }
+            Message::SystemTheme(mode) => {
+                self.system_dark = !matches!(mode, iced::theme::Mode::Light);
+                self.apply_theme();
             }
             Message::Key(event) => return self.on_key(event),
             Message::Unfocused => {
@@ -844,7 +884,7 @@ impl App {
             }
             ChatEvent::Incoming(msg) => {
                 let watching = self.focused
-                    && matches!(&self.screen, Screen::Main(m) if m.tab == Tab::Chat && m.open.as_deref() == Some(msg.channel_url.as_str()));
+                    && matches!(&self.screen, Screen::Main(m) if m.chat_panel.value() && m.conversation.value() && m.open.as_deref() == Some(msg.channel_url.as_str()));
                 let direct = matches!(
                     msg.category,
                     kumo_core::chat::ChannelCategory::Direct
@@ -887,15 +927,17 @@ impl App {
             _ => None,
         };
         match event {
-            keyboard::Event::KeyPressed { key, modifiers, .. } if m.tab == Tab::Office => {
+            keyboard::Event::KeyPressed { key, modifiers, .. } if !m.settings_dialog.value() => {
                 if modifiers.command() || modifiers.alt() {
                     return Task::none();
                 }
                 if key == Key::Named(Named::Escape) {
                     m.selected_person = None;
+                    let now = Instant::now();
                     if m.status_open() {
-                        m.status_menu.go_mut(false, Instant::now());
+                        m.status_menu.go_mut(false, now);
                     }
+                    m.map_menu = None;
                     return Task::none();
                 }
                 if let Some(d) = direction(&key)
@@ -927,6 +969,12 @@ impl App {
         };
         if !m.thread_panel.value() && !m.thread_panel.is_animating(now) {
             m.thread = None;
+        }
+        if !m.conversation.value()
+            && !m.conversation.is_animating(now)
+            && let Some(url) = m.open.take()
+        {
+            self.backend.with_chat(|c| c.close(&url));
         }
         let dt = m
             .last_frame
@@ -971,6 +1019,7 @@ impl App {
         let now = Instant::now();
         let mut subs = vec![
             Subscription::run(backend::events).map(Message::Backend),
+            iced::system::theme_changes().map(Message::SystemTheme),
             iced::event::listen_with(|event, _status, _id| match event {
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
                 iced::Event::Window(window::Event::Focused) => Some(Message::Focused),
@@ -979,7 +1028,7 @@ impl App {
         ];
         if let Screen::Main(m) = &self.screen {
             subs.push(keyboard::listen().map(Message::Key));
-            if m.animating(now) || (m.tab == Tab::Office && m.last_frame.is_none()) {
+            if m.animating(now) || m.last_frame.is_none() {
                 subs.push(window::frames().map(Message::Frame));
             }
             if !self.toasts.is_empty() || m.walk_target.is_some() {
@@ -1067,7 +1116,6 @@ impl App {
                         backend.send(op);
                     }
                     m.follow_me = true;
-                    m.tab = Tab::Office;
                 }
             }
             Message::Follow(id) => {
@@ -1097,13 +1145,34 @@ impl App {
                 );
             }
             Message::DirectOpened(Ok(url)) => {
-                m.tab = Tab::Chat;
                 return self.update_main(Message::OpenChannel(url));
             }
             Message::DirectOpened(Err(e)) => self.toast("Could not open the conversation", e),
-            Message::ToggleStatus => {
-                let open = !m.status_open();
+            Message::ToggleStatus(anchor) => {
+                let open = !m.status_open() || m.status_anchor != anchor;
+                m.status_anchor = anchor;
+                m.map_menu = None;
                 m.status_menu.go_mut(open, Instant::now());
+            }
+            Message::ToggleChat => {
+                let open = !m.chat_panel.value();
+                m.chat_panel.go_mut(open, Instant::now());
+            }
+            Message::CloseConversation => {
+                m.conversation.go_mut(false, Instant::now());
+                m.thread_panel.go_mut(false, Instant::now());
+            }
+            Message::OpenSettings => {
+                m.status_menu.go_mut(false, Instant::now());
+                m.settings_dialog.go_mut(true, Instant::now());
+            }
+            Message::CloseSettings => m.settings_dialog.go_mut(false, Instant::now()),
+            Message::ToggleMapMenu(menu) => {
+                m.map_menu = if m.map_menu == Some(menu) {
+                    None
+                } else {
+                    Some(menu)
+                };
             }
             Message::StatusNote(s) => m.status_message = s,
             Message::SetStatus(availability) => {
@@ -1164,7 +1233,11 @@ impl App {
                 if let Some(old) = m.open.replace(url.clone()) {
                     backend.with_chat(|c| c.close(&old));
                 }
-                m.tab = Tab::Chat;
+                let now = Instant::now();
+                m.conversation.go_mut(true, now);
+                if !m.chat_panel.value() {
+                    m.chat_panel.go_mut(true, now);
+                }
                 m.thread = None;
                 m.thread_panel = anim::toggle(false, anim::PANEL);
                 m.editing = None;

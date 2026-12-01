@@ -1,5 +1,5 @@
-//! Settings, after T3 Code's settings page: a narrow column of sections, each a card of rows
-//! separated by hairlines, with a label, a hint and a control on the right.
+//! Settings, in a dialog over the office, after T3 Code's settings page: sections, each a card
+//! of rows separated by hairlines, with a label, a hint and a control on the right.
 
 use iced::widget::{Space, button, column, container, row, scrollable, text, toggler};
 use iced::{Alignment, Element, Length};
@@ -7,8 +7,8 @@ use iced::{Alignment, Element, Length};
 use crate::app::{App, Main, Message, SettingKey};
 use crate::icons::Icon;
 use crate::theme;
-use crate::ui::topbar;
-use crate::ui::widgets::{heading, hline, icon_label, label, muted, subtle};
+use crate::theme::{ThemeMode, t};
+use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle};
 
 fn setting_row<'a>(
     title: &'a str,
@@ -54,7 +54,59 @@ fn section<'a>(
     .into()
 }
 
-pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+/// Light, dark, or as the system is: a segmented control.
+fn appearance<'a>(current: ThemeMode) -> Element<'a, Message> {
+    let item = |mode: ThemeMode| {
+        let glyph = match mode {
+            ThemeMode::System => Icon::Monitor,
+            ThemeMode::Light => Icon::Sun,
+            ThemeMode::Dark => Icon::Moon,
+        };
+        let selected = mode == current;
+        button(
+            row![
+                crate::icons::icon(
+                    glyph,
+                    14.0,
+                    if selected { t().foreground } else { t().muted }
+                ),
+                text(mode.label()).size(theme::TEXT_SM).font(theme::MEDIUM)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 10])
+        .style(theme::segment(selected))
+        .on_press(Message::SetTheme(mode))
+        .into()
+    };
+    container(row(ThemeMode::ALL.map(item)).spacing(2))
+        .padding(2)
+        .style(theme::track)
+        .into()
+}
+
+/// The settings dialog; `a` is its entrance (0 → 1).
+pub fn dialog<'a>(app: &'a App, m: &'a Main, a: f32) -> Element<'a, Message> {
+    container(column![
+        container(
+            row![
+                heading("Settings", 18.0).width(Length::Fill),
+                icon_button(Icon::X, Some(Message::CloseSettings), "Close"),
+            ]
+            .align_y(Alignment::Center)
+        )
+        .padding([12, 16]),
+        hline(),
+        view(app, m),
+    ])
+    .width(Length::Fixed(680.0))
+    .max_height(760)
+    .style(theme::popover(a))
+    .into()
+}
+
+fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let s = &app.settings;
     let switch = |title: &'a str, hint: &'a str, on: bool, key: SettingKey| {
         setting_row(
@@ -71,11 +123,15 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         a.email.clone().unwrap_or(a.uid.clone())
     });
     let content = column![
-        column![
-            heading("Settings", 22.0),
-            muted("Notifications, the office and your account.")
-        ]
-        .spacing(4),
+        section(
+            "Appearance",
+            "Follow the system, or pick light or dark.",
+            vec![setting_row(
+                "Theme",
+                "Light matches the Kumospace app; dark matches T3 Code.",
+                appearance(s.theme)
+            )]
+        ),
         section(
             "Notifications",
             "System notifications while Kumo is in the background, toasts while you use it.",
@@ -123,7 +179,7 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 setting_row(
                     "Signed in",
                     who,
-                    button(icon_label(Icon::LogOut, "Sign out", theme::MUTED))
+                    button(icon_label(Icon::LogOut, "Sign out", theme::t().muted))
                         .padding([6, 10])
                         .style(theme::outline)
                         .on_press(Message::SignOut),
@@ -131,7 +187,7 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 setting_row(
                     "Space",
                     format!("{} · kumospace.com/{}", m.space.display_name, m.space.name),
-                    button(icon_label(Icon::Repeat, "Switch", theme::MUTED))
+                    button(icon_label(Icon::Repeat, "Switch", theme::t().muted))
                         .padding([6, 10])
                         .style(theme::outline)
                         .on_press(Message::SwitchSpace),
@@ -148,14 +204,10 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         .spacing(2),
         Space::new().height(24),
     ]
-    .spacing(28)
-    .max_width(640);
-    column![
-        topbar(None, "Settings", "", vec![]),
-        scrollable(container(content).padding([32, 24]).center_x(Length::Fill))
-            .height(Length::Fill)
-            .width(Length::Fill)
-            .style(theme::scrollbar),
-    ]
-    .into()
+    .spacing(24);
+    scrollable(container(content).padding([20, 20]))
+        .height(Length::Shrink)
+        .width(Length::Fill)
+        .style(theme::scrollbar)
+        .into()
 }

@@ -1,6 +1,6 @@
-//! A conversation, laid out like a T3 Code thread: a centred 736 px column, messages without
-//! bubbles, a floating composer card with a round send button, and a thread panel that slides
-//! in from the right.
+//! A conversation in a drawer beside the map (the office stays on screen, as in the official
+//! app), in T3 Code's style: messages without bubbles, a composer card with a round send
+//! button, and the thread in a second drawer.
 
 use iced::widget::text::Span;
 use iced::widget::{
@@ -11,14 +11,13 @@ use iced::{Alignment, Color, Element, Font, Length, font};
 use kumo_core::chat::markdown::{self, Inline};
 use kumo_core::chat::{ChannelCategory, ChannelRow, MessageRow, MessageState};
 
-use crate::anim;
 use crate::app::{App, Main, Message, Thread};
 use crate::icons::{Icon, icon};
 use crate::images::{Images, Shape};
 use crate::theme;
 use crate::ui::topbar;
 use crate::ui::widgets::{
-    avatar, clock, day, hline, icon_button, label, muted, same_day, subtle, title, vline,
+    avatar, clock, day, hline, icon_button, label, muted, same_day, subtle, title,
 };
 
 pub const MESSAGES: Id = Id::new("messages");
@@ -34,39 +33,17 @@ pub fn image_url(m: &MessageRow) -> Option<String> {
 }
 
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let Some(url) = &m.open else {
-        return column![
-            topbar(None, "Chat", "", vec![]),
-            empty(
-                Icon::MessageSquareText,
-                "No conversation open",
-                "Pick a channel or a person in the sidebar."
-            ),
-        ]
-        .into();
-    };
-    let channel = m.channels.iter().find(|c| &c.url == url);
-    let mut body = row![conversation(app, m, channel)].height(Length::Fill);
-    let t = anim::progress(&m.thread_panel, std::time::Instant::now());
-    if let Some(thread) = &m.thread
-        && t > 0.001
-    {
-        body = body.push(
-            container(row![vline(), thread_panel(app, m, thread)])
-                .width(theme::THREAD_WIDTH * t)
-                .height(Length::Fill)
-                .clip(true),
-        );
-    }
+    let url = m.open.as_deref().unwrap_or_default();
+    let channel = m.channels.iter().find(|c| c.url == url);
     let lead: Element<_> = match channel.map(ChannelRow::category) {
-        Some(ChannelCategory::Channel) | None => icon(Icon::Hash, 16.0, theme::SUBTLE).into(),
+        Some(ChannelCategory::Channel) | None => icon(Icon::Hash, 16.0, theme::t().subtle).into(),
         Some(_) => {
             let other = channel.and_then(|c| c.members.iter().find(|x| x.user_id != m.self_id));
             avatar(
                 &app.images,
                 other.map_or("", |o| o.profile_url.as_str()),
                 channel.map_or("", |c| c.title.as_str()),
-                22.0,
+                24.0,
             )
         }
     };
@@ -82,28 +59,16 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             Some(lead),
             channel.map_or("", |c| c.title.as_str()),
             subtitle,
-            vec![]
+            vec![icon_button(
+                Icon::X,
+                Some(Message::CloseConversation),
+                "Close"
+            )]
         ),
-        body
+        conversation(app, m, channel)
     ]
-    .into()
-}
-
-pub fn empty<'a>(glyph: Icon, heading: &'a str, hint: &'a str) -> Element<'a, Message> {
-    container(
-        column![
-            container(icon(glyph, 20.0, theme::MUTED))
-                .center_x(44)
-                .center_y(44)
-                .style(theme::card),
-            Space::new().height(6),
-            title(heading),
-            muted(hint),
-        ]
-        .spacing(6)
-        .align_x(Alignment::Center),
-    )
-    .center(Length::Fill)
+    .width(theme::CHAT_WIDTH)
+    .height(Length::Fill)
     .into()
 }
 
@@ -112,7 +77,7 @@ fn conversation<'a>(
     m: &'a Main,
     channel: Option<&'a ChannelRow>,
 ) -> Element<'a, Message> {
-    let mut list = column![].spacing(0).max_width(theme::CHAT_MAX_WIDTH);
+    let mut list = column![].spacing(0);
     list = list.push(
         container(
             button(
@@ -163,7 +128,7 @@ fn conversation<'a>(
     };
 
     column![
-        scrollable(container(list).center_x(Length::Fill).padding([0, 24]))
+        scrollable(container(list).padding([0, 8]))
             .id(MESSAGES)
             .anchor_bottom()
             .height(Length::Fill)
@@ -180,8 +145,10 @@ fn composer_card<'a>(m: &'a Main, title: &'a str, typing: String) -> Element<'a,
     if m.editing.is_some() {
         top = top.push(
             row![
-                icon(Icon::Pencil, 12.0, theme::MENTION),
-                text("Editing").size(theme::TEXT_XS).color(theme::MENTION),
+                icon(Icon::Pencil, 12.0, theme::t().mention),
+                text("Editing")
+                    .size(theme::TEXT_XS)
+                    .color(theme::t().mention),
                 button(subtle("Cancel"))
                     .padding([1, 6])
                     .style(theme::ghost)
@@ -215,7 +182,7 @@ fn composer_card<'a>(m: &'a Main, title: &'a str, typing: String) -> Element<'a,
                         if can_send {
                             Color::WHITE
                         } else {
-                            theme::SUBTLE
+                            theme::t().subtle
                         }
                     ))
                     .center_x(30)
@@ -230,16 +197,14 @@ fn composer_card<'a>(m: &'a Main, title: &'a str, typing: String) -> Element<'a,
         .spacing(4),
     )
     .padding([10, 12])
-    .max_width(theme::CHAT_MAX_WIDTH)
     .style(theme::composer);
     container(card)
         .center_x(Length::Fill)
-        .padding([0, 24])
         .padding(iced::Padding {
             top: 4.0,
-            bottom: 16.0,
-            left: 24.0,
-            right: 24.0,
+            bottom: 12.0,
+            left: 12.0,
+            right: 12.0,
         })
         .into()
 }
@@ -255,7 +220,7 @@ fn day_separator<'a>(ms: i64) -> Element<'a, Message> {
     .into()
 }
 
-fn thread_panel<'a>(app: &'a App, m: &'a Main, t: &'a Thread) -> Element<'a, Message> {
+pub fn thread_panel<'a>(app: &'a App, m: &'a Main, t: &'a Thread) -> Element<'a, Message> {
     let parent = m.messages.iter().find(|r| r.id == t.parent_id);
     let mut list = column![].spacing(0).padding([8, 4]);
     if let Some(p) = parent {
@@ -313,7 +278,7 @@ fn thread_panel<'a>(app: &'a App, m: &'a Main, t: &'a Thread) -> Element<'a, Mes
             )
             .padding(12),
         ]
-        .width(theme::THREAD_WIDTH - 1.0),
+        .width(theme::CHAT_WIDTH),
     )
     .height(Length::Fill)
     .into()
@@ -328,7 +293,7 @@ fn spans<'a>(app: &App, text: &str) -> Vec<Span<'a, String>> {
         .map(|inline| match inline {
             Inline::Text { text, style } => styled(Span::new(text), style),
             Inline::Link { text, url, style } => styled(Span::new(text), style)
-                .color(theme::PRIMARY_HOVER)
+                .color(theme::t().primary_hover)
                 .underline(true)
                 .link(url),
             Inline::Mention { user_id, kind } => {
@@ -340,8 +305,8 @@ fn spans<'a>(app: &App, text: &str) -> Vec<Span<'a, String>> {
                     other => other.to_string(),
                 };
                 Span::new(format!("@{name}"))
-                    .color(theme::PRIMARY_HOVER)
-                    .background(theme::alpha(theme::PRIMARY, 0.14))
+                    .color(theme::t().primary_hover)
+                    .background(theme::alpha(theme::t().primary, 0.14))
                     .padding([0, 2])
                     .font(theme::MEDIUM)
             }
@@ -363,12 +328,12 @@ fn styled<'a>(span: Span<'a, String>, style: markdown::Style) -> Span<'a, String
     let mut span = span.font(f).strikethrough(style.strike);
     if style.code {
         span = span
-            .background(theme::white(0.07))
+            .background(theme::tint(0.07))
             .padding([0, 4])
             .size(13.0);
     }
     if style.highlight {
-        span = span.color(theme::MENTION);
+        span = span.color(theme::t().mention);
     }
     span
 }
@@ -411,7 +376,7 @@ fn message<'a>(
                 head = head.push(
                     text("Not sent")
                         .size(theme::TEXT_XS)
-                        .color(theme::DESTRUCTIVE),
+                        .color(theme::t().destructive),
                 )
             }
             MessageState::Sent => {}
@@ -420,9 +385,9 @@ fn message<'a>(
     }
     if !msg.text.trim().is_empty() {
         let color = if msg.state == MessageState::Sent {
-            theme::FOREGROUND
+            theme::t().foreground
         } else {
-            theme::MUTED
+            theme::t().muted
         };
         body = body.push(
             rich_text(spans(app, &msg.text))
@@ -491,7 +456,7 @@ fn message<'a>(
         body = body.push(
             button(
                 row![
-                    icon(Icon::Reply, 13.0, theme::PRIMARY_HOVER),
+                    icon(Icon::Reply, 13.0, theme::t().primary_hover),
                     text(label).size(theme::TEXT_SM).font(theme::MEDIUM)
                 ]
                 .spacing(6)
@@ -552,7 +517,7 @@ fn message<'a>(
 
 fn tool<'a>(glyph: Icon, msg: Message, danger: bool) -> Element<'a, Message> {
     button(
-        container(icon(glyph, 14.0, theme::MUTED))
+        container(icon(glyph, 14.0, theme::t().muted))
             .center_x(26)
             .center_y(24),
     )

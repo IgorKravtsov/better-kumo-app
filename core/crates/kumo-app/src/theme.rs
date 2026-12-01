@@ -1,9 +1,13 @@
-//! Design tokens and widget styles, after T3 Code's dark theme (`apps/web/src/index.css`):
-//! a black canvas, near-black cards and sidebar, hairline borders in white at 8 %, muted grey
-//! secondary text, one blue primary, 8 px control radius, Inter.
+//! Design tokens and widget styles, after T3 Code's light and dark themes
+//! (`apps/web/src/index.css`): hairline borders, muted secondary text, one blue primary, 8 px
+//! control radius, Inter. The active palette is global (`set_dark`), so every style and view
+//! reads the same tokens through `t()`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::widget::{button, container, scrollable, svg, text_input, toggler};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color, theme};
+use serde::{Deserialize, Serialize};
 
 // ----- Type -----
 
@@ -30,38 +34,150 @@ pub const TEXT_SM: f32 = 12.0;
 pub const TEXT_XS: f32 = 11.0;
 pub const TITLE: f32 = 14.0;
 
-// ----- Colour -----
+// ----- Palettes -----
 
-pub const BACKGROUND: Color = color!(0x000000);
-/// Cards, sidebar, popovers: neutral-950 with 3 % white.
-pub const CARD: Color = color!(0x111111);
-pub const FOREGROUND: Color = color!(0xf5f5f5);
-pub const MUTED: Color = color!(0xa3a3a3);
-pub const SUBTLE: Color = color!(0x737373);
-pub const PRIMARY: Color = color!(0x346bf1);
-pub const PRIMARY_HOVER: Color = color!(0x4a7cf3);
-pub const SUCCESS: Color = color!(0x10b981);
-pub const WARNING: Color = color!(0xf59e0b);
-pub const DESTRUCTIVE: Color = color!(0xef4444);
-pub const MENTION: Color = color!(0xfbbf24);
-
-pub const fn white(alpha: f32) -> Color {
-    Color::from_rgba(1.0, 1.0, 1.0, alpha)
+/// How the user wants Kumo to look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
-pub const BORDER: Color = white(0.08);
-pub const INPUT: Color = white(0.11);
-pub const HOVER: Color = white(0.045);
-pub const SELECTED: Color = white(0.07);
+impl ThemeMode {
+    pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
 
-// Map (the Floor's own art is light; these only fill gaps).
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::System => "System",
+            ThemeMode::Light => "Light",
+            ThemeMode::Dark => "Dark",
+        }
+    }
+
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            ThemeMode::System => system_dark,
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+        }
+    }
+}
+
+pub struct Tokens {
+    pub dark: bool,
+    pub background: Color,
+    /// Sidebar, cards and panels.
+    pub card: Color,
+    pub popover: Color,
+    pub foreground: Color,
+    pub muted: Color,
+    pub subtle: Color,
+    pub primary: Color,
+    pub primary_hover: Color,
+    pub link: Color,
+    pub destructive: Color,
+    pub mention: Color,
+    pub border: Color,
+    pub input: Color,
+    pub hover: Color,
+    pub selected: Color,
+    /// The fill of inputs and segmented controls.
+    pub field: Color,
+    /// Controls floating over the map (the official app's white cards).
+    pub floating: Color,
+    pub map_bg: Color,
+    pub scrim: Color,
+    shadow: Color,
+    /// White on dark, black on light: overlays that darken or lighten.
+    ink: Color,
+}
+
+const DARK: Tokens = Tokens {
+    dark: true,
+    background: color!(0x000000),
+    card: color!(0x111111),
+    popover: color!(0x161616),
+    foreground: color!(0xf5f5f5),
+    muted: color!(0xa3a3a3),
+    subtle: color!(0x737373),
+    primary: color!(0x346bf1),
+    primary_hover: color!(0x4a7cf3),
+    link: color!(0x6b93f5),
+    destructive: color!(0xef4444),
+    mention: color!(0xfbbf24),
+    border: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+    input: Color::from_rgba(1.0, 1.0, 1.0, 0.11),
+    hover: Color::from_rgba(1.0, 1.0, 1.0, 0.045),
+    selected: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
+    field: Color::from_rgba(1.0, 1.0, 1.0, 0.03),
+    floating: color!(0x161616),
+    map_bg: color!(0x0a0a0a),
+    scrim: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
+    shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
+    ink: Color::WHITE,
+};
+
+/// T3 Code's light theme: zinc greys, a white card, a deeper blue.
+const LIGHT: Tokens = Tokens {
+    dark: false,
+    background: color!(0xfcfcfd),
+    card: color!(0xf7f7f8),
+    popover: color!(0xffffff),
+    foreground: color!(0x18181b),
+    muted: color!(0x71717a),
+    subtle: color!(0xa1a1aa),
+    primary: color!(0x1b4ed8),
+    primary_hover: color!(0x2c5ee6),
+    link: color!(0x1b4ed8),
+    destructive: color!(0xdc2626),
+    mention: color!(0xb45309),
+    border: color!(0xe4e4e7),
+    input: color!(0xd4d4d8),
+    hover: color!(0xefeff1),
+    selected: color!(0xe9e9ec),
+    field: color!(0xffffff),
+    floating: color!(0xffffff),
+    map_bg: color!(0xe7e5e4),
+    scrim: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
+    shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.14),
+    ink: Color::BLACK,
+};
+
+static IS_DARK: AtomicBool = AtomicBool::new(true);
+
+pub fn set_dark(dark: bool) {
+    IS_DARK.store(dark, Ordering::Relaxed);
+}
+
+/// The active palette.
+pub fn t() -> &'static Tokens {
+    if IS_DARK.load(Ordering::Relaxed) {
+        &DARK
+    } else {
+        &LIGHT
+    }
+}
+
+/// An overlay in the palette's ink: white at `a` on dark, black at `a`·0.8 on light.
+pub fn tint(a: f32) -> Color {
+    let tk = t();
+    Color {
+        a: if tk.dark { a } else { a * 0.8 },
+        ..tk.ink
+    }
+}
+
+// Map art (the Floor itself is light in both themes).
 pub const FLOOR_BASE: Color = color!(0xd9d4cc);
 pub const ZONE_FILL: Color = color!(0xece8e1);
 pub const ZONE_EDGE: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.16);
 pub const ROOM_LABEL_BG: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.62);
-pub const NAME_BG: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.66);
+/// The official app's name plate: near-black, under the avatar.
+pub const NAME_BG: Color = Color::from_rgba(0.04, 0.04, 0.05, 0.88);
 pub const INK: Color = color!(0x18181b);
-pub const MAP_BG: Color = color!(0x0a0a0a);
 
 // ----- Geometry -----
 
@@ -69,21 +185,21 @@ pub const RADIUS: f32 = 8.0;
 pub const RADIUS_LG: f32 = 12.0;
 pub const RADIUS_XL: f32 = 16.0;
 pub const SIDEBAR_WIDTH: f32 = 264.0;
+pub const CHAT_WIDTH: f32 = 440.0;
 pub const PANEL_WIDTH: f32 = 288.0;
-pub const THREAD_WIDTH: f32 = 380.0;
 pub const TOPBAR_HEIGHT: f32 = 52.0;
-pub const CHAT_MAX_WIDTH: f32 = 736.0;
 
 pub fn theme() -> Theme {
+    let tk = t();
     Theme::custom(
-        "Kumo".to_string(),
+        if tk.dark { "Kumo Dark" } else { "Kumo Light" }.to_string(),
         theme::Palette {
-            background: BACKGROUND,
-            text: FOREGROUND,
-            primary: PRIMARY,
-            success: SUCCESS,
-            warning: WARNING,
-            danger: DESTRUCTIVE,
+            background: tk.background,
+            text: tk.foreground,
+            primary: tk.primary,
+            success: color!(0x10b981),
+            warning: color!(0xf59e0b),
+            danger: tk.destructive,
         },
     )
 }
@@ -97,7 +213,7 @@ pub fn availability(a: &str) -> Color {
         "available" => color!(0x22c55e),
         "away" => color!(0xf59e0b),
         "focusing" => color!(0xef4444),
-        _ => color!(0x737373),
+        _ => color!(0x8a8a8a),
     }
 }
 
@@ -110,7 +226,7 @@ pub fn availability_label(a: &str) -> &'static str {
     }
 }
 
-/// A stable, muted colour per name for avatars without a photo.
+/// A stable colour per name for avatars without a photo.
 pub fn initials_bg(name: &str) -> Color {
     const SET: [Color; 6] = [
         color!(0x3b5bdb),
@@ -134,93 +250,126 @@ fn border(color: Color, radius: f32) -> Border {
     }
 }
 
-const SOFT_SHADOW: Shadow = Shadow {
-    color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-    offset: Vector::new(0.0, 8.0),
-    blur_radius: 24.0,
-};
+fn soft_shadow(a: f32) -> Shadow {
+    Shadow {
+        color: alpha(t().shadow, a),
+        offset: Vector::new(0.0, 8.0),
+        blur_radius: 24.0,
+    }
+}
 
 // ----- Surfaces -----
 
 pub fn app(_: &Theme) -> container::Style {
+    let tk = t();
     container::Style {
-        background: Some(BACKGROUND.into()),
-        text_color: Some(FOREGROUND),
+        background: Some(tk.background.into()),
+        text_color: Some(tk.foreground),
         ..container::Style::default()
     }
 }
 
 pub fn sidebar(_: &Theme) -> container::Style {
+    let tk = t();
     container::Style {
-        background: Some(CARD.into()),
-        text_color: Some(FOREGROUND),
+        background: Some(tk.card.into()),
+        text_color: Some(tk.foreground),
+        ..container::Style::default()
+    }
+}
+
+pub fn panel(_: &Theme) -> container::Style {
+    let tk = t();
+    container::Style {
+        background: Some(tk.background.into()),
+        text_color: Some(tk.foreground),
         ..container::Style::default()
     }
 }
 
 pub fn hairline(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(BORDER.into()),
+        background: Some(t().border.into()),
         ..container::Style::default()
     }
 }
 
 pub fn map_bg(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(MAP_BG.into()),
+        background: Some(t().map_bg.into()),
         ..container::Style::default()
     }
 }
 
-/// A card: near-black with a hairline border.
+/// A card with a hairline border.
 pub fn card(_: &Theme) -> container::Style {
+    let tk = t();
     container::Style {
-        background: Some(CARD.into()),
-        text_color: Some(FOREGROUND),
-        border: border(BORDER, RADIUS_LG),
+        background: Some(tk.popover.into()),
+        text_color: Some(tk.foreground),
+        border: border(tk.border, RADIUS_LG),
         ..container::Style::default()
     }
 }
 
-/// Popovers, menus, toasts; `t` fades them in (0 → 1).
-pub fn popover(t: f32) -> impl Fn(&Theme) -> container::Style {
+/// Popovers, menus, toasts, dialogs; `a` fades them in (0 → 1).
+pub fn popover(a: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let tk = t();
+        container::Style {
+            background: Some(alpha(tk.popover, a).into()),
+            text_color: Some(alpha(tk.foreground, a)),
+            border: border(alpha(tk.input, a), RADIUS_LG),
+            shadow: soft_shadow(a),
+            ..container::Style::default()
+        }
+    }
+}
+
+pub fn scrim(a: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(alpha(color!(0x161616), t).into()),
-        text_color: Some(alpha(FOREGROUND, t)),
-        border: border(alpha(INPUT, t), RADIUS_LG),
-        shadow: Shadow {
-            color: alpha(SOFT_SHADOW.color, t),
-            ..SOFT_SHADOW
-        },
+        background: Some(alpha(t().scrim, a).into()),
         ..container::Style::default()
     }
 }
 
-/// T3 Code's "glass" controls floating over content (the map).
-pub fn glass(_: &Theme) -> container::Style {
+/// The official app's floating controls over the map: solid cards with a soft shadow.
+pub fn floating(_: &Theme) -> container::Style {
+    let tk = t();
     container::Style {
-        background: Some(Color::from_rgba(0.07, 0.07, 0.07, 0.86).into()),
-        text_color: Some(FOREGROUND),
-        border: border(white(0.1), 999.0),
+        background: Some(tk.floating.into()),
+        text_color: Some(tk.foreground),
+        border: border(if tk.dark { tk.input } else { tk.border }, RADIUS_LG),
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 16.0,
+            color: alpha(tk.shadow, 0.9),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 10.0,
         },
         ..container::Style::default()
     }
 }
 
 pub fn composer(_: &Theme) -> container::Style {
+    let tk = t();
     container::Style {
-        background: Some(CARD.into()),
-        text_color: Some(FOREGROUND),
-        border: border(INPUT, RADIUS_XL),
+        background: Some(tk.field.into()),
+        text_color: Some(tk.foreground),
+        border: border(tk.input, RADIUS_XL),
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.3),
+            color: alpha(tk.shadow, 0.4),
             offset: Vector::new(0.0, 1.0),
             blur_radius: 2.0,
         },
+        ..container::Style::default()
+    }
+}
+
+/// A segmented control's track.
+pub fn track(_: &Theme) -> container::Style {
+    let tk = t();
+    container::Style {
+        background: Some(tint(0.03).into()),
+        border: border(tk.border, RADIUS),
         ..container::Style::default()
     }
 }
@@ -239,7 +388,7 @@ pub fn pill(bg: Color, fg: Color) -> impl Fn(&Theme) -> container::Style {
 
 pub fn hovered_row(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(white(0.025).into()),
+        background: Some(tint(0.025).into()),
         border: Border {
             radius: RADIUS.into(),
             ..Border::default()
@@ -266,152 +415,180 @@ fn base(bg: Option<Color>, fg: Color, line: Option<Color>, radius: f32) -> butto
 
 /// Blue, with T3's 1 px inner highlight approximated by a lighter border.
 pub fn primary(_: &Theme, status: button::Status) -> button::Style {
+    let tk = t();
+    let hi = Color::from_rgba(1.0, 1.0, 1.0, 0.12);
     match status {
         button::Status::Disabled => base(
-            Some(alpha(PRIMARY, 0.4)),
-            alpha(Color::WHITE, 0.64),
+            Some(alpha(tk.primary, 0.4)),
+            alpha(Color::WHITE, 0.7),
             None,
             RADIUS,
         ),
-        button::Status::Hovered => {
-            base(Some(PRIMARY_HOVER), Color::WHITE, Some(white(0.14)), RADIUS)
-        }
-        button::Status::Pressed => base(Some(alpha(PRIMARY, 0.85)), Color::WHITE, None, RADIUS),
-        button::Status::Active => base(Some(PRIMARY), Color::WHITE, Some(white(0.12)), RADIUS),
+        button::Status::Hovered => base(Some(tk.primary_hover), Color::WHITE, Some(hi), RADIUS),
+        button::Status::Pressed => base(Some(alpha(tk.primary, 0.85)), Color::WHITE, None, RADIUS),
+        button::Status::Active => base(Some(tk.primary), Color::WHITE, Some(hi), RADIUS),
     }
 }
 
 /// The round send button in the composer.
-pub fn send(_: &Theme, status: button::Status) -> button::Style {
-    let mut s = primary(&Theme::Dark, status);
+pub fn send(theme: &Theme, status: button::Status) -> button::Style {
+    let mut s = primary(theme, status);
     s.border.radius = 999.0.into();
     if matches!(status, button::Status::Disabled) {
-        s.background = Some(white(0.08).into());
-        s.text_color = SUBTLE;
+        s.background = Some(tint(0.08).into());
+        s.text_color = t().subtle;
     }
     s
 }
 
 pub fn outline(_: &Theme, status: button::Status) -> button::Style {
+    let tk = t();
     match status {
-        button::Status::Disabled => base(Some(white(0.02)), SUBTLE, Some(BORDER), RADIUS),
+        button::Status::Disabled => base(Some(tk.field), tk.subtle, Some(tk.border), RADIUS),
         button::Status::Hovered | button::Status::Pressed => {
-            base(Some(white(0.07)), FOREGROUND, Some(INPUT), RADIUS)
+            base(Some(tk.hover), tk.foreground, Some(tk.input), RADIUS)
         }
-        button::Status::Active => base(Some(white(0.035)), FOREGROUND, Some(INPUT), RADIUS),
+        button::Status::Active => base(Some(tk.field), tk.foreground, Some(tk.input), RADIUS),
     }
 }
 
 pub fn ghost(_: &Theme, status: button::Status) -> button::Style {
+    let tk = t();
     match status {
-        button::Status::Disabled => base(None, SUBTLE, None, RADIUS),
+        button::Status::Disabled => base(None, tk.subtle, None, RADIUS),
         button::Status::Hovered | button::Status::Pressed => {
-            base(Some(HOVER), FOREGROUND, None, RADIUS)
+            base(Some(tk.hover), tk.foreground, None, RADIUS)
         }
-        button::Status::Active => base(None, MUTED, None, RADIUS),
+        button::Status::Active => base(None, tk.muted, None, RADIUS),
     }
 }
 
 pub fn ghost_danger(_: &Theme, status: button::Status) -> button::Style {
+    let tk = t();
     match status {
         button::Status::Hovered | button::Status::Pressed => {
-            base(Some(HOVER), DESTRUCTIVE, None, RADIUS)
+            base(Some(tk.hover), tk.destructive, None, RADIUS)
         }
-        _ => base(None, MUTED, None, RADIUS),
+        _ => base(None, tk.muted, None, RADIUS),
     }
 }
 
-/// Sidebar and list rows: transparent, hover 4.5 %, selected 7 %.
+/// List rows: transparent, hover and selected fills.
 pub fn row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let tk = t();
         let bg = match (selected, status) {
-            (true, _) => Some(SELECTED),
-            (false, button::Status::Hovered | button::Status::Pressed) => Some(HOVER),
+            (true, _) => Some(tk.selected),
+            (false, button::Status::Hovered | button::Status::Pressed) => Some(tk.hover),
             _ => None,
         };
-        base(bg, FOREGROUND, None, RADIUS)
+        base(bg, tk.foreground, None, RADIUS)
     }
 }
 
-/// Segmented-control items and filter chips.
+/// Segmented-control items.
 pub fn segment(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let tk = t();
         let (bg, fg, line) = match (selected, status) {
-            (true, _) => (Some(white(0.09)), FOREGROUND, Some(white(0.06))),
-            (false, button::Status::Hovered) => (Some(HOVER), FOREGROUND, None),
-            _ => (None, MUTED, None),
+            (true, _) => (
+                Some(if tk.dark { tint(0.09) } else { Color::WHITE }),
+                tk.foreground,
+                Some(if tk.dark { tint(0.06) } else { tk.border }),
+            ),
+            (false, button::Status::Hovered) => (Some(tk.hover), tk.foreground, None),
+            _ => (None, tk.muted, None),
         };
         base(bg, fg, line, RADIUS - 2.0)
     }
 }
 
-/// Round icon buttons on glass (map controls).
-pub fn glass_button(_: &Theme, status: button::Status) -> button::Style {
-    match status {
-        button::Status::Disabled => base(None, SUBTLE, None, 999.0),
-        button::Status::Hovered | button::Status::Pressed => {
-            base(Some(white(0.1)), FOREGROUND, None, 999.0)
-        }
-        button::Status::Active => base(None, FOREGROUND, None, 999.0),
+/// Square buttons inside the floating map controls.
+pub fn floating_button(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let tk = t();
+        let bg = match (selected, status) {
+            (true, _) => Some(tk.selected),
+            (_, button::Status::Hovered | button::Status::Pressed) => Some(tk.hover),
+            _ => None,
+        };
+        let fg = if matches!(status, button::Status::Disabled) {
+            tk.subtle
+        } else {
+            tk.foreground
+        };
+        base(bg, fg, None, RADIUS)
     }
 }
 
 /// Reaction chips under messages.
 pub fn reaction(mine: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let tk = t();
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, line) = if mine {
             (
-                alpha(PRIMARY, if hovered { 0.28 } else { 0.18 }),
-                alpha(PRIMARY, 0.55),
+                alpha(tk.primary, if hovered { 0.24 } else { 0.14 }),
+                alpha(tk.primary, 0.5),
             )
         } else {
-            (if hovered { white(0.08) } else { white(0.04) }, BORDER)
+            (if hovered { tint(0.08) } else { tint(0.04) }, tk.border)
         };
-        base(Some(bg), FOREGROUND, Some(line), 999.0)
+        base(Some(bg), tk.foreground, Some(line), 999.0)
     }
 }
 
 pub fn link(_: &Theme, status: button::Status) -> button::Style {
+    let tk = t();
     let fg = match status {
-        button::Status::Hovered | button::Status::Pressed => PRIMARY_HOVER,
-        _ => color!(0x6b93f5),
+        button::Status::Hovered | button::Status::Pressed => tk.primary_hover,
+        _ => tk.link,
     };
     base(None, fg, None, 0.0)
 }
 
 /// Plain, borderless buttons wrapping custom content (toasts, avatars).
 pub fn plain(_: &Theme, _: button::Status) -> button::Style {
-    base(None, FOREGROUND, None, 0.0)
+    base(None, t().foreground, None, 0.0)
 }
 
 // ----- Inputs -----
 
 pub fn input(_: &Theme, status: text_input::Status) -> text_input::Style {
+    let tk = t();
     let focused = matches!(status, text_input::Status::Focused { .. });
     text_input::Style {
-        background: Background::Color(white(0.03)),
-        border: border(if focused { alpha(PRIMARY, 0.7) } else { INPUT }, RADIUS),
-        icon: SUBTLE,
-        placeholder: SUBTLE,
-        value: FOREGROUND,
-        selection: alpha(PRIMARY, 0.4),
+        background: Background::Color(tk.field),
+        border: border(
+            if focused {
+                alpha(tk.primary, 0.7)
+            } else {
+                tk.input
+            },
+            RADIUS,
+        ),
+        icon: tk.subtle,
+        placeholder: tk.subtle,
+        value: tk.foreground,
+        selection: alpha(tk.primary, 0.3),
     }
 }
 
-/// The input inside the composer card: no box of its own.
+/// The input inside a composer card or search box: no box of its own.
 pub fn bare_input(_: &Theme, _: text_input::Status) -> text_input::Style {
+    let tk = t();
     text_input::Style {
         background: Background::Color(Color::TRANSPARENT),
         border: Border::default(),
-        icon: SUBTLE,
-        placeholder: SUBTLE,
-        value: FOREGROUND,
-        selection: alpha(PRIMARY, 0.4),
+        icon: tk.subtle,
+        placeholder: tk.subtle,
+        value: tk.foreground,
+        selection: alpha(tk.primary, 0.3),
     }
 }
 
 pub fn toggle(_: &Theme, status: toggler::Status) -> toggler::Style {
+    let tk = t();
     let on = matches!(
         status,
         toggler::Status::Active { is_toggled: true }
@@ -419,7 +596,7 @@ pub fn toggle(_: &Theme, status: toggler::Status) -> toggler::Style {
             | toggler::Status::Disabled { is_toggled: true }
     );
     toggler::Style {
-        background: if on { PRIMARY } else { white(0.14) }.into(),
+        background: if on { tk.primary } else { tint(0.14) }.into(),
         background_border_width: 0.0,
         background_border_color: Color::TRANSPARENT,
         foreground: Color::WHITE.into(),
@@ -431,8 +608,9 @@ pub fn toggle(_: &Theme, status: toggler::Status) -> toggler::Style {
     }
 }
 
-/// Thin overlay scrollbars like T3 Code's (white thumb, brighter while used).
+/// Thin overlay scrollbars like T3 Code's.
 pub fn scrollbar(_: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let tk = t();
     let active = matches!(
         status,
         scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. }
@@ -441,7 +619,7 @@ pub fn scrollbar(_: &Theme, status: scrollable::Status) -> scrollable::Style {
         background: None,
         border: Border::default(),
         scroller: scrollable::Scroller {
-            background: if active { white(0.36) } else { white(0.14) }.into(),
+            background: if active { tint(0.36) } else { tint(0.14) }.into(),
             border: Border {
                 radius: 3.0.into(),
                 ..Border::default()
@@ -454,14 +632,27 @@ pub fn scrollbar(_: &Theme, status: scrollable::Status) -> scrollable::Style {
         horizontal_rail: rail,
         gap: None,
         auto_scroll: scrollable::AutoScroll {
-            background: CARD.into(),
-            border: border(INPUT, 999.0),
+            background: tk.popover.into(),
+            border: border(tk.input, 999.0),
             shadow: Shadow::default(),
-            icon: FOREGROUND,
+            icon: tk.foreground,
         },
     }
 }
 
 pub fn icon_color(c: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_, _| svg::Style { color: Some(c) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_resolve() {
+        assert!(ThemeMode::Dark.is_dark(false));
+        assert!(!ThemeMode::Light.is_dark(true));
+        assert!(ThemeMode::System.is_dark(true));
+        assert!(!ThemeMode::System.is_dark(false));
+    }
 }

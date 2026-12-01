@@ -13,7 +13,7 @@ fn logo<'a>() -> Element<'a, Message> {
         .center_x(40)
         .center_y(40)
         .style(|_| container::Style {
-            background: Some(theme::PRIMARY.into()),
+            background: Some(theme::t().primary.into()),
             border: iced::Border {
                 radius: 10.0.into(),
                 ..iced::Border::default()
@@ -150,7 +150,7 @@ pub fn view(form: &SignIn) -> Element<'_, Message> {
             button(
                 row![
                     text("Open kumospace.com sign-in").size(theme::TEXT_SM),
-                    icon(Icon::ChevronRight, 12.0, theme::PRIMARY_HOVER)
+                    icon(Icon::ChevronRight, 12.0, theme::t().primary_hover)
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center)
@@ -165,7 +165,7 @@ pub fn view(form: &SignIn) -> Element<'_, Message> {
         col = col.push(muted("Signing in…"));
     }
     if let Some(e) = &form.error {
-        col = col.push(text(e).size(theme::TEXT_SM).color(theme::DESTRUCTIVE));
+        col = col.push(text(e).size(theme::TEXT_SM).color(theme::t().destructive));
     }
     frame(col)
 }
@@ -183,7 +183,7 @@ pub fn spaces(s: &Spaces) -> Element<'_, Message> {
         col = col.push(muted("Loading your spaces…"));
     }
     if let Some(e) = &s.error {
-        col = col.push(text(e).size(theme::TEXT_SM).color(theme::DESTRUCTIVE));
+        col = col.push(text(e).size(theme::TEXT_SM).color(theme::t().destructive));
     }
     let list = column(s.list.iter().map(|space| {
         button(
@@ -194,7 +194,7 @@ pub fn spaces(s: &Spaces) -> Element<'_, Message> {
                 ]
                 .spacing(1)
                 .width(Length::Fill),
-                icon(Icon::ChevronRight, 14.0, theme::SUBTLE),
+                icon(Icon::ChevronRight, 14.0, theme::t().subtle),
             ]
             .align_y(Alignment::Center),
         )

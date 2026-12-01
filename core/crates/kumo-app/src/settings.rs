@@ -35,6 +35,7 @@ pub struct Settings {
     pub notify_floor_entries: bool,
     pub show_names: bool,
     pub zoom: f32,
+    pub theme: crate::theme::ThemeMode,
 }
 
 impl Default for Settings {
@@ -47,6 +48,7 @@ impl Default for Settings {
             notify_floor_entries: false,
             show_names: true,
             zoom: 0.5,
+            theme: crate::theme::ThemeMode::System,
         }
     }
 }

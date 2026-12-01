@@ -1,77 +1,34 @@
-//! The Office: the Floor full-bleed with glass controls floating over it (as T3 Code floats its
-//! controls over content), and a people panel that slides in from the right.
+//! The Office: the Floor full-bleed with the official app's controls floating over it — the
+//! call dock at the bottom centre, Chat at the bottom left, view controls down the top right —
+//! drawn in T3 Code's style, and a people panel that slides in from the right.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use iced::widget::{
-    Canvas, Space, button, column, container, row, scrollable, stack, text, text_input,
+    Canvas, Space, button, column, container, float, opaque, row, scrollable, stack, text,
+    text_input, tooltip,
 };
-use iced::{Alignment, Element, Length, alignment};
+use iced::{Alignment, Color, Element, Length, Padding, Vector, alignment};
 use kumo_core::space::{Person, SessionChat};
 
 use crate::anim;
-use crate::app::{App, Main, Message, SideTab};
+use crate::app::{Anchor, App, Main, MapMenu, Message, SideTab};
 use crate::icons::{Icon, icon};
-use crate::theme;
+use crate::theme::{self, t};
 use crate::ui::map::{FloorView, Layer, MapEvent};
-use crate::ui::sidebar::search_field;
-use crate::ui::topbar;
-use crate::ui::widgets::{
-    avatar_with_status, clock, icon_button, label, muted, subtle, tip, vline,
-};
+use crate::ui::sidebar::{search_field, status_menu};
+use crate::ui::widgets::{avatar_with_status, badge, clock, dot, label, muted, subtle, tip, vline};
 
-const EMOTES: [&str; 5] = ["👋", "👍", "❤️", "😂", "🎉"];
+const EMOTES: [&str; 6] = ["👋", "👍", "❤️", "😂", "🎉", "☕"];
+/// Narrower maps get an icon-only dock.
+const COMPACT_BELOW: f32 = 860.0;
+const SOON: &str = "Calls arrive with Kumo's own Daily client (milestone D3)";
 
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let map = &m.office.map;
-    let floor = map.current_floor().map_or("Office", |f| f.name.as_str());
-    let room = map
-        .me()
-        .and_then(|me| me.zone_id.as_ref())
-        .and_then(|z| map.zones.get(z))
-        .map_or("Common area".to_string(), |z| z.name.clone());
-    let online = m.office.people.len();
-    let subtitle = if m.office.connected {
-        format!("{room} · {online} online")
-    } else {
-        "Connecting…".into()
-    };
-
-    let floors = row(map.floors.iter().map(|f| {
-        let current = map.current_floor_id() == Some(f.id.as_str());
-        button(text(&f.name).size(theme::TEXT_SM).font(theme::MEDIUM))
-            .padding([4, 10])
-            .style(theme::segment(current))
-            .on_press_maybe((!current).then(|| Message::ChangeFloor(f.id.clone())))
-            .into()
-    }))
-    .spacing(2);
-    let mut actions: Vec<Element<_>> = Vec::new();
-    if map.floors.len() > 1 {
-        actions.push(
-            container(floors)
-                .padding(2)
-                .style(|_| container::Style {
-                    background: Some(theme::white(0.03).into()),
-                    border: iced::Border {
-                        color: theme::BORDER,
-                        width: 1.0,
-                        radius: theme::RADIUS.into(),
-                    },
-                    ..container::Style::default()
-                })
-                .into(),
-        );
-        actions.push(Space::new().width(8).into());
-    }
-    actions.push(icon_button(
-        Icon::PanelRight,
-        Some(Message::TogglePeople),
-        "People and Nearby Chat",
-    ));
-
-    let t = anim::progress(&m.people_panel, std::time::Instant::now());
-    let mut body = row![map_view(app, m)].height(Length::Fill);
+    let t = anim::progress(&m.people_panel, Instant::now());
+    let map = iced::widget::responsive(move |size| map_view(app, m, size.width < COMPACT_BELOW));
+    let mut body = row![map].height(Length::Fill);
     if t > 0.001 {
         body = body.push(
             container(row![vline(), panel(app, m)])
@@ -80,33 +37,104 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 .clip(true),
         );
     }
-    column![
-        topbar(
-            Some(icon(Icon::Map, 16.0, theme::SUBTLE).into()),
-            floor,
-            subtitle,
-            actions
-        ),
-        body
-    ]
-    .into()
+    body.into()
 }
 
-fn map_view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    if m.office.map.current_floor().is_none() {
+/// A square button of the right-hand column (the official app's 32 px view controls).
+fn view_button<'a>(
+    glyph: Icon,
+    msg: Option<Message>,
+    hint: &'a str,
+    selected: bool,
+) -> Element<'a, Message> {
+    let color = if msg.is_some() {
+        t().foreground
+    } else {
+        t().subtle
+    };
+    tip(
+        button(
+            container(icon(glyph, 16.0, color))
+                .center_x(32)
+                .center_y(32),
+        )
+        .padding(0)
+        .style(theme::floating_button(selected))
+        .on_press_maybe(msg),
+        hint,
+        tooltip::Position::Left,
+    )
+}
+
+fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
+    container(content).padding(3).style(theme::floating)
+}
+
+/// A dock item: an icon over a label, like the official app's call bar.
+#[allow(clippy::too_many_arguments)]
+fn dock_item<'a>(
+    glyph: Icon,
+    label_text: &'a str,
+    color: Color,
+    msg: Option<Message>,
+    selected: bool,
+    hint: Option<&'a str>,
+    compact: bool,
+) -> Element<'a, Message> {
+    let fg = if msg.is_some() {
+        t().foreground
+    } else {
+        t().subtle
+    };
+    let content: Element<_> = if compact {
+        container(icon(glyph, 18.0, color))
+            .center_x(40)
+            .center_y(40)
+            .into()
+    } else {
+        column![
+            icon(glyph, 18.0, color),
+            text(label_text).size(theme::TEXT_XS).color(fg)
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center)
+        .into()
+    };
+    let hint = if compact {
+        hint.or(Some(label_text))
+    } else {
+        hint
+    };
+    let item = button(content)
+        .width(if compact { 40 } else { 64 })
+        .padding(if compact { 0 } else { 7 })
+        .style(theme::floating_button(selected))
+        .on_press_maybe(msg);
+    match hint {
+        Some(h) => tip(item, h, tooltip::Position::Top),
+        None => item.into(),
+    }
+}
+
+fn map_view<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message> {
+    let map = &m.office.map;
+    if map.current_floor().is_none() {
         let msg = if m.office.connected {
             "Loading the floor…"
         } else {
             "Connecting to the office…"
         };
-        return container(muted(msg))
-            .center(Length::Fill)
-            .style(theme::map_bg)
-            .into();
+        return stack![
+            container(muted(msg))
+                .center(Length::Fill)
+                .style(theme::map_bg),
+            chat_button(m),
+        ]
+        .into();
     }
     let layer = |layer: Layer| -> Element<'a, MapEvent> {
         Canvas::new(FloorView {
-            map: &m.office.map,
+            map,
             images: &app.images,
             camera: m.camera,
             floor_cache: &m.floor_cache,
@@ -127,108 +155,302 @@ fn map_view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         layer(Layer::Overhead)
     ];
 
-    let glass_icon = |glyph: Icon, msg: Option<Message>, hint: &'a str| -> Element<'a, Message> {
-        let color = if msg.is_some() {
-            theme::FOREGROUND
-        } else {
-            theme::SUBTLE
-        };
-        tip(
-            button(
-                container(icon(glyph, 16.0, color))
-                    .center_x(32)
-                    .center_y(32),
-            )
-            .padding(0)
-            .style(theme::glass_button)
-            .on_press_maybe(msg),
-            hint,
-            iced::widget::tooltip::Position::Top,
-        )
-    };
-    let zoom = container(
+    // Top left: where you are.
+    let room = map
+        .me()
+        .and_then(|me| me.zone_id.as_ref())
+        .and_then(|z| map.zones.get(z))
+        .map_or("Common area".to_string(), |z| z.name.clone());
+    let floor = map.current_floor().map_or("", |f| f.name.as_str());
+    let place = card(
         row![
-            glass_icon(Icon::Minus, Some(Message::ZoomBy(1.0 / 1.25)), "Zoom out"),
-            glass_icon(Icon::Plus, Some(Message::ZoomBy(1.25)), "Zoom in"),
-            glass_icon(Icon::LocateFixed, Some(Message::CenterOnMe), "Center on me"),
+            text(floor).size(theme::TEXT).font(theme::SEMIBOLD),
+            subtle(room),
+            subtle("·"),
+            if m.office.connected {
+                subtle(format!("{} online", m.office.people.len()))
+            } else {
+                text("Connecting…").size(theme::TEXT_XS).color(t().mention)
+            },
         ]
-        .spacing(2),
+        .spacing(8)
+        .align_y(Alignment::Center),
     )
-    .padding(3)
-    .style(theme::glass);
+    .padding([7, 12]);
 
+    // Top right: view controls, one column, as in the official app.
+    let people_open = m.people_panel.value();
+    let floors_open = m.map_menu == Some(MapMenu::Floors);
+    let mut controls = column![].spacing(8).align_x(Alignment::End);
+    if map.floors.len() > 1 {
+        controls = controls.push(card(view_button(
+            Icon::Layers,
+            Some(Message::ToggleMapMenu(MapMenu::Floors)),
+            "Floors",
+            floors_open,
+        )));
+    }
+    controls = controls
+        .push(card(view_button(
+            Icon::Users,
+            Some(Message::TogglePeople),
+            "People and Nearby Chat",
+            people_open,
+        )))
+        .push(card(view_button(
+            Icon::LocateFixed,
+            Some(Message::CenterOnMe),
+            "Center on me",
+            false,
+        )))
+        .push(card(
+            column![
+                view_button(Icon::Plus, Some(Message::ZoomBy(1.25)), "Zoom in", false),
+                view_button(
+                    Icon::Minus,
+                    Some(Message::ZoomBy(1.0 / 1.25)),
+                    "Zoom out",
+                    false
+                ),
+            ]
+            .spacing(2),
+        ));
+    let mut right: Element<_> = controls.into();
+    if floors_open {
+        let list = column(map.floors.iter().map(|f| {
+            let current = map.current_floor_id() == Some(f.id.as_str());
+            button(
+                row![
+                    icon(Icon::Layers, 14.0, t().muted),
+                    label(&f.name).width(Length::Fill),
+                    if current {
+                        Element::from(dot(t().primary, 7.0, Color::TRANSPARENT))
+                    } else {
+                        Space::new().into()
+                    },
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(theme::row(current))
+            .on_press(Message::ChangeFloor(f.id.clone()))
+            .into()
+        }))
+        .spacing(2)
+        .width(220);
+        right = row![
+            container(opaque(list))
+                .padding(6)
+                .style(theme::popover(1.0)),
+            right
+        ]
+        .spacing(8)
+        .align_y(Alignment::Start)
+        .into();
+    }
+
+    // Bottom centre: the call dock.
     let me = m.office.me();
     let status = me.map_or("", |p| p.availability.as_str());
-    let status_chip = button(
-        row![
-            crate::ui::widgets::dot(theme::availability(status), 8.0, iced::Color::TRANSPARENT),
+    let status_icon: Element<_> = stack![
+        icon(Icon::User, 18.0, t().foreground),
+        container(dot(theme::availability(status), 7.0, t().floating))
+            .width(21)
+            .height(21)
+            .align_x(alignment::Horizontal::Right)
+            .align_y(alignment::Vertical::Bottom),
+    ]
+    .into();
+    let status_content: Element<_> = if compact {
+        container(status_icon).center_x(40).center_y(40).into()
+    } else {
+        column![
+            status_icon,
             text(theme::availability_label(status))
-                .size(theme::TEXT_SM)
-                .font(theme::MEDIUM),
+                .size(theme::TEXT_XS)
+                .color(t().foreground)
         ]
-        .spacing(7)
-        .align_y(Alignment::Center),
-    )
-    .padding([7, 12])
-    .style(theme::glass_button)
-    .on_press(Message::ToggleStatus);
-    let emotes = row(EMOTES.iter().map(|e| {
-        button(container(text(*e).size(16)).center_x(32).center_y(32))
-            .padding(0)
-            .style(theme::glass_button)
-            .on_press(Message::Emote((*e).to_string()))
-            .into()
-    }))
-    .spacing(0);
-    let soon = "Calls arrive with Kumo's own Daily client (milestone D3)";
-    let divider = || {
-        container(Space::new().width(1).height(18)).style(|_| container::Style {
-            background: Some(theme::white(0.12).into()),
-            ..container::Style::default()
-        })
+        .spacing(4)
+        .align_x(Alignment::Center)
+        .into()
     };
-    let dock = container(
+    let status_item = button(status_content)
+        .width(if compact { 40 } else { 72 })
+        .padding(if compact { 0 } else { 7 })
+        .style(theme::floating_button(
+            m.status_open() && m.status_anchor == Anchor::Dock,
+        ))
+        .on_press(Message::ToggleStatus(Anchor::Dock));
+    let reactions_open = m.map_menu == Some(MapMenu::Reactions);
+    let red = t().destructive;
+    let off = t().subtle;
+    let dock = card(
         row![
-            status_chip,
-            divider(),
-            emotes,
-            divider(),
-            glass_icon(Icon::MicOff, None, soon),
-            glass_icon(Icon::VideoOff, None, soon),
-            glass_icon(Icon::MonitorUp, None, soon),
+            dock_item(
+                Icon::VideoOff,
+                "Camera",
+                red,
+                None,
+                false,
+                Some(SOON),
+                compact
+            ),
+            dock_item(Icon::MicOff, "Mic", red, None, false, Some(SOON), compact),
+            status_item,
+            dock_item(
+                Icon::Smile,
+                "React",
+                t().foreground,
+                Some(Message::ToggleMapMenu(MapMenu::Reactions)),
+                reactions_open,
+                None,
+                compact
+            ),
+            dock_item(
+                Icon::Presentation,
+                "Present",
+                off,
+                None,
+                false,
+                Some(SOON),
+                compact
+            ),
+            dock_item(
+                Icon::CircleDot,
+                "Record",
+                off,
+                None,
+                false,
+                Some(SOON),
+                compact
+            ),
+            dock_item(
+                Icon::LayoutGrid,
+                "Gallery",
+                off,
+                None,
+                false,
+                Some(SOON),
+                compact
+            ),
+            dock_item(
+                Icon::PictureInPictureTwo,
+                "Pop-out",
+                off,
+                None,
+                false,
+                Some(SOON),
+                compact
+            ),
         ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .padding(3)
-    .style(theme::glass);
+        .spacing(2),
+    );
 
-    let hint = container(subtle("Double-click to walk · WASD · scroll to zoom"))
-        .padding([5, 12])
-        .style(theme::glass);
-
-    stack![
+    let mut layers: Vec<Element<_>> = vec![
         container(Element::from(canvas).map(Message::Map))
             .width(Length::Fill)
             .height(Length::Fill)
             .clip(true)
-            .style(theme::map_bg),
-        container(hint)
+            .style(theme::map_bg)
+            .into(),
+        container(place)
             .width(Length::Fill)
-            .padding(14)
-            .align_x(alignment::Horizontal::Left),
-        container(zoom)
+            .padding(12)
+            .align_x(alignment::Horizontal::Left)
+            .into(),
+        container(right)
             .width(Length::Fill)
-            .padding(14)
-            .align_x(alignment::Horizontal::Right),
+            .padding(12)
+            .align_x(alignment::Horizontal::Right)
+            .into(),
         container(dock)
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(18)
+            .padding(14)
             .align_x(alignment::Horizontal::Center)
-            .align_y(alignment::Vertical::Bottom),
-    ]
-    .into()
+            .align_y(alignment::Vertical::Bottom)
+            .into(),
+        chat_button(m),
+    ];
+
+    // Popovers above the dock.
+    let above_dock = |content: Element<'a, Message>| -> Element<'a, Message> {
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                bottom: 88.0,
+                ..Padding::ZERO
+            })
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Bottom)
+            .into()
+    };
+    if reactions_open {
+        let emotes = row(EMOTES.iter().map(|e| {
+            button(container(text(*e).size(20)).center_x(40).center_y(40))
+                .padding(0)
+                .style(theme::floating_button(false))
+                .on_press(Message::Emote((*e).to_string()))
+                .into()
+        }))
+        .spacing(2);
+        layers.push(above_dock(
+            container(opaque(emotes))
+                .padding(4)
+                .style(theme::popover(1.0))
+                .into(),
+        ));
+    }
+    let status_t = anim::progress(&m.status_menu, Instant::now());
+    if status_t > 0.001 && m.status_anchor == Anchor::Dock {
+        let menu = float(opaque(status_menu(m, status_t)))
+            .translate(move |_, _| Vector::new(0.0, (1.0 - status_t) * 6.0));
+        layers.push(above_dock(menu.into()));
+    }
+    stack(layers).into()
+}
+
+/// Bottom left: the official app's Chat button, here showing and hiding the chat column.
+fn chat_button(m: &Main) -> Element<'_, Message> {
+    let open = m.chat_panel.value();
+    let unread = m.unread_total();
+    let mentions: u64 = m.channels.iter().map(|c| c.mentions).sum();
+    let mut glyph: Element<_> = icon(Icon::MessageCircle, 18.0, t().foreground).into();
+    if unread > 0 {
+        glyph = stack![
+            container(glyph).padding(Padding {
+                top: 4.0,
+                right: 10.0,
+                ..Padding::ZERO
+            }),
+            container(badge(unread, mentions > 0))
+                .width(Length::Fixed(34.0))
+                .align_x(alignment::Horizontal::Right),
+        ]
+        .into();
+    }
+    let item = button(
+        column![
+            glyph,
+            text("Chat").size(theme::TEXT_XS).color(t().foreground)
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center),
+    )
+    .width(64)
+    .padding([7, 0])
+    .style(theme::floating_button(open))
+    .on_press(Message::ToggleChat);
+    container(card(item))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(14)
+        .align_x(alignment::Horizontal::Left)
+        .align_y(alignment::Vertical::Bottom)
+        .into()
 }
 
 fn panel<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
@@ -254,9 +476,9 @@ fn panel<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     )
     .padding(2)
     .style(|_| container::Style {
-        background: Some(theme::white(0.03).into()),
+        background: Some(theme::tint(0.03).into()),
         border: iced::Border {
-            color: theme::BORDER,
+            color: theme::t().border,
             width: 1.0,
             radius: theme::RADIUS.into(),
         },
@@ -336,7 +558,7 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                     text(title)
                         .size(theme::TEXT_SM)
                         .font(theme::MEDIUM)
-                        .color(theme::SUBTLE)
+                        .color(theme::t().subtle)
                         .width(Length::Fill),
                     subtle(people.len().to_string()),
                 ]
@@ -369,7 +591,7 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                             &p.name,
                             &p.availability,
                             26.0,
-                            theme::CARD
+                            theme::t().card
                         ),
                         info.spacing(0),
                     ]
@@ -404,7 +626,7 @@ fn person_card<'a>(m: &'a Main, p: &'a Person) -> Element<'a, Message> {
     let act = |glyph: Icon, label: &'static str, msg: Message| {
         button(
             row![
-                icon(glyph, 13.0, theme::MUTED),
+                icon(glyph, 13.0, theme::t().muted),
                 text(label).size(theme::TEXT_SM)
             ]
             .spacing(6)
@@ -463,9 +685,9 @@ fn talk(m: &Main) -> Element<'_, Message> {
                             .size(theme::TEXT)
                             .font(theme::SEMIBOLD)
                             .color(if l.mine {
-                                theme::PRIMARY_HOVER
+                                theme::t().primary_hover
                             } else {
-                                theme::FOREGROUND
+                                theme::t().foreground
                             }),
                         subtle(clock(l.at)),
                     ]

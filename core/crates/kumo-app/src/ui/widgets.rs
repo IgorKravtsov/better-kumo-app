@@ -11,7 +11,12 @@ use crate::ui::map::initials;
 
 /// A round photo, or initials on a colour when there is none (yet).
 pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -> Element<'a, M> {
-    match images.get(url, Shape::Round { size: 96 }) {
+    match images.get(
+        url,
+        Shape::Avatar {
+            size: crate::ui::map::AVATAR_TEXTURE,
+        },
+    ) {
         Some(img) => image(img.handle.clone()).width(size).height(size).into(),
         None => {
             let bg = theme::initials_bg(name);
@@ -28,7 +33,7 @@ pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -
             .style(move |_| container::Style {
                 background: Some(bg.into()),
                 border: Border {
-                    radius: (size / 2.0).into(),
+                    radius: (size * crate::images::AVATAR_RADIUS).into(),
                     ..Border::default()
                 },
                 ..container::Style::default()
@@ -82,9 +87,9 @@ pub fn badge<'a, M: 'a>(count: u64, strong: bool) -> Element<'a, M> {
         count.to_string()
     };
     let (bg, fg) = if strong {
-        (theme::PRIMARY, Color::WHITE)
+        (theme::t().primary, Color::WHITE)
     } else {
-        (theme::white(0.1), theme::FOREGROUND)
+        (theme::tint(0.1), theme::t().foreground)
     };
     container(text(label).size(theme::TEXT_XS).font(theme::MEDIUM))
         .padding([1, 6])
@@ -97,11 +102,11 @@ pub fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
 }
 
 pub fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(theme::TEXT_SM).color(theme::MUTED)
+    text(s).size(theme::TEXT_SM).color(theme::t().muted)
 }
 
 pub fn subtle<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(theme::TEXT_XS).color(theme::SUBTLE)
+    text(s).size(theme::TEXT_XS).color(theme::t().subtle)
 }
 
 pub fn title<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
@@ -150,9 +155,9 @@ pub fn icon_button<'a, M: Clone + 'a>(
     hint: &'a str,
 ) -> Element<'a, M> {
     let color = if on_press.is_some() {
-        theme::MUTED
+        theme::t().muted
     } else {
-        theme::SUBTLE
+        theme::t().subtle
     };
     tip(
         button(

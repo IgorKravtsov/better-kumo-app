@@ -15,8 +15,12 @@ use kumo_core::space::{Avatar, FloorMap};
 use crate::images::{Images, Key, Shape};
 use crate::theme;
 
-/// Avatars are drawn this many world pixels across.
-pub const AVATAR_SIZE: f32 = 72.0;
+/// Avatars are this many world pixels across, as in the official app (a 160 px square with
+/// a 40 px corner radius, `div._avatar` measured on 2026-12-01).
+pub const AVATAR_SIZE: f32 = 160.0;
+const AVATAR_CORNER: f32 = 0.25;
+/// The avatar texture's side in pixels: sharp up to zoom ≈ 1.6 on a 1× screen.
+pub const AVATAR_TEXTURE: u32 = 256;
 /// Overhead furniture (lamps, plants hanging over desks) is drawn above people.
 const OVERHEAD_ELEVATION: f64 = 11.0;
 /// Textures are kept at this fraction of their world size (see `images`).
@@ -119,7 +123,9 @@ pub fn wanted_images(map: &FloorMap) -> Vec<Key> {
 pub fn avatar_key(url: &str) -> Key {
     Key {
         url: url.to_string(),
-        shape: Shape::Round { size: 96 },
+        shape: Shape::Avatar {
+            size: AVATAR_TEXTURE,
+        },
     }
 }
 
@@ -182,8 +188,9 @@ impl FloorView<'_> {
         let r = AVATAR_SIZE / 2.0;
         self.map
             .avatars_here()
-            .map(|a| (a, self.position(a).distance(world)))
-            .filter(|(_, d)| *d <= r)
+            .map(|a| (a, self.position(a)))
+            .filter(|(_, p)| (p.x - world.x).abs() <= r && (p.y - world.y).abs() <= r)
+            .map(|(a, p)| (a, p.distance(world)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(a, _)| a)
     }
@@ -319,21 +326,10 @@ impl FloorView<'_> {
 
     /// The hovered person, drawn on top of everything: a ring and their name.
     fn draw_highlight(&self, frame: &mut Frame, size: Size, a: &Avatar) {
-        let d = (AVATAR_SIZE * self.camera.zoom).max(14.0);
+        let d = (AVATAR_SIZE * self.camera.zoom).max(16.0);
         let center = self.camera.to_screen(size, self.position(a));
-        frame.stroke(
-            &Path::circle(center, d / 2.0 + 6.0),
-            Stroke::default().with_width(2.5).with_color(Color::WHITE),
-        );
-        let name = if a.is_self { "You" } else { a.name.as_str() };
-        label(
-            frame,
-            name,
-            Point::new(center.x, center.y + d / 2.0 + 14.0),
-            12.0,
-            theme::NAME_BG,
-            Color::WHITE,
-        );
+        outline(frame, center, d, 4.0, Color::WHITE);
+        name_plate(frame, a, center, d, self.camera.zoom);
     }
 
     fn draw_overhead(&self, frame: &mut Frame, size: Size) {
@@ -360,7 +356,7 @@ impl FloorView<'_> {
     fn draw_avatars(&self, frame: &mut Frame, size: Size) {
         let cam = self.camera;
         let full = Rectangle::new(Point::ORIGIN, size);
-        let d = (AVATAR_SIZE * cam.zoom).max(14.0);
+        let d = (AVATAR_SIZE * cam.zoom).max(16.0);
         let mut people: Vec<&Avatar> = self.map.avatars_here().collect();
         people.sort_by(|a, b| self.position(a).y.total_cmp(&self.position(b).y));
 
@@ -368,7 +364,9 @@ impl FloorView<'_> {
             let p = cam.to_screen(size, target);
             frame.stroke(
                 &Path::circle(p, 8.0),
-                Stroke::default().with_width(2.0).with_color(theme::PRIMARY),
+                Stroke::default()
+                    .with_width(2.0)
+                    .with_color(theme::t().primary),
             );
         }
         if let Some(me) = self.map.me() {
@@ -381,7 +379,7 @@ impl FloorView<'_> {
                     &Path::circle(p, range as f32 * cam.zoom),
                     Color {
                         a: 0.06,
-                        ..theme::PRIMARY
+                        ..theme::t().primary
                     },
                 );
             }
@@ -391,23 +389,36 @@ impl FloorView<'_> {
             if !full.expand(d).contains(center) {
                 continue;
             }
-            let ring = theme::availability(&a.availability);
-            frame.fill(&Path::circle(center, d / 2.0 + 3.0), ring);
-            match self.images.get(&a.avatar_url, Shape::Round { size: 96 }) {
-                Some(img) => frame.draw_image(
-                    Rectangle::new(
-                        Point::new(center.x - d / 2.0, center.y - d / 2.0),
-                        Size::new(d, d),
-                    ),
-                    canvas::Image::new(img.handle.clone()),
-                ),
+            let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
+            let square = Rectangle::new(top_left, Size::new(d, d));
+            match self.images.get(
+                &a.avatar_url,
+                Shape::Avatar {
+                    size: AVATAR_TEXTURE,
+                },
+            ) {
+                Some(img) => frame.draw_image(square, canvas::Image::new(img.handle.clone())),
                 None => {
-                    frame.fill(&Path::circle(center, d / 2.0), theme::initials_bg(&a.name));
+                    // The official app's fallback: one big letter on a colour.
+                    frame.fill(
+                        &Path::rounded_rectangle(
+                            top_left,
+                            Size::new(d, d),
+                            (d * AVATAR_CORNER).into(),
+                        ),
+                        theme::initials_bg(&a.name),
+                    );
                     frame.fill_text(Text {
-                        content: initials(&a.name),
+                        content: a
+                            .name
+                            .chars()
+                            .next()
+                            .map(|c| c.to_uppercase().to_string())
+                            .unwrap_or_else(|| "?".into()),
                         position: center,
                         color: Color::WHITE,
-                        size: (d * 0.38).into(),
+                        size: (d * 0.46).into(),
+                        font: theme::MEDIUM,
                         align_x: alignment::Horizontal::Center.into(),
                         align_y: alignment::Vertical::Center,
                         ..Text::default()
@@ -416,34 +427,67 @@ impl FloorView<'_> {
             }
             let highlighted = self.selected == Some(a.id.as_str());
             if highlighted {
-                frame.stroke(
-                    &Path::circle(center, d / 2.0 + 6.0),
-                    Stroke::default().with_width(2.5).with_color(Color::WHITE),
-                );
+                outline(frame, center, d, 4.0, theme::t().primary);
             }
             if a.hand_raised {
-                badge(
-                    frame,
-                    Point::new(center.x - d / 2.0, center.y - d / 2.0),
-                    "✋",
-                );
+                badge(frame, top_left, "✋");
             }
             if let Some(e) = &a.emoji {
-                badge(frame, Point::new(center.x + d / 2.0, center.y - d / 2.0), e);
+                badge(frame, Point::new(center.x + d / 2.0, top_left.y), e);
             }
-            if (self.show_names && cam.zoom > 0.2) || highlighted || a.is_self {
-                let name = if a.is_self { "You" } else { a.name.as_str() };
-                label(
-                    frame,
-                    name,
-                    Point::new(center.x, center.y + d / 2.0 + 14.0),
-                    12.0,
-                    theme::NAME_BG,
-                    Color::WHITE,
-                );
+            if (self.show_names && cam.zoom > 0.15) || highlighted || a.is_self {
+                name_plate(frame, a, center, d, cam.zoom);
             }
         }
     }
+}
+
+/// A rounded-square outline `gap` px outside an avatar of side `d`.
+fn outline(frame: &mut Frame, center: Point, d: f32, gap: f32, color: Color) {
+    let side = d + gap * 2.0;
+    frame.stroke(
+        &Path::rounded_rectangle(
+            Point::new(center.x - side / 2.0, center.y - side / 2.0),
+            Size::new(side, side),
+            (side * AVATAR_CORNER).into(),
+        ),
+        Stroke::default().with_width(2.5).with_color(color),
+    );
+}
+
+/// The official app's name plate: a dark pill over the avatar's bottom edge, here with the
+/// availability dot in front of the name.
+fn name_plate(frame: &mut Frame, a: &Avatar, center: Point, d: f32, zoom: f32) {
+    let name = if a.is_self { "You" } else { a.name.as_str() };
+    let size = (13.0 * zoom).clamp(10.0, 15.0);
+    let h = size + 10.0;
+    let dot = size * 0.55;
+    let w = (name.chars().count() as f32 * size * 0.6 + dot + 24.0).min(d * 1.8);
+    let at = Point::new(center.x, center.y + d / 2.0 - h * 0.15);
+    let left = at.x - w / 2.0;
+    frame.fill(
+        &Path::rounded_rectangle(
+            Point::new(left, at.y - h / 2.0),
+            Size::new(w, h),
+            (h / 2.0).into(),
+        ),
+        theme::NAME_BG,
+    );
+    frame.fill(
+        &Path::circle(Point::new(left + 9.0 + dot / 2.0, at.y), dot / 2.0),
+        theme::availability(&a.availability),
+    );
+    frame.fill_text(Text {
+        content: name.to_string(),
+        position: Point::new(left + 9.0 + dot + 6.0, at.y),
+        color: Color::WHITE,
+        size: size.into(),
+        font: theme::MEDIUM,
+        max_width: f32::INFINITY,
+        align_x: alignment::Horizontal::Left.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
 }
 
 fn tiles(
@@ -504,6 +548,7 @@ fn label(frame: &mut Frame, text: &str, at: Point, size: f32, bg: Color, fg: Col
         position: at,
         color: fg,
         size: size.into(),
+        font: theme::MEDIUM,
         align_x: alignment::Horizontal::Center.into(),
         align_y: alignment::Vertical::Center,
         ..Text::default()

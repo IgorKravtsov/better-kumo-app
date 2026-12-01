@@ -15,8 +15,9 @@ use tokio::sync::Semaphore;
 pub enum Shape {
     /// Fit within `w × h` pixels, keeping the aspect ratio.
     Fit { w: u32, h: u32 },
-    /// A circle `size` pixels across (avatars).
-    Round { size: u32 },
+    /// A square `size` pixels across with corners rounded by a quarter of the side: the
+    /// official app's avatar (160 world px, 40 px radius).
+    Avatar { size: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -188,7 +189,7 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
                 img
             }
         }
-        Shape::Round { size } => {
+        Shape::Avatar { size } => {
             let size = size.max(2);
             let side = iw.min(ih).max(1);
             let square = imageops::crop_imm(&img, (iw - side) / 2, (ih - side) / 2, side, side);
@@ -197,7 +198,7 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
             } else {
                 imageops::resize(&*square, size, size, imageops::FilterType::Triangle)
             };
-            round(&mut sq);
+            round_corners(&mut sq, AVATAR_RADIUS);
             sq
         }
     };
@@ -209,13 +210,35 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
     })
 }
 
-/// Clears everything outside the inscribed circle, with a one-pixel soft edge.
-fn round(img: &mut image::RgbaImage) {
-    let r = img.width() as f32 / 2.0;
+/// Corner radius of avatars as a fraction of their side (40 / 160 in the official app).
+pub const AVATAR_RADIUS: f32 = 0.25;
+
+/// Clears the corners outside a rounded square, with a one-pixel soft edge.
+fn round_corners(img: &mut image::RgbaImage, ratio: f32) {
+    let side = img.width() as f32;
+    let r = side * ratio;
     for (x, y, px) in img.enumerate_pixels_mut() {
-        let d = ((x as f32 + 0.5 - r).powi(2) + (y as f32 + 0.5 - r).powi(2)).sqrt();
+        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+        // Distance into the nearest corner's circle, if the pixel is in a corner square.
+        let cx = if fx < r {
+            r
+        } else if fx > side - r {
+            side - r
+        } else {
+            fx
+        };
+        let cy = if fy < r {
+            r
+        } else if fy > side - r {
+            side - r
+        } else {
+            fy
+        };
+        let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
         let coverage = (r - d + 0.5).clamp(0.0, 1.0);
-        px[3] = (f32::from(px[3]) * coverage) as u8;
+        if d > 0.0 {
+            px[3] = (f32::from(px[3]) * coverage.min(1.0)) as u8;
+        }
     }
 }
 
@@ -239,9 +262,15 @@ mod tests {
     }
 
     #[test]
-    fn avatars_are_round() {
-        let l = prepare(&png(100, 80), Shape::Round { size: 32 }).unwrap();
+    fn avatars_are_rounded_squares() {
+        let l = prepare(&png(100, 80), Shape::Avatar { size: 32 }).unwrap();
         assert_eq!(l.size(), (32, 32));
+        let mut img = image::RgbaImage::from_pixel(160, 160, image::Rgba([9, 9, 9, 255]));
+        round_corners(&mut img, AVATAR_RADIUS);
+        assert_eq!(img.get_pixel(0, 0)[3], 0, "the corner is cut");
+        assert_eq!(img.get_pixel(80, 0)[3], 255, "the edge's middle stays");
+        assert_eq!(img.get_pixel(8, 8)[3], 0, "outside the 40 px arc");
+        assert_eq!(img.get_pixel(20, 20)[3], 255, "inside the arc");
     }
 
     #[test]
