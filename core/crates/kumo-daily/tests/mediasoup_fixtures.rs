@@ -4,126 +4,22 @@
 //! `mediasoup-inputs.json` with a scripted RTCPeerConnection. This test scripts the same
 //! PeerConnection behaviour and expects the same SDPs and parameters.
 
-use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use futures_util::future::BoxFuture;
 use kumo_daily::device::{Device, local_rtp_capabilities};
-use kumo_daily::rtp::{
-    Direction, DtlsParameters, MediaKind, RtpCapabilities, RtpEncodingParameters,
-};
+use kumo_daily::rtp::{DtlsParameters, MediaKind, RtpCapabilities};
 use kumo_daily::sdp;
 use kumo_daily::sdp::remote::CodecOptions;
 use kumo_daily::transport::{
-    Connector, ConsumerParameters, PeerConnection, ProduceOptions, RecvTransport, Result, SdpType,
-    SendTransport, TransportOptions,
+    Connector, ConsumerParameters, ProduceOptions, RecvTransport, Result, SendTransport,
+    TransportOptions,
 };
 use serde_json::Value;
 
-fn data(name: &str) -> Value {
-    let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
+mod common;
 
-#[derive(Default)]
-struct Script {
-    offers: VecDeque<String>,
-    answers: VecDeque<String>,
-    remote: Vec<String>,
-    local: Option<String>,
-    transceivers: Vec<Option<String>>,
-}
-
-#[derive(Default)]
-struct FakePc(Mutex<Script>);
-
-impl PeerConnection for FakePc {
-    type Track = ();
-    type RemoteTrack = String;
-
-    fn add_send_transceiver(
-        &self,
-        _: &(),
-        _: &str,
-        _: Option<&[RtpEncodingParameters]>,
-    ) -> Result<usize> {
-        let mut s = self.0.lock().unwrap();
-        s.transceivers.push(None);
-        Ok(s.transceivers.len() - 1)
-    }
-    async fn create_offer(&self) -> Result<String> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .offers
-            .pop_front()
-            .expect("scripted offer"))
-    }
-    async fn create_answer(&self) -> Result<String> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .answers
-            .pop_front()
-            .expect("scripted answer"))
-    }
-    async fn set_local_description(&self, kind: SdpType, sdp: String) -> Result<()> {
-        let mut s = self.0.lock().unwrap();
-        if kind == SdpType::Offer {
-            let mids: Vec<String> = sdp::parse(&sdp)
-                .media
-                .iter()
-                .filter_map(|m| m.mid.clone())
-                .collect();
-            for (i, t) in s.transceivers.iter_mut().enumerate() {
-                if t.is_none() {
-                    *t = mids.get(i).cloned();
-                }
-            }
-        }
-        s.local = Some(sdp);
-        Ok(())
-    }
-    async fn set_remote_description(&self, kind: SdpType, sdp: String) -> Result<()> {
-        let mut s = self.0.lock().unwrap();
-        if kind == SdpType::Offer {
-            for m in sdp::parse(&sdp).media {
-                if !s.transceivers.contains(&m.mid) {
-                    s.transceivers.push(m.mid);
-                }
-            }
-        }
-        s.remote.push(sdp);
-        Ok(())
-    }
-    fn local_description(&self) -> Option<String> {
-        self.0.lock().unwrap().local.clone()
-    }
-    fn transceiver_mid(&self, index: usize) -> Option<String> {
-        self.0
-            .lock()
-            .unwrap()
-            .transceivers
-            .get(index)
-            .cloned()
-            .flatten()
-    }
-    fn remote_track(&self, mid: &str) -> Option<String> {
-        Some(format!("track-{mid}"))
-    }
-    fn set_direction(&self, _: &str, _: Direction) -> Result<()> {
-        Ok(())
-    }
-    fn remove_sender(&self, _: &str) -> Result<()> {
-        Ok(())
-    }
-    fn stop_transceiver(&self, _: &str) -> Result<()> {
-        Ok(())
-    }
-    fn close(&self) {}
-}
+use common::{FakePc, data};
 
 #[derive(Default)]
 struct Connects(Mutex<Vec<Value>>);

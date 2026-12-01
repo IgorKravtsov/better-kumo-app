@@ -9,9 +9,11 @@
 //!   side, and its send/receive transport logic over any WebRTC engine ([`transport::PeerConnection`]).
 //! - [`roster`]: participants and their tracks, as the call machine tracks them.
 
+pub mod call;
 pub mod device;
 pub mod h264;
 pub mod ortc;
+pub mod port;
 pub mod room;
 pub mod roster;
 pub mod rtp;
