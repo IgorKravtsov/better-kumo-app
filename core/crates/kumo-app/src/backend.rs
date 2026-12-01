@@ -283,6 +283,12 @@ impl Backend {
         let Some(session) = self.session() else {
             return;
         };
+        if session.is_anonymous() {
+            // It would sign the Relay in as the guest and keep that for later launches.
+            self.bundled
+                .set_error("Phones and AI agents are not available to guests.".into());
+            return;
+        }
         let path = crate::bundled::relay_config_path();
         let bundled = self.bundled.clone();
         let space = space.name.clone();

@@ -311,7 +311,7 @@ impl App {
                 task = Task::perform(backend.recording_link(id), |r| Msg::DownloadLink(r).into());
             }
             Msg::DownloadLink(Ok(url)) => {
-                let _ = open::that_detached(url);
+                crate::web_link::open(&url);
             }
             Msg::DownloadLink(Err(e)) => {
                 toast = Some(("Could not retrieve download link".into(), e));

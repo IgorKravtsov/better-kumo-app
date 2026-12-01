@@ -246,12 +246,14 @@ impl CalendarEvent {
             }
         }
         let location = self.location.as_deref()?.trim();
-        let url = url::Url::parse(location).ok()?;
+        let url = url::Url::parse(location)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "https" | "http"))?;
         let host = url.host_str()?;
         VIDEO_HOSTS
             .iter()
             .any(|h| host == *h || host.ends_with(&format!(".{h}")))
-            .then(|| MeetingTarget::Video(location.to_string()))
+            .then(|| MeetingTarget::Video(url.to_string()))
     }
 
     /// "9:00 AM - 9:30 AM (in 4m) at Room 2", as the reminder's second line.
@@ -489,6 +491,17 @@ mod tests {
             None
         );
         assert_eq!(event(r#"{"location":"Room 2"}"#).target("acme", None), None);
+        for other_scheme in [
+            r#"{"location":"file://zoom.us/share"}"#,
+            r#"{"location":"search-ms://zoom.us/?crumb=x"}"#,
+            r#"{"location":"ms-officecmd://zoom.us/x"}"#,
+        ] {
+            assert_eq!(
+                event(other_scheme).target("acme", None),
+                None,
+                "{other_scheme}"
+            );
+        }
     }
 
     #[test]

@@ -1755,9 +1755,7 @@ impl App {
                 }
             }
             Message::OpenUrl(url) => {
-                if url.starts_with("https://") || url.starts_with("http://") {
-                    let _ = open::that_detached(url);
-                }
+                crate::web_link::open(&url);
             }
             Message::ToggleSetting(key) => {
                 let s = &mut self.settings;

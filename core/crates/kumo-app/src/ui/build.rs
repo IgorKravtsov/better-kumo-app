@@ -98,12 +98,12 @@ pub fn panel<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         Space::new().width(Length::Fill),
         icon_button(
             Icon::UndoTwo,
-            b.history.can_undo().then(|| msg(Msg::Undo)),
+            (b.history.can_undo() && b.pending == 0).then(|| msg(Msg::Undo)),
             "Undo (Z)"
         ),
         icon_button(
             Icon::RedoTwo,
-            b.history.can_redo().then(|| msg(Msg::Redo)),
+            (b.history.can_redo() && b.pending == 0).then(|| msg(Msg::Redo)),
             "Redo (Y)"
         ),
         icon_button(Icon::X, Some(msg(Msg::Toggle)), "Done (E)"),

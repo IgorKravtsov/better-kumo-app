@@ -942,6 +942,30 @@ pub async fn login_with_token(path: &Path, token: &str) -> anyhow::Result<AuthSe
         .await?)
 }
 
+/// Phones paired with this Relay see and steer whoever Kumo has open, so relay.toml must be for
+/// the same space and person; a mismatch is refused rather than mixing two identities.
+fn check_same_identity(config: &Config, space: &str, uid: &str) -> anyhow::Result<()> {
+    if !config.space.eq_ignore_ascii_case(space) {
+        anyhow::bail!(
+            "relay.toml is set up for the space \"{}\" and Kumo has \"{space}\" open; \
+             open that space in Kumo, or change the space in relay.toml",
+            config.space
+        );
+    }
+    let saved = kumo_core::SessionStore::load(&FileSessionStore::new(config.session_path()));
+    if let Some(saved) = saved
+        && !uid.is_empty()
+        && saved.uid != uid
+    {
+        anyhow::bail!(
+            "the Relay is signed in as another Kumospace account than Kumo; delete {} to sign \
+             it in as this one",
+            config.session_path().display()
+        );
+    }
+    Ok(())
+}
+
 pub fn is_signed_in(config: &Config) -> bool {
     kumo_core::SessionStore::load(&FileSessionStore::new(config.session_path())).is_some()
 }
@@ -1009,6 +1033,7 @@ pub async fn setup_from_session(
     session: kumo_core::AuthSession,
     space: &str,
 ) -> anyhow::Result<Config> {
+    let uid = session.uid.clone();
     let http = build_http_client()?;
     let core_config = KumoConfig::default();
     let auth = Arc::new(Auth::new(
@@ -1021,6 +1046,7 @@ pub async fn setup_from_session(
         .context("the session could not be refreshed")?;
     let api = KumoApi::new(http, core_config.api_base_url.clone(), auth);
     let config = load_or_init(path, async || Ok(space.to_string())).await?;
+    check_same_identity(&config, space, &uid)?;
     if !is_signed_in(&config) {
         let token = api.mint_login_token().await?;
         login_with_token(path, &token).await?;
@@ -1364,6 +1390,44 @@ async fn own_loopback(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_bundled_relay_refuses_another_space_or_account() {
+        let dir = tempfile_dir("identity");
+        let config = new_config("acme", None).unwrap();
+        let config = Config {
+            data_dir: Some(dir.clone()),
+            ..config
+        };
+        assert!(
+            check_same_identity(&config, "ACME", "u1").is_ok(),
+            "no session saved yet"
+        );
+        assert!(check_same_identity(&config, "other", "u1").is_err());
+        kumo_core::SessionStore::save(
+            &FileSessionStore::new(config.session_path()),
+            &kumo_core::AuthSession {
+                uid: "u1".into(),
+                email: Some("a@b".into()),
+                display_name: None,
+                api_key: String::new(),
+                refresh_token: String::new(),
+                id_token: None,
+                expires_at_ms: 0,
+            },
+        )
+        .unwrap();
+        assert!(check_same_identity(&config, "acme", "u1").is_ok());
+        assert!(check_same_identity(&config, "acme", "u2").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn tempfile_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("kumo-relay-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
     use super::*;
     use kumo_core::chat::model::ChannelCategory;
     use kumo_core::chat::transport::ChatCall;

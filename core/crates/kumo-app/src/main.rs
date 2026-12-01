@@ -36,6 +36,7 @@ mod themes;
 mod tray;
 mod ui;
 mod updater;
+mod web_link;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

@@ -755,7 +755,7 @@ impl App {
             }
             MeetingTarget::Floor(f) => m.join_floor(&backend, f, None, None),
             MeetingTarget::KumospaceUrl(url) | MeetingTarget::Video(url) => {
-                let _ = open::that_detached(url);
+                crate::web_link::open(&url);
             }
         }
     }

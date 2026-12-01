@@ -219,10 +219,10 @@ pub enum Msg {
 
 #[derive(Debug, Clone)]
 pub enum Done {
-    /// A new edit: keep it once it worked (a placement learns its id).
-    New(Edit),
-    /// An undo or redo of the item that had this id.
-    History(String),
+    /// A new edit on this Floor: keep it once it worked (a placement learns its id).
+    New(String, Edit),
+    /// An undo (`true`) or redo of the item that had this id.
+    History(String, bool),
 }
 
 impl From<Msg> for Message {
@@ -342,23 +342,26 @@ impl App {
             Msg::Undo | Msg::Redo => {
                 let floor = floor_of(m);
                 let b = &mut m.build;
-                if !b.on {
+                // One step at a time: the next one depends on the server's answer (new ids).
+                if !b.on || b.pending > 0 {
                     return Task::none();
                 }
-                let step = if matches!(msg, Msg::Undo) {
+                b.history.keep_for(floor.as_deref());
+                let undo = matches!(msg, Msg::Undo);
+                let step = if undo {
                     b.history.undo()
                 } else {
                     b.history.redo()
                 };
                 if let (Some(floor), Some((id, req))) = (floor, step) {
                     b.selected = None;
-                    return self.send_furniture(floor, req, Done::History(id));
+                    return self.send_furniture(floor, req, Done::History(id, undo));
                 }
             }
             Msg::Done(done, r) => {
                 b.pending = b.pending.saturating_sub(1);
                 match (done, r) {
-                    (Done::New(mut edit), Ok(new_id)) => {
+                    (Done::New(floor, mut edit), Ok(new_id)) => {
                         if edit.action == build::EditAction::Create {
                             let Some(id) = new_id else {
                                 return Task::none();
@@ -366,11 +369,15 @@ impl App {
                             edit.furniture_id = id.clone();
                             b.selected = Some(id);
                         }
-                        b.history.push(edit);
+                        b.history.push(&floor, edit);
                     }
-                    (Done::History(old), Ok(Some(new))) => b.history.renamed(&old, &new),
-                    (Done::History(_), Ok(None)) => {}
-                    (_, Err(e)) => self.toast("Could not change the Floor", e),
+                    (Done::History(old, _), Ok(Some(new))) => b.history.renamed(&old, &new),
+                    (Done::History(_, _), Ok(None)) => {}
+                    (Done::History(_, undo), Err(e)) => {
+                        b.history.step_failed(undo);
+                        self.toast("Could not change the Floor", e);
+                    }
+                    (Done::New(..), Err(e)) => self.toast("Could not change the Floor", e),
                 }
             }
             Msg::ZoneDone(r) => {
@@ -424,7 +431,7 @@ impl App {
                 }
             }
             Msg::OpenLink(url) => {
-                let _ = open::that_detached(url);
+                crate::web_link::open(&url);
             }
             Msg::CloseShown => m.shown = None,
         }
@@ -509,12 +516,14 @@ impl App {
 
     fn request_create(&mut self, floor: String, body: serde_json::Value) -> Task<Message> {
         let edit = Edit::placed("", body.clone());
-        self.send_furniture(floor, FurnitureRequest::Create(body), Done::New(edit))
+        let done = Done::New(floor.clone(), edit);
+        self.send_furniture(floor, FurnitureRequest::Create(body), done)
     }
 
     fn request_furniture(&mut self, floor: String, edit: Edit) -> Task<Message> {
         let req = edit.request();
-        self.send_furniture(floor, req, Done::New(edit))
+        let done = Done::New(floor.clone(), edit);
+        self.send_furniture(floor, req, done)
     }
 
     fn send_furniture(
@@ -563,7 +572,7 @@ impl App {
         }
         match furniture::interaction(&f) {
             Interaction::Link { url } => {
-                let _ = open::that_detached(url);
+                crate::web_link::open(&url);
             }
             Interaction::Image { url } => {
                 m.shown = Some(Shown { id, pushed: false });

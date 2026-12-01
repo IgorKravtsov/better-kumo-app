@@ -364,12 +364,39 @@ impl Edit {
 pub struct EditHistory {
     undo: Vec<Edit>,
     redo: Vec<Edit>,
+    /// Edits carry no Floor of their own; the history is for one Floor at a time.
+    floor: Option<String>,
 }
 
 impl EditHistory {
-    pub fn push(&mut self, edit: Edit) {
+    /// An edit that worked on `floor`; one on another Floor starts a new history.
+    pub fn push(&mut self, floor: &str, edit: Edit) {
+        if self.floor.as_deref() != Some(floor) {
+            self.clear();
+            self.floor = Some(floor.to_string());
+        }
         self.undo.push(edit);
         self.redo.clear();
+    }
+
+    /// Forgets everything unless the history is `floor`'s.
+    pub fn keep_for(&mut self, floor: Option<&str>) {
+        if self.floor.as_deref() != floor {
+            self.clear();
+            self.floor = floor.map(String::from);
+        }
+    }
+
+    /// The server refused an undo (`undo = true`) or redo: the step did not happen.
+    pub fn step_failed(&mut self, undo: bool) {
+        let (from, to) = if undo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(edit) = from.pop() {
+            to.push(edit);
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -758,9 +785,9 @@ mod tests {
     fn undoes_and_redoes_like_the_web_client() {
         let mut h = EditHistory::default();
         let f = item("f1");
-        h.push(Edit::moved(&f, 300.0, 400.0));
-        h.push(Edit::rotated(&f, 180));
-        h.push(Edit::deleted(&f));
+        h.push("A", Edit::moved(&f, 300.0, 400.0));
+        h.push("A", Edit::rotated(&f, 180));
+        h.push("A", Edit::deleted(&f));
         assert_eq!(
             h.undo().unwrap().1,
             FurnitureRequest::Create(json!({"stockFurnitureId": "chair", "x": 100.0, "y": 200.0,
@@ -783,7 +810,7 @@ mod tests {
             }
         );
         assert!(h.can_redo());
-        h.push(Edit::placed("f3", place_body("chair", 1.0, 1.0, 0)));
+        h.push("A", Edit::placed("f3", place_body("chair", 1.0, 1.0, 0)));
         assert!(!h.can_redo(), "a new edit clears redo");
         assert_eq!(
             h.undo().unwrap().1,
@@ -793,6 +820,31 @@ mod tests {
             h.redo().unwrap().1,
             FurnitureRequest::Create(place_body("chair", 1.0, 1.0, 0))
         );
+    }
+
+    #[test]
+    fn the_history_belongs_to_one_floor() {
+        let f = item("f1");
+        let mut h = EditHistory::default();
+        h.push("A", Edit::deleted(&f));
+        h.keep_for(Some("B"));
+        assert!(
+            !h.can_undo(),
+            "undoing floor A's delete on B would re-create it there"
+        );
+        h.push("A", Edit::deleted(&f));
+        h.push("B", Edit::rotated(&f, 180));
+        h.keep_for(Some("B"));
+        assert!(
+            h.can_undo() && h.undo().is_some() && !h.can_undo(),
+            "only B's edit"
+        );
+
+        // A refused undo is put back.
+        h.push("B", Edit::rotated(&f, 90));
+        h.undo().unwrap();
+        h.step_failed(true);
+        assert!(h.can_undo() && !h.can_redo());
     }
 
     #[test]
