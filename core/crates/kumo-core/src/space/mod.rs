@@ -1,9 +1,11 @@
+pub mod build;
 pub mod floor;
+pub mod furniture;
 pub mod session;
 pub mod socket;
 
 pub use floor::{
-    AudioRange, Avatar, FloorInfo, FloorMap, Furniture, SpawnHome, Tile, Wall, ZoneShape,
+    AudioRange, Avatar, FloorInfo, FloorMap, Fog, Furniture, SpawnHome, Tile, Wall, ZoneShape,
 };
 pub use session::{
     ActiveBroadcast, BroadcastKind, CallCredentials, JoinPlace, Person, SENDER_KEYS, SessionChat,

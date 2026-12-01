@@ -240,10 +240,11 @@ milestone is usable on its own.
 - [x] Nearby and Public Chat.
 - [x] Doors (open / close, knock prompt), closed and password rooms (`ROOM_PASSWORD_REQUIRED` prompt).
 - [x] Follow requests, being followed, stop following; Go to someone on another Floor.
-- [ ] Interactive furniture (`interactFurniture`, `openApp`: custom links, images, text, sticky notes, sound effects,
-      broadcast stages), kiosks.
+- [x] Interactive furniture (`interactFurniture`, `pushApp` / `openApp`): links open in the browser; pictures, text,
+      sticky notes and kiosks (hosts only) in a card; sound effects and drinks through the server; "Open for everyone
+      nearby". Broadcast stages and embedded games (chess, whiteboards, …) stay in the official app.
 - [x] Mini-map, room labels toggle, double-click setting, keyboard shortcuts, hand raise.
-- [ ] Fog (the Floor's `features.fog`).
+- [x] Fog (the Floor's `features.fog`): what you cannot hear is dimmed, as in the web client.
 
 ## D3. Calls (own Daily client)
 
@@ -282,7 +283,10 @@ milestone is usable on its own.
 - [ ] Recordings (Kumospace's own).
 - [x] Space settings (name, description, who can enter, guests, desktop only), invitations by email and link,
       access requests (approve / deny).
-- [ ] Floor editing (build mode); guest, domain, JWT and SAML access lists; CSV invites.
+- [x] Floor editing (build mode, owners, admins and Floor managers): place, move, rotate, duplicate and delete
+      furniture from the official catalog with undo / redo; add, move, resize, rename and delete rooms; walls and
+      Doors on wall segments. Verified offline only (the demo plays the server).
+- [ ] Guest, domain, JWT and SAML access lists; CSV invites.
 - [x] Profile editing (name, job title, phone, about), photo upload with a square crop.
 - [ ] Guest flows.
 - [x] Idle detection: Away after N minutes without input on the computer, back on input.

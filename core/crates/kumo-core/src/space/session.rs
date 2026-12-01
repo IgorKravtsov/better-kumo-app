@@ -241,6 +241,10 @@ pub enum SpaceUpdate {
     /// A host turned your microphone off (`hostMute`); also sent when you enter a room that
     /// mutes people on entering **(inferred: the web client has no other mute-on-enter code)**.
     HostMuted,
+    /// Someone near you opened a furniture app for everyone (`openApp`).
+    OpenApp {
+        furniture_id: String,
+    },
     Error {
         code: String,
         message: String,
@@ -1005,6 +1009,7 @@ impl SpaceState {
                 }
             }
             ServerOp::HostMute(_) => vec![SpaceUpdate::HostMuted],
+            ServerOp::OpenApp { furniture_id } => vec![SpaceUpdate::OpenApp { furniture_id }],
             ServerOp::Error(e) => vec![SpaceUpdate::Error {
                 code: e.code.unwrap_or_default(),
                 message: e.message.unwrap_or_default(),

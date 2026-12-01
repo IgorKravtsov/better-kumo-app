@@ -145,4 +145,4 @@ phones; `kumo-app` is UI and glue.
   saved); the browser hand-off comes back through the `kumospace://` handler. On Windows Kumo's installer takes the
   scheme over from the Kumospace app for the user.
 - `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
-  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states).
+  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture; build-mode edits apply to the demo Floor.

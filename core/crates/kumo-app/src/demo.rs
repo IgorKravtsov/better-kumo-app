@@ -277,6 +277,49 @@ pub fn call_extras(state: &mut SpaceState) {
     }
 }
 
+/// Build mode's catalogs offline: what is on the demo Floor, and two plain rooms (no walls).
+pub fn catalogs(state: &SpaceState) -> crate::build::Catalogs {
+    use kumo_core::space::build::{StockFurniture, StockZone};
+    let mut furniture: Vec<StockFurniture> = Vec::new();
+    for f in state.map.furniture.iter() {
+        if f.stock_furniture_id.is_empty() || f.behavior == "kiosk" {
+            continue;
+        }
+        match furniture.iter_mut().find(|s| s.id == f.stock_furniture_id) {
+            Some(s) => {
+                let more = StockFurniture::of_placed(f);
+                s.images.extend(more.images);
+                s.allowed_rotations = s.images.keys().copied().collect();
+            }
+            None => furniture.push(StockFurniture::of_placed(f)),
+        }
+    }
+    furniture.sort_by(|a, b| a.title.cmp(&b.title));
+    let room = |id: &str, title: &str, w: f64, h: f64| StockZone {
+        id: id.into(),
+        title: title.into(),
+        thumbnail_url: String::new(),
+        sizes: [(0, (w, h))].into(),
+    };
+    crate::build::Catalogs {
+        furniture,
+        zones: vec![
+            room("demo-office", "Office", 600.0, 600.0),
+            room("demo-meeting", "Meeting room", 1000.0, 800.0),
+        ],
+        walls: Vec::new(),
+    }
+}
+
+/// A fresh id for what the demo creates.
+pub fn new_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    format!(
+        "demo-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 /// A made-up chat for screenshots and UI work. No real people or messages.
 pub const SELF_ID: &str = "demo-me";
 

@@ -3832,7 +3832,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-app"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3903,7 +3903,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-daily"
-version = "0.2.29"
+version = "0.2.30"
 dependencies = [
  "cpal",
  "futures-util",

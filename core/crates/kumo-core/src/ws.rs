@@ -276,6 +276,14 @@ pub struct UserStatusChange {
     pub set_by: Option<String>,
 }
 
+/// A furniture item on a Floor (`roomId` is the Floor, as for Doors).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FurnitureRef {
+    pub furniture_id: String,
+    pub room_id: String,
+}
+
 /// A Door: the Floor (`roomId`, the web client's name for a Floor), the Zone and the wall
 /// segment whose `behavior.type` is `door`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,6 +354,13 @@ pub enum ClientOp {
     /// Your connection as the call measures it: `good`, `low` or `very-low`
     /// ([`crate::call::NetworkQuality::wire`]); others see it as your `networkThreshold`.
     SetNetworkThreshold(String),
+    /// A click on interactive furniture (every `behavior.type` but `none`, `customImage` and
+    /// `pictureFrame`). The server does the rest: a sound effect plays for the people near it,
+    /// a drink lands in your hand. Too far away it answers `error` `NOT_IN_FURNITURE_RANGE`.
+    InteractFurniture(FurnitureRef),
+    /// "Open for everyone nearby": the server sends `openApp {furnitureId}` to the people near
+    /// you, whose client opens that furniture's app.
+    PushApp(FurnitureRef),
     /// Lets someone waiting at the door in, or not (admins).
     HandlePendingAccessRequest {
         action: AccessDecision,
@@ -555,6 +570,11 @@ pub enum ServerOp {
     UserProfiles(Value),
     /// One person's new profile, `{firebaseUid, phoneNumber, jobTitle, description}`.
     UpdateUserProfile(Value),
+    /// Someone near you opened a furniture app for everyone (`pushApp`).
+    #[serde(rename_all = "camelCase")]
+    OpenApp {
+        furniture_id: String,
+    },
     #[serde(skip)]
     Unknown {
         op: String,
@@ -580,6 +600,7 @@ const KNOWN_SERVER_OPS: &[&str] = &[
     "sharedCalendar",
     "userProfiles",
     "updateUserProfile",
+    "openApp",
 ];
 
 #[derive(Deserialize)]
@@ -780,6 +801,28 @@ mod tests {
                 ..JoinData::default()
             }),
             r#"{"op":"join","data":{"roomName":"f2","password":"hunter2"}}"#,
+        );
+    }
+
+    #[test]
+    fn round_trips_furniture_ops() {
+        let item = FurnitureRef {
+            furniture_id: "f1".into(),
+            room_id: "floor1".into(),
+        };
+        round_trip(
+            ClientOp::InteractFurniture(item.clone()),
+            r#"{"op":"interactFurniture","data":{"furnitureId":"f1","roomId":"floor1"}}"#,
+        );
+        round_trip(
+            ClientOp::PushApp(item),
+            r#"{"op":"pushApp","data":{"furnitureId":"f1","roomId":"floor1"}}"#,
+        );
+        assert_eq!(
+            ServerOp::parse(r#"{"op":"openApp","data":{"furnitureId":"f9"}}"#).unwrap(),
+            ServerOp::OpenApp {
+                furniture_id: "f9".into()
+            }
         );
     }
 

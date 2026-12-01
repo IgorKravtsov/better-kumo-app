@@ -64,6 +64,8 @@ pub struct FloorInfo {
     /// `privacySettings.type`: `open`, `password` (non-members type a password to enter) or
     /// `closed` (admins and Floor managers only).
     pub privacy: String,
+    /// `features.fog`: the parts of the Floor you cannot hear are dimmed (see [`FloorMap::fog`]).
+    pub fog: bool,
 }
 
 impl FloorInfo {
@@ -100,6 +102,8 @@ pub struct ZoneShape {
     pub mute_on_enter: bool,
     pub background: Option<Tile>,
     pub walls: Vec<Wall>,
+    /// The room's settings, sent back whole when they are edited.
+    pub editor_ids: Vec<String>,
 }
 
 impl ZoneShape {
@@ -138,6 +142,13 @@ pub struct Furniture {
     /// `customText` furniture: the text written on it.
     pub text: Option<String>,
     pub zone_id: Option<String>,
+    /// The catalog item it was placed from (`GET /v1/stockFurniture`).
+    pub stock_furniture_id: String,
+    /// Degrees: 0, 90, 180 or 270.
+    pub rotation: i64,
+    pub allowed_rotations: Vec<i64>,
+    /// `behavior.data`: the link, image, text or tutorial behind interactive furniture.
+    pub data: Value,
 }
 
 impl Furniture {
@@ -149,7 +160,40 @@ impl Furniture {
     pub fn interactive(&self) -> bool {
         !matches!(self.behavior.as_str(), "" | "none")
     }
+
+    /// Kiosks (onboarding stands) are shown to hosts only, as in the web client.
+    pub fn visible_to(&self, host: bool) -> bool {
+        host || self.behavior != "kiosk"
+    }
+
+    /// Under a point: the footprint the web client makes clickable (`width × height` around
+    /// the sprite's centre), or the sprite when the item has no footprint.
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        let (w, h) = if self.width > 0.0 && self.height > 0.0 {
+            (self.width, self.height)
+        } else {
+            (self.img_width, self.img_height)
+        };
+        (x - self.x).abs() <= w / 2.0 && (y - self.y).abs() <= h / 2.0
+    }
 }
+
+/// What the fog leaves clear (the web client's fog, `SpacePage`, 2026-12-01): everything
+/// else on the Floor is covered with black at [`FOG_ALPHA`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fog {
+    /// Fog is off, or there is nothing to dim.
+    Clear,
+    /// In a room: everything outside it.
+    OutsideRoom { x: f64, y: f64, w: f64, h: f64 },
+    /// In the common area of a Floor with a numeric audio range: everything outside the
+    /// circle around you, and every room.
+    Earshot { x: f64, y: f64, r: f64 },
+    /// In the common area of a Floor whose range is `"room"`: the rooms only.
+    Rooms,
+}
+
+pub const FOG_ALPHA: f32 = 0.3;
 
 pub fn depth(elevation: f64, y: f64, height: f64, floor_height: f64) -> f64 {
     (floor_height * elevation + (y + height / 2.0)).floor()
@@ -255,6 +299,45 @@ impl FloorMap {
     pub fn my_door(&self) -> Option<(&ZoneShape, &Wall)> {
         let zone = self.zones.get(self.me()?.zone_id.as_deref()?)?;
         Some((zone, zone.door()?))
+    }
+
+    /// The topmost furniture under a point (the highest depth wins), among what `host` sees.
+    pub fn furniture_at(&self, x: f64, y: f64, host: bool) -> Option<&Furniture> {
+        let height = self.current_floor().map_or(0.0, |f| f.height);
+        self.furniture
+            .iter()
+            .filter(|f| f.visible_to(host) && f.contains(x, y))
+            .max_by(|a, b| a.depth(height).total_cmp(&b.depth(height)))
+    }
+
+    pub fn furniture_by_id(&self, id: &str) -> Option<&Furniture> {
+        self.furniture.iter().find(|f| f.id == id)
+    }
+
+    /// The fog over the Floor, for where I am (`me` is where I am drawn, which runs a little
+    /// behind the server while I walk).
+    pub fn fog(&self, me: Option<(f64, f64)>) -> Fog {
+        let Some(floor) = self.current_floor().filter(|f| f.fog) else {
+            return Fog::Clear;
+        };
+        let Some(avatar) = self.me() else {
+            return Fog::Clear;
+        };
+        if let Some(z) = avatar.zone_id.as_deref().and_then(|z| self.zones.get(z)) {
+            // A room reaching past the Floor's edge is cut at it.
+            return Fog::OutsideRoom {
+                x: z.x,
+                y: z.y,
+                w: z.width.min(floor.width - z.x),
+                h: z.height.min(floor.height - z.y),
+            };
+        }
+        let (x, y) = me.unwrap_or((avatar.x, avatar.y));
+        match floor.audio_range {
+            Some(AudioRange::Distance(r)) => Fog::Earshot { x, y, r },
+            // "room": everyone outside rooms hears everyone there.
+            _ => Fog::Rooms,
+        }
     }
 
     pub fn zone_at(&self, x: f64, y: f64) -> Option<&ZoneShape> {
@@ -473,6 +556,7 @@ fn parse_floor(v: &Value) -> Option<FloorInfo> {
             .as_str()
             .unwrap_or("open")
             .to_string(),
+        fog: v["features"]["fog"].as_bool().unwrap_or(false),
     })
 }
 
@@ -523,6 +607,14 @@ fn parse_zone(id: &str, v: &Value) -> Option<ZoneShape> {
         mute_on_enter: v["muteOnEnter"].as_bool().unwrap_or(false),
         background: tile(&v["backgroundType"], &v["backgroundData"]),
         walls,
+        editor_ids: v["editorIds"]
+            .as_array()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|e| e.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -546,6 +638,16 @@ fn parse_furniture(v: &Value) -> Option<Furniture> {
             .to_string(),
         text: v["behavior"]["data"]["text"].as_str().map(String::from),
         zone_id: v["zoneId"].as_str().map(String::from),
+        stock_furniture_id: v["stockFurnitureId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        rotation: v["rotation"].as_i64().unwrap_or(0),
+        allowed_rotations: v["allowedRotations"]
+            .as_array()
+            .map(|l| l.iter().filter_map(Value::as_i64).collect())
+            .unwrap_or_default(),
+        data: v["behavior"]["data"].clone(),
     })
 }
 
@@ -724,6 +826,94 @@ mod tests {
         ])));
         assert!(map.followers().is_empty());
         assert!(map.following().is_none());
+    }
+
+    #[test]
+    fn fog_follows_where_i_am() {
+        let mut map = FloorMap::default();
+        map.set_config(&json!({"rooms": [
+            {"id": "f1", "width": 1000, "height": 800, "audioRange": 300, "features": {"fog": true}},
+            {"id": "f2", "width": 1000, "height": 800, "audioRange": "room", "features": {"fog": true}},
+            {"id": "f3", "width": 1000, "height": 800, "features": {"fog": false}}
+        ]}));
+        map.apply_zones(&json!({"created": {"z1": {
+            "id": "z1", "x": 800, "y": 0, "width": 400, "height": 400, "muteOnEnter": true,
+            "editorIds": ["u1"]
+        }}}));
+        assert!(map.zones["z1"].mute_on_enter);
+        assert_eq!(map.zones["z1"].editor_ids, vec!["u1".to_string()]);
+        let me = |floor: &str, zone: Option<&str>| {
+            entities(
+                json!([{"id": "me", "type": "user", "self": true, "x": 100, "y": 120,
+                "roomName": floor, "zoneId": zone}]),
+            )
+        };
+        map.apply_entities(&me("f1", None));
+        assert_eq!(
+            map.fog(None),
+            Fog::Earshot {
+                x: 100.0,
+                y: 120.0,
+                r: 300.0
+            }
+        );
+        assert_eq!(
+            map.fog(Some((90.0, 110.0))),
+            Fog::Earshot {
+                x: 90.0,
+                y: 110.0,
+                r: 300.0
+            },
+            "the circle follows the drawn avatar"
+        );
+        map.apply_entities(&me("f1", Some("z1")));
+        assert_eq!(
+            map.fog(None),
+            Fog::OutsideRoom {
+                x: 800.0,
+                y: 0.0,
+                w: 200.0,
+                h: 400.0
+            },
+            "cut at the Floor's edge"
+        );
+        map.apply_entities(&me("f2", None));
+        assert_eq!(map.fog(None), Fog::Rooms);
+        map.apply_entities(&me("f3", None));
+        assert_eq!(map.fog(None), Fog::Clear);
+    }
+
+    #[test]
+    fn finds_furniture_under_a_point() {
+        let mut map = FloorMap::default();
+        map.set_config(&json!({"rooms": [{"id": "f1", "width": 1000, "height": 1000}]}));
+        map.apply_entities(&entities(
+            json!([{"id": "me", "type": "user", "self": true, "roomName": "f1"}]),
+        ));
+        map.set_furniture(&json!({"furniture": [
+            {"id": "rug", "x": 100, "y": 100, "width": 300, "height": 300, "imgWidth": 300,
+             "imgHeight": 300, "elevation": 0, "imageUrl": "u", "behavior": {"type": "none"},
+             "stockFurnitureId": "s-rug", "rotation": 90, "allowedRotations": [0, 90]},
+            {"id": "note", "x": 120, "y": 110, "width": 40, "height": 40, "imgWidth": 60,
+             "imgHeight": 60, "elevation": 3, "imageUrl": "u",
+             "behavior": {"type": "stickyNote", "data": {"text": "Hi"}}},
+            {"id": "kiosk", "x": 400, "y": 400, "width": 40, "height": 40, "imageUrl": "u",
+             "behavior": {"type": "kiosk", "data": {"tutorial": "chat"}}}
+        ]}));
+        assert_eq!(map.furniture_at(120.0, 110.0, false).unwrap().id, "note");
+        assert_eq!(map.furniture_at(0.0, 0.0, false).unwrap().id, "rug");
+        let rug = map.furniture_by_id("rug").unwrap();
+        assert_eq!(
+            (rug.rotation, rug.allowed_rotations.as_slice()),
+            (90, &[0, 90][..])
+        );
+        assert_eq!(rug.stock_furniture_id, "s-rug");
+        assert_eq!(map.furniture_by_id("note").unwrap().data["text"], "Hi");
+        assert!(
+            map.furniture_at(400.0, 400.0, false).is_none(),
+            "kiosks are for hosts"
+        );
+        assert_eq!(map.furniture_at(400.0, 400.0, true).unwrap().id, "kiosk");
     }
 
     #[test]
