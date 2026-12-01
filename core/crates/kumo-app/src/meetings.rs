@@ -58,7 +58,7 @@ fn ask(expression: &str) -> Option<Ask> {
 /// `window.__kumoMeet.tick(capture)`'s answer: `me` and `people` by census key (as the official
 /// app's Daily `user_id`), the people you hear being the ones in the call with you; `zone` is
 /// your Zone's name, empty outside Zones.
-fn tick(view: &CallView, zone: &str, capture: bool, heard: Vec<Heard>) -> Value {
+fn tick(view: &CallView, zone: &str, capturing: usize, heard: Vec<Heard>) -> Value {
     if view.phase != CallPhase::Joined {
         return json!({
             "inCall": false, "me": null, "people": [], "zone": "", "capturing": 0, "chunks": [],
@@ -87,11 +87,6 @@ fn tick(view: &CallView, zone: &str, capture: bool, heard: Vec<Heard>) -> Value 
             }))
         })
         .collect();
-    let capturing = if capture {
-        people.len() + usize::from(view.mic_on && me.is_some())
-    } else {
-        0
-    };
     json!({
         "inCall": true,
         "me": me.map(person),
@@ -124,11 +119,12 @@ impl KumoMeetings {
                 let view = backend.calls.view();
                 let joined = view.phase == CallPhase::Joined;
                 let heard = backend.calls.heard(capture && joined);
+                let capturing = backend.calls.capturing();
                 let zone = backend
                     .space_snapshot_quiet()
                     .map(|s| crate::bridge::call_room_name(&s))
                     .unwrap_or_default();
-                Ok(tick(&view, &zone, capture, heard))
+                Ok(tick(&view, &zone, capturing, heard))
             }
             None => anyhow::bail!(
                 "Kumo does not answer this meetings call: {}",
@@ -221,7 +217,7 @@ mod tests {
                 samples: vec![9],
             },
         ];
-        let t = parse_tick(tick(&joined(), "Kitchen", true, heard)).unwrap();
+        let t = parse_tick(tick(&joined(), "Kitchen", 2, heard)).unwrap();
         assert!(t.in_call);
         assert_eq!(t.me.as_ref().unwrap().id, "me");
         assert_eq!(
@@ -241,9 +237,9 @@ mod tests {
 
     #[test]
     fn out_of_a_call_nobody_is_heard() {
-        let t = parse_tick(tick(&CallView::idle(), "Kitchen", true, Vec::new())).unwrap();
+        let t = parse_tick(tick(&CallView::idle(), "Kitchen", 2, Vec::new())).unwrap();
         assert!(!t.in_call && t.me.is_none() && t.earshot().is_empty());
-        let t = parse_tick(tick(&joined(), "", false, Vec::new())).unwrap();
+        let t = parse_tick(tick(&joined(), "", 0, Vec::new())).unwrap();
         assert_eq!(t.capturing, 0);
     }
 
@@ -269,7 +265,9 @@ mod tests {
             *self.0.lock().unwrap() += 1;
             let value = match ask(e) {
                 Some(Ask::Install) => Value::Bool(true),
-                Some(Ask::Tick { capture }) => tick(&joined(), "Kitchen", capture, Vec::new()),
+                Some(Ask::Tick { capture }) => {
+                    tick(&joined(), "Kitchen", usize::from(capture), Vec::new())
+                }
                 None => Value::Null,
             };
             Box::pin(async move { Ok(value) })

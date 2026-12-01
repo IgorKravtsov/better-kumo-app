@@ -139,6 +139,7 @@ async fn meetings_hear_a_remote_microphone_at_16khz() {
             .all(|c| c.peer_id.as_deref() == Some("peer-anna"))
     );
     assert!(heard.iter().all(|c| c.samples.len() == CHUNK));
+    assert_eq!(engine.capturing(), 1, "Anna's tap; no microphone is on");
     assert!(
         heard.windows(2).all(|w| w[1].at_ms >= w[0].at_ms),
         "in order"
@@ -146,6 +147,7 @@ async fn meetings_hear_a_remote_microphone_at_16khz() {
 
     engine.listen(false);
     tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(engine.capturing(), 0);
     assert!(engine.take_heard().is_empty(), "off: nothing is kept");
 
     engine.remote_track_removed("peer-anna", "cam-audio");

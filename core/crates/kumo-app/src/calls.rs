@@ -31,9 +31,9 @@ pub struct Calls {
     engine: Mutex<Option<Arc<kumo_daily::media::WebRtcEngine>>>,
     #[cfg(feature = "calls")]
     camera: Mutex<Option<crate::camera::Capture>>,
-    /// The last remote frame shown per person, to skip ones already shown.
+    /// The last remote frame shown per tile (and `screen:<peer>`), to skip ones already shown.
     #[cfg(feature = "calls")]
-    seen: Mutex<std::collections::HashMap<String, usize>>,
+    seen: Mutex<std::collections::HashMap<String, u64>>,
     screen: std::sync::atomic::AtomicBool,
     /// A phone took the call over (the Relay's handoff); Kumo stays out until it gives it back.
     handed_off: std::sync::atomic::AtomicBool,
@@ -87,6 +87,13 @@ impl Calls {
             let Ok(mut seen) = self.seen.lock() else {
                 return out;
             };
+            seen.retain(|key, _| match key.strip_prefix("screen:") {
+                Some(peer) => view
+                    .tiles
+                    .iter()
+                    .any(|t| t.participant_id.as_deref() == Some(peer)),
+                None => view.tiles.iter().any(|t| t.key == *key),
+            });
             let engine = self.engine.lock().ok().and_then(|e| e.clone());
             if let Some(engine) = engine {
                 for tile in view.tiles.iter().filter(|t| t.has_camera && !t.is_local) {
@@ -96,8 +103,7 @@ impl Calls {
                     let Some(frame) = engine.latest_frame(peer, "cam-video") else {
                         continue;
                     };
-                    let id = Arc::as_ptr(&frame.data) as usize;
-                    if seen.insert(tile.key.clone(), id) == Some(id) {
+                    if seen.insert(tile.key.clone(), frame.seq) == Some(frame.seq) {
                         continue;
                     }
                     if let Some((side, px)) =
@@ -117,8 +123,7 @@ impl Calls {
     }
 
     /// The call's audio for meetings, 16 kHz mono, by Daily participant (`None`: you), since
-    /// the last poll. `capture` keeps the taps running; `false` stops them. Nothing before
-    /// libwebrtc's engine exists (no call yet).
+    /// the last poll. `capture` keeps the taps running; `false` stops them.
     pub fn heard(&self, capture: bool) -> Vec<crate::meetings::Heard> {
         #[cfg(feature = "calls")]
         {
@@ -141,6 +146,19 @@ impl Calls {
             let _ = capture;
             Vec::new()
         }
+    }
+
+    /// How many voices meetings capture now (remote people and your microphone).
+    pub fn capturing(&self) -> usize {
+        #[cfg(feature = "calls")]
+        return self
+            .engine
+            .lock()
+            .ok()
+            .and_then(|e| e.clone())
+            .map_or(0, |e| e.capturing());
+        #[cfg(not(feature = "calls"))]
+        0
     }
 
     pub fn sharing_screen(&self) -> bool {
@@ -387,10 +405,9 @@ impl Calls {
         {
             let engine = self.engine.lock().ok().and_then(|e| e.clone())?;
             let frame = engine.latest_frame(peer, "screen-video")?;
-            let id = Arc::as_ptr(&frame.data) as usize;
             let key = format!("screen:{peer}");
             if let Ok(mut seen) = self.seen.lock()
-                && seen.insert(key, id) == Some(id)
+                && seen.insert(key, frame.seq) == Some(frame.seq)
             {
                 return None;
             }

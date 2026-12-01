@@ -22,6 +22,9 @@ use crate::pcm::{Chunker, PcmChunk, RATE, Resampler, f32_to_i16};
 pub const STALE_MS: i64 = 5_000;
 /// At most this many chunks wait for the consumer (5 minutes of one voice).
 const KEEP: usize = 3_000;
+/// A microphone that could not be opened is tried again after this long (or when the
+/// microphone changes or is turned on again).
+const MIC_RETRY_MS: i64 = 30_000;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -35,6 +38,8 @@ struct Shared {
     polled_ms: AtomicI64,
     /// The call's microphone is open and on.
     mic_live: AtomicBool,
+    /// When the microphone last failed to open (0: it has not).
+    mic_failed_ms: AtomicI64,
     out: Mutex<VecDeque<PcmChunk>>,
 }
 
@@ -133,12 +138,33 @@ impl Listener {
         let Ok(mut mic) = self.mic.lock() else {
             return;
         };
+        let failed = self.shared.mic_failed_ms.load(Ordering::Acquire);
         if !want {
             *mic = None;
-        } else if !mic.as_ref().is_some_and(Mic::running) {
+        } else if !mic.as_ref().is_some_and(Mic::running)
+            && (failed == 0 || now_ms() - failed >= MIC_RETRY_MS)
+        {
             let name = self.mic_name.lock().ok().and_then(|n| n.clone());
             *mic = Some(open_mic(name, self.shared.clone()));
         }
+    }
+
+    /// How many voices are being captured now: live taps on remote tracks, and your
+    /// microphone while it is open.
+    pub fn capturing(&self) -> usize {
+        if !self.listening() {
+            return 0;
+        }
+        let taps = self
+            .taps
+            .lock()
+            .map(|t| t.values().filter(|t| !t.is_finished()).count())
+            .unwrap_or(0);
+        let mic = self
+            .mic
+            .lock()
+            .is_ok_and(|m| m.as_ref().is_some_and(Mic::running));
+        taps + usize::from(mic)
     }
 
     /// The chunks heard since the last call.
@@ -229,7 +255,11 @@ impl Listener {
     }
 
     pub fn set_mic_live(&self, live: bool) {
-        self.shared.mic_live.store(live, Ordering::Release);
+        let was = self.shared.mic_live.swap(live, Ordering::AcqRel);
+        if live && !was {
+            // Turned on again: worth another try.
+            self.shared.mic_failed_ms.store(0, Ordering::Release);
+        }
         self.sync_mic();
     }
 
@@ -238,6 +268,7 @@ impl Listener {
         if let Ok(mut n) = self.mic_name.lock() {
             *n = name;
         }
+        self.shared.mic_failed_ms.store(0, Ordering::Release);
         if let Ok(mut mic) = self.mic.lock() {
             *mic = None;
         }
@@ -266,7 +297,10 @@ fn open_mic(name: Option<String>, shared: Arc<Shared>) -> Mic {
                     }
                     drop(stream);
                 }
-                Err(e) => eprintln!("kumo: meetings cannot hear the microphone: {e}"),
+                Err(e) => {
+                    shared.mic_failed_ms.store(now_ms(), Ordering::Release);
+                    eprintln!("kumo: meetings cannot hear the microphone: {e}");
+                }
             }
             done_flag.store(true, Ordering::Release);
         });

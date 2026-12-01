@@ -182,7 +182,7 @@ struct Task {
 }
 
 enum Reconnect {
-    Done(Ws, Ack),
+    Done(Box<Ws>, Ack),
     Left(oneshot::Sender<()>),
     Failed(String),
 }
@@ -280,7 +280,7 @@ impl Task {
                     let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(None)).await;
                     match self.reconnect(&mut commands).await {
                         Reconnect::Done(new_ws, ack) => {
-                            ws = new_ws;
+                            ws = *new_ws;
                             // The ack's presences are everyone there now; the call replaces
                             // its roster with them.
                             let _ = self.events.send(SignalEvent::Reconnected(ack));
@@ -333,7 +333,7 @@ impl Task {
                         .send(Message::text(proto::frame(SIG_PRESENCE, p, None)))
                         .await;
                 }
-                Reconnect::Done(ws, ack)
+                Reconnect::Done(Box::new(ws), ack)
             }
             Err(e) => Reconnect::Failed(e.to_string()),
         }

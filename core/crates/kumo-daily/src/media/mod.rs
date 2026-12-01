@@ -5,7 +5,8 @@
 //!   control — libwebrtc's defaults for device tracks).
 //! - Remote audio: played by the same audio device module (mixed, echo-cancelled against
 //!   the microphone).
-//! - Remote video: decoded frames converted to RGBA for the UI ([`WebRtcEngine::latest_frame`]).
+//! - Remote video: the newest decoded frame, converted to RGBA when the UI asks for it
+//!   ([`WebRtcEngine::latest_frame`]).
 //! - Camera: libwebrtc has no camera capture; the app pushes frames
 //!   ([`WebRtcEngine::push_camera_frame`]).
 //! - Screen: libwebrtc's desktop capturer.
@@ -62,9 +63,41 @@ pub struct AudioDevice {
 /// A decoded video frame, RGBA (8 bits per channel, row-major, no padding).
 #[derive(Debug, Clone)]
 pub struct RgbaFrame {
+    /// Unique and increasing across every remote frame: a new number is a new frame.
+    pub seq: u64,
     pub width: u32,
     pub height: u32,
     pub data: Arc<Vec<u8>>,
+}
+
+/// Numbers remote frames ([`RgbaFrame::seq`]).
+static FRAME_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A remote track's newest frame: kept as decoded, converted to RGBA only when asked for
+/// (most frames are never shown: the UI polls slower than cameras send).
+#[derive(Default)]
+struct Latest {
+    seq: u64,
+    native: Option<libwebrtc::video_frame::BoxVideoBuffer>,
+    rgba: Option<RgbaFrame>,
+}
+
+impl Latest {
+    fn rgba(&mut self) -> Option<RgbaFrame> {
+        if let Some(buffer) = self.native.take() {
+            let (w, h) = (buffer.width(), buffer.height());
+            let mut data = vec![0u8; (w * h * 4) as usize];
+            // libyuv's "ABGR" is R, G, B, A in memory.
+            buffer.to_argb(VideoFormatType::ABGR, &mut data, w * 4, w as i32, h as i32);
+            self.rgba = Some(RgbaFrame {
+                seq: self.seq,
+                width: w,
+                height: h,
+                data: Arc::new(data),
+            });
+        }
+        self.rgba.clone()
+    }
 }
 
 /// Something on the computer that can be shared: a whole screen or one window.
@@ -97,7 +130,7 @@ struct LocalTrack {
 }
 
 struct RemoteVideo {
-    latest: Arc<Mutex<Option<RgbaFrame>>>,
+    latest: Arc<Mutex<Latest>>,
     task: JoinHandle<()>,
 }
 
@@ -238,6 +271,11 @@ impl WebRtcEngine {
         self.heard.listen(on);
     }
 
+    /// How many voices [`Self::listen`] captures now (remote people and your microphone).
+    pub fn capturing(&self) -> usize {
+        self.heard.capturing()
+    }
+
     /// The audio heard since the last call, oldest first.
     pub fn take_heard(&self) -> Vec<crate::pcm::PcmChunk> {
         self.heard.take()
@@ -256,7 +294,7 @@ impl WebRtcEngine {
     pub fn latest_frame(&self, peer_id: &str, media_tag: &str) -> Option<RgbaFrame> {
         let videos = self.remote_video.lock().expect("remote video");
         let video = videos.get(&(peer_id.to_string(), media_tag.to_string()))?;
-        video.latest.lock().expect("frame").clone()
+        video.latest.lock().expect("frame").rgba()
     }
 
     /// Feeds a camera frame (RGBA) to the camera tracks, when the camera is on.
@@ -575,24 +613,18 @@ impl MediaEngine for WebRtcEngine {
                 return;
             }
         };
-        let latest = Arc::new(Mutex::new(None));
+        let latest = Arc::new(Mutex::new(Latest::default()));
         let (slot, key) = (latest.clone(), (peer_id.to_string(), media_tag.to_string()));
         let listener = self.listener.lock().expect("listener").clone();
         let (peer, tag) = key.clone();
         let task = self.runtime.spawn(async move {
             let mut stream = NativeVideoStream::new(video);
             while let Some(frame) = stream.next().await {
-                let (w, h) = (frame.buffer.width(), frame.buffer.height());
-                let mut data = vec![0u8; (w * h * 4) as usize];
-                // libyuv's "ABGR" is R, G, B, A in memory.
-                frame
-                    .buffer
-                    .to_argb(VideoFormatType::ABGR, &mut data, w * 4, w as i32, h as i32);
-                *slot.lock().expect("frame") = Some(RgbaFrame {
-                    width: w,
-                    height: h,
-                    data: Arc::new(data),
-                });
+                *slot.lock().expect("frame") = Latest {
+                    seq: FRAME_SEQ.fetch_add(1, Ordering::Relaxed),
+                    native: Some(frame.buffer),
+                    rgba: None,
+                };
                 if let Some(listener) = &listener {
                     listener(&peer, &tag);
                 }
