@@ -15,12 +15,21 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const FIRST_CHECK: Duration = Duration::from_secs(20);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const STAGING: &str = ".better-kumo-update-";
+/// pacman keeps each installed package in var/lib/pacman/local/<name>-<version>-<release>.
+const PACMAN_PREFIX: &str = "better-kumo-bin-";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Install {
-    MacApp { bundle: PathBuf, homebrew: bool },
-    Folder { dir: PathBuf },
+    MacApp {
+        bundle: PathBuf,
+        homebrew: bool,
+    },
+    Folder {
+        dir: PathBuf,
+    },
     Apt,
+    /// The AUR package `better-kumo-bin` (packaging/arch), also in /usr/bin.
+    Pacman,
     Source,
 }
 
@@ -60,7 +69,13 @@ impl Install {
             };
         }
         if cfg!(target_os = "linux") && exe == root.join("usr/bin/better-kumo") {
-            return Self::Apt;
+            let pacman =
+                std::fs::read_dir(root.join("var/lib/pacman/local")).is_ok_and(|mut dir| {
+                    dir.any(|e| {
+                        e.is_ok_and(|e| e.file_name().to_string_lossy().starts_with(PACMAN_PREFIX))
+                    })
+                });
+            return if pacman { Self::Pacman } else { Self::Apt };
         }
         match exe.parent() {
             Some(dir) => Self::Folder { dir: dir.into() },
@@ -103,6 +118,8 @@ impl Install {
                 Some("brew update && brew upgrade --cask better-kumo")
             }
             Self::Apt => Some("sudo apt update && sudo apt install --only-upgrade better-kumo"),
+            // yay reads the AUR afresh; no -y, which would be a partial upgrade of the system.
+            Self::Pacman => Some("yay -S --needed better-kumo-bin"),
             _ => None,
         }
     }
@@ -111,7 +128,7 @@ impl Install {
     fn installed_executable(&self) -> Option<PathBuf> {
         match self {
             Self::MacApp { bundle, .. } => Some(bundle.join("Contents/MacOS/better-kumo")),
-            Self::Apt => Some("/usr/bin/better-kumo".into()),
+            Self::Apt | Self::Pacman => Some("/usr/bin/better-kumo".into()),
             Self::Folder { dir } => Some(dir.join(folder_executable())),
             Self::Source => None,
         }
@@ -130,7 +147,7 @@ impl Install {
                     pid,
                 ],
             },
-            Self::Folder { .. } | Self::Apt => Relaunch {
+            Self::Folder { .. } | Self::Apt | Self::Pacman => Relaunch {
                 program: self.installed_executable()?,
                 args: vec!["--after-update".into(), pid],
             },
@@ -144,7 +161,7 @@ impl Install {
             Self::MacApp { bundle, .. } => bundle.parent().map(Path::to_path_buf),
             Self::Folder { dir } => Some(dir.clone()),
             Self::Apt => Some(std::env::temp_dir()),
-            Self::Source => None,
+            Self::Pacman | Self::Source => None,
         }
     }
 }
@@ -495,11 +512,16 @@ impl Updater {
                 Err(_) => false,
             }
         } else {
-            let terminals: [(&str, &[&str]); 5] = [
+            let terminals: [(&str, &[&str]); 9] = [
                 ("x-terminal-emulator", &["-e"]),
+                // The freedesktop way, which Omarchy (Hyprland) points at its terminal.
+                ("xdg-terminal-exec", &[]),
                 ("gnome-terminal", &["--"]),
                 ("konsole", &["-e"]),
                 ("xfce4-terminal", &["-x"]),
+                ("alacritty", &["-e"]),
+                ("ghostty", &["-e"]),
+                ("kitty", &[]),
                 ("xterm", &["-e"]),
             ];
             terminals.iter().any(|(terminal, flag)| {
@@ -746,6 +768,7 @@ fn put_in_place(install: &Install, file: &Path) -> anyhow::Result<()> {
                 ),
             }
         }
+        Install::Pacman => bail!("an AUR install updates with yay"),
         Install::Source => bail!("a build from source updates with git pull"),
     }
 }
@@ -1021,6 +1044,20 @@ mod tests {
         assert_eq!(Install::detect(&exe, root.path()), Install::Apt);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_aur_package_lives_in_usr_bin_too() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("usr/bin/better-kumo");
+        let local = root.path().join("var/lib/pacman/local");
+        std::fs::create_dir_all(local.join("kumo-mcp-bin-0.2.28-1")).unwrap();
+        assert_eq!(Install::detect(&exe, root.path()), Install::Apt);
+        std::fs::create_dir_all(local.join("better-kumo-bin-0.2.28-1")).unwrap();
+        assert_eq!(Install::detect(&exe, root.path()), Install::Pacman);
+        assert!(Install::Pacman.downloads_only("0.2.29"));
+        assert!(!Install::Pacman.installs_by_itself());
+    }
+
     #[test]
     fn package_managers_get_their_own_command() {
         assert_eq!(
@@ -1034,6 +1071,10 @@ mod tests {
         assert_eq!(
             brew.terminal_command(),
             Some("brew update && brew upgrade --cask better-kumo")
+        );
+        assert_eq!(
+            Install::Pacman.terminal_command(),
+            Some("yay -S --needed better-kumo-bin")
         );
         let folder = Install::Folder { dir: "/opt".into() };
         assert_eq!(folder.terminal_command(), None);

@@ -81,7 +81,7 @@ pub struct AgentsView {
 pub struct SettingsView {
     pub start_at_login: bool,
     pub keep_kumospace_open: bool,
-    /// None: this install cannot update itself (APT, a build from source).
+    /// None: this install cannot update itself (APT, the AUR, a build from source).
     pub auto_update: Option<bool>,
 }
 

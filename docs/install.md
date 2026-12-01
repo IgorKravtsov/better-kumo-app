@@ -458,7 +458,7 @@ installer and the zip into `dist\`.
 1. **Install Kumospace** as its AppImage from kumospace.com, e.g. into `~/Applications`. Better Kumo looks for
    `kumospace*.AppImage` in `~/Applications`, `~/Downloads` and your home folder, and for `/opt/Kumospace/kumospace`,
    `/usr/bin/kumospace` and `~/.local/bin/kumospace`. Elsewhere, set `KUMOSPACE_PATH=/path/to/Kumospace.AppImage`.
-2. **Install Better Kumo**, one of three ways:
+2. **Install Better Kumo**, one of four ways:
    - **APT** (Ubuntu, Debian, Mint, Pop!_OS; updates come with `sudo apt upgrade`):
 
      ```sh
@@ -472,6 +472,18 @@ installer and the zip into `dist\`.
      It installs `better-kumo` with its libraries and adds *Better Kumo* to the app menu.
    - **A `.deb` file:** download `better-kumo_<version>_amd64.deb` from the release, then
      `sudo apt install ./better-kumo_<version>_amd64.deb`. It doesn't update by itself.
+   - **Arch Linux, Omarchy, Manjaro, EndeavourOS** (the AUR; updates come with `yay`):
+
+     ```sh
+     yay -S better-kumo-bin
+     ```
+
+     It installs `better-kumo` and `kumo-mcp` into `/usr/bin` with their libraries and adds *Better Kumo* to the app
+     menu. `paru -S better-kumo-bin` works the same. For a server without a desktop, `yay -S kumo-mcp-bin` installs
+     only `kumo-mcp` (§6.6), without GTK or WebKitGTK. Without an AUR helper, build the same package from this
+     repository: `git clone https://github.com/IgorKravtsov/better-kumo-app && cd better-kumo-app/packaging/arch &&
+     makepkg -si` (it builds nothing, it downloads the release's tarball). For the Kumospace AppImage also
+     `sudo pacman -S fuse2`. Omarchy and other Hyprland desktops: see the notes below.
    - **The tarball** (other distributions): install the libraries, then unpack the binary:
 
      ```sh
@@ -492,6 +504,25 @@ Better Kumo's windows need WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), which the APT 
 them is named `…-webkit.tar.gz`: a tarball install of an earlier version does not find it, so install the library and
 that tarball by hand once. From then on a tarball install refuses to update itself while a library the new version
 needs is missing, and names it.
+
+**Omarchy and other Hyprland (Wayland) desktops.** Better Kumo runs natively on Wayland; what differs from GNOME or KDE:
+
+- **The tray icon** is in Waybar, whose `tray` module shows StatusNotifierItem icons, which Better Kumo uses (through
+  libayatana-appindicator). Omarchy's Waybar has it; when it keeps tray icons behind a small arrow, click that arrow.
+  If your own Waybar config has no `"tray"` in a `modules-…` list, add it. Without a bar with a tray Better Kumo still
+  runs (the relay, notifications to the phone), but its menu is out of reach; quit it with `pkill better-kumo`.
+- **Start at login** writes `~/.config/autostart/better-kumo.desktop`. Omarchy starts Hyprland with `uwsm`, which runs
+  those entries. On a Hyprland that does not, add `exec-once = better-kumo` to `~/.config/hypr/hyprland.conf` (on
+  Omarchy: `~/.config/hypr/autostart.conf`) instead.
+- **The Settings and Setup guide windows** are tiled like any other window, and Wayland does not let Better Kumo put
+  them back where they were (it still remembers their size). To have them float, add a window rule for their class,
+  which `hyprctl clients` shows while one is open.
+- **Blank Settings window** (seen with some NVIDIA drivers in WebKitGTK): start it as
+  `WEBKIT_DISABLE_DMABUF_RENDERER=1 better-kumo`.
+- **Update in Terminal** opens your terminal through `xdg-terminal-exec` (Omarchy's default) or Alacritty, Ghostty,
+  kitty and the other usual ones, and runs `yay -S --needed better-kumo-bin`.
+- **Kumospace** runs as an AppImage under XWayland, which is fine: Better Kumo talks to it over its debugging port,
+  not through the display. AppImages need `fuse2`.
 
 To build it yourself: `sudo apt install libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libwebkit2gtk-4.1-dev`, install Rust from
 rustup.rs, then `cargo build --release -p kumo-desktop` in `core/`. The program is `core/target/release/better-kumo`.
@@ -684,7 +715,7 @@ to be running).
 | macOS zip | `/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp` |
 | Windows installer | `%LOCALAPPDATA%\Programs\Better Kumo\kumo-mcp.exe` |
 | Windows zip | `kumo-mcp.exe` next to `Better Kumo.exe` |
-| APT, Linux tarball | `/usr/bin/kumo-mcp`, or next to `better-kumo` |
+| APT, AUR, Linux tarball | `/usr/bin/kumo-mcp`, or next to `better-kumo` |
 | From source | `scripts/install-mcp.sh` (builds it into `~/.local/bin/kumo-mcp`) |
 
 **Sign in.** The first time it starts, it takes the sign-in from Kumospace desktop (started by Better Kumo, with the
@@ -1040,6 +1071,7 @@ bell means off.
 | Better Kumo from a release (macOS, Windows x64, Linux x64) | **Update to … and restart** in its menu (see below) |
 | Better Kumo, Homebrew | **Update in Terminal** in its menu, or `brew upgrade --cask better-kumo`, then start it again |
 | Better Kumo, APT | **Update in Terminal** in its menu, or `sudo apt update && sudo apt upgrade`, then start it again |
+| Better Kumo, AUR (Arch, Omarchy) | **Update in Terminal** in its menu, or `yay -Syu`, then start it again |
 | Better Kumo, by hand | Quit it, replace the app with the one from the new release (or your own build), start it again |
 | Relay as a service (§6.4) | `git pull && scripts/install-relay.sh` (on the office Mac) |
 | `kumo-mcp` from source (§6.6) | `git pull && scripts/install-mcp.sh` |
@@ -1054,7 +1086,10 @@ Updates keep sign-in, chat cache and settings on all platforms.
 - **macOS**: it replaces `Better Kumo.app` where it is, so that folder must be writable (it is for `/Applications` on an admin account), and the app must not run straight from the downloaded zip (move it to Applications first). There is no "Open Anyway" step this time, because the app downloaded the file itself, not a browser. If macOS asks, allow Better Kumo under System Settings → Privacy & Security → App Management. The app has no Apple certificate, so macOS may ask again for permissions such as the microphone after an update.
 - **Windows**: it replaces `Better Kumo.exe` and `kumo-mcp.exe` in their folder; the old files are cleaned up by a later start once they are a day old.
 - **Linux, APT**: it installs the `.deb` with `apt-get`, asking for your password in a system prompt.
-- **Homebrew and APT** also get **Update in Terminal**, which opens a terminal running the package manager command and restarts Better Kumo if that installed a newer version. Right after a release the repository may not have it yet; the terminal then says so. With Homebrew, macOS may ask for "Open Anyway" again after a terminal update, because Homebrew marks its downloads as from the internet. The in-app button and automatic updates work too: the cask is marked `auto_updates`, so a plain `brew upgrade` updates Better Kumo only when it is behind and leaves alone a copy that already updated itself.
+- **Arch Linux, AUR**: the menu shows **Version 0.x.y is out** (it opens the release page) and **Update in Terminal**,
+  which runs `yay -S --needed better-kumo-bin`; Better Kumo does not replace files pacman owns. The AUR package
+  follows a release within minutes of it.
+- **Homebrew, APT and the AUR** also get **Update in Terminal**, which opens a terminal running the package manager command and restarts Better Kumo if that installed a newer version. Right after a release the repository may not have it yet; the terminal then says so. With Homebrew, macOS may ask for "Open Anyway" again after a terminal update, because Homebrew marks its downloads as from the internet. The in-app button and automatic updates work too: the cask is marked `auto_updates`, so a plain `brew upgrade` updates Better Kumo only when it is behind and leaves alone a copy that already updated itself.
 - Other computers (a build from source, ARM Linux or Windows) get a link to the release page instead.
 
 ## 9. Uninstalling
@@ -1064,6 +1099,8 @@ Updates keep sign-in, chat cache and settings on all platforms.
 - **Better Kumo from Homebrew:** turn off *Start at login*, quit it, then `brew uninstall --cask --zap better-kumo`.
 - **Better Kumo from APT:** turn off *Start at login*, quit it, then `sudo apt remove better-kumo`; also
   `sudo rm /etc/apt/sources.list.d/better-kumo.list /usr/share/keyrings/better-kumo.gpg` to drop the repository.
+- **Better Kumo from the AUR:** turn off *Start at login*, quit it, then `sudo pacman -Rns better-kumo-bin` (or
+  `kumo-mcp-bin`).
 - **Better Kumo from the Windows installer:** Settings → Apps → Installed apps → *Better Kumo* → Uninstall. It stops
   the app and removes its login entry; your settings and relay data stay (§6.1 lists the folders, delete them too for
   a clean slate).
@@ -1093,7 +1130,7 @@ Updates keep sign-in, chat cache and settings on all platforms.
 | iPhone widget: "Pair a relay in the app" | Open Better Kumo once after pairing so the widget gets the relay settings; then remove and re-add the widget. |
 | iPhone widget: "Relay unreachable" | The phone can't reach the office computer: Tailscale off, the computer asleep, or Better Kumo not running. |
 | Windows: no tray icon | It is hidden: click **^** next to the clock. Check Task Manager that `Better Kumo.exe` runs. |
-| Linux: no tray icon | The desktop has no tray: on GNOME enable the *AppIndicator* extension; install `libayatana-appindicator3-1`. Run `better-kumo --foreground` in a terminal to see errors. |
+| Linux: no tray icon | The desktop has no tray: on GNOME enable the *AppIndicator* extension; on Hyprland (Omarchy) the bar needs a tray, see the Omarchy notes in §6.1; install `libayatana-appindicator3-1` (Arch: `libayatana-appindicator`). Run `better-kumo --foreground` in a terminal to see errors. |
 | "Kumospace: not installed" (Windows, Linux) | Kumospace is in a place Better Kumo doesn't look: set `KUMOSPACE_PATH` to the Kumospace program or AppImage (§6.1). |
 | iPhone: "Untrusted Developer" | Settings → General → VPN & Device Management → Trust. |
 | iPhone: app stops opening after a week | Free team expiry, re-run the iOS script. |

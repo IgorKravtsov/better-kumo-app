@@ -495,3 +495,49 @@ jobs:
       - name: Remove deploy key
         if: always()
         run: rm -f ~/.ssh/tap
+
+  aur:
+    name: AUR package
+    needs: release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+          path: dist
+      - name: Point the PKGBUILD at this release
+        run: packaging/arch/update.sh "${VERSION#v}" "dist/Better-Kumo-Linux-x64-${VERSION#v}-webkit.tar.gz"
+      - name: Build, check with namcap and install in Arch Linux
+        # Downloads the files from the release published above, as an AUR user would. Writes .SRCINFO.
+        run: docker run --rm -v "$PWD/packaging/arch:/pkg" archlinux:base-devel /pkg/check.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aur
+          path: |
+            packaging/arch/PKGBUILD
+            packaging/arch/.SRCINFO
+      - name: Push to the AUR
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          # Off until the secret is added: the private SSH key of the AUR account that maintains better-kumo-bin.
+          if [ -z "$AUR_SSH_KEY" ]; then
+            echo "::notice::AUR_SSH_KEY is not set, the AUR was not updated; the PKGBUILD is in the job's aur artifact"
+            exit 0
+          fi
+          v="${VERSION#v}"
+          mkdir -p ~/.ssh && printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur && chmod 600 ~/.ssh/aur
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o StrictHostKeyChecking=accept-new"
+          # Cloning a package that does not exist yet gives an empty repository; the first push creates it.
+          git clone --quiet ssh://aur@aur.archlinux.org/better-kumo-bin.git aur
+          cp packaging/arch/PKGBUILD packaging/arch/.SRCINFO aur/
+          cd aur
+          git add PKGBUILD .SRCINFO
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Update to ${v}" || exit 0
+          # The AUR accepts only its master branch.
+          git push -q origin HEAD:master
+      - name: Remove the AUR key
+        if: always()
+        run: rm -f ~/.ssh/aur
