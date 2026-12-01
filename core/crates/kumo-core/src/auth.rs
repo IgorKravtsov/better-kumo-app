@@ -180,6 +180,24 @@ impl FirebaseAuth {
         })
     }
 
+    /// Sets the account's `photoURL`, as the Firebase SDK's `updateProfile` does.
+    pub async fn update_photo_url(
+        &self,
+        api_key: &str,
+        id_token: &str,
+        photo_url: &str,
+    ) -> Result<()> {
+        let url = format!("{IDENTITY_TOOLKIT}/accounts:update?key={api_key}");
+        let res = self
+            .http
+            .post(url)
+            .json(&update_profile_body(id_token, photo_url))
+            .send()
+            .await?;
+        let _: serde_json::Value = parse_firebase(res).await?;
+        Ok(())
+    }
+
     pub async fn refresh(&self, session: &AuthSession) -> Result<AuthSession> {
         let url = format!("{SECURE_TOKEN}?key={}", session.api_key);
         let body = serde_json::json!({
@@ -206,6 +224,10 @@ pub struct PasswordCredentials<'a> {
     pub api_key: &'a str,
     pub email: &'a str,
     pub password: &'a str,
+}
+
+fn update_profile_body(id_token: &str, photo_url: &str) -> serde_json::Value {
+    serde_json::json!({ "idToken": id_token, "photoUrl": photo_url, "returnSecureToken": true })
 }
 
 fn expires_in_ms(raw: &str) -> u64 {
@@ -307,6 +329,20 @@ impl Auth {
         self.token(true).await
     }
 
+    /// Sets the signed-in account's photo, then takes a fresh token that carries it.
+    pub async fn update_photo_url(&self, photo_url: &str) -> Result<()> {
+        let token = self.id_token().await?;
+        let api_key = self
+            .session()
+            .await
+            .map(|s| s.api_key)
+            .ok_or(CoreError::NotSignedIn)?;
+        self.firebase
+            .update_photo_url(&api_key, &token, photo_url)
+            .await?;
+        self.refreshed_id_token().await.map(|_| ())
+    }
+
     async fn token(&self, force: bool) -> Result<String> {
         let mut guard = self.current.lock().await;
         let session = guard.as_ref().ok_or(CoreError::NotSignedIn)?;
@@ -346,6 +382,14 @@ mod tests {
         assert!(!session(1_000_000, Some("t")).needs_refresh(800_000));
         assert!(session(1_000_000, Some("t")).needs_refresh(900_000));
         assert!(session(u64::MAX, None).needs_refresh(0));
+    }
+
+    #[test]
+    fn photo_update_body_matches_the_sdk() {
+        assert_eq!(
+            update_profile_body("tok", "https://x/y.jpg"),
+            serde_json::json!({"idToken": "tok", "photoUrl": "https://x/y.jpg", "returnSecureToken": true})
+        );
     }
 
     #[tokio::test]

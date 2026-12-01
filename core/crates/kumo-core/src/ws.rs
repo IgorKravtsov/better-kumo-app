@@ -310,6 +310,44 @@ pub enum ClientOp {
         #[serde(rename = "userId")]
         user_id: String,
     },
+    /// Tells the space your new name or photo (`{displayName?, avatarUrl?}`).
+    UpdateUser(UserUpdate),
+    /// Today's events of your connected calendar, as `GET /v1/calendar/events` returned them.
+    UploadSelfCalendar {
+        events: Vec<serde_json::Value>,
+    },
+    /// The meeting you are in now; without `calendarEvent` when there is none.
+    SetCensusCalendarEvent {
+        #[serde(
+            rename = "calendarEvent",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        calendar_event: Option<crate::calendar::CensusCalendarEvent>,
+    },
+    /// Lets someone waiting at the door in, or not (admins).
+    HandlePendingAccessRequest {
+        action: AccessDecision,
+        /// Their census id.
+        #[serde(rename = "userId")]
+        user_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessDecision {
+    Approve,
+    Deny,
 }
 
 impl ClientOp {
@@ -346,6 +384,12 @@ pub struct CensusUser {
     pub zone_id: Option<String>,
     pub room_name: Option<String>,
     pub is_self: Option<bool>,
+    /// `pendingApproval` while the person waits to be let into the space.
+    pub connection_status: Option<String>,
+    /// The meeting they are in (`setCensusCalendarEvent`); one Kumo cannot read is left out
+    /// rather than failing the whole census frame.
+    #[serde(default, deserialize_with = "crate::calendar::lenient")]
+    pub calendar_event: Option<crate::calendar::CensusCalendarEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -477,6 +521,12 @@ pub enum ServerOp {
     PlaySound(Value),
     BroadcastStarted(BroadcastStarted),
     BroadcastEnded(Option<Value>),
+    /// Everyone's events of today, `{firebaseUid: [event]}`.
+    SharedCalendar(Value),
+    /// Everyone's profile fields, `{firebaseUid: {phoneNumber, jobTitle, description}}`.
+    UserProfiles(Value),
+    /// One person's new profile, `{firebaseUid, phoneNumber, jobTitle, description}`.
+    UpdateUserProfile(Value),
     #[serde(skip)]
     Unknown {
         op: String,
@@ -499,6 +549,9 @@ const KNOWN_SERVER_OPS: &[&str] = &[
     "playSound",
     "broadcastStarted",
     "broadcastEnded",
+    "sharedCalendar",
+    "userProfiles",
+    "updateUserProfile",
 ];
 
 #[derive(Deserialize)]

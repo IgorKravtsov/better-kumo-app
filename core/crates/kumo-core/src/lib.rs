@@ -1,6 +1,8 @@
+pub mod admin;
 pub mod api;
 pub mod app_session;
 pub mod auth;
+pub mod calendar;
 pub mod call;
 pub mod channel;
 pub mod chat;
@@ -10,6 +12,7 @@ pub mod desktop;
 pub mod error;
 pub mod events;
 pub mod http;
+pub mod profile;
 pub mod sendbird;
 pub mod session_file;
 pub mod space;

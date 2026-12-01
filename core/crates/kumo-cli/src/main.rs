@@ -716,6 +716,17 @@ fn summarize(op: &ServerOp) -> String {
             "broadcastEnded {}",
             v.as_ref().map(|v| v.to_string()).unwrap_or_default()
         ),
+        ServerOp::SharedCalendar(v) => format!(
+            "sharedCalendar {} people",
+            v.as_object().map_or(0, |m| m.len())
+        ),
+        ServerOp::UserProfiles(v) => {
+            format!("userProfiles {}", v.as_object().map_or(0, |m| m.len()))
+        }
+        ServerOp::UpdateUserProfile(v) => format!(
+            "updateUserProfile {}",
+            v["firebaseUid"].as_str().unwrap_or("?")
+        ),
         ServerOp::Unknown { op } => format!("unknown op {op}"),
     }
 }

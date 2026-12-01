@@ -83,6 +83,7 @@ impl KumoApi {
             let builder = match endpoint.method() {
                 HttpMethod::Get => self.http.get(url.clone()),
                 HttpMethod::Post => self.http.post(url.clone()),
+                HttpMethod::Put => self.http.put(url.clone()),
                 HttpMethod::Delete => self.http.delete(url.clone()),
             };
             let builder = builder.bearer_auth(token);
@@ -181,6 +182,90 @@ impl KumoApi {
             .and_then(Value::as_str)
             .map(String::from)
             .ok_or_else(|| CoreError::Decode("no token in desktop token response".into()))
+    }
+
+    /// `PUT /v1/users/me {displayName}`.
+    pub async fn update_display_name(&self, name: &str) -> Result<()> {
+        let _: Value = self
+            .send(
+                &Endpoint::UpdateMe,
+                &serde_json::json!({ "displayName": name }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `PUT /v1/users/me/profile/{space}`.
+    pub async fn update_profile(
+        &self,
+        space_name: &str,
+        profile: &crate::profile::UserProfile,
+    ) -> Result<()> {
+        let _: Value = self
+            .send(
+                &Endpoint::UpdateMyProfile {
+                    space_name: space_name.into(),
+                },
+                &profile.body(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The raw events of `[start, end]` from the connected calendar (`[]` when none is
+    /// connected: the API answers 401, which the web client also takes as "not connected").
+    pub async fn calendar_events(&self, start: &str, end: &str) -> Result<Vec<Value>> {
+        let endpoint = Endpoint::CalendarEvents {
+            start: start.into(),
+            end: end.into(),
+        };
+        let url = endpoint
+            .url(&self.base_url)
+            .map_err(|e| CoreError::Network(e.to_string()))?;
+        let token = self.auth.id_token().await?;
+        let res = self
+            .http
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|_| ApiError::network_failure())?;
+        if res.status().as_u16() == 401 {
+            return Ok(Vec::new());
+        }
+        let value: Value = decode(res).await?;
+        Ok(items_of(value))
+    }
+
+    /// `POST /v1/userInvitations/bulk`.
+    pub async fn invite_by_email(&self, space_name: &str, emails: &[String]) -> Result<()> {
+        let _: Value = self
+            .send(
+                &Endpoint::BulkInvite,
+                &crate::admin::bulk_invite_body(space_name, emails),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `POST /v1/invitations`, answered with the new link.
+    pub async fn create_invitation(&self, body: &Value) -> Result<String> {
+        let answer: Value = self.send(&Endpoint::CreateInvitation, body).await?;
+        crate::admin::invitation_link(&answer)
+            .ok_or_else(|| CoreError::Decode("no id in the invitation".into()))
+    }
+
+    /// `PUT /v1/spaces/{space}`.
+    pub async fn update_space(&self, space_name: &str, body: &Value) -> Result<()> {
+        let _: Value = self
+            .send(
+                &Endpoint::UpdateSpace {
+                    space_name: space_name.into(),
+                },
+                body,
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn user_roles(&self, space_name: &str) -> Result<Vec<Value>> {
