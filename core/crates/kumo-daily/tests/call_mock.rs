@@ -601,3 +601,32 @@ async fn a_refused_track_is_taken_out_and_a_failed_resume_retried() {
     expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
     assert!(logged(&h.engine).contains(&"added p1 cam-audio track-0".to_string()));
 }
+
+#[tokio::test]
+async fn a_send_transport_broken_mid_produce_is_replaced() {
+    let mut h = start(Script {
+        fail: HashMap::from([("connect-transport", 1)]),
+        ..Default::default()
+    })
+    .await;
+    // connect-transport fails after the sender was added: that transport is dropped and the
+    // microphone sent on a new one.
+    let first = expect_msg(&mut h.seen, "create-transport").await;
+    assert_eq!(first["msgData"]["direction"], "send");
+    expect_msg(&mut h.seen, "connect-transport").await;
+    expect_event(
+        &mut h.events,
+        |e| matches!(e, CallEvent::Error(m) if m.starts_with("sending cam-audio")),
+    )
+    .await;
+    let second = expect_msg(&mut h.seen, "create-transport").await;
+    assert_eq!(second["msgData"]["direction"], "send");
+    let sent = expect_msg(&mut h.seen, "send-track").await;
+    assert_eq!(sent["msgData"]["transportId"], "t-send");
+    assert_eq!(
+        logged(&h.engine),
+        ["open Microphone", "close track-mic", "open Microphone"]
+    );
+    h.call.leave();
+    expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
+}

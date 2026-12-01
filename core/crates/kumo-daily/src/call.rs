@@ -833,8 +833,45 @@ impl<E: MediaEngine> CallTask<E> {
         }
     }
 
-    /// Creates, pauses, resumes or closes producers to match the inputs.
+    /// Creates, pauses, resumes or closes producers to match the inputs. A send transport a
+    /// failed `produce` left broken is replaced, with everything it carried, and the pass run
+    /// once more on the new one.
     async fn sync_producers(&mut self) {
+        for _ in 0..2 {
+            self.replace_broken_send();
+            self.sync_producers_once().await;
+            let broken = self
+                .sfu
+                .as_ref()
+                .and_then(|s| s.send.as_ref())
+                .is_some_and(|t| t.is_broken());
+            if !broken {
+                return;
+            }
+        }
+    }
+
+    /// Closes a broken send transport and its producers; the next `produce` makes a new one.
+    fn replace_broken_send(&mut self) {
+        let Some(sfu) = self.sfu.as_mut() else {
+            return;
+        };
+        if !sfu.send.as_ref().is_some_and(|t| t.is_broken()) {
+            return;
+        }
+        for (_, p) in std::mem::take(&mut sfu.producers) {
+            self.signal
+                .send(soup::CLOSE_PRODUCER, json!({ "producerId": p.id }));
+            if let Some(engine) = &self.engine {
+                engine.close_source(&p.track_id);
+            }
+        }
+        if let Some(t) = sfu.send.take() {
+            t.close();
+        }
+    }
+
+    async fn sync_producers_once(&mut self) {
         let Some(engine) = self.engine.clone() else {
             return;
         };
