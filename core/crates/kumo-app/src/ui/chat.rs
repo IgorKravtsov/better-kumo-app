@@ -2,25 +2,32 @@
 //! app), in T3 Code's style: messages without bubbles, a composer card with a round send
 //! button, and the thread in a second drawer.
 
+use std::sync::LazyLock;
+
+use iced::keyboard::{Key, key::Named};
 use iced::widget::text::Span;
+use iced::widget::text_editor::{self, Binding, KeyPress};
 use iced::widget::{
-    Id, Space, button, column, container, image, mouse_area, rich_text, row, scrollable, text,
-    text_input,
+    Id, Space, button, column, container, image, mouse_area, rich_text, row, scrollable, stack,
+    text, text_editor as editor, text_input,
 };
 use iced::{Alignment, Element, Font, Length, font};
+use kumo_core::chat::emoji::{self, EmojiGroup};
 use kumo_core::chat::markdown::{self, Inline};
 use kumo_core::chat::{ChannelCategory, ChannelRow, MessageRow, MessageState};
 
 use crate::app::{App, Main, Message, Thread};
+use crate::composer::{self, Candidate};
 use crate::icons::{Icon, icon};
 use crate::images::{Images, Shape};
 use crate::theme;
 use crate::ui::topbar;
 use crate::ui::widgets::{
-    avatar, clock, day, hline, icon_button, label, muted, same_day, subtle, title,
+    avatar, clock, day, hline, icon_button, label, muted, same_day, subtle, tip, title,
 };
 
 pub const MESSAGES: Id = Id::new("messages");
+pub const COMPOSER: Id = Id::new("composer");
 pub const PHOTO: Shape = Shape::Fit { w: 480, h: 360 };
 const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 /// Messages from the same person within this many ms share one header.
@@ -118,29 +125,224 @@ fn conversation<'a>(
         .map(|names| format!("{} typing…", names.join(", ")))
         .unwrap_or_default();
     let title = channel.map_or("", |c| c.title.as_str());
-    let composer: Element<_> = if channel.is_some_and(|c| c.frozen) {
+    let frozen = channel.is_some_and(|c| c.frozen);
+    let suggestions = if frozen {
+        Vec::new()
+    } else {
+        m.suggestions(&app.backend)
+    };
+    let composer: Element<_> = if frozen {
         container(muted("This chat is closed."))
             .center_x(Length::Fill)
             .padding(16)
             .into()
     } else {
-        composer_card(m, title, typing)
+        composer_card(m, title, typing, suggestions.len())
+    };
+    // Mention suggestions and the emoji picker float over the bottom of the messages.
+    let popover: Option<Element<_>> = if !suggestions.is_empty() {
+        Some(mention_list(app, &suggestions, m.composer.highlight))
+    } else if m.composer.emoji_open && !frozen {
+        Some(emoji_picker(m))
+    } else {
+        None
+    };
+    let messages = scrollable(container(list).padding([0, 8]))
+        .id(MESSAGES)
+        .anchor_bottom()
+        .height(Length::Fill)
+        .style(theme::scrollbar);
+    let body: Element<_> = match popover {
+        Some(p) => stack![
+            messages,
+            container(p)
+                .align_bottom(Length::Fill)
+                .width(Length::Fill)
+                .padding([4, 12])
+        ]
+        .into(),
+        None => messages.into(),
     };
 
-    column![
-        scrollable(container(list).padding([0, 8]))
-            .id(MESSAGES)
-            .anchor_bottom()
-            .height(Length::Fill)
-            .style(theme::scrollbar),
-        composer,
-    ]
-    .width(Length::Fill)
+    column![body, composer].width(Length::Fill).into()
+}
+
+/// The composer's keys: Enter sends, Shift+Enter breaks the line, the arrows, Tab and Enter
+/// work the mention list while it is open, and Cmd/Ctrl+V can attach files and pictures.
+fn composer_keys(key: KeyPress, suggesting: bool, highlight: usize) -> Option<Binding<Message>> {
+    if !matches!(key.status, text_editor::Status::Focused { .. }) {
+        return None;
+    }
+    let shift = key.modifiers.shift();
+    if let Key::Named(named) = key.key.as_ref() {
+        let custom = |m| Some(Binding::Custom(m));
+        match named {
+            Named::Enter | Named::Tab if suggesting && !shift => {
+                return custom(Message::MentionPick(highlight));
+            }
+            Named::ArrowUp if suggesting => return custom(Message::MentionMove(-1)),
+            Named::ArrowDown if suggesting => return custom(Message::MentionMove(1)),
+            Named::Escape if suggesting => return custom(Message::MentionDismiss),
+            Named::Enter if shift => return Some(Binding::Enter),
+            Named::Enter if !key.modifiers.command() && !key.modifiers.alt() => {
+                return custom(Message::Send);
+            }
+            _ => {}
+        }
+    }
+    if key.modifiers.command()
+        && !key.modifiers.alt()
+        && key.key.to_latin(key.physical_key) == Some('v')
+    {
+        return Some(Binding::Custom(Message::Paste));
+    }
+    Binding::from_key_press(key)
+}
+
+fn mention_list<'a>(app: &'a App, found: &[Candidate], highlight: usize) -> Element<'a, Message> {
+    let rows = found.iter().enumerate().map(|(i, c)| {
+        let (lead, name, hint): (Element<_>, String, &str) = match c.kind.as_str() {
+            "user" => (
+                avatar(&app.images, &c.avatar, &c.name, 22.0),
+                c.name.clone(),
+                "",
+            ),
+            kind => (
+                container(icon(Icon::Users, 14.0, theme::t().muted))
+                    .center_x(22)
+                    .center_y(22)
+                    .into(),
+                format!("@{kind}"),
+                if kind == "here" {
+                    "Everyone online in this channel"
+                } else {
+                    "Everyone in this channel"
+                },
+            ),
+        };
+        button(
+            row![
+                lead,
+                text(name).size(theme::TEXT).font(theme::MEDIUM),
+                subtle(hint)
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .style(theme::row(i == highlight))
+        .on_press(Message::MentionPick(i))
+        .into()
+    });
+    container(column(rows).spacing(2))
+        .padding(4)
+        .width(Length::Fill)
+        .style(theme::popover(1.0))
+        .into()
+}
+
+static EMOJI_GROUPS: LazyLock<Vec<EmojiGroup>> = LazyLock::new(emoji::groups);
+const EMOJI_COLUMNS: usize = 10;
+
+fn emoji_picker<'a>(m: &'a Main) -> Element<'a, Message> {
+    let c = &m.composer;
+    let group = c.emoji_group.min(EMOJI_GROUPS.len().saturating_sub(1));
+    let list: Vec<&'static str> = if c.emoji_query.trim().is_empty() {
+        EMOJI_GROUPS
+            .get(group)
+            .map(|g| g.emojis.clone())
+            .unwrap_or_default()
+    } else {
+        emoji::search(&c.emoji_query, EMOJI_COLUMNS * 8)
+    };
+    let tabs = row(EMOJI_GROUPS.iter().enumerate().map(|(i, g)| {
+        tip(
+            button(text(g.emojis.first().copied().unwrap_or("·")).size(15))
+                .padding([3, 6])
+                .style(theme::row(i == group && c.emoji_query.is_empty()))
+                .on_press(Message::EmojiGroup(i)),
+            g.name,
+            iced::widget::tooltip::Position::Top,
+        )
+    }))
+    .spacing(2);
+    let grid = column(list.chunks(EMOJI_COLUMNS).map(|chunk| {
+        row(chunk.iter().map(|e| {
+            button(container(text(*e).size(20)).center_x(30).center_y(30))
+                .padding(0)
+                .style(theme::ghost)
+                .on_press(Message::InsertEmoji((*e).to_string()))
+                .into()
+        }))
+        .spacing(2)
+        .into()
+    }))
+    .spacing(2);
+    let grid: Element<_> = if list.is_empty() {
+        container(subtle("No emoji found"))
+            .center_x(Length::Fill)
+            .padding(20)
+            .into()
+    } else {
+        scrollable(container(grid).padding(iced::Padding {
+            right: 12.0,
+            ..iced::Padding::ZERO
+        }))
+        .height(Length::Fixed(200.0))
+        .style(theme::scrollbar)
+        .into()
+    };
+    container(
+        column![
+            text_input("Search emoji", &c.emoji_query)
+                .on_input(Message::EmojiQuery)
+                .size(theme::TEXT)
+                .padding([6, 10])
+                .style(theme::input),
+            tabs,
+            grid,
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Shrink)
+    .style(theme::popover(1.0))
     .into()
 }
 
-fn composer_card<'a>(m: &'a Main, title: &'a str, typing: String) -> Element<'a, Message> {
-    let can_send = !m.draft.trim().is_empty();
+fn attachment_chips<'a>(m: &'a Main) -> Element<'a, Message> {
+    row(m.composer.files.iter().enumerate().map(|(i, f)| {
+        container(
+            row![
+                icon(Icon::File, 13.0, theme::t().muted),
+                text(&f.name).size(theme::TEXT_SM),
+                subtle(composer::size_label(f.data.len())),
+                button(icon(Icon::X, 12.0, theme::t().muted))
+                    .padding(2)
+                    .style(theme::ghost)
+                    .on_press(Message::RemoveFile(i)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 4])
+        .style(theme::popover(1.0))
+        .into()
+    }))
+    .spacing(6)
+    .wrap()
+    .vertical_spacing(6)
+    .into()
+}
+
+fn composer_card<'a>(
+    m: &'a Main,
+    title: &'a str,
+    typing: String,
+    suggestions: usize,
+) -> Element<'a, Message> {
+    let can_send = !m.composer.is_empty();
     let mut top = row![].spacing(8).align_y(Alignment::Center);
     if m.editing.is_some() {
         top = top.push(
@@ -158,46 +360,85 @@ fn composer_card<'a>(m: &'a Main, title: &'a str, typing: String) -> Element<'a,
             .align_y(Alignment::Center),
         );
     }
-    let card = container(
-        column![
-            top,
-            text_input(&format!("Message {title}"), &m.draft)
-                .id("composer")
-                .on_input(Message::Draft)
-                .on_submit(Message::Send)
-                .size(BODY)
-                .padding([6, 2])
-                .style(theme::bare_input),
+    let highlight = m.composer.highlight.min(suggestions.saturating_sub(1));
+    let input = editor(&m.composer.editor)
+        .id(COMPOSER)
+        .placeholder(format!("Message {title}"))
+        .on_action(Message::Compose)
+        .key_binding(move |key| composer_keys(key, suggestions > 0, highlight))
+        .size(BODY)
+        .padding([6, 2])
+        .max_height(180.0)
+        .style(theme::bare_editor);
+    let hint = if m.drop_hover {
+        "Drop to attach".to_string()
+    } else if !typing.is_empty() {
+        typing
+    } else {
+        "Enter to send, Shift+Enter for a new line".to_string()
+    };
+    let mut content = column![top].spacing(4);
+    if !m.composer.files.is_empty() {
+        content = content.push(attachment_chips(m));
+    }
+    content = content.push(input).push(
+        row![
             row![
-                subtle(if typing.is_empty() {
-                    "Enter to send".to_string()
+                if m.drop_hover {
+                    icon(Icon::Paperclip, 12.0, theme::t().primary_hover)
                 } else {
-                    typing
-                })
-                .width(Length::Fill),
+                    icon(Icon::Paperclip, 12.0, theme::t().subtle)
+                },
+                subtle(hint),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+            tip(
                 button(
                     container(icon(
-                        Icon::SendHorizontal,
-                        15.0,
-                        if can_send {
-                            theme::t().on_primary
+                        Icon::Smile,
+                        16.0,
+                        if m.composer.emoji_open {
+                            theme::t().primary_hover
                         } else {
-                            theme::t().subtle
+                            theme::t().muted
                         }
                     ))
                     .center_x(30)
                     .center_y(30)
                 )
                 .padding(0)
-                .style(theme::send)
-                .on_press_maybe(can_send.then_some(Message::Send)),
-            ]
-            .align_y(Alignment::Center),
+                .style(theme::ghost)
+                .on_press(Message::ToggleEmoji),
+                "Emoji",
+                iced::widget::tooltip::Position::Top,
+            ),
+            button(
+                container(icon(
+                    Icon::SendHorizontal,
+                    15.0,
+                    if can_send {
+                        theme::t().on_primary
+                    } else {
+                        theme::t().subtle
+                    }
+                ))
+                .center_x(30)
+                .center_y(30)
+            )
+            .padding(0)
+            .style(theme::send)
+            .on_press_maybe(can_send.then_some(Message::Send)),
         ]
-        .spacing(4),
-    )
-    .padding([10, 12])
-    .style(theme::composer);
+        .spacing(4)
+        .align_y(Alignment::Center),
+    );
+    let card = container(content).padding([10, 12]).style(if m.drop_hover {
+        theme::composer_drop
+    } else {
+        theme::composer
+    });
     container(card)
         .center_x(Length::Fill)
         .padding(iced::Padding {

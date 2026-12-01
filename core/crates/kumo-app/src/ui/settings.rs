@@ -10,6 +10,7 @@ use iced::{Alignment, Border, Color, Element, Length, color};
 use crate::app::{App, Main, Message, SettingKey, ThemeDraft};
 use crate::icons::{Icon, icon};
 use crate::look::{Edit, NameFont, NameWeight, Preset};
+use crate::sound::Sound;
 use crate::theme::{self, DARK, LIGHT, Tokens, t};
 use crate::themes;
 use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle, tip};
@@ -780,6 +781,85 @@ pub fn dialog<'a>(app: &'a App, m: &'a Main, a: f32) -> Element<'a, Message> {
     .into()
 }
 
+/// The official app's Settings → Alerts sounds, plus one for mentions.
+fn sounds_section(app: &App) -> Element<'_, Message> {
+    let s = &app.settings;
+    let switch = |on: bool, key: SettingKey| {
+        toggler(on)
+            .size(18)
+            .style(theme::toggle)
+            .on_toggle(move |_| Message::ToggleSetting(key))
+    };
+    let mut rows = vec![setting_row(
+        "Play sounds",
+        "Off silences every sound below",
+        switch(s.sounds, SettingKey::Sounds),
+    )];
+    if s.sounds {
+        let kinds: [(&str, &str, bool, SettingKey, Sound); 6] = [
+            (
+                "Direct messages",
+                "A new DM or group DM",
+                s.sound_direct,
+                SettingKey::SoundDirect,
+                Sound::Message,
+            ),
+            (
+                "Mentions",
+                "@you, @here and @channel in channels",
+                s.sound_mentions,
+                SettingKey::SoundMentions,
+                Sound::Mention,
+            ),
+            (
+                "Floor messages",
+                "Nearby and Public Chat",
+                s.sound_floor_chat,
+                SettingKey::SoundFloorChat,
+                Sound::Message,
+            ),
+            (
+                "Someone nudges me",
+                "",
+                s.sound_nudges,
+                SettingKey::SoundNudges,
+                Sound::Nudge,
+            ),
+            (
+                "Someone knocks on a Door",
+                "",
+                s.sound_knocks,
+                SettingKey::SoundKnocks,
+                Sound::Knock,
+            ),
+            (
+                "Someone enters",
+                "Only while fewer than 30 people are on the Floor",
+                s.sound_enter,
+                SettingKey::SoundEnter,
+                Sound::Enter,
+            ),
+        ];
+        for (title, hint, on, key, sound) in kinds {
+            rows.push(setting_row(
+                title,
+                hint,
+                row![
+                    icon_button(Icon::Play, Some(Message::PreviewSound(sound)), "Play"),
+                    switch(on, key),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            ));
+        }
+    }
+    section(
+        "Sounds",
+        "Short alert sounds, as in the Kumospace app.",
+        rows,
+    )
+}
+
 fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let s = &app.settings;
     let switch = |title: &'a str, hint: &'a str, on: bool, key: SettingKey| {
@@ -830,6 +910,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 ),
             ]
         ),
+        sounds_section(app),
         section(
             "Office",
             "How the floor map looks and works.",

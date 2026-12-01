@@ -5,7 +5,7 @@
 
 use std::sync::RwLock;
 
-use iced::widget::{button, container, scrollable, svg, text_input, toggler};
+use iced::widget::{button, container, scrollable, svg, text_editor, text_input, toggler};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color, theme};
 
 // ----- Type -----
@@ -665,6 +665,27 @@ pub fn bare_input(_: &Theme, _: text_input::Status) -> text_input::Style {
         value: tk.foreground,
         selection: alpha(tk.primary, 0.3),
     }
+}
+
+/// The composer's editor: no box of its own, the card around it is the field.
+pub fn bare_editor(_: &Theme, _: text_editor::Status) -> text_editor::Style {
+    let tk = t();
+    text_editor::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border::default(),
+        placeholder: tk.subtle,
+        value: tk.foreground,
+        selection: alpha(tk.primary, 0.3),
+    }
+}
+
+/// The composer card while files are dragged over the window.
+pub fn composer_drop(theme: &Theme) -> container::Style {
+    let tk = t();
+    let mut s = composer(theme);
+    s.border = border(tk.primary, RADIUS_XL);
+    s.background = Some(alpha(tk.primary, 0.06).into());
+    s
 }
 
 pub fn toggle(_: &Theme, status: toggler::Status) -> toggler::Style {

@@ -84,6 +84,18 @@ phones; `kumo-app` is UI and glue.
     (`tests/media_libwebrtc.rs`, `--features media`). Nothing has joined a real Daily room: a join is visible to the
     user's colleagues. Until `kumo-app` wires `DailyMedia` in, its mic, camera and share buttons stay disabled.
 
+- **Composer.** An iced `text_editor`: Enter sends, Shift+Enter breaks the line. `@` opens a list of the
+  conversation's members, then the rest of the space (`@here` / `@channel` in channels); the editor shows `@Name` and
+  the message carries `@mention(type=user&id=…&name=…)`, as the official composer writes it (`kumo_core::chat::markdown::mention_markup`).
+  The emoji picker uses `kumo_core::chat::emoji` (groups and search). Files dropped on the window, files copied in the
+  file manager and copied pictures (as PNG) become attachments (up to 10, 25 MB each) sent through
+  `ChatEngine::send`; Cmd/Ctrl+V reads the clipboard off the UI thread with `arboard` and pastes text otherwise.
+- **Sounds** follow the official app's Settings → Alerts (`playSoundWhenNudge`, `…DoorKnock`, `…ChatMessage` for
+  Floor messages, `…PrivateMessage`, the enter chime under 30 people), plus mentions and a switch for all of them.
+  The sounds are synthesized in `sound.rs` (decaying tones written for Kumo; no audio files, nothing to license) and
+  played with `rodio` (playback only, no decoders) at the official 20 % volume. The output device is opened for each
+  sound and closed after it, so nothing runs while Kumo is quiet.
+
 ## Considered options
 
 - **daily-js in a hidden system WebView for media only**: ready sooner and robust to Daily's changes, at roughly
@@ -99,4 +111,4 @@ phones; `kumo-app` is UI and glue.
 - Sign-in uses Kumospace's own flows (password, `kumospace://login` links, or the session Better Kumo / `kumo-cli`
   saved). A `kumospace://` URL handler for the browser hand-off is still to do.
 - `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
-  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels.
+  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`emoji`, `mention`, `attach` put the composer in those states).

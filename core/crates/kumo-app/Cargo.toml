@@ -18,6 +18,7 @@ calls = ["dep:kumo-daily", "kumo-daily/media", "dep:nokhwa"]
 [dependencies]
 bytes = "1.12.1"
 anyhow = "1.0.104"
+arboard = "3.7.0"
 auto-launch = "0.6.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 iana-time-zone = "0.1.65"
@@ -34,6 +35,7 @@ mimalloc = { version = "0.1.52", default-features = false }
 nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
 notify-rust = "4.19.0"
 open = "5.4.5"
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 serde.workspace = true
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 serde_json.workspace = true

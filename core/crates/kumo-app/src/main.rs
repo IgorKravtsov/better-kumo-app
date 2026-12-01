@@ -12,6 +12,7 @@ mod bundled;
 mod calls;
 #[cfg(feature = "calls")]
 mod camera;
+mod composer;
 mod demo;
 mod icons;
 mod images;
@@ -20,6 +21,7 @@ mod memory;
 mod notify;
 mod paths;
 mod settings;
+mod sound;
 mod theme;
 mod themes;
 mod ui;
