@@ -18,6 +18,11 @@ const HEIGHT: u32 = 720;
 
 type Thumb = Arc<std::sync::Mutex<Option<(u32, Vec<u8>)>>>;
 
+/// The last stopped capture thread. Stopping never waits for it (it can sit in the macOS
+/// permission prompt or a blocking frame read, which must not freeze the UI); the next capture
+/// waits for it instead, on its own thread, so the camera is free before it opens it.
+static STOPPED: std::sync::Mutex<Option<JoinHandle<()>>> = std::sync::Mutex::new(None);
+
 pub struct Capture {
     running: Arc<AtomicBool>,
     /// Your own picture for your avatar, newest only; taken by the UI.
@@ -26,8 +31,7 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Starts reading the first camera. `on_error` hears why it could not (no camera, no
-    /// permission) from the capture thread.
+    /// `on_error` runs on the capture thread, and not once the capture was stopped.
     pub fn start(engine: Arc<WebRtcEngine>, on_error: impl Fn(String) + Send + 'static) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let thumb = Thumb::default();
@@ -35,7 +39,13 @@ impl Capture {
         let thread = std::thread::Builder::new()
             .name("kumo-camera".into())
             .spawn(move || {
-                if let Err(e) = run(&engine, &flag, &latest) {
+                let previous = STOPPED.lock().ok().and_then(|mut s| s.take());
+                if let Some(previous) = previous {
+                    let _ = previous.join();
+                }
+                if let Err(e) = run(&engine, &flag, &latest)
+                    && flag.load(Ordering::SeqCst)
+                {
                     on_error(e);
                 }
             })
@@ -56,8 +66,8 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let (Some(t), Ok(mut stopped)) = (self.thread.take(), STOPPED.lock()) {
+            *stopped = Some(t);
         }
     }
 }
@@ -78,6 +88,9 @@ fn open() -> Result<Camera, String> {
 
 fn run(engine: &WebRtcEngine, running: &AtomicBool, thumb: &Thumb) -> Result<(), String> {
     permission()?;
+    if !running.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let mut camera = open()?;
     camera
         .open_stream()

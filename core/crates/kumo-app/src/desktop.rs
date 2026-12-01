@@ -9,7 +9,7 @@
 //! `kumo <link>`, so they arrive this way. macOS sends a running app an Apple Event instead
 //! (see `macos.rs`). Another data folder (`KUMO_DATA_DIR`) is another copy.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -112,18 +112,51 @@ fn instance_file(dir: &Path) -> PathBuf {
 }
 
 /// Hands `args` to a running Kumo, or becomes the running Kumo.
+///
+/// Ownership is an OS lock on `instance.lock`, held until the process exits: two launches at
+/// once (a double click) cannot both win, and a crashed owner's lock goes with its process.
 pub fn claim(dir: &Path, args: &[String]) -> Instance {
-    if let Ok(text) = std::fs::read_to_string(instance_file(dir))
-        && let Some((port, secret)) = parse_instance(&text)
-        && hand_over(port, secret, args).is_ok()
-    {
-        return Instance::Handed;
+    let _ = std::fs::create_dir_all(dir);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("instance.lock"));
+    let lock = match lock {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("kumo: single instance: {e}");
+            return Instance::First;
+        }
+    };
+    match lock.try_lock() {
+        Ok(()) => {
+            // Held for the life of the process.
+            std::mem::forget(lock);
+            if let Err(e) = listen(dir) {
+                // Kumo still works, only without forwarding.
+                eprintln!("kumo: single instance: {e}");
+            }
+            Instance::First
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {
+            // The owner may still be starting and not yet listening.
+            for _ in 0..20 {
+                if let Ok(text) = std::fs::read_to_string(instance_file(dir))
+                    && let Some((port, secret)) = parse_instance(&text)
+                    && hand_over(port, secret, args).is_ok()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Instance::Handed
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            eprintln!("kumo: single instance: {e}");
+            Instance::First
+        }
     }
-    if let Err(e) = listen(dir) {
-        // Kumo still works, only without forwarding.
-        eprintln!("kumo: single instance: {e}");
-    }
-    Instance::First
 }
 
 fn parse_instance(text: &str) -> Option<(u16, &str)> {
@@ -155,15 +188,33 @@ fn listen(dir: &Path) -> std::io::Result<()> {
     let secret = random_secret();
     std::fs::create_dir_all(dir)?;
     write_private(&instance_file(dir), &format!("{port}\n{secret}\n"))?;
+    let secret = std::sync::Arc::new(secret);
     std::thread::Builder::new()
         .name("kumo-instance".into())
         .spawn(move || {
+            // Each connection on its own thread, a few at once: a client that sends slowly
+            // must not keep a real second launch from getting through.
+            static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            use std::sync::atomic::Ordering::SeqCst;
             for stream in listener.incoming().flatten() {
-                if let Some(args) = receive(stream, &secret) {
-                    for link in links(args) {
-                        send(DesktopEvent::Link(link));
-                    }
-                    send(DesktopEvent::Show);
+                if OPEN.fetch_add(1, SeqCst) >= 4 {
+                    OPEN.fetch_sub(1, SeqCst);
+                    continue;
+                }
+                let secret = secret.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("kumo-instance-conn".into())
+                    .spawn(move || {
+                        if let Some(args) = receive(stream, &secret) {
+                            for link in links(args) {
+                                send(DesktopEvent::Link(link));
+                            }
+                            send(DesktopEvent::Show);
+                        }
+                        OPEN.fetch_sub(1, SeqCst);
+                    });
+                if spawned.is_err() {
+                    OPEN.fetch_sub(1, SeqCst);
                 }
             }
         })?;
@@ -171,12 +222,28 @@ fn listen(dir: &Path) -> std::io::Result<()> {
 }
 
 fn receive(stream: TcpStream, secret: &str) -> Option<Vec<String>> {
-    stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    // The whole handshake, not each read, must finish within the deadline.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
     let mut reader = BufReader::new(stream.take(64 * 1024));
     let mut line = || {
-        let mut s = String::new();
-        reader.read_line(&mut s).ok()?;
-        Some(s.trim_end_matches(['\r', '\n']).to_string())
+        let mut s = Vec::new();
+        loop {
+            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            reader
+                .get_ref()
+                .get_ref()
+                .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+                .ok()?;
+            let mut byte = [0u8; 1];
+            match reader.read(&mut byte) {
+                Ok(0) => return None,
+                Ok(_) if byte[0] == b'\n' => break,
+                Ok(_) => s.push(byte[0]),
+                Err(_) => return None,
+            }
+        }
+        let s = String::from_utf8(s).ok()?;
+        Some(s.trim_end_matches('\r').to_string())
     };
     if line()? != HELLO || !same(&line()?, secret) {
         return None;
@@ -187,7 +254,7 @@ fn receive(stream: TcpStream, secret: &str) -> Option<Vec<String>> {
     Some(args)
 }
 
-/// Compares without stopping at the first difference.
+/// No early exit, so the secret cannot be guessed byte by byte from response times.
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
@@ -215,7 +282,7 @@ fn random_secret() -> String {
 }
 
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -295,10 +362,14 @@ mod tests {
         assert!(hand_over(port, "wrong", &args).is_err());
         assert_eq!(rx.try_recv().ok(), None);
 
-        // A stale file (nobody listening) makes the new launch the first.
-        std::fs::write(instance_file(&dir), "1\nsecret\n").unwrap();
-        assert!(matches!(claim(&dir, &[]), Instance::First));
         let _ = std::fs::remove_dir_all(dir);
+
+        // A stale file a crashed Kumo left (no lock held) does not stop the next launch.
+        let stale = std::env::temp_dir().join(format!("kumo-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(instance_file(&stale), "1\nsecret\n").unwrap();
+        assert!(matches!(claim(&stale, &[]), Instance::First));
+        let _ = std::fs::remove_dir_all(stale);
     }
 
     #[test]
