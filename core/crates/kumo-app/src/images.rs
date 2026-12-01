@@ -2,9 +2,11 @@
 //! disk, decoded and **downscaled to the size they are drawn at** off the UI thread, so a Floor
 //! with hundreds of sprites costs tens of megabytes, not hundreds.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use iced::widget::image::Handle;
 use image::ImageEncoder;
@@ -44,13 +46,24 @@ impl Loaded {
 
 enum Entry {
     Loading,
-    Ready(Loaded),
-    Failed,
+    /// With when it was last drawn or asked for.
+    Ready(Loaded, Cell<Instant>),
+    /// With when it failed: asked for again after [`RETRY_FAILED`].
+    Failed(Instant),
 }
+
+/// Decoded pixels kept before the least recently used images go ([`Images::evict`]).
+const BUDGET_BYTES: usize = 128 << 20;
+/// Images used this recently are kept whatever the budget (they are on screen).
+const KEEP_USED: Duration = Duration::from_secs(60);
+/// A failed image is fetched again when asked for this long after.
+const RETRY_FAILED: Duration = Duration::from_secs(60);
 
 pub struct Images {
     entries: HashMap<Key, Entry>,
     loader: Loader,
+    /// `KUMO_MEM_LOG` is set.
+    mem_log: bool,
 }
 
 #[derive(Clone)]
@@ -73,6 +86,7 @@ impl Images {
                 permits: Arc::new(Semaphore::new(8)),
                 decoders: Arc::new(Semaphore::new(2)),
             },
+            mem_log: std::env::var_os("KUMO_MEM_LOG").is_some(),
         }
     }
 
@@ -81,22 +95,75 @@ impl Images {
             url: url.to_string(),
             shape,
         }) {
-            Some(Entry::Ready(l)) => Some(l),
+            Some(Entry::Ready(l, used)) => {
+                used.set(Instant::now());
+                Some(l)
+            }
             _ => None,
         }
     }
 
-    /// Keys not requested yet, now marked as loading. The caller turns them into tasks.
+    /// Keys not requested yet (or failed a while ago), now marked as loading. The caller turns
+    /// them into tasks.
     pub fn missing(&mut self, wanted: impl IntoIterator<Item = Key>) -> Vec<Key> {
+        self.missing_at(wanted, Instant::now())
+    }
+
+    fn missing_at(&mut self, wanted: impl IntoIterator<Item = Key>, now: Instant) -> Vec<Key> {
         let mut out = Vec::new();
         for key in wanted {
-            if key.url.is_empty() || self.entries.contains_key(&key) {
+            if key.url.is_empty() {
                 continue;
+            }
+            match self.entries.get(&key) {
+                Some(Entry::Ready(_, used)) => {
+                    used.set(now);
+                    continue;
+                }
+                Some(Entry::Loading) => continue,
+                Some(Entry::Failed(at)) if now.duration_since(*at) < RETRY_FAILED => continue,
+                Some(Entry::Failed(_)) | None => {}
             }
             self.entries.insert(key.clone(), Entry::Loading);
             out.push(key);
         }
+        self.evict(now);
         out
+    }
+
+    /// Drops the least recently used images while their pixels exceed [`BUDGET_BYTES`],
+    /// never one used in the last [`KEEP_USED`]; they load again (from disk) when asked for.
+    fn evict(&mut self, now: Instant) {
+        let cost = |l: &Loaded| l.width as usize * l.height as usize * 4;
+        let mut total: usize = self
+            .entries
+            .values()
+            .map(|e| match e {
+                Entry::Ready(l, _) => cost(l),
+                _ => 0,
+            })
+            .sum();
+        if total <= BUDGET_BYTES {
+            return;
+        }
+        let mut old: Vec<(Instant, Key, usize)> = self
+            .entries
+            .iter()
+            .filter_map(|(k, e)| match e {
+                Entry::Ready(l, used) if now.duration_since(used.get()) >= KEEP_USED => {
+                    Some((used.get(), k.clone(), cost(l)))
+                }
+                _ => None,
+            })
+            .collect();
+        old.sort_by_key(|(used, ..)| *used);
+        for (_, key, bytes) in old {
+            if total <= BUDGET_BYTES {
+                break;
+            }
+            self.entries.remove(&key);
+            total -= bytes;
+        }
     }
 
     /// Drops avatar textures masked with another corner radius than `corner`.
@@ -113,11 +180,11 @@ impl Images {
 
     pub fn finish(&mut self, key: Key, result: Result<Loaded, String>) {
         let entry = match result {
-            Ok(l) => Entry::Ready(l),
-            Err(_) => Entry::Failed,
+            Ok(l) => Entry::Ready(l, Cell::new(Instant::now())),
+            Err(_) => Entry::Failed(Instant::now()),
         };
         self.entries.insert(key, entry);
-        if std::env::var_os("KUMO_MEM_LOG").is_some() && self.pending() == 0 {
+        if self.mem_log && self.pending() == 0 {
             eprintln!("{}", self.stats());
         }
     }
@@ -134,7 +201,7 @@ impl Images {
         let (mut avatars, mut avatar_bytes, mut fits, mut fit_bytes, mut failed) = (0, 0, 0, 0, 0);
         for (k, e) in &self.entries {
             match e {
-                Entry::Ready(l) => {
+                Entry::Ready(l, _) => {
                     let b = l.png.len();
                     match k.shape {
                         Shape::Avatar { .. } => {
@@ -147,7 +214,7 @@ impl Images {
                         }
                     }
                 }
-                Entry::Failed => failed += 1,
+                Entry::Failed(_) => failed += 1,
                 Entry::Loading => {}
             }
         }
@@ -414,6 +481,65 @@ mod tests {
         assert_eq!(img.get_pixel(80, 0)[3], 255, "the edge's middle stays");
         assert_eq!(img.get_pixel(8, 8)[3], 0, "outside the 40 px arc");
         assert_eq!(img.get_pixel(20, 20)[3], 255, "inside the arc");
+    }
+
+    fn images() -> Images {
+        Images::new(HttpClient::new(), std::env::temp_dir())
+    }
+
+    fn key(n: u32) -> Key {
+        Key {
+            url: format!("https://x/{n}.png"),
+            shape: Shape::Fit { w: 2048, h: 2048 },
+        }
+    }
+
+    #[test]
+    fn failed_images_are_asked_for_again_after_a_while() {
+        let mut images = images();
+        let t0 = Instant::now();
+        assert_eq!(images.missing_at([key(1)], t0), [key(1)]);
+        images.finish(key(1), Err("HTTP 503".into()));
+        let failed_at = match images.entries[&key(1)] {
+            Entry::Failed(at) => at,
+            _ => unreachable!(),
+        };
+        assert!(images.missing_at([key(1)], failed_at).is_empty());
+        assert_eq!(
+            images.missing_at([key(1)], failed_at + RETRY_FAILED),
+            [key(1)]
+        );
+    }
+
+    #[test]
+    fn least_recently_used_images_go_over_the_budget() {
+        let mut images = images();
+        // 2048 × 2048 × 4 = 16 MB each: ten of them are over the 128 MB budget.
+        let big = |n| {
+            let l = Loaded {
+                handle: Handle::from_rgba(1, 1, vec![0; 4]),
+                png: bytes::Bytes::new(),
+                width: 2048,
+                height: 2048,
+            };
+            (key(n), l)
+        };
+        let t0 = Instant::now();
+        for n in 0..10 {
+            let (k, l) = big(n);
+            images.entries.insert(
+                k,
+                Entry::Ready(l, Cell::new(t0 + Duration::from_secs(n.into()))),
+            );
+        }
+        // Everything was used within the last minute: nothing goes.
+        images.evict(t0 + Duration::from_secs(30));
+        assert_eq!(images.entries.len(), 10);
+        // Later, the two oldest go; the newest stay.
+        images.evict(t0 + Duration::from_secs(600));
+        assert_eq!(images.entries.len(), 8);
+        assert!(!images.entries.contains_key(&key(0)) && !images.entries.contains_key(&key(1)));
+        assert!(images.entries.contains_key(&key(9)));
     }
 
     #[test]
