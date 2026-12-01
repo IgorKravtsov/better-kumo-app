@@ -35,6 +35,9 @@ pub enum SignalError {
     Timeout(String),
     #[error("request canceled")]
     Canceled,
+    /// The socket was lost (or the client was reconnecting) before the answer came.
+    #[error("signalling socket lost")]
+    Lost,
     #[error("{0}")]
     Server(String),
 }
@@ -123,16 +126,18 @@ impl SignalClient {
             mtg_session_id: None,
             last_recv: Instant::now(),
             last_ack_sent: None,
+            after_ack: Vec::new(),
         };
         let (ws, ack) = task.open(true).await?;
         let _ = task.events.send(SignalEvent::Joined(ack.clone()));
         task.dispatch(Incoming::Ack(ack));
+        task.dispatch_after_ack();
         tokio::spawn(task.run(ws, commands_rx));
         Ok((Self { commands }, events))
     }
 
     /// A mediasoup request (`sendSoupMsg`): resolves with the answer's `msgData`, or fails
-    /// on timeout, cancellation (socket lost) or an `error` in the answer.
+    /// on timeout, cancellation, a lost socket or an `error` in the answer.
     pub async fn request(&self, msg_str: &str, data: Value) -> Result<Value, SignalError> {
         let (reply, rx) = oneshot::channel();
         self.commands
@@ -144,7 +149,7 @@ impl SignalClient {
             .map_err(|_| SignalError::Closed)?;
         match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(SignalError::Canceled),
+            Ok(Err(_)) => Err(SignalError::Lost),
             Err(_) => Err(SignalError::Timeout(msg_str.to_string())),
         }
     }
@@ -179,6 +184,8 @@ struct Task {
     mtg_session_id: Option<String>,
     last_recv: Instant,
     last_ack_sent: Option<Instant>,
+    /// The rest of the frame that held the `sig-ack`.
+    after_ack: Vec<Incoming>,
 }
 
 enum Reconnect {
@@ -243,8 +250,11 @@ impl Task {
             let Message::Text(text) = msg else {
                 continue;
             };
-            for incoming in proto::parse(&text) {
+            let mut frame = proto::parse(&text).into_iter();
+            while let Some(incoming) = frame.next() {
                 if let Incoming::Ack(ack) = incoming {
+                    // A `sig-batch` may go on after the ack: handled once the join is reported.
+                    self.after_ack = frame.collect();
                     if ack.mtg_session_id.is_some() {
                         self.mtg_session_id = ack.mtg_session_id.clone();
                     }
@@ -284,6 +294,7 @@ impl Task {
                             // The ack's presences are everyone there now; the call replaces
                             // its roster with them.
                             let _ = self.events.send(SignalEvent::Reconnected(ack));
+                            self.dispatch_after_ack();
                         }
                         Reconnect::Left(done) => {
                             let _ = done.send(());
@@ -315,7 +326,7 @@ impl Task {
                     opened = &mut open => break opened,
                     cmd = commands.recv() => match cmd {
                         Some(Command::Request { reply, .. }) => {
-                            let _ = reply.send(Err(SignalError::Canceled));
+                            let _ = reply.send(Err(SignalError::Lost));
                         }
                         Some(Command::Send { .. }) => {}
                         Some(Command::Presence(p)) => presence = Some(p),
@@ -373,7 +384,7 @@ impl Task {
                         let mut data = data;
                         data["_sendTs"] = json!(ts);
                         if ws.send(Message::text(proto::frame(&msg_str, data, None))).await.is_err() {
-                            let _ = reply.send(Err(SignalError::Closed));
+                            let _ = reply.send(Err(SignalError::Lost));
                             return Exit::Lost;
                         }
                         self.pending.insert(ts, reply);
@@ -482,9 +493,16 @@ impl Task {
         }
     }
 
+    /// What came in the ack's frame after it.
+    fn dispatch_after_ack(&mut self) {
+        for incoming in std::mem::take(&mut self.after_ack) {
+            self.dispatch(incoming);
+        }
+    }
+
     fn cancel_pending(&mut self) {
         for (_, reply) in self.pending.drain() {
-            let _ = reply.send(Err(SignalError::Canceled));
+            let _ = reply.send(Err(SignalError::Lost));
         }
     }
 }

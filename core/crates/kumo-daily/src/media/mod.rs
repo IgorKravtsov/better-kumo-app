@@ -83,20 +83,32 @@ struct Latest {
 }
 
 impl Latest {
-    fn rgba(&mut self) -> Option<RgbaFrame> {
-        if let Some(buffer) = self.native.take() {
-            let (w, h) = (buffer.width(), buffer.height());
-            let mut data = vec![0u8; (w * h * 4) as usize];
-            // libyuv's "ABGR" is R, G, B, A in memory.
-            buffer.to_argb(VideoFormatType::ABGR, &mut data, w * 4, w as i32, h as i32);
-            self.rgba = Some(RgbaFrame {
-                seq: self.seq,
-                width: w,
-                height: h,
-                data: Arc::new(data),
-            });
+    /// The newest frame as RGBA. The conversion runs without any lock held, so neither the
+    /// track's frame sink nor other tracks wait for libyuv.
+    fn rgba(slot: &Mutex<Latest>) -> Option<RgbaFrame> {
+        let (seq, buffer) = {
+            let mut latest = slot.lock().expect("frame");
+            match latest.native.take() {
+                Some(buffer) => (latest.seq, buffer),
+                None => return latest.rgba.clone(),
+            }
+        };
+        let (w, h) = (buffer.width(), buffer.height());
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        // libyuv's "ABGR" is R, G, B, A in memory.
+        buffer.to_argb(VideoFormatType::ABGR, &mut data, w * 4, w as i32, h as i32);
+        let frame = RgbaFrame {
+            seq,
+            width: w,
+            height: h,
+            data: Arc::new(data),
+        };
+        let mut latest = slot.lock().expect("frame");
+        // Another caller may have converted a newer frame meanwhile.
+        if latest.rgba.as_ref().is_none_or(|f| f.seq < seq) {
+            latest.rgba = Some(frame.clone());
         }
-        self.rgba.clone()
+        Some(frame)
     }
 }
 
@@ -292,9 +304,14 @@ impl WebRtcEngine {
 
     /// The last decoded frame of a remote video track (`cam-video` or `screen-video`).
     pub fn latest_frame(&self, peer_id: &str, media_tag: &str) -> Option<RgbaFrame> {
-        let videos = self.remote_video.lock().expect("remote video");
-        let video = videos.get(&(peer_id.to_string(), media_tag.to_string()))?;
-        video.latest.lock().expect("frame").rgba()
+        let slot = self
+            .remote_video
+            .lock()
+            .expect("remote video")
+            .get(&(peer_id.to_string(), media_tag.to_string()))?
+            .latest
+            .clone();
+        Latest::rgba(&slot)
     }
 
     /// Feeds a camera frame (RGBA) to the camera tracks, when the camera is on.

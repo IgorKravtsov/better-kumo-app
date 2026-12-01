@@ -110,6 +110,10 @@ struct Script {
     acks: Vec<Value>,
     /// From this connection on, `join-for-sig` gets no answer.
     hang_from: Option<usize>,
+    /// The socket is dropped, unanswered, on the n-th (from 1) request of this name.
+    drop_at: Option<(&'static str, usize)>,
+    /// Requests of these names are never answered.
+    hang: Vec<&'static str>,
 }
 
 fn two_peers() -> Value {
@@ -132,6 +136,7 @@ async fn serve_scripted(
     mut drops: mpsc::UnboundedReceiver<()>,
 ) {
     let input = data("mediasoup-inputs.json");
+    let mut received: HashMap<String, usize> = HashMap::new();
     for connection in 0.. {
         let (sock, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
@@ -150,6 +155,19 @@ async fn serve_scripted(
                 data["_kTs"] = ts.clone();
                 json!({"tag": "soup", "msgData": data})
             };
+            let count = received.entry(msg_str.clone()).or_default();
+            *count += 1;
+            if script
+                .drop_at
+                .is_some_and(|(m, n)| m == msg_str && n == *count)
+            {
+                let _ = seen.send(v);
+                break;
+            }
+            if script.hang.contains(&msg_str.as_str()) {
+                let _ = seen.send(v);
+                continue;
+            }
             let failing = script.fail.get_mut(msg_str.as_str()).filter(|n| **n > 0);
             if let Some(n) = failing {
                 *n -= 1;
@@ -600,4 +618,95 @@ async fn a_refused_track_is_taken_out_and_a_failed_resume_retried() {
     h.call.leave();
     expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
     assert!(logged(&h.engine).contains(&"added p1 cam-audio track-0".to_string()));
+}
+
+#[tokio::test]
+async fn a_send_transport_broken_mid_produce_is_replaced() {
+    let mut h = start(Script {
+        fail: HashMap::from([("connect-transport", 1)]),
+        ..Default::default()
+    })
+    .await;
+    // connect-transport fails after the sender was added: that transport is dropped and the
+    // microphone sent on a new one.
+    let first = expect_msg(&mut h.seen, "create-transport").await;
+    assert_eq!(first["msgData"]["direction"], "send");
+    expect_msg(&mut h.seen, "connect-transport").await;
+    expect_event(
+        &mut h.events,
+        |e| matches!(e, CallEvent::Error(m) if m.starts_with("sending cam-audio")),
+    )
+    .await;
+    let second = expect_msg(&mut h.seen, "create-transport").await;
+    assert_eq!(second["msgData"]["direction"], "send");
+    let sent = expect_msg(&mut h.seen, "send-track").await;
+    assert_eq!(sent["msgData"]["transportId"], "t-send");
+    assert_eq!(
+        logged(&h.engine),
+        ["open Microphone", "close track-mic", "open Microphone"]
+    );
+    h.call.leave();
+    expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
+}
+
+#[tokio::test]
+async fn a_socket_lost_during_the_last_sfu_join_reconnects() {
+    let mut h = start(Script {
+        fail: HashMap::from([("join-as-new-peer", 3)]),
+        drop_at: Some(("join-as-new-peer", 4)),
+        ..Default::default()
+    })
+    .await;
+    // Three refusals, then the socket goes during the last attempt: that does not end the
+    // call; the rejoin joins the SFU.
+    for _ in 0..4 {
+        expect_msg(&mut h.seen, "join-as-new-peer").await;
+    }
+    let reconnected = tokio::time::timeout(Duration::from_secs(10), async {
+        expect_event(&mut h.events, |e| {
+            matches!(e, CallEvent::Reconnected | CallEvent::Left { .. })
+        })
+        .await
+    })
+    .await
+    .unwrap();
+    assert_eq!(reconnected, CallEvent::Reconnected);
+    expect_msg(&mut h.seen, "join-as-new-peer").await;
+    expect_msg(&mut h.seen, "send-track").await;
+    h.call.leave();
+    let left = expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
+    assert_eq!(left, CallEvent::Left { reason: None });
+}
+
+#[tokio::test]
+async fn a_leave_does_not_wait_behind_every_pending_consumer() {
+    let mut h = start(Script {
+        hang: vec!["recv-track"],
+        ..Default::default()
+    })
+    .await;
+    expect_msg(&mut h.seen, "send-track").await;
+    expect_msg(&mut h.seen, "create-transport").await;
+    // Two consumers to make, and the SFU never answers: the leave comes after the first.
+    h.call.subscribe(vec!["p1".into(), "p2".into()]);
+    expect_msg(&mut h.seen, "recv-track").await;
+    h.call.leave();
+    let mut recv_tracks = 1;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let v = h.seen.recv().await.expect("frame");
+            match v["msgStr"].as_str() {
+                Some("recv-track") => recv_tracks += 1,
+                Some("close-connection") => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("left");
+    assert_eq!(recv_tracks, 1);
+    expect_event(&mut h.events, |e| {
+        matches!(e, CallEvent::Left { reason: None })
+    })
+    .await;
 }

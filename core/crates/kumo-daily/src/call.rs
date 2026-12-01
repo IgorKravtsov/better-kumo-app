@@ -470,11 +470,18 @@ struct Sfu<P: PeerConnection> {
     consumers: HashMap<(String, String), Consumer>,
     /// Consumers that failed: how often, and not before when to try again.
     failed: HashMap<(String, String), (u32, tokio::time::Instant)>,
+    /// A consumer pass left consumers to make: the next pass is due at once, after whatever
+    /// commands came meanwhile.
+    more: bool,
 }
 
 impl<P: PeerConnection> Sfu<P> {
-    /// When the first failed consumer may be tried again.
+    /// When consumers are next to be made: at once after a partial pass, else when the first
+    /// failed one may be tried again.
     fn next_retry(&self) -> Option<tokio::time::Instant> {
+        if self.more {
+            return Some(tokio::time::Instant::now());
+        }
         self.failed.values().map(|(_, at)| *at).min()
     }
 }
@@ -524,6 +531,37 @@ fn sig_err(e: SignalError) -> String {
     e.to_string()
 }
 
+/// Why joining the SFU failed, and whether because the signalling socket was lost.
+#[derive(Debug)]
+struct JoinFailure {
+    lost: bool,
+    message: String,
+}
+
+impl std::fmt::Display for JoinFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<String> for JoinFailure {
+    fn from(message: String) -> Self {
+        Self {
+            lost: false,
+            message,
+        }
+    }
+}
+
+impl From<SignalError> for JoinFailure {
+    fn from(e: SignalError) -> Self {
+        Self {
+            lost: e == SignalError::Lost,
+            message: e.to_string(),
+        }
+    }
+}
+
 impl<E: MediaEngine> CallTask<E> {
     async fn run(
         mut self,
@@ -537,15 +575,42 @@ impl<E: MediaEngine> CallTask<E> {
         stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut sfu_retry = SfuRetry::default();
         let reason = loop {
+            // Commands first: a leave or a mute does not wait behind retries.
             tokio::select! {
-                _ = stats.tick() => self.sample_network().await,
-                _ = sleep_until(self.sfu.as_ref().and_then(Sfu::next_retry)) => self.sync_consumers().await,
-                _ = sleep_until(sfu_retry.at) => {
-                    if let Some(reason) = self.try_join_sfu(&mut sfu_retry).await {
-                        self.signal.leave().await;
-                        break Some(reason);
+                biased;
+                cmd = commands.recv() => match cmd {
+                    Some(Command::SetInputs { mic, camera }) => {
+                        (self.mic, self.camera) = (mic, camera);
+                        self.update_presence();
+                        self.sync_producers().await;
                     }
-                }
+                    Some(Command::SetScreen(on)) => {
+                        self.screen = on;
+                        self.update_presence();
+                        self.sync_producers().await;
+                    }
+                    Some(Command::Subscribe(ids)) => {
+                        self.wanted = ids.into_iter().collect();
+                        self.sync_consumers().await;
+                    }
+                    Some(Command::StartRecording(instance)) => self.start_recording(&instance).await,
+                    Some(Command::StopRecording(instance)) => {
+                        if let Err(e) = self
+                            .request(
+                                crate::recording::STOP_CLOUD_RECORDING,
+                                crate::recording::stop_request(&instance),
+                            )
+                            .await
+                        {
+                            let _ = self.events.send(CallEvent::Error(format!("stopping the recording: {e}")));
+                        }
+                    }
+                    Some(Command::Leave) | None => {
+                        self.close_sfu();
+                        self.signal.leave().await;
+                        break None;
+                    }
+                },
                 ev = signal_events.recv() => match ev {
                     Some(SignalEvent::Joined(ack)) => {
                         if let Some(authz) = ack.sig_authz {
@@ -608,39 +673,14 @@ impl<E: MediaEngine> CallTask<E> {
                     Some(SignalEvent::Ended(reason)) => break Some(reason),
                     None => break Some("signalling ended".into()),
                 },
-                cmd = commands.recv() => match cmd {
-                    Some(Command::SetInputs { mic, camera }) => {
-                        (self.mic, self.camera) = (mic, camera);
-                        self.update_presence();
-                        self.sync_producers().await;
-                    }
-                    Some(Command::SetScreen(on)) => {
-                        self.screen = on;
-                        self.update_presence();
-                        self.sync_producers().await;
-                    }
-                    Some(Command::Subscribe(ids)) => {
-                        self.wanted = ids.into_iter().collect();
-                        self.sync_consumers().await;
-                    }
-                    Some(Command::StartRecording(instance)) => self.start_recording(&instance).await,
-                    Some(Command::StopRecording(instance)) => {
-                        if let Err(e) = self
-                            .request(
-                                crate::recording::STOP_CLOUD_RECORDING,
-                                crate::recording::stop_request(&instance),
-                            )
-                            .await
-                        {
-                            let _ = self.events.send(CallEvent::Error(format!("stopping the recording: {e}")));
-                        }
-                    }
-                    Some(Command::Leave) | None => {
-                        self.close_sfu();
+                _ = sleep_until(sfu_retry.at) => {
+                    if let Some(reason) = self.try_join_sfu(&mut sfu_retry).await {
                         self.signal.leave().await;
-                        break None;
+                        break Some(reason);
                     }
-                },
+                }
+                _ = sleep_until(self.sfu.as_ref().and_then(Sfu::next_retry)) => self.sync_consumers().await,
+                _ = stats.tick() => self.sample_network().await,
             }
         };
         self.close_sfu();
@@ -730,7 +770,8 @@ impl<E: MediaEngine> CallTask<E> {
     }
 
     /// [`Self::join_sfu`], and after a failure a clean slate and a retry 2, 4 and 8 s later;
-    /// then the call ends (`Some(reason)`) so the call machine recovers it.
+    /// then the call ends (`Some(reason)`) so the call machine recovers it. A failure because
+    /// the socket was lost does not count: the rejoin after the reconnect starts afresh.
     async fn try_join_sfu(&mut self, retry: &mut SfuRetry) -> Option<String> {
         retry.at = None;
         let Err(e) = self.join_sfu().await else {
@@ -741,17 +782,21 @@ impl<E: MediaEngine> CallTask<E> {
         let _ = self
             .events
             .send(CallEvent::Error(format!("joining the SFU: {e}")));
-        retry.failures += 1;
+        if !e.lost {
+            retry.failures += 1;
+        }
         if retry.failures > SFU_RETRIES {
             return Some(format!("could not join the SFU: {e}"));
         }
-        retry.at = Some(tokio::time::Instant::now() + SFU_RETRY_BASE * (1 << (retry.failures - 1)));
+        retry.at =
+            Some(tokio::time::Instant::now() + SFU_RETRY_BASE * (1 << (retry.failures.max(1) - 1)));
         None
     }
 
     /// `joinRoom`: `join-as-new-peer`, load the device, publish, open the receive transport.
-    async fn join_sfu(&mut self) -> Result<(), String> {
+    async fn join_sfu(&mut self) -> Result<(), JoinFailure> {
         let answer = self
+            .signal
             .request(
                 soup::JOIN_AS_NEW_PEER,
                 json!({ "sigAuthz": self.sig_authz }),
@@ -783,6 +828,7 @@ impl<E: MediaEngine> CallTask<E> {
             producers: HashMap::new(),
             consumers: HashMap::new(),
             failed: HashMap::new(),
+            more: false,
         });
         self.sync_producers().await;
         let options = self.create_transport("recv").await?;
@@ -796,12 +842,13 @@ impl<E: MediaEngine> CallTask<E> {
         Ok(())
     }
 
-    async fn create_transport(&self, direction: &str) -> Result<TransportOptions, String> {
+    async fn create_transport(&self, direction: &str) -> Result<TransportOptions, JoinFailure> {
         let answer = self
+            .signal
             .request(soup::CREATE_TRANSPORT, json!({ "direction": direction }))
             .await?;
         serde_json::from_value(answer.get("transportOptions").cloned().unwrap_or_default())
-            .map_err(|e| format!("transportOptions: {e}"))
+            .map_err(|e| format!("transportOptions: {e}").into())
     }
 
     fn close_sfu(&mut self) {
@@ -833,8 +880,45 @@ impl<E: MediaEngine> CallTask<E> {
         }
     }
 
-    /// Creates, pauses, resumes or closes producers to match the inputs.
+    /// Creates, pauses, resumes or closes producers to match the inputs. A send transport a
+    /// failed `produce` left broken is replaced, with everything it carried, and the pass run
+    /// once more on the new one.
     async fn sync_producers(&mut self) {
+        for _ in 0..2 {
+            self.replace_broken_send();
+            self.sync_producers_once().await;
+            let broken = self
+                .sfu
+                .as_ref()
+                .and_then(|s| s.send.as_ref())
+                .is_some_and(|t| t.is_broken());
+            if !broken {
+                return;
+            }
+        }
+    }
+
+    /// Closes a broken send transport and its producers; the next `produce` makes a new one.
+    fn replace_broken_send(&mut self) {
+        let Some(sfu) = self.sfu.as_mut() else {
+            return;
+        };
+        if !sfu.send.as_ref().is_some_and(|t| t.is_broken()) {
+            return;
+        }
+        for (_, p) in std::mem::take(&mut sfu.producers) {
+            self.signal
+                .send(soup::CLOSE_PRODUCER, json!({ "producerId": p.id }));
+            if let Some(engine) = &self.engine {
+                engine.close_source(&p.track_id);
+            }
+        }
+        if let Some(t) = sfu.send.take() {
+            t.close();
+        }
+    }
+
+    async fn sync_producers_once(&mut self) {
         let Some(engine) = self.engine.clone() else {
             return;
         };
@@ -888,7 +972,7 @@ impl<E: MediaEngine> CallTask<E> {
 
     async fn produce(&mut self, engine: &Arc<E>, source: LocalSource) -> Result<(), String> {
         if self.sfu.as_ref().is_some_and(|s| s.send.is_none()) {
-            let options = self.create_transport("send").await?;
+            let options = self.create_transport("send").await.map_err(|e| e.message)?;
             let pc = engine
                 .create_peer_connection(&self.ice)
                 .map_err(|e| e.to_string())?;
@@ -1020,19 +1104,24 @@ impl<E: MediaEngine> CallTask<E> {
             .cloned()
             .collect();
         let now = tokio::time::Instant::now();
-        let missing: Vec<(String, String)> = desired
+        // New ones first, then failed ones that are due.
+        let mut missing: Vec<(String, String)> = desired
             .iter()
             .filter(|k| !sfu.consumers.contains_key(*k))
             .filter(|k| sfu.failed.get(*k).is_none_or(|(_, at)| *at <= now))
             .cloned()
             .collect();
+        missing.sort_by_key(|k| sfu.failed.contains_key(k));
         if let Some(sfu) = self.sfu.as_mut() {
             sfu.failed.retain(|k, _| desired.contains(k));
+            // One consumer per pass (each may wait out request timeouts): the call loop
+            // handles a leave or a mute before the next one.
+            sfu.more = missing.len() > 1;
         }
         for key in stale {
             self.close_consumer(&engine, &key).await;
         }
-        for key in missing {
+        for key in missing.into_iter().take(1) {
             let result = self.consume(&engine, &key.0, &key.1).await;
             let Some(sfu) = self.sfu.as_mut() else {
                 return;

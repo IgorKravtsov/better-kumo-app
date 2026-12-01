@@ -537,7 +537,10 @@ bundle on 2026-12-01 while writing it; module names are the call machine's).
    the token (`joinProps.u`, `joinProps.ud`). Leaving sends `sig-presence` with msgData `"sig-disconnect"`.
 4. **Requests** (`SoupSFU.sendSoupMsg`): `{msgStr, msgData: {..., _sendTs: "<ms>.<seq>"}}`; the answer is a frame
    with `tag: "soup"` whose `msgData._kTs` equals our `_sendTs`; it may hold `error` (`{name, message}`, e.g.
-   `LimitsError`, `PermissionsError`) or `canceled`. Unanswered after 15 s → canceled. Flow: `join-as-new-peer`
+   `LimitsError`, `PermissionsError`) or `canceled`. Unanswered after 15 s → canceled. daily-js matches answers by
+   strict equality (`t._kTs === e`, the `_sendTs` string), errors included, so the server must echo the string as
+   sent; `{canceled: true, error: "Message await canceled"}` is made by the client itself (on the 15 s timeout and
+   `cancelWaitingResponses` when the socket goes), not sent by the server. Flow: `join-as-new-peer`
    `{h264Profile, sigAuthz}` → `routerRtpCapabilities` (+ recording / streaming / transcription state);
    `device.load` (no `preferLocalCodecsOrder`); `create-transport {direction: "send"|"recv"}` →
    `transportOptions {id, iceParameters, iceCandidates, dtlsParameters}` (the client adds its ICE servers);
@@ -550,7 +553,9 @@ bundle on 2026-12-01 while writing it; module names are the call machine's).
    `{opusFec, opusPtime}`, camera `{videoGoogleStartBitrate: 1000}`, screen none; audio has no encodings, the camera
    simulcast encodings come from the room's send settings.
 5. **SFU notifications** (`tag: "soup"` without `_kTs`): `tracks` = the full list of `[peerId, mediaTag]` pairs,
-   `ptracks {peerId: [mediaTag, …]}` = per-peer replacements (empty list = none); `consumerClosed` /
+   `ptracks {peerId: [mediaTag, …]}` = per-peer replacements (empty list = none). daily-js has no request for the
+   list: leaving the SFU (a rejoin too) clears its `tracksMap`, and it waits for the server to push `tracks` (also
+   read from a request's answer, which goes through the same handler); `consumerClosed` /
    `consumersClosed`, `producersClosed`, `activeSpeaker` + `volume`, `sendSettings`, `layerRestart`, `action`
    (recording / streaming states). Media tags: `cam-audio`, `cam-video`, `screen-audio`, `screen-video` (custom tracks
    use their own names).

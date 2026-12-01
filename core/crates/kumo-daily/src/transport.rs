@@ -152,6 +152,7 @@ pub struct SendTransport<P: PeerConnection> {
     forced: Option<DtlsRole>,
     stream_id: String,
     senders: HashMap<String, usize>,
+    broken: bool,
 }
 
 impl<P: PeerConnection> SendTransport<P> {
@@ -169,6 +170,7 @@ impl<P: PeerConnection> SendTransport<P> {
             forced,
             stream_id: stream_id.into(),
             senders: HashMap::new(),
+            broken: false,
         }
     }
 
@@ -178,6 +180,13 @@ impl<P: PeerConnection> SendTransport<P> {
 
     pub fn pc(&self) -> &P {
         &self.pc
+    }
+
+    /// A [`Self::produce`] failed half way: the connection may hold a sender, and a local
+    /// m-section, that the remote SDP lacks, so a later `produce` would misread its offer.
+    /// Close the transport and make a new one.
+    pub fn is_broken(&self) -> bool {
+        self.broken
     }
 
     /// Chrome111 `send()` followed by Transport's normalisation; the caller then sends
@@ -212,65 +221,75 @@ impl<P: PeerConnection> SendTransport<P> {
         let index =
             self.pc
                 .add_send_transceiver(opts.track, &self.stream_id, opts.encodings.as_deref())?;
-        let offer = self.pc.create_offer().await?;
-        let local = sdp::parse(&offer);
-        if local.extmap_allow_mixed.is_some() {
-            self.remote.set_session_extmap_allow_mixed();
-        }
-        let mut native = local_rtp_capabilities(
-            &local,
-            &[(opts.kind, ABS_CAPTURE_TIME_URI, Direction::Sendonly)],
-        )?;
-        let ext = device.send_extended(&mut native);
-        let mut sending = ortc::get_sending_rtp_parameters(opts.kind, &ext);
-        sending.codecs = ortc::reduce_codecs(&sending.codecs, opts.codec.as_ref())?;
-        let mut sending_remote = ortc::get_sending_remote_rtp_parameters(opts.kind, &ext);
-        sending_remote.codecs = ortc::reduce_codecs(&sending_remote.codecs, opts.codec.as_ref())?;
-        if !self.ready {
-            setup_transport(&self.id, &mut self.remote, self.forced, &local, connector).await?;
-            self.ready = true;
-        }
-        self.pc.set_local_description(SdpType::Offer, offer).await?;
-        let mid = self
-            .pc
-            .transceiver_mid(index)
-            .ok_or_else(|| TransportError::State("transceiver has no mid".into()))?;
-        sending.mid = Some(mid.clone());
-        let local = sdp::parse(&self.pc.local_description().unwrap_or_default());
-        let offer_media =
-            local.media.get(next.idx).cloned().ok_or_else(|| {
+        let result: Result<Produced> = async {
+            let offer = self.pc.create_offer().await?;
+            let local = sdp::parse(&offer);
+            if local.extmap_allow_mixed.is_some() {
+                self.remote.set_session_extmap_allow_mixed();
+            }
+            let mut native = local_rtp_capabilities(
+                &local,
+                &[(opts.kind, ABS_CAPTURE_TIME_URI, Direction::Sendonly)],
+            )?;
+            let ext = device.send_extended(&mut native);
+            let mut sending = ortc::get_sending_rtp_parameters(opts.kind, &ext);
+            sending.codecs = ortc::reduce_codecs(&sending.codecs, opts.codec.as_ref())?;
+            let mut sending_remote = ortc::get_sending_remote_rtp_parameters(opts.kind, &ext);
+            sending_remote.codecs =
+                ortc::reduce_codecs(&sending_remote.codecs, opts.codec.as_ref())?;
+            if !self.ready {
+                setup_transport(&self.id, &mut self.remote, self.forced, &local, connector).await?;
+                self.ready = true;
+            }
+            self.pc.set_local_description(SdpType::Offer, offer).await?;
+            let mid = self
+                .pc
+                .transceiver_mid(index)
+                .ok_or_else(|| TransportError::State("transceiver has no mid".into()))?;
+            sending.mid = Some(mid.clone());
+            let local = sdp::parse(&self.pc.local_description().unwrap_or_default());
+            let offer_media = local.media.get(next.idx).cloned().ok_or_else(|| {
                 TransportError::State("no local m-section for the new sender".into())
             })?;
-        sending.rtcp.cname = Some(get_cname(&offer_media));
-        sending.msid = Some(format!("{} {}", self.stream_id, opts.track_id));
-        sending.encodings = match opts.encodings {
-            None => get_rtp_encodings(&offer_media, sending.codecs.len())?,
-            Some(given) if given.len() == 1 => {
-                let mut parsed = get_rtp_encodings(&offer_media, sending.codecs.len())?;
-                merge_encoding(&mut parsed[0], &given[0]);
-                parsed
+            sending.rtcp.cname = Some(get_cname(&offer_media));
+            sending.msid = Some(format!("{} {}", self.stream_id, opts.track_id));
+            sending.encodings = match opts.encodings {
+                None => get_rtp_encodings(&offer_media, sending.codecs.len())?,
+                Some(given) if given.len() == 1 => {
+                    let mut parsed = get_rtp_encodings(&offer_media, sending.codecs.len())?;
+                    merge_encoding(&mut parsed[0], &given[0]);
+                    parsed
+                }
+                Some(given) => given,
+            };
+            self.remote
+                .send(
+                    &offer_media,
+                    next.reuse_mid.as_deref(),
+                    &mut sending,
+                    &sending_remote,
+                    opts.codec_options.as_ref(),
+                )
+                .map_err(TransportError::State)?;
+            let answer = self.remote.get_sdp();
+            self.pc
+                .set_remote_description(SdpType::Answer, answer)
+                .await?;
+            self.senders.insert(mid.clone(), index);
+            ortc::validate_rtp_parameters(&mut sending)?;
+            Ok(Produced {
+                local_id: mid,
+                rtp_parameters: sending,
+            })
+        }
+        .await;
+        if result.is_err() {
+            self.broken = true;
+            if let Some(mid) = self.pc.transceiver_mid(index) {
+                let _ = self.pc.stop_transceiver(&mid);
             }
-            Some(given) => given,
-        };
-        self.remote
-            .send(
-                &offer_media,
-                next.reuse_mid.as_deref(),
-                &mut sending,
-                &sending_remote,
-                opts.codec_options.as_ref(),
-            )
-            .map_err(TransportError::State)?;
-        let answer = self.remote.get_sdp();
-        self.pc
-            .set_remote_description(SdpType::Answer, answer)
-            .await?;
-        self.senders.insert(mid.clone(), index);
-        ortc::validate_rtp_parameters(&mut sending)?;
-        Ok(Produced {
-            local_id: mid,
-            rtp_parameters: sending,
-        })
+        }
+        result
     }
 
     async fn renegotiate(&mut self) -> Result<()> {
