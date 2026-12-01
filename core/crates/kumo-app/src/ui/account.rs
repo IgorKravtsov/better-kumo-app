@@ -361,7 +361,7 @@ pub fn crop_dialog(c: &Crop) -> Element<'_, Message> {
             row![
                 text(name).size(theme::TEXT).width(90),
                 slider(range, v, move |x| Message::Account(f(x)))
-                    .step(0.01)
+                    .step(0.01_f32)
                     .width(Length::Fill),
             ]
             .spacing(12)
