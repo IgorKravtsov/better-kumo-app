@@ -18,10 +18,41 @@ const HEIGHT: u32 = 720;
 
 type Thumb = Arc<std::sync::Mutex<Option<(u32, Vec<u8>)>>>;
 
-/// The last stopped capture thread. Stopping never waits for it (it can sit in the macOS
-/// permission prompt or a blocking frame read, which must not freeze the UI); the next capture
-/// waits for it instead, on its own thread, so the camera is free before it opens it.
-static STOPPED: std::sync::Mutex<Option<JoinHandle<()>>> = std::sync::Mutex::new(None);
+/// Capture threads one after another. Stopping one never waits for it (it can sit in the macOS
+/// permission prompt or a blocking frame read, which must not freeze the UI); the next one takes
+/// it as its predecessor when it is created, and joins it on its own thread before opening the
+/// camera. Taking it at creation, not when the thread runs, keeps a thread from joining itself or
+/// skipping the one that still holds the camera.
+struct Successors(std::sync::Mutex<Option<JoinHandle<()>>>);
+
+impl Successors {
+    const fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    /// Spawns `body` to run after the last stopped thread has finished.
+    fn spawn(&self, body: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
+        let previous = self.0.lock().ok().and_then(|mut s| s.take());
+        std::thread::Builder::new()
+            .name("kumo-camera".into())
+            .spawn(move || {
+                if let Some(previous) = previous {
+                    let _ = previous.join();
+                }
+                body();
+            })
+            .ok()
+    }
+
+    fn stopped(&self, thread: JoinHandle<()>) {
+        if let Ok(mut slot) = self.0.lock() {
+            // One capture lives at a time and each start empties the slot, so it is empty here.
+            *slot = Some(thread);
+        }
+    }
+}
+
+static THREADS: Successors = Successors::new();
 
 pub struct Capture {
     running: Arc<AtomicBool>,
@@ -31,25 +62,19 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// `on_error` runs on the capture thread, and not once the capture was stopped.
+    /// `on_error` runs on the capture thread, normally not once the capture was stopped (a stop
+    /// racing the error can still let one through).
     pub fn start(engine: Arc<WebRtcEngine>, on_error: impl Fn(String) + Send + 'static) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let thumb = Thumb::default();
         let (flag, latest) = (running.clone(), thumb.clone());
-        let thread = std::thread::Builder::new()
-            .name("kumo-camera".into())
-            .spawn(move || {
-                let previous = STOPPED.lock().ok().and_then(|mut s| s.take());
-                if let Some(previous) = previous {
-                    let _ = previous.join();
-                }
-                if let Err(e) = run(&engine, &flag, &latest)
-                    && flag.load(Ordering::SeqCst)
-                {
-                    on_error(e);
-                }
-            })
-            .ok();
+        let thread = THREADS.spawn(move || {
+            if let Err(e) = run(&engine, &flag, &latest)
+                && flag.load(Ordering::SeqCst)
+            {
+                on_error(e);
+            }
+        });
         Self {
             running,
             thumb,
@@ -66,8 +91,8 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.running.store(false, Ordering::SeqCst);
-        if let (Some(t), Ok(mut stopped)) = (self.thread.take(), STOPPED.lock()) {
-            *stopped = Some(t);
+        if let Some(t) = self.thread.take() {
+            THREADS.stopped(t);
         }
     }
 }
@@ -144,4 +169,45 @@ fn permission() -> Result<(), String> {
 #[cfg(not(target_os = "macos"))]
 fn permission() -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// Start A, stop it while it holds "the camera", start B and stop it before its thread
+    /// runs, start C: B must wait for A, and C for B, with no thread joining itself.
+    #[test]
+    fn each_capture_waits_for_the_one_before() {
+        let chain = Successors::new();
+        let (log_tx, log) = mpsc::channel::<&'static str>();
+        let (release_a, a_waits) = mpsc::channel::<()>();
+
+        let tx = log_tx.clone();
+        let a = chain
+            .spawn(move || {
+                a_waits.recv().unwrap();
+                tx.send("A done").unwrap();
+            })
+            .unwrap();
+        chain.stopped(a);
+
+        let tx = log_tx.clone();
+        let b = chain.spawn(move || tx.send("B ran").unwrap()).unwrap();
+        chain.stopped(b);
+
+        let tx = log_tx.clone();
+        let c = chain.spawn(move || tx.send("C ran").unwrap()).unwrap();
+
+        assert!(
+            log.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "nothing runs while A holds the camera"
+        );
+        release_a.send(()).unwrap();
+        c.join().unwrap();
+        let order: Vec<_> = log.try_iter().collect();
+        assert_eq!(order, ["A done", "B ran", "C ran"]);
+    }
 }

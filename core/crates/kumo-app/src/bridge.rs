@@ -407,7 +407,6 @@ impl KumoPage {
             return Ok(Value::Bool(sent));
         }
         if let Some(args) = call_args(e, "media") {
-            // Kumo has no camera yet; the microphone follows the phone.
             if !backend.calls.active() {
                 return Ok(Value::Bool(false));
             }
