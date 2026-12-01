@@ -564,13 +564,17 @@ async fn open_meeting(
             StatusCode::BAD_REQUEST,
             format!("no meeting named \"{name}\""),
         ))?;
-    let path = match meeting.transcript {
-        Some(transcript) if !folder => transcript,
-        _ => meeting.dir,
-    };
+    let path = meeting_target(meeting, folder);
     open::that_detached(&path)
         .map_err(|e| rejected(anyhow::anyhow!("cannot open {}: {e}", path.display())))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn meeting_target(meeting: kumo_meetings::MeetingEntry, folder: bool) -> std::path::PathBuf {
+    match meeting.transcript {
+        Some(transcript) if !folder => transcript,
+        _ => meeting.dir,
+    }
 }
 
 async fn open_meetings_folder(
@@ -1467,6 +1471,28 @@ async fn desktop_send_nearby(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_meeting_opens_its_transcript_or_its_folder() {
+        use std::path::PathBuf;
+        let meeting = |transcript: Option<&str>| kumo_meetings::MeetingEntry {
+            name: "m".into(),
+            dir: PathBuf::from("/m"),
+            started_ms: 0,
+            ended_ms: 0,
+            zones: vec![],
+            people: vec![],
+            state: kumo_meetings::MeetingState::Done,
+            transcript: transcript.map(PathBuf::from),
+        };
+        let target = super::meeting_target;
+        assert_eq!(
+            target(meeting(Some("/m/t.md")), false),
+            PathBuf::from("/m/t.md")
+        );
+        assert_eq!(target(meeting(Some("/m/t.md")), true), PathBuf::from("/m"));
+        assert_eq!(target(meeting(None), false), PathBuf::from("/m"));
+    }
 
     #[test]
     fn port_80_origins_come_without_the_port() {
