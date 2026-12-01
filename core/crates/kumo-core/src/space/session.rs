@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -301,7 +303,7 @@ pub const SENDER_KEYS: &[&str] = &[
     "entityId",
 ];
 
-pub trait SpaceListener: Send + Sync {
+pub trait SpaceListener: crate::platform::MaybeSend + crate::platform::MaybeSync {
     fn on_space(&self, update: SpaceUpdate);
 }
 
@@ -325,7 +327,7 @@ pub struct SpaceSession {
     state: Arc<Mutex<SpaceState>>,
     tap: FrameTap,
     commands: mpsc::UnboundedSender<ClientOp>,
-    task: tokio::task::JoinHandle<()>,
+    task: crate::platform::Task,
     space_name: String,
 }
 
@@ -335,7 +337,7 @@ impl SpaceSession {
         let (tx, rx) = mpsc::unbounded_channel();
         let space_name = params.space_name.clone();
         let tap: FrameTap = Arc::default();
-        let task = tokio::spawn(run(params, state.clone(), rx, tap.clone()));
+        let task = crate::platform::spawn(run(params, state.clone(), rx, tap.clone()));
         Self {
             state,
             tap,
@@ -394,8 +396,8 @@ impl SpaceSession {
     pub fn stop(self) {
         let _ = self.commands.send(ClientOp::leave());
         let task = self.task;
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+        crate::platform::spawn(async move {
+            crate::platform::time::sleep(Duration::from_millis(500)).await;
             task.abort();
         });
     }
@@ -481,7 +483,7 @@ async fn run(
         params.listener.on_space(SpaceUpdate::Call(None));
         params.listener.on_space(SpaceUpdate::Changed);
         attempt += 1;
-        tokio::time::sleep(Duration::from_secs((1u64 << attempt.min(5)).min(30))).await;
+        crate::platform::time::sleep(Duration::from_secs((1u64 << attempt.min(5)).min(30))).await;
     }
 }
 

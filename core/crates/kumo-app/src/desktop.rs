@@ -9,6 +9,9 @@
 //! `kumo <link>`, so they arrive this way. macOS sends a running app an Apple Event instead
 //! (see `macos.rs`). Another data folder (`KUMO_DATA_DIR`) is another copy.
 
+// The browser build has one instance per tab and no command line: only the links remain.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, clippy::forget_non_drop))]
+
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -223,12 +226,12 @@ fn listen(dir: &Path) -> std::io::Result<()> {
 
 fn receive(stream: TcpStream, secret: &str) -> Option<Vec<String>> {
     // The whole handshake, not each read, must finish within the deadline.
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = web_time::Instant::now() + Duration::from_secs(2);
     let mut reader = BufReader::new(stream.take(64 * 1024));
     let mut line = || {
         let mut s = Vec::new();
         loop {
-            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            let left = deadline.checked_duration_since(web_time::Instant::now())?;
             reader
                 .get_ref()
                 .get_ref()
@@ -271,8 +274,8 @@ fn random_secret() -> String {
             let mut h = std::collections::hash_map::RandomState::new().build_hasher();
             h.write_u64(i);
             h.write_u128(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
+                web_time::SystemTime::now()
+                    .duration_since(web_time::UNIX_EPOCH)
                     .map(|d| d.as_nanos())
                     .unwrap_or_default(),
             );

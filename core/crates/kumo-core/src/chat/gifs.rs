@@ -1,7 +1,9 @@
 //! Mirrors the desktop composer's Giphy picker (`SpacePage-*.js`, read 2026-11-24) so GIFs sent from the
 //! phone look exactly like the desktop's to every other Kumospace client.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use serde::Deserialize;
 use tokio::sync::Mutex;
@@ -187,7 +189,7 @@ async fn fetch_page(
 }
 
 async fn resolve_key(http: &HttpClient) -> String {
-    tokio::time::timeout(RESOLVE_DEADLINE, web_app_key(http))
+    crate::platform::time::timeout(RESOLVE_DEADLINE, web_app_key(http))
         .await
         .ok()
         .flatten()
@@ -209,20 +211,14 @@ async fn web_app_key(http: &HttpClient) -> Option<String> {
 }
 
 async fn get_text(http: &HttpClient, url: &Url) -> Option<String> {
-    let mut res = http
+    let res = http
         .get(url.as_str())
         .send()
         .await
         .ok()?
         .error_for_status()
         .ok()?;
-    let mut body = Vec::new();
-    while let Some(chunk) = res.chunk().await.ok()? {
-        if body.len() + chunk.len() > MAX_BODY_BYTES {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = crate::http::body_up_to(res, MAX_BODY_BYTES).await.ok()??;
     String::from_utf8(body).ok()
 }
 

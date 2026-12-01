@@ -6,8 +6,11 @@
 //! at a time; alerts that arrive while one is playing are skipped.
 
 use std::f32::consts::TAU;
+#[cfg(not(target_arch = "wasm32"))]
 use std::num::NonZero;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 const RATE: u32 = 44_100;
@@ -23,9 +26,11 @@ pub enum Sound {
     Enter,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static PLAYING: AtomicBool = AtomicBool::new(false);
 
 /// Plays a sound on the default output in the background.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn play(sound: Sound) {
     if PLAYING.swap(true, Ordering::SeqCst) {
         return;
@@ -50,6 +55,12 @@ pub fn play(sound: Sound) {
     if spawned.is_err() {
         PLAYING.store(false, Ordering::SeqCst);
     }
+}
+
+/// Plays a sound through Web Audio (the browser mixes; no device to hold).
+#[cfg(target_arch = "wasm32")]
+pub fn play(sound: Sound) {
+    crate::web::play(&samples(sound), RATE as f32);
 }
 
 /// A note: start (s), frequency (Hz), length (s), decay rate (1/s), loudness.

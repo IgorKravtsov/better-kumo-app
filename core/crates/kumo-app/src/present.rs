@@ -3,7 +3,9 @@
 //! own recordings. The wire formats live in `kumo_core::{space::pointer, recording}` and
 //! `kumo_daily::recording`; this is the app's state and behaviour around them.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use iced::Task;
 use iced::widget::image::Handle;

@@ -1,17 +1,17 @@
 use std::sync::{Arc, Mutex};
 
-use tokio::runtime::Handle;
+use crate::platform::Runtime;
 
 use crate::call::{CallPorts, CallSession, CallSource, CallView};
 
 pub struct AppSession {
     ports: CallPorts,
-    runtime: Handle,
+    runtime: Runtime,
     call: Mutex<Option<Arc<CallSession>>>,
 }
 
 impl AppSession {
-    pub fn new(ports: CallPorts, runtime: Handle) -> Self {
+    pub fn new(ports: CallPorts, runtime: Runtime) -> Self {
         Self {
             ports,
             runtime,

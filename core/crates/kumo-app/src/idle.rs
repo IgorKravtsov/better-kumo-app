@@ -23,9 +23,14 @@ pub async fn idle_seconds() -> Option<u64> {
     {
         kumo_relay::idle::idle_seconds()
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))]
     {
         linux::idle_seconds().await
+    }
+    // The browser does not tell a page about input outside it.
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
     }
 }
 
@@ -53,7 +58,7 @@ pub fn step(
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))]
 mod linux {
     use std::time::Duration;
 

@@ -88,7 +88,7 @@ pub struct IncomingMessage {
     pub channel_is_open: bool,
 }
 
-pub trait ChatListener: Send + Sync {
+pub trait ChatListener: crate::platform::MaybeSend + crate::platform::MaybeSync {
     fn on_event(&self, event: ChatEvent);
 }
 
@@ -167,7 +167,7 @@ impl ChatEngine {
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         if let Ok(mut s) = self.inner.session.lock() {
             if let Some(link) = s.take_live() {
-                tokio::spawn(async move { link.close().await });
+                crate::platform::spawn(async move { link.close().await });
             }
             *s = Session {
                 space_name: space_name.to_string(),
@@ -177,7 +177,7 @@ impl ChatEngine {
         }
         self.inner.emit(ChatEvent::ChannelsChanged);
         let inner = self.inner.clone();
-        tokio::spawn(async move { inner.run(generation).await });
+        crate::platform::spawn(async move { inner.run(generation).await });
     }
 
     pub fn stop(&self) {
@@ -185,7 +185,7 @@ impl ChatEngine {
         if let Ok(mut s) = self.inner.session.lock()
             && let Some(link) = s.take_live()
         {
-            tokio::spawn(async move { link.close().await });
+            crate::platform::spawn(async move { link.close().await });
         }
         self.inner
             .emit(ChatEvent::Connection(ConnectionState::Offline));
@@ -283,7 +283,7 @@ impl ChatEngine {
         }
         let inner = self.inner.clone();
         let url = channel_url.to_string();
-        tokio::spawn(async move {
+        crate::platform::spawn(async move {
             if let Err(e) = inner.catch_up(&url).await {
                 inner.emit(ChatEvent::Error(e.to_string()));
             }
@@ -747,7 +747,7 @@ impl Inner {
                     attempt = 0;
                     self.emit(ChatEvent::Connection(ConnectionState::Syncing));
                     let syncer = self.clone();
-                    tokio::spawn(async move {
+                    crate::platform::spawn(async move {
                         if let Err(e) = syncer.sync(generation).await {
                             syncer.emit(ChatEvent::Error(e.to_string()));
                         }
@@ -777,7 +777,7 @@ impl Inner {
             self.emit(ChatEvent::Connection(ConnectionState::Offline));
             attempt += 1;
             let delay = (1u64 << attempt.min(5)).min(MAX_BACKOFF_SECS);
-            tokio::time::sleep(Duration::from_secs(delay)).await;
+            crate::platform::time::sleep(Duration::from_secs(delay)).await;
         }
     }
 
@@ -842,7 +842,7 @@ impl Inner {
             .set_state("channels_synced_at", &now_ms().to_string())?;
         self.emit(ChatEvent::ChannelsChanged);
         let directory = self.clone();
-        tokio::spawn(async move {
+        crate::platform::spawn(async move {
             if let Err(e) = directory.refresh_directory().await {
                 directory.emit(ChatEvent::Error(format!("members: {e}")));
             }

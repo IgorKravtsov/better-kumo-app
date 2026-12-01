@@ -183,3 +183,44 @@ phones; `kumo-app` is UI and glue.
 - `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
   `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture; `gallery` with `pinned`, `present`, `recording`, `recordings` shows the
 call extras; build-mode edits apply to the demo Floor.
+
+## Addendum (2026-12): the same Kumo in a web browser
+
+The owner wants Kumo to open in a browser too, from the same code rather than a second web app. kumo-core and
+kumo-app now also build for `wasm32-unknown-unknown`; iced draws on WebGL2 (wgpu), with tiny-skia on a 2D canvas
+as its fallback.
+
+**The platform split.** `kumo_core::platform` is the only place that differs:
+
+| | Native | Browser |
+|---|---|---|
+| Tasks | `tokio::spawn` (Send) | `wasm_bindgen_futures::spawn_local` |
+| Timers, `Instant` | tokio (pausable in tests) | `setTimeout` (gloo-timers), `performance.now()` (web-time) |
+| WebSocket | tokio-tungstenite + rustls | the browser's `WebSocket` (gloo-net) |
+| HTTPS | reqwest + rustls, webpki roots | reqwest on `fetch` |
+| Session | `FileSessionStore` | `LocalStorageSessionStore` |
+| Chat cache | SQLite file | the same SQLite (sqlite-wasm-rs), in memory |
+
+`MaybeSend`, `MaybeSync` and `platform::BoxFuture` are `Send`/`Sync` natively and unbounded on the web, where
+futures hold JavaScript objects; the ports whose futures cross that line (chat transport, call ports, listeners)
+use them. In kumo-app, `os.rs` (open a link, blocking work, settings from the environment or the query string)
+and `web.rs` (notifications, Web Audio, title, localStorage) stand in for the system; the tray, updater and Better
+Kumo's Relay have browser versions in `web_stubs/` that do nothing or say why.
+
+**Trade-offs.**
+- The chat cache stays SQLite rather than a second store on IndexedDB: the store's 1 000 lines of SQL and their
+  tests are shared as they are, for about 1 MB of wasm. In memory it is lost on reload and Sendbird syncs it again;
+  sqlite-wasm-rs' OPFS VFS can make it persistent later without touching the store.
+- Building SQLite's C for wasm needs clang and an `ar` that indexes wasm objects (`llvm-ar` from rustup's
+  `llvm-tools`; Apple's `ar` writes an empty index and the link fails).
+- One download of ~17 MB (6 MB gzip) before anything shows; the native app's start is instant.
+- **Calls are not in the browser yet.** kumo-daily's signalling and SDP are pure Rust and portable, but its media
+  engine is libwebrtc. A browser `MediaEngine` on `RTCPeerConnection` fits the existing `MediaEngine` /
+  `PeerConnection` seams; it was left out because it can only be verified in a real call. Mic and Camera say so.
+- **The Office from another origin.** Kumospace's API answers CORS preflights with `*` and allows `authorization`,
+  so `fetch` works from any page. The Office socket authenticates with the ID token in its URL; the official clients
+  never set a header, and the desktop Kumo (no `Origin` at all) is accepted. A page always sends its `Origin`; nothing
+  in the clients' code says the server checks it, and it was not probed with a real account. The browser's
+  `WebSocket` needs nothing else from the client side.
+- Sign-in with Google/Microsoft/SSO goes through kumospace.com and comes back as a `kumospace://` link, which a page
+  cannot receive: the browser build signs in with a password, a pasted link, or as a guest.

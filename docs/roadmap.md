@@ -301,3 +301,19 @@ milestone is usable on its own.
 - [x] Idle detection: Away after N minutes without input on the computer, back on input.
 - [ ] Packaging: signed (notarized) macOS app, Windows installer, Linux packages.
 - [x] Auto-update (as `kumo-desktop` does): macOS and Windows Setup in place, Homebrew / APT / portable told how.
+
+## D5. Kumo in the browser (one codebase)
+
+- [x] kumo-core for `wasm32-unknown-unknown` behind `kumo_core::platform` (spawn, timers, clock, WebSocket,
+      localStorage session); native builds unchanged. Browser platform tests (`tests/web.rs`, wasm-bindgen-test).
+- [x] kumo-app on iced's WebGL2 backend: sign-in (password, `kumospace://login` link, invite), the Floor, chat,
+      notifications, sounds, settings; desktop-only parts stand in or say so. `scripts/build-kumo-web.sh`,
+      `?demo` built-in demo Floor, CI job `web`, optional GitHub Pages under `/kumo/`.
+- [ ] Calls in the browser: a kumo-daily `MediaEngine` on `RTCPeerConnection` / `getUserMedia` /
+      `getDisplayMedia` (web-sys), reusing the signalling and SDP code. First kumo-daily's `Send` bounds become
+      `MaybeSend` and its signal client moves onto the platform WebSocket and timers; remote video reaches the
+      tiles by drawing each `<video>` into a canvas, remote audio plays through `<audio>` elements.
+- [ ] Files: choosing a photo or file (`<input type=file>`), pasting pictures, dropping files on the page.
+- [ ] Try the Office socket from a non-kumospace.com origin with a test account (the `Origin` question).
+- [ ] Persistent chat cache (SQLite on OPFS through sqlite-wasm-rs' VFS) instead of memory.
+- [ ] Smaller download: wasm-opt in CI, fonts and furniture catalogs loaded on demand.

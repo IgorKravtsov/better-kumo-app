@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
+use crate::platform::{BoxFuture, MaybeSend, MaybeSync};
 use tokio::sync::mpsc;
 
 use super::machine::{Input, MediaJoin};
@@ -9,28 +9,28 @@ use super::types::{
     RenewOutcome,
 };
 
-pub trait MediaPort: Send + Sync {
+pub trait MediaPort: MaybeSend + MaybeSync {
     fn join(&self, request: MediaJoin, sink: MediaSink);
     fn leave(&self, attempt: u64);
     fn set_inputs(&self, attempt: u64, mic: bool, camera: bool);
     fn subscribe(&self, attempt: u64, participant_ids: Vec<String>);
 }
 
-pub trait OfficeCallSource: Send + Sync {
+pub trait OfficeCallSource: MaybeSend + MaybeSync {
     fn credentials(&self) -> Option<Credentials>;
     fn zone(&self) -> CallZone;
     fn refresh_token(&self);
     fn leave(&self);
 }
 
-pub trait RelayCalls: Send + Sync {
+pub trait RelayCalls: MaybeSend + MaybeSync {
     fn handoff(&self) -> BoxFuture<'static, Result<Grant, HandoffFailure>>;
     fn renew(&self, lease_id: String) -> BoxFuture<'static, RenewOutcome>;
     fn reclaim(&self, lease_id: String) -> BoxFuture<'static, ()>;
     fn zone(&self) -> BoxFuture<'static, Option<CallZone>>;
 }
 
-pub trait CallChanges: Send + Sync {
+pub trait CallChanges: MaybeSend + MaybeSync {
     fn call_changed(&self);
 }
 

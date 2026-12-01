@@ -89,6 +89,10 @@ Kumospace desktop). From the same release: `brew install --cask kumo` on macOS (
 `Kumo-macOS-<arm64|x64>-<version>.zip`; `Kumo-Windows-x64-<version>-Setup.exe` on Windows; `sudo apt install kumo`
 (same APT repository) or `kumo_<version>_amd64.deb` on Linux. Details: [install guide §6.8](docs/install.md#68-kumo-the-native-kumospace-client-optional).
 
+**Kumo in a web browser:** the same client also builds for the browser (`scripts/build-kumo-web.sh`, then serve
+`dist/kumo-web/`; `?demo` opens a demo Floor). Office and chat work there; calls are desktop only for now. See
+[install guide §6.9](docs/install.md#69-kumo-in-a-web-browser).
+
 ## How it works
 
 ```mermaid

@@ -18,17 +18,30 @@ calls = ["dep:kumo-daily", "kumo-daily/media", "dep:nokhwa"]
 [dependencies]
 bytes = "1.12.1"
 anyhow = "1.0.104"
-arboard = "3.7.0"
 base64 = "0.22.1"
-auto-launch = "0.6.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 iana-time-zone = "0.1.65"
-iced = { version = "0.14.0", features = ["tokio", "image", "canvas", "advanced", "svg"] }
+iced = { version = "0.14.0", features = ["image", "canvas", "advanced", "svg"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 jiff = "0.2.16"
 jpeg-decoder = { version = "0.3.2", default-features = false }
 kumo-core.workspace = true
 kumo-daily = { path = "../kumo-daily", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.54.1", features = ["macros", "sync"] }
+url.workspace = true
+uuid = { version = "1.29.3", features = ["v4"] }
+# std::time's Instant and SystemTime natively; the browser's clocks on wasm32.
+web-time = "1.1.0"
+
+# Native only: the tray, the updater, single instance, Better Kumo's Relay, the camera,
+# sounds, notifications, file dialogs and the clipboard (src/web/ stands in for them in
+# the browser).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+arboard = "3.7.0"
+auto-launch = "0.6.0"
+iced = { version = "0.14.0", features = ["tokio"] }
 kumo-relay = { path = "../kumo-relay" }
 minisign-verify = "0.3.0"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
@@ -38,13 +51,19 @@ nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
 notify-rust = "4.19.0"
 open = "5.4.5"
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
-serde.workspace = true
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
-serde_json.workspace = true
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
-url.workspace = true
 
-uuid = { version = "1.29.3", features = ["v4"] }
+# The browser (wasm32-unknown-unknown): iced on WebGL2, the page's APIs through web-sys.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1.7"
+iced = { version = "0.14.0", features = ["webgl"] }
+js-sys = "0.3.77"
+uuid = { version = "1.29.3", features = ["v4", "js"] }
+wasm-bindgen = "0.2.100"
+wasm-bindgen-futures = "0.4.50"
+web-sys = { version = "0.3.77", features = ["Window", "Document", "Location", "Storage", "Notification", "NotificationOptions", "NotificationPermission", "AudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioDestinationNode", "AudioNode", "AudioScheduledSourceNode", "BaseAudioContext"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Apple Events: kumospace:// links and Dock clicks (macos.rs).
 objc2 = "0.6.5"
@@ -54,7 +73,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 tray-icon = "0.26.1"
 
 # The tray on Linux: StatusNotifierItem over D-Bus, without GTK (tray.rs).
-[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+[target.'cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))'.dependencies]
 ksni = "0.3.8"
 # System idle time on Linux (idle.rs), on the zbus ksni and iced already use.
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }

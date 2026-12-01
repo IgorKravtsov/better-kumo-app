@@ -7,13 +7,18 @@
 //! The taps run only while the service asks for capture (recording, or listening for a meeting
 //! to start); otherwise nothing is captured or kept.
 
+// The browser build has no Relay to answer: the page interface is native only.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
 use std::sync::Weak;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+#[cfg(not(target_arch = "wasm32"))]
 use futures_util::future::BoxFuture;
 use kumo_core::call::{CallPhase, CallView};
 use kumo_core::desktop::NearbyRoom;
+#[cfg(not(target_arch = "wasm32"))]
 use kumo_relay::MeetingPage;
 use serde_json::{Value, json};
 
@@ -153,6 +158,7 @@ impl KumoMeetings {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl MeetingPage for KumoMeetings {
     fn evaluate<'a>(&'a self, expression: &'a str) -> BoxFuture<'a, anyhow::Result<Value>> {
         Box::pin(async move { self.answer(expression) })

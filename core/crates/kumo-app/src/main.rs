@@ -3,6 +3,8 @@
 //! Protocol, chat sync and office state come from `kumo-core`; this crate is the UI (iced).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// The browser runs one thread: Arcs of non-Send values (JavaScript objects) are fine there.
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 
 mod account;
 mod anim;
@@ -10,6 +12,7 @@ mod app;
 mod backend;
 mod bridge;
 mod build;
+#[cfg_attr(target_arch = "wasm32", path = "web_stubs/bundled.rs")]
 mod bundled;
 mod calls;
 #[cfg(feature = "calls")]
@@ -24,8 +27,10 @@ mod look;
 #[cfg(target_os = "macos")]
 mod macos;
 mod meetings;
+#[cfg(not(target_arch = "wasm32"))]
 mod memory;
 mod notify;
+mod os;
 mod paths;
 mod pick;
 mod present;
@@ -35,12 +40,17 @@ mod theme;
 mod themes;
 mod tray;
 mod ui;
+#[cfg_attr(target_arch = "wasm32", path = "web_stubs/updater.rs")]
 mod updater;
+#[cfg(target_arch = "wasm32")]
+mod web;
 mod web_link;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> iced::Result {
     memory::return_freed_memory_at_once();
     let args: Vec<String> = std::env::args().collect();
@@ -57,6 +67,18 @@ fn main() -> iced::Result {
     #[cfg(target_os = "macos")]
     macos::before_launch();
     updater::clean_up();
+    run()
+}
+
+/// The browser build: `index.html` loads the wasm and calls this. Every tab is its own Kumo
+/// (no single instance), and the page itself is the update.
+#[cfg(target_arch = "wasm32")]
+fn main() -> iced::Result {
+    console_error_panic_hook::set_once();
+    run()
+}
+
+fn run() -> iced::Result {
     // A daemon: the main window, and the call's pop-out window beside it.
     let mut app = iced::daemon(app::App::boot, app::App::update, app::App::view);
     for font in theme::FONTS {
@@ -79,7 +101,7 @@ pub fn window() -> iced::window::Settings {
         // Closing the window hides it in the tray (or quits, per Settings): `App::update`.
         exit_on_close_request: false,
         // macOS takes the Dock icon from the app bundle; Windows and Linux show this one.
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
         icon: iced::window::icon::from_file_data(
             include_bytes!("../../../../packaging/kumo/linux/kumo-256.png"),
             None,

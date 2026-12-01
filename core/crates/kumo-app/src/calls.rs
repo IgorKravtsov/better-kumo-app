@@ -22,6 +22,14 @@ use crate::backend::{Backend, Event};
 /// Is Kumo built with calls (the `calls` feature)?
 pub const AVAILABLE: bool = cfg!(feature = "calls");
 
+/// What the mic and camera buttons say in a build without calls.
+#[cfg_attr(feature = "calls", allow(dead_code))]
+pub const UNAVAILABLE: &str = if cfg!(target_arch = "wasm32") {
+    "Calls are not in the browser version yet: use Kumo for macOS, Windows or Linux to talk and see people."
+} else {
+    "This Kumo is built without calls."
+};
+
 #[derive(Default)]
 pub struct Calls {
     session: Mutex<Option<CallSession>>,
@@ -570,19 +578,19 @@ impl OfficeCallSource for Office {
 struct NoRelay;
 
 impl RelayCalls for NoRelay {
-    fn handoff(&self) -> futures_util::future::BoxFuture<'static, Result<Grant, HandoffFailure>> {
+    fn handoff(&self) -> kumo_core::platform::BoxFuture<'static, Result<Grant, HandoffFailure>> {
         Box::pin(async { Err(HandoffFailure::Unreachable) })
     }
 
-    fn renew(&self, _: String) -> futures_util::future::BoxFuture<'static, RenewOutcome> {
+    fn renew(&self, _: String) -> kumo_core::platform::BoxFuture<'static, RenewOutcome> {
         Box::pin(async { RenewOutcome::Unreachable })
     }
 
-    fn reclaim(&self, _: String) -> futures_util::future::BoxFuture<'static, ()> {
+    fn reclaim(&self, _: String) -> kumo_core::platform::BoxFuture<'static, ()> {
         Box::pin(async {})
     }
 
-    fn zone(&self) -> futures_util::future::BoxFuture<'static, Option<CallZone>> {
+    fn zone(&self) -> kumo_core::platform::BoxFuture<'static, Option<CallZone>> {
         Box::pin(async { None })
     }
 }

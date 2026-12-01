@@ -16,7 +16,9 @@
 //!   stamps show from 300 ms to 1.3 s, your own from 0. Drawings fade 4 s after the last stroke.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use serde::{Deserialize, Serialize};
 

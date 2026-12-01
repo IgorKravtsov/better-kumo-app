@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iced::futures::Stream;
-use kumo_core::auth::{Auth, AuthSession, FirebaseAuth, PasswordCredentials, SessionStore};
+use kumo_core::auth::{Auth, AuthSession, FirebaseAuth, PasswordCredentials};
 use kumo_core::chat::{
     ChatEngine, ChatEngineDeps, ChatEvent, ChatListener, ChatStore, SendbirdTransport,
 };
 use kumo_core::http::{HttpClient, build_http_client};
+use kumo_core::platform::MaybeSend;
 use kumo_core::space::{SpaceListener, SpaceSession, SpaceSessionParams, SpaceState, SpaceUpdate};
-use kumo_core::{ClientOp, FileSessionStore, KumoApi, KumoConfig, Platform};
+use kumo_core::{ClientOp, KumoApi, KumoConfig, Platform};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::settings::SpaceRef;
@@ -50,7 +51,25 @@ pub fn events() -> impl Stream<Item = Event> {
     })
 }
 
+/// Where the session is saved: a file natively, `localStorage` in the browser.
+#[cfg(not(target_arch = "wasm32"))]
+fn session_store(data_dir: &std::path::Path) -> kumo_core::FileSessionStore {
+    kumo_core::FileSessionStore::new(data_dir.join("session.json"))
+}
+#[cfg(target_arch = "wasm32")]
+fn session_store(_: &std::path::Path) -> kumo_core::LocalStorageSessionStore {
+    kumo_core::LocalStorageSessionStore::new("kumo.session")
+}
+
+/// What `Backend::enter` returns: tokio's guard natively, nothing in the browser.
+#[cfg(not(target_arch = "wasm32"))]
+type Entered<'a> = tokio::runtime::EnterGuard<'a>;
+#[cfg(target_arch = "wasm32")]
+type Entered<'a> = std::marker::PhantomData<&'a ()>;
+
 pub struct Backend {
+    /// Natively the network runs on its own runtime; the browser has the page's event loop.
+    #[cfg(not(target_arch = "wasm32"))]
     rt: tokio::runtime::Runtime,
     pub config: KumoConfig,
     pub http: HttpClient,
@@ -72,6 +91,7 @@ pub struct Backend {
 
 impl Backend {
     pub fn new(data_dir: PathBuf) -> Result<Arc<Self>, String> {
+        #[cfg(not(target_arch = "wasm32"))]
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -80,7 +100,7 @@ impl Backend {
             .map_err(|e| e.to_string())?;
         let config = KumoConfig::default();
         let http = build_http_client().map_err(|e| e.to_string())?;
-        let store = FileSessionStore::new(data_dir.join("session.json"));
+        let store = session_store(&data_dir);
         let auth = Arc::new(Auth::new(FirebaseAuth::new(http.clone()), Arc::new(store)));
         let api = KumoApi::new(http.clone(), config.api_base_url.clone(), auth.clone());
         let (tx, rx) = unbounded_channel();
@@ -88,6 +108,7 @@ impl Backend {
             *slot = Some(rx);
         }
         Ok(Arc::new(Self {
+            #[cfg(not(target_arch = "wasm32"))]
             rt,
             config,
             http,
@@ -109,16 +130,37 @@ impl Backend {
     pub fn run<F, T>(
         &self,
         fut: F,
-    ) -> impl Future<Output = Result<T, String>> + Send + 'static + use<F, T>
+    ) -> impl Future<Output = Result<T, String>> + MaybeSend + 'static + use<F, T>
     where
-        F: Future<Output = Result<T, String>> + Send + 'static,
-        T: Send + 'static,
+        F: Future<Output = Result<T, String>> + MaybeSend + 'static,
+        T: MaybeSend + 'static,
     {
-        let handle = self.rt.spawn(fut);
-        async move { handle.await.map_err(|e| e.to_string())? }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let handle = self.rt.spawn(fut);
+            async move { handle.await.map_err(|e| e.to_string())? }
+        }
+        // The browser: the UI's executor is the page's event loop already.
+        #[cfg(target_arch = "wasm32")]
+        {
+            fut
+        }
+    }
+
+    /// Enters the backend runtime, for code that spawns tasks (a no-op in the browser).
+    fn enter(&self) -> Entered<'_> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.rt.enter()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            std::marker::PhantomData
+        }
     }
 
     #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn handle(&self) -> tokio::runtime::Handle {
         self.rt.handle().clone()
     }
@@ -134,14 +176,24 @@ impl Backend {
     /// A session saved by `kumo-cli` / Better Kumo on this computer, offered as a one-click
     /// sign-in.
     pub fn importable_session() -> Option<AuthSession> {
-        FileSessionStore::new(FileSessionStore::default_path()).load()
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use kumo_core::FileSessionStore;
+            use kumo_core::auth::SessionStore;
+            FileSessionStore::new(FileSessionStore::default_path()).load()
+        }
+        // A page cannot read another program's files.
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
     }
 
     pub fn sign_in_with_password(
         self: &Arc<Self>,
         email: String,
         password: String,
-    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), String>> + MaybeSend + 'static + use<> {
         let auth = self.auth.clone();
         let key = self.config.firebase_api_key.clone();
         self.run(async move {
@@ -159,7 +211,7 @@ impl Backend {
     pub fn sign_in_with_link(
         self: &Arc<Self>,
         link: String,
-    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), String>> + MaybeSend + 'static + use<> {
         let auth = self.auth.clone();
         let key = self.config.firebase_api_key.clone();
         self.run(async move {
@@ -173,7 +225,7 @@ impl Backend {
 
     pub fn import_session(
         self: &Arc<Self>,
-    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), String>> + MaybeSend + 'static + use<> {
         let auth = self.auth.clone();
         self.run(async move {
             let session = Self::importable_session().ok_or("No saved session found")?;
@@ -186,8 +238,10 @@ impl Backend {
 
     pub fn spaces(
         self: &Arc<Self>,
-    ) -> impl Future<Output = Result<(Vec<SpaceRef>, Option<String>), String>> + Send + 'static + use<>
-    {
+    ) -> impl Future<Output = Result<(Vec<SpaceRef>, Option<String>), String>>
+    + MaybeSend
+    + 'static
+    + use<> {
         let api = self.api.clone();
         self.run(async move {
             let list = api.self_spaces().await.map_err(|e| e.to_string())?;
@@ -203,7 +257,7 @@ impl Backend {
     pub fn start(&self, space: &SpaceRef) -> Result<(), String> {
         self.stop();
         let session = self.session().ok_or("Not signed in")?;
-        let _rt = self.rt.enter();
+        let _rt = self.enter();
         let engine = self.engine_for(&session.uid)?;
         engine.start(&space.name, &space.uid);
         let session = SpaceSession::start(SpaceSessionParams {
@@ -234,9 +288,15 @@ impl Backend {
         {
             return Ok(engine.clone());
         }
-        std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
-        let store = ChatStore::open(&self.data_dir.join(format!("chat-{uid}.db")))
-            .map_err(|e| e.to_string())?;
+        // The browser keeps the cache in memory (SQLite compiled to wasm); a reload syncs again.
+        #[cfg(not(target_arch = "wasm32"))]
+        let store = {
+            std::fs::create_dir_all(&self.data_dir).map_err(|e| e.to_string())?;
+            ChatStore::open(&self.data_dir.join(format!("chat-{uid}.db")))
+        };
+        #[cfg(target_arch = "wasm32")]
+        let store = ChatStore::in_memory();
+        let store = store.map_err(|e| e.to_string())?;
         let engine = ChatEngine::new(ChatEngineDeps {
             transport: Arc::new(SendbirdTransport::new(
                 self.api.clone(),
@@ -251,7 +311,7 @@ impl Backend {
     }
 
     pub fn stop(&self) {
-        let _rt = self.rt.enter();
+        let _rt = self.enter();
         // Its phones must not reach whoever signs in or whichever space opens next.
         self.bundled.stop();
         self.calls.leave();
@@ -267,7 +327,7 @@ impl Backend {
 
     pub fn sign_out(
         self: &Arc<Self>,
-    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), String>> + MaybeSend + 'static + use<> {
         self.stop();
         if let Some((_, engine)) = self.chat.lock().ok().and_then(|mut c| c.take()) {
             let _ = engine.store().clear();
@@ -278,6 +338,7 @@ impl Backend {
 
     /// Starts Better Kumo's Relay in this process (phones, AI agents, webhooks), set up from
     /// this session on first use. Errors are kept for Settings to show.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn start_relay(self: &Arc<Self>, space: &SpaceRef) {
         let Some(session) = self.session() else {
             return;
@@ -339,6 +400,10 @@ impl Backend {
         });
     }
 
+    /// Better Kumo's Relay is a local server: not in the browser.
+    #[cfg(target_arch = "wasm32")]
+    pub fn start_relay(self: &Arc<Self>, _: &SpaceRef) {}
+
     pub fn chat(&self) -> Option<ChatEngine> {
         self.chat.lock().ok()?.as_ref().map(|(_, e)| e.clone())
     }
@@ -346,7 +411,7 @@ impl Backend {
     /// Calls `f` with the chat engine inside the runtime (engine calls may spawn tasks).
     pub fn with_chat<T>(&self, f: impl FnOnce(&ChatEngine) -> T) -> Option<T> {
         let engine = self.chat()?;
-        let _rt = self.rt.enter();
+        let _rt = self.enter();
         Some(f(&engine))
     }
 
@@ -395,7 +460,7 @@ impl Backend {
         space: String,
         name: Option<String>,
         profile: kumo_core::profile::UserProfile,
-    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), String>> + MaybeSend + 'static + use<> {
         let api = self.api.clone();
         let demo = self.is_demo();
         self.run(async move {
@@ -417,7 +482,7 @@ impl Backend {
     pub fn upload_avatar(
         &self,
         jpeg: Vec<u8>,
-    ) -> impl Future<Output = Result<String, String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<String, String>> + MaybeSend + 'static + use<> {
         let auth = self.auth.clone();
         let http = self.http.clone();
         let demo = self.is_demo();
@@ -440,7 +505,7 @@ impl Backend {
     /// Today's events of the calendar connected on kumospace.com; `None` when none is.
     pub fn calendar_today(
         &self,
-    ) -> impl Future<Output = Result<Option<Vec<serde_json::Value>>, String>> + Send + 'static + use<>
+    ) -> impl Future<Output = Result<Option<Vec<serde_json::Value>>, String>> + MaybeSend + 'static + use<>
     {
         let api = self.api.clone();
         let demo = self.is_demo();
@@ -462,7 +527,7 @@ impl Backend {
         space: String,
         emails: Vec<String>,
         used_csv: bool,
-    ) -> impl Future<Output = Result<usize, String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<usize, String>> + MaybeSend + 'static + use<> {
         let api = self.api.clone();
         let demo = self.is_demo();
         self.run(async move {
@@ -480,7 +545,7 @@ impl Backend {
         &self,
         space: String,
     ) -> impl Future<Output = Result<Vec<kumo_core::recording::Recording>, String>>
-    + Send
+    + MaybeSend
     + 'static
     + use<> {
         let api = self.api.clone();
@@ -497,7 +562,7 @@ impl Backend {
     pub fn recording_link(
         &self,
         id: String,
-    ) -> impl Future<Output = Result<String, String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<String, String>> + MaybeSend + 'static + use<> {
         let api = self.api.clone();
         let demo = self.is_demo();
         self.run(async move {
@@ -512,7 +577,7 @@ impl Backend {
     pub fn register_recording(
         &self,
         body: serde_json::Value,
-    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), String>> + MaybeSend + 'static + use<> {
         let api = self.api.clone();
         self.run(async move {
             api.register_recording(&body)
@@ -525,7 +590,7 @@ impl Backend {
     pub fn stop_recording(
         &self,
         id: String,
-    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), String>> + MaybeSend + 'static + use<> {
         let api = self.api.clone();
         self.run(async move { api.stop_recording(&id).await.map_err(|e| e.to_string()) })
     }
@@ -536,7 +601,7 @@ impl Backend {
         self: &Arc<Self>,
         link: String,
         name: String,
-    ) -> impl Future<Output = Result<SpaceRef, String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<SpaceRef, String>> + MaybeSend + 'static + use<> {
         use kumo_core::invite::{self, InviteLink};
         let auth = self.auth.clone();
         let api = self.api.clone();
@@ -556,8 +621,8 @@ impl Backend {
             let space_name = match parsed {
                 InviteLink::Invitation { id } => {
                     let inv = api.invitation(&id).await.map_err(|e| e.to_string())?;
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
+                    let now = web_time::SystemTime::now()
+                        .duration_since(web_time::UNIX_EPOCH)
                         .map(|d| d.as_millis() as f64)
                         .unwrap_or_default();
                     if inv.expired(now) {
@@ -609,7 +674,7 @@ impl Backend {
     pub fn invite_link(
         &self,
         body: serde_json::Value,
-    ) -> impl Future<Output = Result<String, String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<String, String>> + MaybeSend + 'static + use<> {
         let api = self.api.clone();
         let demo = self.is_demo();
         self.run(async move {
@@ -626,7 +691,7 @@ impl Backend {
         &self,
         space: String,
         body: serde_json::Value,
-    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), String>> + MaybeSend + 'static + use<> {
         let api = self.api.clone();
         let demo = self.is_demo();
         self.run(async move {
@@ -643,7 +708,8 @@ impl Backend {
     /// rooms.
     pub fn build_catalogs(
         &self,
-    ) -> impl Future<Output = Result<crate::build::Catalogs, String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<crate::build::Catalogs, String>> + MaybeSend + 'static + use<>
+    {
         use kumo_core::Catalog;
         use kumo_core::space::build::{StockFurniture, StockWall, StockZone};
         let api = self.api.clone();
@@ -694,7 +760,7 @@ impl Backend {
         floor: String,
         req: kumo_core::space::build::FurnitureRequest,
         catalog: Arc<Vec<kumo_core::space::build::StockFurniture>>,
-    ) -> impl Future<Output = Result<Option<String>, String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<Option<String>, String>> + MaybeSend + 'static + use<> {
         let api = self.api.clone();
         let demo = if self.is_demo() {
             let id = crate::demo::new_id();
@@ -722,7 +788,7 @@ impl Backend {
         floor: String,
         req: kumo_core::space::build::ZoneRequest,
         templates: Arc<Vec<kumo_core::space::build::StockZone>>,
-    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+    ) -> impl Future<Output = Result<(), String>> + MaybeSend + 'static + use<> {
         let api = self.api.clone();
         let demo = if self.is_demo() {
             let id = crate::demo::new_id();
@@ -760,6 +826,7 @@ impl Backend {
     }
 
     /// The raw Office frames from now on, for the Relay's Desktop bridge.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn tap_office(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<String>> {
         Some(self.space.lock().ok()?.as_ref()?.tap_frames())
     }

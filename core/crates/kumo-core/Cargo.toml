@@ -7,16 +7,39 @@ license.workspace = true
 [dependencies]
 jiff = "0.2.16"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2", "query", "multipart"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "multipart"] }
+# The chat cache. In the browser (wasm32) it is SQLite compiled to wasm (sqlite-wasm-rs), in memory.
 rusqlite = { version = "0.42.0", features = ["bundled"] }
-rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "std"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { version = "1.54.1", features = ["rt", "macros", "sync", "time", "net"] }
-tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+tokio = { version = "1.54.1", features = ["macros", "sync"] }
 url.workspace = true
+# std::time::{Instant, SystemTime} on native; the browser's clocks on wasm32 (std's panic there).
+web-time = "1.1.0"
+
+# Native: tokio's runtime, timers and sockets; rustls for HTTPS and WebSockets.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "std"] }
+tokio = { version = "1.54.1", features = ["rt", "time", "net"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 webpki-root-certs = "1.0.12"
+
+# The browser (wasm32-unknown-unknown): fetch, WebSocket, setTimeout, localStorage (see platform/web.rs).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# rusqlite's SQLite build for wasm: the clock, randomness and sleep come from JavaScript.
+sqlite-wasm-rs = { version = "0.6.3", features = ["wasm-bindgen"] }
+gloo-net = { version = "0.8.0", default-features = false, features = ["websocket"] }
+gloo-timers = { version = "0.4.1", features = ["futures"] }
+jiff = { version = "0.2.16", features = ["js"] }
+wasm-bindgen-futures = "0.4.50"
+web-sys = { version = "0.3.77", features = ["Window", "Storage"] }
+wasm-bindgen = "0.2.100"
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["rt", "macros", "test-util"] }
+
+# tests/web.rs: the browser platform, under wasm-bindgen-test (Node by default).
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.50"

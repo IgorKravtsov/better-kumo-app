@@ -234,7 +234,7 @@ impl Loader {
             "p{:016x}",
             fnv1a(&format!("{}|{:?}", cache_key(&key.url), key.shape))
         ));
-        if let Ok(png) = tokio::fs::read(&prepared).await
+        if let Some(png) = cache_read(&prepared).await
             && let Some(loaded) = from_png(png)
         {
             return Ok(loaded);
@@ -245,21 +245,14 @@ impl Loader {
         };
         let _decode = self.decoders.acquire().await.map_err(|e| e.to_string())?;
         let shape = key.shape;
-        let loaded = tokio::task::spawn_blocking(move || prepare(&bytes, shape))
-            .await
-            .map_err(|e| e.to_string())??;
-        if tokio::fs::create_dir_all(&self.dir).await.is_ok() {
-            let tmp = prepared.with_extension("part");
-            if tokio::fs::write(&tmp, &loaded.png).await.is_ok() {
-                let _ = tokio::fs::rename(&tmp, &prepared).await;
-            }
-        }
+        let loaded = crate::os::blocking(move || prepare(&bytes, shape)).await??;
+        cache_write(&self.dir, &prepared, &loaded.png).await;
         Ok(loaded)
     }
 
     async fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
         let path = self.dir.join(format!("{:016x}", fnv1a(&cache_key(url))));
-        if let Ok(bytes) = tokio::fs::read(&path).await {
+        if let Some(bytes) = cache_read(&path).await {
             return Ok(bytes);
         }
         let response = self.http.get(url).send().await.map_err(|e| e.to_string())?;
@@ -267,15 +260,35 @@ impl Loader {
             return Err(format!("HTTP {}", response.status()));
         }
         let bytes = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
-        if tokio::fs::create_dir_all(&self.dir).await.is_ok() {
-            let tmp = path.with_extension("part");
-            if tokio::fs::write(&tmp, &bytes).await.is_ok() {
-                let _ = tokio::fs::rename(&tmp, &path).await;
-            }
-        }
+        cache_write(&self.dir, &path, &bytes).await;
         Ok(bytes)
     }
 }
+
+/// The disk cache. The browser has none here: it keeps the downloads in its own HTTP cache,
+/// and the prepared images live in memory for the page's lifetime.
+#[cfg(not(target_arch = "wasm32"))]
+async fn cache_read(path: &std::path::Path) -> Option<Vec<u8>> {
+    tokio::fs::read(path).await.ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn cache_write(dir: &std::path::Path, path: &std::path::Path, bytes: &[u8]) {
+    if tokio::fs::create_dir_all(dir).await.is_ok() {
+        let tmp = path.with_extension("part");
+        if tokio::fs::write(&tmp, bytes).await.is_ok() {
+            let _ = tokio::fs::rename(&tmp, path).await;
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn cache_read(_: &std::path::Path) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn cache_write(_: &std::path::Path, _: &std::path::Path, _: &[u8]) {}
 
 /// Sendbird file links carry a per-session `auth` key; the file is the same without it.
 fn cache_key(url: &str) -> String {

@@ -40,6 +40,7 @@ impl From<serde_json::Error> for CoreError {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl From<tokio_tungstenite::tungstenite::Error> for CoreError {
     fn from(e: tokio_tungstenite::tungstenite::Error) -> Self {
         CoreError::Socket(e.to_string())

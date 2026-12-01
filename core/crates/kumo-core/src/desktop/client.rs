@@ -321,18 +321,10 @@ impl RelayClient {
                 .await
                 .map_err(|e| RelayError::Network(e.to_string()))?,
             Some(limit) => {
-                let mut response = response;
-                let mut bytes = Vec::new();
-                while let Some(chunk) = response
-                    .chunk()
+                let bytes = crate::http::body_up_to(response, limit)
                     .await
                     .map_err(|e| RelayError::Network(e.to_string()))?
-                {
-                    bytes.extend_from_slice(&chunk);
-                    if bytes.len() > limit {
-                        return Err(RelayError::Protocol("the reply is too large".into()));
-                    }
-                }
+                    .ok_or_else(|| RelayError::Protocol("the reply is too large".into()))?;
                 String::from_utf8_lossy(&bytes).into_owned()
             }
         };

@@ -11,17 +11,92 @@ use kumo_core::space::SpaceState;
 use kumo_core::ws::{Command, ServerOp};
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub const ENV: &str = "KUMO_DEMO_FLOOR";
 
+/// `KUMO_DEMO_FLOOR=builtin` (or `?demo` on the browser build's page): a small made-up Floor
+/// built into Kumo instead of the dumps, so the demo needs no files.
+pub const BUILTIN: &str = "builtin";
+
 pub fn dir() -> Option<std::path::PathBuf> {
-    std::env::var_os(ENV).map(Into::into)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var_os(ENV).map(Into::into)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web::query("demo").map(|_| BUILTIN.into())
+    }
 }
 
 fn read(dir: &Path, name: &str) -> Value {
+    if dir == Path::new(BUILTIN) {
+        return builtin(name);
+    }
     std::fs::read_to_string(dir.join(name))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null)
+}
+
+/// The built-in Floor: four rooms around an open area, and a few colleagues.
+fn builtin(name: &str) -> Value {
+    let room = |id: &str, name: &str, x: i32, y: i32, w: i32, h: i32, open: bool| {
+        json!({"id": id, "x": x, "y": y, "width": w, "height": h, "displayName": name,
+        "status": if open { "open" } else { "closed" }, "type": "office",
+        "wallSegments": [
+            {"id": format!("{id}-n"), "x": 0, "y": 0, "width": w, "height": 24, "behavior": {"type": "none"}},
+            {"id": format!("{id}-w"), "x": 0, "y": 0, "width": 24, "height": h, "behavior": {"type": "none"}},
+            {"id": format!("{id}-e"), "x": w - 24, "y": 0, "width": 24, "height": h, "behavior": {"type": "none"}},
+            {"id": format!("{id}-s1"), "x": 0, "y": h - 24, "width": w / 2 - 60, "height": 24, "behavior": {"type": "none"}},
+            {"id": format!("{id}-door"), "x": w / 2 - 60, "y": h - 24, "width": 120, "height": 24, "behavior": {"type": "door"}},
+            {"id": format!("{id}-s2"), "x": w / 2 + 60, "y": h - 24, "width": w / 2 - 60, "height": 24, "behavior": {"type": "none"}}
+        ]})
+    };
+    let person = |id: &str, name: &str, x: i32, y: i32, zone: Option<&str>, availability: &str| {
+        json!({"id": id, "type": "user", "x": x, "y": y, "zoneId": zone, "roomName": "demo-floor",
+            "name": name, "userStatus": {"availability": availability}})
+    };
+    match name {
+        "spaceConfig.json" => json!({"uid": "demo", "rooms": [{
+            "id": "demo-floor", "displayName": "Demo floor", "width": 2400, "height": 1600,
+            "audioRange": 400
+        }]}),
+        "zones.json" => {
+            let rooms = [
+                room("rose", "Rose Office", 200, 150, 600, 450, true),
+                room("oak", "Oak Room", 900, 150, 600, 450, false),
+                room("pine", "Pine Room", 1600, 150, 600, 450, true),
+                room("lounge", "Lounge", 900, 1000, 700, 450, true),
+            ];
+            Value::Object(
+                rooms
+                    .into_iter()
+                    .map(|z| (z["id"].as_str().unwrap_or_default().to_string(), z))
+                    .collect(),
+            )
+        }
+        "usersMap.json" => {
+            let mut me = person(SELF_ID, "You", 1200, 800, None, "available");
+            me["self"] = json!(true);
+            let people = [
+                me,
+                person("amy", "Amy Lee", 400, 350, Some("rose"), "available"),
+                person("bob", "Bob Stone", 520, 380, Some("rose"), "available"),
+                person("cleo", "Cleo Park", 1150, 350, Some("oak"), "focusing"),
+                person("dan", "Dan Ruiz", 1800, 400, Some("pine"), "away"),
+                person("eve", "Eve Moss", 1150, 1250, Some("lounge"), "available"),
+                person("finn", "Finn Hale", 1700, 850, None, "available"),
+            ];
+            Value::Object(
+                people
+                    .into_iter()
+                    .map(|p| (p["id"].as_str().unwrap_or_default().to_string(), p))
+                    .collect(),
+            )
+        }
+        _ => Value::Null,
+    }
 }
 
 fn op(name: &str, data: Value) -> Option<ServerOp> {
@@ -530,8 +605,8 @@ pub fn replies(url: &str, parent: i64) -> Vec<MessageRow> {
 
 /// The demo space's recordings (the Recordings list in Settings).
 pub fn recordings() -> Vec<kumo_core::recording::Recording> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let now = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or_default();
     kumo_core::recording::finished(kumo_core::recording::parse_list(serde_json::json!([
@@ -567,7 +642,7 @@ pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::Cal
             px.extend_from_slice(&[r, g, b, 255]);
         }
     }
-    let now = std::time::Instant::now();
+    let now = web_time::Instant::now();
     let others: Vec<(String, String)> = call
         .tiles
         .iter()
@@ -630,6 +705,15 @@ pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::Cal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_builtin_floor_needs_no_files() {
+        let state = load(Path::new(BUILTIN));
+        assert_eq!(state.map.floors.len(), 1);
+        assert_eq!(state.map.zones.len(), 4);
+        assert_eq!(state.map.avatars.len(), 7);
+        assert!(state.map.avatars.contains_key(SELF_ID));
+    }
 
     #[test]
     fn loads_a_dumped_floor() {

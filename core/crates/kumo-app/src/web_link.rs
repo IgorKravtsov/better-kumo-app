@@ -7,7 +7,8 @@
 pub fn open(link: &str) -> bool {
     match url::Url::parse(link.trim()) {
         Ok(url) if matches!(url.scheme(), "https" | "http") => {
-            open::that_detached(url.as_str()).is_ok()
+            crate::os::open_url(url.as_str());
+            true
         }
         _ => false,
     }

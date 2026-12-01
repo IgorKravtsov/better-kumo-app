@@ -8,12 +8,17 @@
 //! Calls (`call()`, `handoff()`, `media()`) answer "not in a call" until Kumo has its own Daily
 //! client.
 
+// The browser build has no Relay to answer: the page interface is native only.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
 use std::collections::VecDeque;
 use std::sync::{Mutex, Weak};
 
+#[cfg(not(target_arch = "wasm32"))]
 use futures_util::future::BoxFuture;
 use kumo_core::ClientOp;
 use kumo_core::space::{SessionChat, SpaceState};
+#[cfg(not(target_arch = "wasm32"))]
 use kumo_relay::desktop::{DevTools, PageEvent, PageEvents};
 use serde_json::{Value, json};
 
@@ -439,6 +444,7 @@ fn send_frame(backend: &Backend, frame: &str) -> bool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DevTools for KumoPage {
     fn attach(&self) -> BoxFuture<'_, anyhow::Result<PageEvents>> {
         Box::pin(async move {

@@ -3,7 +3,7 @@
 //! drawn in T3 Code's style, and a people panel that slides in from the right.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use web_time::Instant;
 
 use iced::widget::{
     Canvas, Space, button, column, container, float, opaque, row, scrollable, stack, text,
