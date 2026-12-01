@@ -742,6 +742,8 @@ Amy, answer messages from Bo and tell you when Cy comes to the floor. A rule is 
   free, so you can keep talking to it. The lines are the same as from `GET /events` below, without heartbeats (each
   line wakes the agent); `{"kind":"error",…}` is the last line before it exits with status 1. It keeps its own chat cache
   (`<space>-<user id>-watch.db`, or `<name>-watch.db` next to a `--db <name>.db`), so it does not count new messages twice in the MCP server's.
+- An agent on another computer, connected to `kumo-mcp serve-http`, runs `kumo-mcp watch --remote` instead (see
+  *Background event watchers* below); the user saves the server's URL and token for it once, so the agent never sees the token.
 - The `check_events` tool (with `rules`, or the saved ones) returns what matched since its previous call in that
   session and never waits: an MCP tool call blocks the agent's whole turn until it returns, so a tool that waited
   would keep the agent from answering you.
@@ -851,8 +853,25 @@ codex mcp add kumo --url http://office-mac.local:8788/mcp --bearer-token-env-var
   `launchctl bootout gui/$(id -u)/<label>` and then `launchctl bootstrap gui/$(id -u) <plist>`: `kickstart -k` fails
   after an update (`OS_REASON_CODESIGNING`), because the app is signed ad hoc and launchd remembers the old signature.
 
-**Background event watchers.** `GET /events` keeps a connection open and sends one JSON object per line
-(`application/x-ndjson`), without a timeout. Run it under a line-oriented monitor to keep the agent's conversation free:
+**Background event watchers.** On the other computer, save the server's URL and token once:
+
+```bash
+kumo-mcp save-remote --url http://office-mac.local:8788/mcp   # paste the token when asked
+kumo-mcp token | ssh laptop kumo-mcp save-remote --url http://office-mac.local:8788/mcp   # or pipe it in
+```
+
+They go to `~/.config/kumowatch/mcp-remote.toml`, protected like `mcp-token` (mode 600 on macOS and Linux, refused if
+others can read it; on Windows your user folder's permissions); `--remote-file` keeps it elsewhere. After that `kumo-mcp watch --remote` takes the same rule options as `kumo-mcp watch` (`--people`,
+`--kinds`, `--places`, `--label`, `--rules`; none = the saved rules on the office computer) and prints the same lines.
+This is what `check_events`' `next` tells an agent connected over HTTP to run: it starts the watcher without ever
+reading the token, so it never has to dig it out of its MCP configuration (which agents' safety checks rightly refuse).
+Heartbeats are dropped; a server error, a refused token, a lost connection (no line for 150 seconds) or the end of the
+stream prints `{"kind":"error",…}` and exits with status 1. After `kumo-mcp token --rotate` run `save-remote` again.
+`kumo-mcp` comes with Better Kumo (the Homebrew cask puts it on the PATH; otherwise
+`/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp`) or `scripts/install-mcp.sh`.
+
+Underneath, `GET /events` keeps a connection open and sends one JSON object per line (`application/x-ndjson`),
+without a timeout. Any other client can read it the same way:
 
 ```bash
 printf 'header = "Authorization: Bearer %s"\n' "$(cat ~/.config/kumowatch/mcp-token)" |
@@ -864,7 +883,8 @@ don't wake the agent.
 
 `people` (user ids or full names), `kinds` and `places` (room/floor ids or names) are comma-separated;
 `label` names the rule. URL-encode names containing spaces or special characters; a name cannot contain a comma.
-The parameters describe one rule, and as in `check_events` a missing or empty filter means "any": `?people=` or
+The parameters describe one rule; `rules=<URL-encoded JSON array>` (in the shape of `check_events`' `rules`, not
+combined with the others) describes several. As in `check_events` a missing or empty filter means "any": `?people=` or
 `?label=x` alone matches every message and office event, so make the shell fail on an unset variable (for example `people=${AMY:?}`). Unknown parameters
 are rejected with 400. Without parameters the stream uses the saved **Watched events** rules, re-read while watching,
 and answers 400 if none exist.

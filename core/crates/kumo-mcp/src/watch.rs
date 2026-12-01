@@ -21,11 +21,11 @@ pub struct WatchArgs {
 }
 
 impl WatchArgs {
-    fn rules(self) -> anyhow::Result<Option<kumo_core::events::WatchRules>> {
+    pub fn params(self) -> anyhow::Result<Option<Vec<RuleParams>>> {
         if let Some(json) = self.rules {
             let params: Vec<RuleParams> = serde_json::from_str(&json)
                 .map_err(|e| anyhow::anyhow!("--rules is not a JSON array of rules: {e}"))?;
-            return rules_from(&params).map(Some);
+            return Ok(Some(params));
         }
         if self.people.is_none()
             && self.kinds.is_none()
@@ -34,13 +34,16 @@ impl WatchArgs {
         {
             return Ok(None);
         }
-        rules_from(&[RuleParams {
+        Ok(Some(vec![RuleParams {
             people: self.people,
             kinds: self.kinds,
             places: self.places,
             label: self.label,
-        }])
-        .map(Some)
+        }]))
+    }
+
+    fn rules(self) -> anyhow::Result<Option<kumo_core::events::WatchRules>> {
+        self.params()?.map(|p| rules_from(&p)).transpose()
     }
 }
 

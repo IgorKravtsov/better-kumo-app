@@ -24,6 +24,7 @@ pub struct RemoteSetup {
     pub url: String,
     pub claude: String,
     pub codex: String,
+    pub save: String,
 }
 
 #[derive(Serialize, Debug)]
@@ -84,6 +85,7 @@ fn remote(program: &str, address: Option<(&'static str, std::net::Ipv4Addr)>) ->
             "claude mcp add --scope user --transport http {SERVER} {url} --header \"Authorization: Bearer <token>\""
         ),
         codex: format!("codex mcp add {SERVER} --url {url} --bearer-token-env-var KUMO_MCP_TOKEN"),
+        save: format!("kumo-mcp save-remote --url {url}"),
         url,
     }
 }
@@ -258,6 +260,10 @@ mod tests {
         );
         assert_eq!(r.token, "/usr/bin/kumo-mcp token");
         assert_eq!(r.url, "http://100.84.12.7:8788/mcp");
+        assert_eq!(
+            r.save,
+            "kumo-mcp save-remote --url http://100.84.12.7:8788/mcp"
+        );
         assert!(
             r.claude
                 .contains("--transport http kumo http://100.84.12.7:8788/mcp"),
