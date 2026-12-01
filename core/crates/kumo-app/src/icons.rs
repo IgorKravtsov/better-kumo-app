@@ -63,11 +63,14 @@ pub enum Icon {
     Users,
     Video,
     VideoOff,
+    VolumeTwo,
+    VolumeX,
+    WifiLow,
     X,
 }
 
 impl Icon {
-    const ALL: [Icon; 54] = [
+    const ALL: [Icon; 57] = [
         Icon::ArrowLeft,
         Icon::Bell,
         Icon::Calendar,
@@ -121,6 +124,9 @@ impl Icon {
         Icon::Users,
         Icon::Video,
         Icon::VideoOff,
+        Icon::VolumeTwo,
+        Icon::VolumeX,
+        Icon::WifiLow,
         Icon::X,
     ];
 
@@ -179,6 +185,9 @@ impl Icon {
             Icon::Users => include_bytes!("../assets/icons/users.svg"),
             Icon::Video => include_bytes!("../assets/icons/video.svg"),
             Icon::VideoOff => include_bytes!("../assets/icons/video-off.svg"),
+            Icon::VolumeTwo => include_bytes!("../assets/icons/volume-2.svg"),
+            Icon::VolumeX => include_bytes!("../assets/icons/volume-x.svg"),
+            Icon::WifiLow => include_bytes!("../assets/icons/wifi-low.svg"),
             Icon::X => include_bytes!("../assets/icons/x.svg"),
         }
     }

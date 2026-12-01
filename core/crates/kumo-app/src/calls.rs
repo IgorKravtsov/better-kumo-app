@@ -284,6 +284,62 @@ impl Calls {
         false
     }
 
+    /// The screens and windows Present can share (empty without calls, or where the system
+    /// lists none).
+    pub fn share_sources(&self, backend: &Arc<Backend>) -> Vec<ShareSource> {
+        #[cfg(feature = "calls")]
+        {
+            self.engine(backend)
+                .screen_sources()
+                .into_iter()
+                .map(|s| ShareSource {
+                    window: s.window,
+                    id: s.id,
+                    title: s.title,
+                })
+                .collect()
+        }
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = backend;
+            Vec::new()
+        }
+    }
+
+    /// Shares a screen or window (`None`: the system's own picker, or the main screen).
+    pub fn share(&self, backend: &Arc<Backend>, source: Option<ShareSource>) {
+        #[cfg(feature = "calls")]
+        self.engine(backend).set_screen_choice(match source {
+            Some(s) => kumo_daily::media::ScreenChoice::Source(kumo_daily::media::ScreenSource {
+                window: s.window,
+                id: s.id,
+                title: s.title,
+            }),
+            None => kumo_daily::media::ScreenChoice::System,
+        });
+        #[cfg(not(feature = "calls"))]
+        let _ = (backend, source);
+        self.set_screen_share(true);
+    }
+
+    /// Whom you hear among the people in earshot, as the web client sets each one's volume:
+    /// nobody when your sound is off (deafened), and not the camera presenters of a Broadcast
+    /// (by census key; their voice comes with the Broadcast).
+    pub fn set_audio_rules(&self, view: &CallView, deafened: bool, presenters: &[&str]) {
+        #[cfg(feature = "calls")]
+        if let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) {
+            let silenced = view
+                .tiles
+                .iter()
+                .filter(|t| !t.is_local && presenters.contains(&t.key.as_str()))
+                .filter_map(|t| t.participant_id.clone())
+                .collect();
+            engine.set_audio_rules(deafened, silenced);
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (view, deafened, presenters);
+    }
+
     pub fn set_screen_share(&self, on: bool) {
         self.screen.store(on, std::sync::atomic::Ordering::SeqCst);
         #[cfg(feature = "calls")]
@@ -302,6 +358,14 @@ impl Calls {
             s.office_changed();
         }
     }
+}
+
+/// A screen or a window that Present can share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareSource {
+    pub window: bool,
+    pub id: u64,
+    pub title: String,
 }
 
 /// Video in an avatar: a square from the middle of the frame, at most `max` pixels a side

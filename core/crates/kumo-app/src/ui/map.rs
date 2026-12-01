@@ -459,7 +459,11 @@ impl FloorView<'_> {
         if let Some(me) = self.map.me() {
             // Earshot outside rooms.
             if me.zone_id.is_none()
-                && let Some(range) = self.map.current_floor().and_then(|f| f.audio_range)
+                && let Some(range) = self
+                    .map
+                    .current_floor()
+                    .and_then(|f| f.audio_range)
+                    .and_then(|r| r.distance())
             {
                 let p = cam.to_screen(size, self.position(me));
                 frame.fill(
@@ -509,6 +513,16 @@ impl FloorView<'_> {
             let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
             let look = crate::look::get();
             if !look.badges {
+            } else if a.deafened {
+                // The web client's first badge: sound off.
+                status_badge(
+                    frame,
+                    center,
+                    d,
+                    color!(0x6b6b6b),
+                    Color::WHITE,
+                    Icon::VolumeX,
+                );
             } else if a.hand_raised {
                 status_badge(frame, center, d, color!(0xe1e51b), Color::BLACK, Icon::Hand);
             } else if a.availability == "away" {
@@ -527,6 +541,9 @@ impl FloorView<'_> {
             let highlighted = self.selected == Some(a.id.as_str());
             if (self.show_names && cam.zoom > 0.15) || highlighted || a.is_self {
                 name_plate(frame, display_name(a), center, d, &look);
+            }
+            if let Some(words) = a.network.and_then(|q| q.label()) {
+                network_note(frame, words, center, d);
             }
         }
     }
@@ -626,6 +643,34 @@ pub fn name_plate(frame: &mut Frame, name: &str, center: Point, d: f32, look: &c
         size: font.into(),
         font: look.font,
         max_width: f32::INFINITY,
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
+}
+
+/// "Slow connection" / "Poor connection" under the name plate, as the official app writes a
+/// weak `networkThreshold` on the plate.
+fn network_note(frame: &mut Frame, words: &str, center: Point, d: f32) {
+    let s = d / AVATAR_SIZE;
+    let font = (12.0 * s).max(8.0);
+    let h = font + 8.0 * s;
+    let w = words.chars().count() as f32 * font * 0.56 + 16.0 * s;
+    let top = center.y + d / 2.0 + 30.0 * s;
+    frame.fill(
+        &Path::rounded_rectangle(
+            Point::new(center.x - w / 2.0, top),
+            Size::new(w, h),
+            (h / 2.0).into(),
+        ),
+        color!(0xb45309),
+    );
+    frame.fill_text(Text {
+        content: words.to_string(),
+        position: Point::new(center.x, top + h / 2.0),
+        color: Color::WHITE,
+        size: font.into(),
+        font: theme::MEDIUM,
         align_x: alignment::Horizontal::Center.into(),
         align_y: alignment::Vertical::Center,
         ..Text::default()

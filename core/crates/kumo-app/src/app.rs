@@ -58,6 +58,8 @@ pub struct App {
     pub audio_devices: (Vec<String>, Vec<String>),
     /// Census keys of the people speaking in the call.
     pub speaking: Vec<String>,
+    /// The connection quality last told to the office (`setNetworkThreshold`).
+    network_sent: Option<kumo_core::call::NetworkQuality>,
     /// Kumo's window, once open: the tray and links show it.
     window: Option<window::Id>,
     /// Made once the window is open (macOS wants the event loop running).
@@ -293,6 +295,8 @@ pub struct Main {
     pub prompts: Vec<Prompt>,
     /// The call's gallery over the map (the dock's Gallery).
     pub gallery: bool,
+    /// Present's picker is open, with the screens and windows to choose from.
+    pub share_picker: Option<Vec<crate::calls::ShareSource>>,
     next_prompt: u64,
     pub password: Option<PasswordPrompt>,
     pending_join: Option<PendingJoin>,
@@ -353,6 +357,7 @@ impl Main {
             typing: HashMap::new(),
             prompts: Vec::new(),
             gallery: false,
+            share_picker: None,
             next_prompt: 0,
             password: None,
             pending_join: None,
@@ -534,6 +539,13 @@ pub enum Message {
     SpeakerDevice(String),
     ToggleCamera,
     ToggleScreenShare,
+    /// Shares this screen or window (`None`: the system's picker).
+    ShareScreen(Option<crate::calls::ShareSource>),
+    CloseSharePicker,
+    /// Your sound off or on (`deafenSelf`).
+    ToggleSound,
+    /// Mutes someone's microphone (census key; members and up).
+    MuteParticipant(String),
     /// Opens one of the Relay's pages (Settings, pairing) in the browser.
     OpenRelayPage(&'static str),
     Look(crate::look::Edit),
@@ -678,6 +690,7 @@ impl App {
             call: Default::default(),
             audio_devices: Default::default(),
             speaking: Vec::new(),
+            network_sent: None,
             window: None,
             tray: None,
             idle_away: false,
@@ -742,7 +755,11 @@ impl App {
                 uid: "demo".into(),
                 display_name: "Demo floor".into(),
             };
-            self.backend.start_demo(crate::demo::load(&dir));
+            let mut office = crate::demo::load(&dir);
+            if std::env::var("KUMO_DEMO_SHOW").is_ok_and(|s| s.contains("extras")) {
+                crate::demo::call_extras(&mut office);
+            }
+            self.backend.start_demo(office);
             let mut main = Main::new(space, self.settings.zoom);
             main.self_id = crate::demo::SELF_ID.into();
             main.channels = crate::demo::channels();
@@ -887,6 +904,20 @@ impl App {
                 self.settings.join_calls = true;
                 main.gallery = true;
             }
+            if show.contains("share") {
+                main.share_picker = Some(vec![
+                    crate::calls::ShareSource {
+                        window: false,
+                        id: 1,
+                        title: "Screen 1".into(),
+                    },
+                    crate::calls::ShareSource {
+                        window: true,
+                        id: 2,
+                        title: "Notes — Weekly plan".into(),
+                    },
+                ]);
+            }
             self.screen = Screen::Main(Box::new(main));
             let calendar = Task::done(Message::Account(crate::account::Msg::CalendarTick));
             if let Some(y) = scroll {
@@ -975,8 +1006,32 @@ impl App {
 
     /// Plays an alert sound if sounds are on and this kind is wanted.
     fn chime(&self, sound: Sound, wanted: bool) {
-        if self.settings.sounds && wanted {
+        // As the web client: no sounds while your sound is off.
+        if self.settings.sounds && wanted && !self.deafened() {
             sound::play(sound);
+        }
+    }
+
+    fn deafened(&self) -> bool {
+        matches!(&self.screen, Screen::Main(m) if m.office.map.me().is_some_and(|a| a.deafened))
+    }
+
+    /// After the office or the call changed: whom to hear, and the connection to report.
+    fn sync_call(&mut self) {
+        let Screen::Main(m) = &self.screen else {
+            return;
+        };
+        let presenters = m.office.camera_presenters();
+        self.backend
+            .calls
+            .set_audio_rules(&self.call, self.deafened(), &presenters);
+        if let Some(q) = self.call.network
+            && self.network_sent != Some(q)
+            && m.office.connected
+        {
+            self.network_sent = Some(q);
+            self.backend
+                .send(ClientOp::SetNetworkThreshold(q.wire().to_string()));
         }
     }
 
@@ -1089,7 +1144,11 @@ impl App {
             self.idle_away = false;
         }
         match message {
-            Message::Backend(event) => return self.on_backend(event),
+            Message::Backend(event) => {
+                let task = self.on_backend(event);
+                self.sync_call();
+                return task;
+            }
             Message::Desktop(event) => return self.on_desktop(event),
             Message::WindowOpened(id) => {
                 self.window.get_or_insert(id);
@@ -1357,8 +1416,39 @@ impl App {
                 self.backend.calls.set_camera(&self.backend, on);
             }
             Message::ToggleScreenShare => {
-                let on = !self.backend.calls.sharing_screen();
-                self.backend.calls.set_screen_share(on);
+                if self.backend.calls.sharing_screen() {
+                    self.backend.calls.set_screen_share(false);
+                } else if let Screen::Main(m) = &mut self.screen {
+                    m.share_picker = match m.share_picker {
+                        Some(_) => None,
+                        None => Some(self.backend.calls.share_sources(&self.backend)),
+                    };
+                }
+            }
+            Message::ShareScreen(source) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.share_picker = None;
+                }
+                self.backend.calls.share(&self.backend, source);
+            }
+            Message::CloseSharePicker => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.share_picker = None;
+                }
+            }
+            Message::ToggleSound => {
+                if let Screen::Main(m) = &self.screen
+                    && let Some(me) = m.office.map.me()
+                {
+                    // The web client sends the sound's current state: on means "deafen me".
+                    self.backend.send(ClientOp::DeafenSelf {
+                        is_deafened: !me.deafened,
+                    });
+                }
+            }
+            Message::MuteParticipant(key) => {
+                self.backend
+                    .send(ClientOp::MuteParticipant { muted_id: key });
             }
             Message::ToggleStartAtLogin => {
                 let on = !self.start_at_login;
@@ -1912,7 +2002,7 @@ impl App {
                 };
                 self.notify(
                     format!("{who} {what}"),
-                    "Calls arrive in a later version of Kumo.".into(),
+                    "Broadcasts play in the Kumospace app; Kumo can't show them yet.".into(),
                     true,
                 );
             }
@@ -1928,6 +2018,10 @@ impl App {
                 }
             }
             SpaceUpdate::Notice(text) => self.toast(text, ""),
+            SpaceUpdate::HostMuted => {
+                self.backend.calls.set_mic(false);
+                self.toast("You were muted", "A host turned your microphone off.");
+            }
             SpaceUpdate::Error { code, message } => {
                 let password = matches!(
                     code.as_str(),

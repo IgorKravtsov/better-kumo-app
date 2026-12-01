@@ -210,6 +210,12 @@ pub fn echo(state: &mut SpaceState, op: &ClientOp) -> bool {
             .get_mut(&me)
             .map(|a| a.hand_raised = *is_hand_raised)
             .is_some(),
+        ClientOp::DeafenSelf { is_deafened } => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| a.deafened = *is_deafened)
+            .is_some(),
         ClientOp::Command(Command::FollowUser { user_id }) => state
             .map
             .avatars
@@ -241,6 +247,33 @@ pub fn echo(state: &mut SpaceState, op: &ClientOp) -> bool {
                 .is_some()
         }
         _ => false,
+    }
+}
+
+/// The call extras on show: someone with their sound off, someone on a weak line, a
+/// presentation on the Floor (`KUMO_DEMO_SHOW=extras`).
+pub fn call_extras(state: &mut SpaceState) {
+    let mut others: Vec<String> = state
+        .map
+        .avatars_here()
+        .filter(|a| !a.is_self)
+        .map(|a| a.id.clone())
+        .collect();
+    others.sort();
+    if let Some(a) = others.first().and_then(|id| state.map.avatars.get_mut(id)) {
+        a.deafened = true;
+    }
+    if let Some(a) = others.get(1).and_then(|id| state.map.avatars.get_mut(id)) {
+        a.network = Some(kumo_core::call::NetworkQuality::Low);
+    }
+    if let Some(host) = others.get(2).or(others.first()) {
+        state.broadcasts.push(kumo_core::space::ActiveBroadcast {
+            id: "demo-broadcast".into(),
+            kind: kumo_core::space::BroadcastKind::Screen,
+            host_id: host.clone(),
+            presenter_ids: vec![host.clone()],
+            range: Some("room".into()),
+        });
     }
 }
 

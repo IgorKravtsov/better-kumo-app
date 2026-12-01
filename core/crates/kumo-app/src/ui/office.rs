@@ -109,6 +109,129 @@ fn mic_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
     )
 }
 
+/// The web client's "Sound" (`deafenSelf`): you hear nobody while it is off.
+fn sound_item<'a>(m: &'a Main, compact: bool) -> Element<'a, Message> {
+    let off = m.office.map.me().is_some_and(|a| a.deafened);
+    dock_item(
+        if off { Icon::VolumeX } else { Icon::VolumeTwo },
+        "Sound",
+        if off { t().destructive } else { t().foreground },
+        m.office.map.me().map(|_| Message::ToggleSound),
+        false,
+        Some(if off {
+            "Turn sounds back on"
+        } else {
+            "Turn sounds off: hear nobody"
+        }),
+        compact,
+    )
+}
+
+/// Present's picker: a screen or a window, as the official desktop app offers them.
+fn share_picker<'a>(sources: &'a [crate::calls::ShareSource]) -> Element<'a, Message> {
+    let choice = |glyph: Icon, title: String, msg: Message| -> Element<'a, Message> {
+        button(
+            row![
+                icon(glyph, 14.0, t().muted),
+                text(title)
+                    .size(theme::TEXT_SM)
+                    .wrapping(text::Wrapping::None)
+                    .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([7, 10])
+        .style(theme::row(false))
+        .on_press(msg)
+        .into()
+    };
+    let mut list = column![
+        row![
+            text("Share your screen")
+                .size(theme::TEXT)
+                .font(theme::SEMIBOLD)
+                .width(Length::Fill),
+            button(icon(Icon::X, 14.0, t().muted))
+                .padding(4)
+                .style(theme::floating_button(false))
+                .on_press(Message::CloseSharePicker),
+        ]
+        .align_y(Alignment::Center)
+    ]
+    .spacing(2)
+    .width(320);
+    let screens: Vec<_> = sources.iter().filter(|s| !s.window).collect();
+    let windows: Vec<_> = sources.iter().filter(|s| s.window).collect();
+    if cfg!(target_os = "macos") || screens.is_empty() {
+        list = list.push(choice(
+            Icon::Monitor,
+            if cfg!(target_os = "macos") {
+                "Choose with macOS…".into()
+            } else {
+                "Your screen".into()
+            },
+            Message::ShareScreen(None),
+        ));
+    }
+    if !screens.is_empty() {
+        list = list.push(subtle("Screens"));
+        for s in screens {
+            list = list.push(choice(
+                Icon::Monitor,
+                s.title.clone(),
+                Message::ShareScreen(Some(s.clone())),
+            ));
+        }
+    }
+    if !windows.is_empty() {
+        list = list.push(subtle("Windows"));
+        for s in windows {
+            list = list.push(choice(
+                Icon::PanelRight,
+                s.title.clone(),
+                Message::ShareScreen(Some(s.clone())),
+            ));
+        }
+    }
+    opaque(
+        container(scrollable(list).spacing(4))
+            .padding(8)
+            .max_height(420)
+            .style(theme::popover(1.0)),
+    )
+}
+
+/// A Broadcast or presentation on now. Its media is Agora's, which Kumo does not play.
+fn broadcast_banner<'a>(m: &'a Main) -> Option<Element<'a, Message>> {
+    let b = m.office.broadcasts.first()?;
+    let name = m
+        .office
+        .people
+        .get(&b.host_id)
+        .map_or("Someone", |p| p.name.as_str());
+    let what = match b.kind {
+        kumo_core::space::BroadcastKind::Camera => "Broadcasting now",
+        kumo_core::space::BroadcastKind::Screen => "Presenting now",
+    };
+    Some(
+        card(
+            row![
+                icon(Icon::Presentation, 14.0, t().primary),
+                text(format!("{what}: {name}"))
+                    .size(theme::TEXT_SM)
+                    .font(theme::MEDIUM),
+                subtle("watch it in the Kumospace app"),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([7, 12])
+        .into(),
+    )
+}
+
 fn camera_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
     let hint = call_hint(app);
     let on = hint.is_none() && app.backend.calls.camera_on();
@@ -353,6 +476,9 @@ fn map_view<'a>(
     )
     .padding([7, 12]);
     let mut top_left = column![place].spacing(8);
+    if let Some(banner) = broadcast_banner(m) {
+        top_left = top_left.push(banner);
+    }
     if let Some(chip) = follow_chip(m) {
         top_left = top_left.push(chip);
     }
@@ -509,6 +635,7 @@ fn map_view<'a>(
         row![
             camera_item(app, compact),
             mic_item(app, compact),
+            sound_item(m, compact),
             status_item,
             dock_item(
                 Icon::Smile,
@@ -646,6 +773,9 @@ fn map_view<'a>(
             .align_y(alignment::Vertical::Bottom)
             .into()
     };
+    if let Some(sources) = &m.share_picker {
+        layers.push(above_dock(share_picker(sources)));
+    }
     if reactions_open {
         let emotes = row(EMOTES.iter().map(|e| {
             button(container(text(*e).size(20)).center_x(40).center_y(40))
@@ -882,7 +1012,15 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 })),
             );
             if selected {
-                list = list.push(person_card(m, p, viewer.as_deref()));
+                // "Mute" for members and up, while the person's microphone is on in the call.
+                let mic_on = app
+                    .call
+                    .tiles
+                    .iter()
+                    .any(|t| t.key == p.key && t.in_call && t.mic_on);
+                let mute = (mic_on && kumo_core::admin::can_mute_others(m.office.my_role()))
+                    .then(|| Message::MuteParticipant(p.key.clone()));
+                list = list.push(person_card(m, p, viewer.as_deref(), mute));
             }
         }
     }
@@ -1019,7 +1157,12 @@ fn calendar_lines<'a>(
     Some(lines.into())
 }
 
-fn person_card<'a>(m: &'a Main, p: &'a Person, viewer: Option<&str>) -> Element<'a, Message> {
+fn person_card<'a>(
+    m: &'a Main,
+    p: &'a Person,
+    viewer: Option<&str>,
+    mute: Option<Message>,
+) -> Element<'a, Message> {
     let job = m
         .office
         .profiles
@@ -1095,6 +1238,15 @@ fn person_card<'a>(m: &'a Main, p: &'a Person, viewer: Option<&str>) -> Element<
             same_floor.then(|| Message::Follow(p.key.clone())),
         )
     };
+    let mut last_row = row![act(
+        Icon::Hand,
+        "Request follow",
+        (same_floor && !follows_me).then(|| Message::RequestFollow(p.key.clone())),
+    )]
+    .spacing(6);
+    if let Some(msg) = mute {
+        last_row = last_row.push(act(Icon::MicOff, "Mute", Some(msg)));
+    }
     let mut extra = column![].spacing(8);
     if let Some(c) = calendar {
         extra = extra.push(c);
@@ -1125,12 +1277,7 @@ fn person_card<'a>(m: &'a Main, p: &'a Person, viewer: Option<&str>) -> Element<
                 act(Icon::Bell, "Nudge", Some(Message::Nudge(p.key.clone()))),
             ]
             .spacing(6),
-            row![act(
-                Icon::Hand,
-                "Request follow",
-                (same_floor && !follows_me).then(|| Message::RequestFollow(p.key.clone())),
-            )]
-            .spacing(6),
+            last_row,
             extra,
         ]
         .spacing(8),
