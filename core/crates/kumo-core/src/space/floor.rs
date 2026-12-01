@@ -133,6 +133,15 @@ pub struct FloorMap {
     pub furniture: Arc<Vec<Furniture>>,
     pub avatars: HashMap<String, Avatar>,
     pub self_id: Option<String>,
+    /// Everyone's home spot (`spaceConfig.spawnHomes`), keyed by Firebase uid.
+    pub spawn_homes: Arc<HashMap<String, SpawnHome>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnHome {
+    pub floor_id: String,
+    pub x: f64,
+    pub y: f64,
 }
 
 impl FloorMap {
@@ -193,6 +202,35 @@ impl FloorMap {
             return;
         };
         self.floors = Arc::new(rooms.iter().filter_map(parse_floor).collect());
+        if let Some(homes) = config["spawnHomes"].as_object() {
+            self.spawn_homes = Arc::new(
+                homes
+                    .iter()
+                    .filter_map(|(uid, h)| {
+                        Some((
+                            uid.clone(),
+                            SpawnHome {
+                                floor_id: h["roomId"].as_str()?.to_string(),
+                                x: h["x"].as_f64()?,
+                                y: h["y"].as_f64()?,
+                            },
+                        ))
+                    })
+                    .collect(),
+            );
+        }
+    }
+
+    /// Where to enter the office: the user's home spot if its Floor still exists, else the
+    /// first Floor. The web client does the same (`join {roomName, destination}`) once
+    /// connected; until then the server sends no Floor.
+    pub fn entry_point(&self, uid: &str) -> Option<(String, Option<(f64, f64)>)> {
+        if let Some(home) = self.spawn_homes.get(uid)
+            && self.floors.iter().any(|f| f.id == home.floor_id)
+        {
+            return Some((home.floor_id.clone(), Some((home.x, home.y))));
+        }
+        self.floors.first().map(|f| (f.id.clone(), None))
     }
 
     pub fn apply_zones(&mut self, delta: &Value) {
@@ -484,6 +522,23 @@ mod tests {
         map.apply_zones(&json!({"created": {"z1": {"id": "z1", "width": 10, "height": 10}}}));
         map.apply_zones(&json!({"deleted": {"z1": true}}));
         assert!(map.zones.is_empty());
+    }
+
+    #[test]
+    fn enters_at_the_home_spot_or_the_first_floor() {
+        let mut map = FloorMap::default();
+        map.set_config(&json!({"rooms": [{"id": "f1"}, {"id": "f2"}],
+            "spawnHomes": {"u1": {"roomId": "f2", "x": 10, "y": 20}, "u2": {"roomId": "gone", "x": 1, "y": 1}}}));
+        assert_eq!(
+            map.entry_point("u1"),
+            Some(("f2".into(), Some((10.0, 20.0))))
+        );
+        assert_eq!(
+            map.entry_point("u2"),
+            Some(("f1".into(), None)),
+            "a home on a deleted floor"
+        );
+        assert_eq!(map.entry_point("nobody"), Some(("f1".into(), None)));
     }
 
     #[test]

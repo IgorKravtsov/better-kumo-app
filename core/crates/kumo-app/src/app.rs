@@ -175,6 +175,11 @@ pub struct Main {
     last_frame: Option<Instant>,
     pub selected_person: Option<String>,
     pub walk_target: Option<(Point, Instant)>,
+    /// A `join` was sent on this connection: the web protocol sends no Floor until the
+    /// client enters one.
+    entered: bool,
+    /// The Floor to go back to after a reconnect.
+    last_floor: Option<String>,
     keys_down: HashSet<Direction>,
     pub side: SideTab,
     pub people_query: String,
@@ -225,6 +230,8 @@ impl Main {
             last_frame: None,
             selected_person: None,
             walk_target: None,
+            entered: false,
+            last_floor: None,
             keys_down: HashSet::new(),
             side: SideTab::People,
             people_query: String::new(),
@@ -893,6 +900,30 @@ impl App {
                     || !std::sync::Arc::ptr_eq(&m.office.map.furniture, &snapshot.map.furniture)
                     || !std::sync::Arc::ptr_eq(&m.office.map.floors, &snapshot.map.floors);
                 m.office = snapshot;
+                if !m.office.connected {
+                    m.entered = false;
+                } else if let Some(floor) = m.office.map.current_floor_id() {
+                    m.entered = true;
+                    m.last_floor = Some(floor.to_string());
+                } else if !m.entered && !m.office.map.floors.is_empty() {
+                    // Enter the office as the web client does: the last Floor after a
+                    // reconnect, else the home spot, else the first Floor.
+                    let uid = m.office.self_uid.clone().unwrap_or_default();
+                    let target = match &m.last_floor {
+                        Some(f) if m.office.map.floors.iter().any(|x| &x.id == f) => {
+                            Some((f.clone(), None))
+                        }
+                        _ => m.office.map.entry_point(&uid),
+                    };
+                    if let Some((floor, spot)) = target {
+                        m.entered = true;
+                        self.backend.send(ClientOp::Join(JoinData {
+                            room_name: Some(floor),
+                            destination: spot.and_then(|(x, y)| Position::new(x, y).ok()),
+                            ..JoinData::default()
+                        }));
+                    }
+                }
                 // New people appear where they are; known ones glide (see `on_frame`).
                 let here: HashSet<&str> =
                     m.office.map.avatars_here().map(|a| a.id.as_str()).collect();
