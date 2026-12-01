@@ -29,7 +29,6 @@ use crate::ui::widgets::{avatar_with_status, badge, clock, dot, label, muted, su
 const EMOTES: [&str; 6] = ["👋", "👍", "❤️", "😂", "🎉", "☕"];
 /// Narrower maps get an icon-only dock.
 const COMPACT_BELOW: f32 = 860.0;
-const SOON: &str = "Calls arrive with Kumo's own Daily client (milestone D3)";
 
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let t = anim::progress(&m.people_panel, Instant::now());
@@ -281,15 +280,22 @@ fn gallery_item<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Mes
     )
 }
 
-/// Everyone in the call as tiles: their video, or their photo, with name and mic.
+/// Everyone in the call as tiles: their video, or their photo, with name and mic. Pinned
+/// people come first and larger, as in the official app.
 fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    const W: f32 = 200.0;
-    const H: f32 = 150.0;
-    let tiles = app.call.tiles.iter().filter(|t| t.in_call).map(|tile| {
+    let in_call = app.call.tiles.iter().filter(|t| t.in_call);
+    let ordered = m.present.order(in_call, |t| t.key.as_str());
+    let tiles = ordered.into_iter().map(|tile| {
+        let pinned = m.present.is_pinned(&tile.key);
+        let (w, h) = if pinned {
+            (416.0, 312.0)
+        } else {
+            (200.0, 150.0)
+        };
         let picture: Element<_> = match m.videos.get(&tile.key) {
             Some(video) => iced::widget::image(video.clone())
-                .width(W)
-                .height(H)
+                .width(w)
+                .height(h)
                 .content_fit(iced::ContentFit::Cover)
                 .border_radius(8)
                 .into(),
@@ -299,8 +305,8 @@ fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 &tile.name,
                 72.0,
             ))
-            .center_x(W)
-            .center_y(H)
+            .center_x(w)
+            .center_y(h)
             .into(),
         };
         let mic = icon(
@@ -312,16 +318,30 @@ fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 t().destructive
             },
         );
-        let name = row![
+        let pin = crate::ui::widgets::icon_button(
+            if pinned { Icon::PinOff } else { Icon::Pin },
+            Some(crate::present::Msg::TogglePin(tile.key.clone()).into()),
+            if pinned { "Unpin" } else { "Pin" },
+        );
+        let mut name = row![
             mic,
             text(&tile.name)
                 .size(theme::TEXT_SM)
                 .wrapping(text::Wrapping::None)
+                .width(Length::Fill)
         ]
         .spacing(6)
         .align_y(Alignment::Center);
+        if tile.has_screen && !tile.is_local {
+            name = name.push(crate::ui::widgets::icon_button(
+                Icon::Presentation,
+                Some(crate::present::Msg::View(tile.key.clone()).into()),
+                "View their screen",
+            ));
+        }
+        let name = name.push(pin);
         let speaking = tile.speaking;
-        container(column![picture, name].spacing(6).width(W))
+        container(column![picture, name].spacing(6).width(w))
             .padding(6)
             .style(move |_: &iced::Theme| container::Style {
                 background: Some(t().card.into()),
@@ -342,7 +362,7 @@ fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     opaque(
         container(scrollable(grid).spacing(4))
             .padding(12)
-            .max_width(4.0 * (W + 22.0) + 24.0)
+            .max_width(4.0 * (200.0 + 22.0) + 24.0)
             .style(theme::popover(1.0)),
     )
 }
@@ -672,7 +692,6 @@ fn map_view<'a>(
         .on_press(Message::ToggleStatus(Anchor::Dock));
     let reactions_open = m.map_menu == Some(MapMenu::Reactions);
     let hand_raised = map.me().is_some_and(|a| a.hand_raised);
-    let off = t().subtle;
     let dock = card(
         row![
             camera_item(app, compact),
@@ -706,15 +725,7 @@ fn map_view<'a>(
                 compact
             ),
             present_item(app, compact),
-            dock_item(
-                Icon::CircleDot,
-                "Record",
-                off,
-                None,
-                false,
-                Some(SOON),
-                compact
-            ),
+            crate::ui::present::record_item(app, m, compact),
             gallery_item(app, m, compact),
             pop_out_item(app, compact),
         ]
@@ -806,6 +817,32 @@ fn map_view<'a>(
                     right: 24.0,
                 })
                 .center_x(Length::Fill)
+                .into(),
+        );
+    }
+    if let Some(screen) = crate::ui::present::presentation(app, m) {
+        layers.push(
+            container(screen)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 64.0,
+                    bottom: 96.0,
+                    left: 24.0,
+                    right: 24.0,
+                })
+                .into(),
+        );
+    }
+    if let Some(chip) = crate::ui::present::recording_chip(m) {
+        layers.push(
+            container(chip)
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 14.0,
+                    ..Padding::ZERO
+                })
+                .align_x(alignment::Horizontal::Center)
                 .into(),
         );
     }

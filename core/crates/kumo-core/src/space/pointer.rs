@@ -249,6 +249,11 @@ impl Pointers {
         !self.stamps.is_empty() || !self.drawings.is_empty()
     }
 
+    /// Stamps or drawings are showing (they fade, so a timer should run).
+    pub fn busy(&self) -> bool {
+        !self.stamps.is_empty() || !self.drawings.is_empty()
+    }
+
     /// Others' pointers on `presenter_id`'s presentation (not yours, not the presenter's, and
     /// only ones on it), as the web client draws them.
     pub fn pointers(&self, presenter_id: &str, me: Option<&str>) -> Vec<Pointer> {

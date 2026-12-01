@@ -166,6 +166,32 @@ pub fn view(form: &SignIn) -> Element<'_, Message> {
         ]
         .spacing(8),
     );
+    col = col
+        .push(Space::new().height(6))
+        .push(or())
+        .push(Space::new().height(6));
+    let can_join = !busy && !form.invite.trim().is_empty();
+    col = col.push(
+        column![
+            label("Join as a guest").font(theme::MEDIUM),
+            subtle("Got an invite link? Join the space with it, no account needed."),
+            field(
+                "kumospace.com/invite/… or kumospace.com/<space>",
+                &form.invite,
+                Message::InviteLink
+            ),
+            row![
+                field("Your name", &form.guest_name, Message::GuestName)
+                    .on_submit_maybe(can_join.then_some(Message::JoinInvite)),
+                button(text("Join").size(theme::TEXT).font(theme::MEDIUM))
+                    .padding([9, 12])
+                    .style(theme::outline)
+                    .on_press_maybe(can_join.then_some(Message::JoinInvite)),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8),
+    );
     if busy {
         col = col.push(muted("Signing in…"));
     }
@@ -214,6 +240,26 @@ pub fn spaces(s: &Spaces) -> Element<'_, Message> {
         scrollable(list)
             .height(Length::Shrink)
             .style(theme::scrollbar),
+    );
+    let can_join = !s.loading && !s.invite.trim().is_empty();
+    col = col.push(Space::new().height(8)).push(
+        column![
+            label("Join with an invite link").font(theme::MEDIUM),
+            row![
+                field(
+                    "kumospace.com/invite/… or kumospace.com/<space>",
+                    &s.invite,
+                    Message::InviteLink
+                )
+                .on_submit_maybe(can_join.then_some(Message::JoinInvite)),
+                button(text("Join").size(theme::TEXT).font(theme::MEDIUM))
+                    .padding([9, 12])
+                    .style(theme::outline)
+                    .on_press_maybe(can_join.then_some(Message::JoinInvite)),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8),
     );
     col = col.push(Space::new().height(8)).push(
         button(text("Sign out").size(theme::TEXT_SM))

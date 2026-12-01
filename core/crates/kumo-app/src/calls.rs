@@ -211,11 +211,41 @@ impl Calls {
         };
         let media = media
             .get_or_insert_with(|| {
-                Arc::new(kumo_daily::port::DailyMedia::new(
+                let media = kumo_daily::port::DailyMedia::new(
                     backend.handle(),
                     backend.http.clone(),
                     Some(self.engine(backend)),
-                ))
+                );
+                let weak = Arc::downgrade(backend);
+                media.set_recording_listener(Some(Arc::new(move |news| {
+                    use crate::present::RecordingNews;
+                    use kumo_daily::recording::RecordingEvent as E;
+                    let news = match news {
+                        E::Started {
+                            recording_id,
+                            instance_id,
+                            started_by,
+                            recorded,
+                        } => RecordingNews::Started {
+                            recording_id,
+                            instance_id,
+                            started_by,
+                            recorded,
+                        },
+                        E::Stopped { instance_id } => RecordingNews::Stopped { instance_id },
+                        E::Error {
+                            instance_id,
+                            message,
+                        } => RecordingNews::Error {
+                            instance_id,
+                            message,
+                        },
+                    };
+                    if let Some(b) = weak.upgrade() {
+                        b.notify(Event::Recording(news));
+                    }
+                })));
+                Arc::new(media)
             })
             .clone();
         let weak = Arc::downgrade(backend);
@@ -350,6 +380,55 @@ impl Calls {
         }
     }
 
+    /// The latest frame of someone's screen share (their Daily participant id), at most
+    /// `max_width` pixels wide: `(width, height, rgba)`.
+    pub fn screen_frame(&self, peer: &str, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+        #[cfg(feature = "calls")]
+        {
+            let engine = self.engine.lock().ok().and_then(|e| e.clone())?;
+            let frame = engine.latest_frame(peer, "screen-video")?;
+            let id = Arc::as_ptr(&frame.data) as usize;
+            let key = format!("screen:{peer}");
+            if let Ok(mut seen) = self.seen.lock()
+                && seen.insert(key, id) == Some(id)
+            {
+                return None;
+            }
+            scaled(frame.width, frame.height, &frame.data, max_width)
+        }
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = (peer, max_width);
+            None
+        }
+    }
+
+    /// Starts a cloud recording of the call (Daily's, as Kumospace records); false when not
+    /// in a call.
+    pub fn start_recording(&self, instance_id: &str) -> bool {
+        #[cfg(feature = "calls")]
+        return self
+            .media
+            .lock()
+            .ok()
+            .and_then(|m| m.clone())
+            .is_some_and(|m| m.start_recording(instance_id));
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = instance_id;
+            false
+        }
+    }
+
+    pub fn stop_recording(&self, instance_id: &str) {
+        #[cfg(feature = "calls")]
+        if let Some(m) = self.media.lock().ok().and_then(|m| m.clone()) {
+            m.stop_recording(instance_id);
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = instance_id;
+    }
+
     /// The office moved on (people walked, credentials arrived): who to hear may have changed.
     pub fn office_changed(&self) {
         if let Ok(s) = self.session.lock()
@@ -387,6 +466,35 @@ pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u
         }
     }
     Some((out, pixels))
+}
+
+/// A frame shrunk to at most `max_width` pixels wide (nearest neighbour; a presentation is
+/// shown at about that size).
+pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
+        return None;
+    }
+    if width <= max_width {
+        return Some((
+            width,
+            height,
+            rgba[..(width * height * 4) as usize].to_vec(),
+        ));
+    }
+    let (w, h) = (
+        max_width,
+        (height as u64 * max_width as u64 / width as u64).max(1) as u32,
+    );
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let sy = y * height / h;
+        for x in 0..w {
+            let sx = x * width / w;
+            let i = ((sy * width + sx) * 4) as usize;
+            pixels.extend_from_slice(&rgba[i..i + 4]);
+        }
+    }
+    Some((w, h, pixels))
 }
 
 /// The side of a video thumbnail; avatars are 80 px on screen at most, so 2× for retina.

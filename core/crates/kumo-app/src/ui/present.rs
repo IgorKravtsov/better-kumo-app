@@ -1,0 +1,471 @@
+//! The call's extras on screen: someone's presentation with everyone's pointers, drawings and
+//! stamps (the web client's pointer sharing), the dock's Record, who else is recording, and
+//! the space's recordings.
+
+use std::time::Instant;
+
+use iced::mouse::{self, Cursor};
+use iced::widget::canvas::{self, Action, Frame, Geometry, Path, Stroke};
+use iced::widget::{Canvas, Space, button, column, container, opaque, row, scrollable, text};
+use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
+use kumo_core::space::pointer::{PointerStyle, Pointers};
+
+use crate::app::{App, Main, Message};
+use crate::icons::{Icon, icon};
+use crate::present::{COLORS, EMOJI, Msg};
+use crate::theme::{self, t};
+use crate::ui::widgets::{muted, subtle, tip};
+
+/// `#RRGGBB` to a colour; grey for anything else.
+fn hex(s: &str) -> Color {
+    let s = s.trim_start_matches('#');
+    let v = u32::from_str_radix(s, 16).ok().filter(|_| s.len() == 6);
+    v.map_or(Color::from_rgb8(0xAF, 0xAF, 0xAF), |v| {
+        Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    })
+}
+
+/// The presentation being watched, over the map; `None` when none is.
+pub fn presentation<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
+    let v = m.present.viewing.as_ref()?;
+    let name = m
+        .office
+        .people
+        .get(&v.presenter)
+        .map_or("Someone", |p| p.name.as_str());
+    let pointer_label = if v.pointer_on {
+        "Hide pointer"
+    } else {
+        "Show pointer"
+    };
+    let mut header = row![
+        icon(Icon::Presentation, 15.0, t().primary),
+        text(format!("{name}'s screen"))
+            .size(theme::TEXT)
+            .font(theme::MEDIUM),
+        Space::new().width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if v.pointer_on {
+        for c in COLORS {
+            let selected = m.present.style == PointerStyle::Color(c.to_string());
+            header = header.push(
+                button(
+                    container(Space::new().width(12).height(12)).style(move |_: &Theme| {
+                        container::Style {
+                            background: Some(hex(c).into()),
+                            border: iced::Border {
+                                radius: 6.0.into(),
+                                width: if selected { 2.0 } else { 0.0 },
+                                color: t().foreground,
+                            },
+                            ..container::Style::default()
+                        }
+                    }),
+                )
+                .padding(5)
+                .style(theme::ghost)
+                .on_press(Msg::Style(PointerStyle::Color(c.to_string())).into()),
+            );
+        }
+        for e in EMOJI {
+            let selected = m.present.style == PointerStyle::Emoji(e.to_string());
+            header = header.push(
+                button(text(e).size(15))
+                    .padding([2, 5])
+                    .style(theme::segment(selected))
+                    .on_press(Msg::Style(PointerStyle::Emoji(e.to_string())).into()),
+            );
+        }
+    }
+    header = header
+        .push(tip(
+            button(
+                row![
+                    icon(
+                        Icon::MousePointer,
+                        14.0,
+                        if v.pointer_on { t().primary } else { t().muted }
+                    ),
+                    text(pointer_label).size(theme::TEXT_SM)
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 9])
+            .style(theme::outline)
+            .on_press(Msg::TogglePointer.into()),
+            "Your pointer on the screen for everyone watching: a colour draws, an emoji stamps",
+            iced::widget::tooltip::Position::Bottom,
+        ))
+        .push(crate::ui::widgets::icon_button(
+            Icon::X,
+            Some(Msg::CloseView.into()),
+            "Close",
+        ));
+    let body: Element<_> = match &v.frame {
+        Some((handle, w, h)) => Canvas::new(Overlay {
+            handle,
+            size: Size::new(*w as f32, *h as f32),
+            pointers: &m.present.pointers,
+            presenter: &v.presenter,
+            me: m.office.map.self_id.as_deref(),
+            pointer_on: v.pointer_on,
+            hover: v.hover,
+            style: &m.present.style,
+            now: Instant::now(),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+        None => container(muted(
+            if crate::calls::AVAILABLE && app.settings.join_calls {
+                "Waiting for the screen…"
+            } else {
+                "Turn on calls in Settings → Calls to see the screen"
+            },
+        ))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into(),
+    };
+    Some(opaque(
+        container(column![header, body].spacing(10))
+            .padding(12)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::popover(1.0)),
+    ))
+}
+
+/// The screen with the pointers on it. Mouse positions go out as fractions of the picture.
+struct Overlay<'a> {
+    handle: &'a iced::widget::image::Handle,
+    size: Size,
+    pointers: &'a Pointers,
+    presenter: &'a str,
+    me: Option<&'a str>,
+    pointer_on: bool,
+    hover: Option<(f32, f32)>,
+    style: &'a PointerStyle,
+    now: Instant,
+}
+
+impl Overlay<'_> {
+    /// Where the picture sits in the canvas (fitted, centred).
+    fn fit(&self, bounds: Size) -> Rectangle {
+        let scale = (bounds.width / self.size.width).min(bounds.height / self.size.height);
+        let (w, h) = (self.size.width * scale, self.size.height * scale);
+        Rectangle::new(
+            Point::new((bounds.width - w) / 2.0, (bounds.height - h) / 2.0),
+            Size::new(w, h),
+        )
+    }
+
+    fn at(&self, bounds: Rectangle, cursor: Cursor) -> Option<(f32, f32, Rectangle)> {
+        let p = cursor.position_in(bounds)?;
+        let r = self.fit(bounds.size());
+        r.contains(p)
+            .then(|| ((p.x - r.x) / r.width, (p.y - r.y) / r.height, r))
+    }
+}
+
+impl canvas::Program<Message> for Overlay<'_> {
+    type State = bool;
+
+    fn update(
+        &self,
+        inside: &mut bool,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Message>> {
+        let iced::Event::Mouse(event) = event else {
+            return None;
+        };
+        match event {
+            mouse::Event::CursorMoved { .. } => match self.at(bounds, cursor) {
+                Some((x, y, r)) => {
+                    *inside = true;
+                    let _ = r;
+                    Some(Action::publish(Msg::PointerMove(x, y).into()))
+                }
+                None if *inside => {
+                    *inside = false;
+                    Some(Action::publish(Msg::PointerLeave.into()))
+                }
+                None => None,
+            },
+            mouse::Event::CursorLeft if *inside => {
+                *inside = false;
+                Some(Action::publish(Msg::PointerLeave.into()))
+            }
+            mouse::Event::ButtonPressed(mouse::Button::Left) if self.pointer_on => {
+                let (x, y, r) = self.at(bounds, cursor)?;
+                Some(
+                    Action::publish(Msg::PointerDown(x, y, r.width, r.height).into()).and_capture(),
+                )
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left) if self.pointer_on => {
+                Some(Action::publish(Msg::PointerUp.into()))
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        _: &bool,
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let r = self.fit(bounds.size());
+        frame.draw_image(r, canvas::Image::new(self.handle.clone()));
+        let to = |x: f64, y: f64| Point::new(r.x + x as f32 * r.width, r.y + y as f32 * r.height);
+        for stroke in self.pointers.strokes(self.presenter) {
+            let path = Path::new(|b| {
+                for (i, (x, y)) in stroke.points.iter().enumerate() {
+                    if i == 0 {
+                        b.move_to(to(*x, *y));
+                    } else {
+                        b.line_to(to(*x, *y));
+                    }
+                }
+            });
+            frame.stroke(
+                &path,
+                Stroke::default()
+                    .with_width(3.0)
+                    .with_color(hex(&stroke.color)),
+            );
+        }
+        for p in self.pointers.pointers(self.presenter, self.me) {
+            pointer(
+                &mut frame,
+                to(p.x, p.y),
+                &p.name,
+                p.emoji.as_deref(),
+                p.color.as_deref(),
+            );
+        }
+        if self.pointer_on
+            && let Some((x, y)) = self.hover
+        {
+            let (emoji, color) = match self.style {
+                PointerStyle::Emoji(e) => (Some(e.as_str()), None),
+                PointerStyle::Color(c) => (None, Some(c.as_str())),
+            };
+            pointer(&mut frame, to(x as f64, y as f64), "You", emoji, color);
+        }
+        for (emoji, x, y) in self.pointers.stamps(self.presenter, self.me, self.now) {
+            frame.fill_text(canvas::Text {
+                content: emoji,
+                position: to(x, y),
+                size: 40.0.into(),
+                ..canvas::Text::default()
+            });
+        }
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(&self, _: &bool, bounds: Rectangle, cursor: Cursor) -> mouse::Interaction {
+        if self.pointer_on && self.at(bounds, cursor).is_some() {
+            mouse::Interaction::Hidden
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+}
+
+/// A pointer: an emoji, or a coloured dot, with the person's name beside it.
+fn pointer(frame: &mut Frame, at: Point, name: &str, emoji: Option<&str>, color: Option<&str>) {
+    match emoji {
+        Some(e) => frame.fill_text(canvas::Text {
+            content: e.to_string(),
+            position: Point::new(at.x - 10.0, at.y - 10.0),
+            size: 20.0.into(),
+            ..canvas::Text::default()
+        }),
+        None => {
+            frame.fill(&Path::circle(at, 7.0), Color::WHITE);
+            frame.fill(
+                &Path::circle(at, 5.5),
+                hex(color.unwrap_or(kumo_core::space::pointer::DEFAULT_COLOR)),
+            );
+        }
+    }
+    if !name.is_empty() {
+        let label = Point::new(at.x + 12.0, at.y + 6.0);
+        let w = 7.0 * name.chars().count() as f32 + 10.0;
+        frame.fill(
+            &Path::rounded_rectangle(label, Size::new(w, 18.0), 4.0.into()),
+            Color::from_rgba(0.0, 0.0, 0.0, 0.7),
+        );
+        frame.fill_text(canvas::Text {
+            content: name.to_string(),
+            position: Point::new(label.x + 5.0, label.y + 3.0),
+            size: 12.0.into(),
+            color: Color::WHITE,
+            ..canvas::Text::default()
+        });
+    }
+}
+
+/// The dock's Record: starts or stops a recording of the call, with its running time.
+pub fn record_item<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message> {
+    let hint = crate::ui::office::call_hint(app);
+    let since = m.present.recording.as_ref().map(|r| r.since);
+    let label: &'a str = if since.is_some() { "Stop" } else { "Record" };
+    crate::ui::office::dock_item(
+        if since.is_some() {
+            Icon::Square
+        } else {
+            Icon::CircleDot
+        },
+        label,
+        if since.is_some() {
+            t().destructive
+        } else if hint.is_none() {
+            t().foreground
+        } else {
+            t().subtle
+        },
+        (hint.is_none() || since.is_some()).then_some(Msg::ToggleRecord.into()),
+        since.is_some(),
+        hint.or(Some(if since.is_some() {
+            "Stop recording"
+        } else {
+            "Record the call: you and the people you hear, saved 30 days"
+        })),
+        compact,
+    )
+}
+
+/// Who records the call now: you (with the time) or someone else.
+pub fn recording_chip<'a>(m: &'a Main) -> Option<Element<'a, Message>> {
+    let line = match (&m.present.recording, m.present.others_recording.first()) {
+        (Some(r), _) => format!("Recording {}", crate::present::elapsed(r.since)),
+        (None, Some((_, who))) => format!("{who} is recording"),
+        (None, None) => return None,
+    };
+    Some(
+        container(
+            row![
+                container(Space::new().width(8).height(8)).style(|_: &Theme| container::Style {
+                    background: Some(t().destructive.into()),
+                    border: iced::Border {
+                        radius: 4.0.into(),
+                        ..iced::Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+                text(line).size(theme::TEXT_SM).font(theme::MEDIUM),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 12])
+        .style(theme::floating)
+        .into(),
+    )
+}
+
+/// Settings → Recordings: the space's recordings, newest first, to download.
+pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
+    let p = &m.present;
+    let toggle = button(
+        text(if p.recordings_open {
+            "Hide"
+        } else {
+            "Show recordings"
+        })
+        .size(theme::TEXT_SM),
+    )
+    .padding([5, 10])
+    .style(theme::outline)
+    .on_press(Msg::ToggleRecordings.into());
+    let mut list = column![
+        row![
+            subtle("Recordings are saved for 30 days"),
+            Space::new().width(Length::Fill),
+            toggle
+        ]
+        .align_y(Alignment::Center)
+    ]
+    .spacing(8);
+    if p.recordings_open {
+        match &p.recordings {
+            None => list = list.push(muted("Loading…")),
+            Some(Err(e)) => list = list.push(muted(format!("Could not load recordings: {e}"))),
+            Some(Ok(items)) if items.is_empty() => list = list.push(muted("No Recordings")),
+            Some(Ok(items)) => {
+                let floors = &m.office.map.floors;
+                for r in items {
+                    let when = r
+                        .start_timestamp
+                        .map(|s| {
+                            let ms = (s * 1000.0) as i64;
+                            format!(
+                                "{}, {}",
+                                crate::ui::widgets::day(ms),
+                                crate::ui::widgets::clock(ms)
+                            )
+                        })
+                        .unwrap_or_else(|| "Unknown start time".into());
+                    let floor = r
+                        .room_id
+                        .as_deref()
+                        .and_then(|id| floors.iter().find(|f| f.id == id))
+                        .map(|f| f.name.clone())
+                        .unwrap_or_default();
+                    let mut details = vec![floor];
+                    if let Some(d) = r.duration_label() {
+                        details.push(d);
+                    }
+                    if r.firebase_uid.as_deref() != m.office.self_uid.as_deref()
+                        && let Some(by) = r
+                            .firebase_uid
+                            .as_deref()
+                            .and_then(|uid| m.office.person_by_uid(uid))
+                    {
+                        details.push(format!("Shared by {}", by.name));
+                    }
+                    let details: Vec<String> =
+                        details.into_iter().filter(|d| !d.is_empty()).collect();
+                    list = list.push(
+                        row![
+                            column![
+                                text(when).size(theme::TEXT).font(theme::MEDIUM),
+                                subtle(details.join(" · "))
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                            crate::ui::widgets::icon_button(
+                                Icon::Download,
+                                Some(Msg::Download(r.id.clone()).into()),
+                                "Download",
+                            )
+                        ]
+                        .align_y(Alignment::Center),
+                    );
+                }
+            }
+        }
+    }
+    scrollable(list).height(Length::Shrink).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_hex_colours() {
+        assert_eq!(hex("#EF4444"), Color::from_rgb8(0xEF, 0x44, 0x44));
+        assert_eq!(hex("nope"), Color::from_rgb8(0xAF, 0xAF, 0xAF));
+    }
+}

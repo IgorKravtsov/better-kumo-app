@@ -121,6 +121,9 @@ pub struct SignIn {
     pub email: String,
     pub password: String,
     pub link: String,
+    /// "Join as a guest": an invite link and the name to show.
+    pub invite: String,
+    pub guest_name: String,
     pub busy: bool,
     pub error: Option<String>,
     pub can_import: bool,
@@ -131,6 +134,8 @@ pub struct Spaces {
     pub list: Vec<SpaceRef>,
     pub loading: bool,
     pub error: Option<String>,
+    /// "Join with an invite link".
+    pub invite: String,
     /// Right after sign-in, the saved, only or default space opens without asking.
     pub auto: bool,
 }
@@ -309,6 +314,10 @@ pub struct Main {
     pub build: crate::build::Build,
     /// The furniture whose picture, text or link is showing.
     pub shown: Option<crate::build::Shown>,
+    /// Pinned people, presentations with pointers, recordings (see `present`).
+    pub present: crate::present::Present,
+    /// The room an invite link leads to, walked into once its Floor is entered.
+    invite_zone: Option<String>,
 }
 
 impl Main {
@@ -371,6 +380,8 @@ impl Main {
             account: crate::account::Account::default(),
             build: crate::build::Build::default(),
             shown: None,
+            present: crate::present::Present::default(),
+            invite_zone: None,
         }
     }
 
@@ -519,6 +530,12 @@ pub enum Message {
     CopyText(String),
     /// Profile, calendar and space administration.
     Account(crate::account::Msg),
+    Present(crate::present::Msg),
+    /// The invite link typed on the sign-in or spaces screen.
+    InviteLink(String),
+    GuestName(String),
+    JoinInvite,
+    InviteResolved(Result<SpaceRef, String>),
     /// Build mode and interactive furniture.
     Build(crate::build::Msg),
     ImageLoaded(ImageKey, Result<Loaded, String>),
@@ -957,6 +974,26 @@ impl App {
                 self.settings.join_calls = true;
                 main.gallery = true;
             }
+            if show.contains("pinned")
+                && let Some(t) = self.call.tiles.iter().find(|t| !t.is_local)
+            {
+                main.present.pinned.push(t.key.clone());
+            }
+            if show.contains("present") {
+                crate::demo::presentation(&mut main, &mut self.call);
+            }
+            if show.contains("recording") {
+                main.present.recording = Some(crate::present::MyRecording {
+                    instance_id: "demo".into(),
+                    recording_id: Some("demo-rec".into()),
+                    since: now - Duration::from_secs(83),
+                });
+            }
+            if show.contains("recordings") {
+                main.present.recordings_open = true;
+                main.present.recordings = Some(Ok(crate::demo::recordings()));
+                main.settings_dialog.go_mut(true, now);
+            }
             if show.contains("share") {
                 main.share_picker = Some(vec![
                     crate::calls::ShareSource {
@@ -987,6 +1024,12 @@ impl App {
             }
             return calendar;
         }
+        if self.backend.session().is_some_and(|s| s.is_anonymous()) {
+            // A guest's session is for one visit through an invite link.
+            self.settings.space = None;
+            self.settings.save(&self.backend.data_dir);
+            return Task::perform(self.backend.sign_out(), |_| Message::SignedOut);
+        }
         if self.backend.session().is_none() {
             self.screen = Screen::SignIn(SignIn {
                 can_import: Backend::importable_session().is_some(),
@@ -1013,9 +1056,16 @@ impl App {
             });
             return Task::none();
         }
-        self.settings.space = Some(space.clone());
-        self.settings.save(&self.backend.data_dir);
+        let guest = space.guest.clone();
+        if guest.is_none() {
+            self.settings.space = Some(space.clone());
+            self.settings.save(&self.backend.data_dir);
+        }
         let mut main = Main::new(space, self.settings.zoom);
+        if let Some(g) = guest {
+            main.last_floor = g.floor_id;
+            main.invite_zone = g.zone_id;
+        }
         main.self_id = self.backend.session().map(|s| s.uid).unwrap_or_default();
         main.channels = self
             .backend
@@ -1321,6 +1371,44 @@ impl App {
                 return iced::exit();
             }
             Message::Account(msg) => return self.update_account(msg),
+            Message::Present(msg) => return self.update_present(msg),
+            Message::InviteLink(s) => match &mut self.screen {
+                Screen::SignIn(f) => f.invite = s,
+                Screen::Spaces(f) => f.invite = s,
+                _ => {}
+            },
+            Message::GuestName(s) => self.sign_in(|f| f.guest_name = s),
+            Message::JoinInvite => {
+                let (link, name) = match &mut self.screen {
+                    Screen::SignIn(f) => {
+                        f.busy = true;
+                        f.error = None;
+                        (f.invite.clone(), f.guest_name.clone())
+                    }
+                    Screen::Spaces(f) => {
+                        f.loading = true;
+                        f.error = None;
+                        (f.invite.clone(), String::new())
+                    }
+                    _ => return Task::none(),
+                };
+                return Task::perform(
+                    self.backend.resolve_invite(link, name),
+                    Message::InviteResolved,
+                );
+            }
+            Message::InviteResolved(Ok(space)) => return self.enter(space),
+            Message::InviteResolved(Err(e)) => match &mut self.screen {
+                Screen::SignIn(f) => {
+                    f.busy = false;
+                    f.error = Some(e);
+                }
+                Screen::Spaces(f) => {
+                    f.loading = false;
+                    f.error = Some(e);
+                }
+                _ => {}
+            },
             Message::Build(msg) => {
                 let task = self.update_build(msg);
                 return Task::batch([task, self.want_office_images()]);
@@ -1457,7 +1545,10 @@ impl App {
             }
             Message::KeepBetterKumo => self.better_kumo_conflict = false,
             Message::ToggleMic => self.backend.calls.set_mic(!self.call.mic_on),
-            Message::VideoTick => self.update_videos(),
+            Message::VideoTick => {
+                self.update_videos();
+                self.update_presentation_frame();
+            }
             Message::ToggleGallery => {
                 if let Screen::Main(m) = &mut self.screen {
                     m.gallery = !m.gallery;
@@ -1484,6 +1575,7 @@ impl App {
             Message::ToggleScreenShare => {
                 if self.backend.calls.sharing_screen() {
                     self.backend.calls.set_screen_share(false);
+                    self.announce_presenting(false);
                 } else if let Screen::Main(m) = &mut self.screen {
                     m.share_picker = match m.share_picker {
                         Some(_) => None,
@@ -1496,6 +1588,7 @@ impl App {
                     m.share_picker = None;
                 }
                 self.backend.calls.share(&self.backend, source);
+                self.announce_presenting(true);
             }
             Message::CloseSharePicker => {
                 if let Screen::Main(m) = &mut self.screen {
@@ -1788,8 +1881,11 @@ impl App {
     }
 
     fn wants_video(&self) -> bool {
+        let viewing = matches!(&self.screen, Screen::Main(m) if m.present.viewing.is_some());
         self.call.phase == kumo_core::call::CallPhase::Joined
-            && (self.backend.calls.camera_on() || self.call.tiles.iter().any(|t| t.has_camera))
+            && (viewing
+                || self.backend.calls.camera_on()
+                || self.call.tiles.iter().any(|t| t.has_camera))
     }
 
     fn update_videos(&mut self) {
@@ -1883,6 +1979,11 @@ impl App {
                 } else if let Some(floor) = m.office.map.current_floor_id() {
                     m.entered = true;
                     m.last_floor = Some(floor.to_string());
+                    if let Some(zone_id) = m.invite_zone.take() {
+                        self.backend.send(ClientOp::Command(
+                            kumo_core::ws::Command::NavigateToZone { zone_id },
+                        ));
+                    }
                 } else if !m.entered && !m.office.map.floors.is_empty() {
                     // Enter the office as the web client does: the last Floor after a
                     // reconnect, else the home spot, else the first Floor.
@@ -1973,6 +2074,17 @@ impl App {
             Event::Space(SpaceUpdate::OpenApp { furniture_id }) => {
                 return self.app_pushed(furniture_id);
             }
+            Event::Space(SpaceUpdate::Cursors(updates)) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.present.pointers.apply(updates, Instant::now());
+                }
+            }
+            Event::Space(SpaceUpdate::Stamp(stamp)) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.present.pointers.stamp(stamp, Instant::now());
+                }
+            }
+            Event::Recording(news) => return self.on_recording(news),
             Event::Space(update) => self.on_space(update),
             Event::Chat(event) => return self.on_chat(event),
         }
@@ -2359,7 +2471,13 @@ impl App {
             if self.settings.away_when_idle_minutes > 0 {
                 subs.push(iced::time::every(crate::idle::CHECK_EVERY).map(|_| Message::IdleCheck));
             }
-            if !self.toasts.is_empty() || m.walk_target.is_some() {
+            if m.present.ticking() {
+                subs.push(
+                    iced::time::every(crate::present::TICK)
+                        .map(|_| Message::Present(crate::present::Msg::PointerTick)),
+                );
+            }
+            if !self.toasts.is_empty() || m.walk_target.is_some() || m.present.recording.is_some() {
                 subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
             }
         } else if !self.toasts.is_empty() {

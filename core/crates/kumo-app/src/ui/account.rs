@@ -194,6 +194,12 @@ pub fn invite_section<'a>(m: &'a Main) -> Element<'a, Message> {
                     (!d.emails.trim().is_empty() && !d.inviting).then_some(Msg::SendInvites),
                     true,
                 ),
+                action(
+                    Icon::File,
+                    "Upload .csv",
+                    (!d.inviting).then_some(Msg::PickCsv),
+                    false,
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -259,10 +265,11 @@ pub fn invite_section<'a>(m: &'a Main) -> Element<'a, Message> {
 }
 
 /// Settings and Privacy, for the space's owner and admins.
-pub fn space_section<'a>(m: &'a Main) -> Element<'a, Message> {
+pub fn space_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let d = &m.account.admin;
     let s = &d.settings;
-    let mut kinds: Vec<Privacy> = Privacy::SIMPLE.to_vec();
+    let email = app.backend.session().and_then(|s| s.email);
+    let mut kinds: Vec<Privacy> = d.loaded_choices(email.as_deref());
     if let Some(p) = d.was.filter(|p| !kinds.contains(p)) {
         kinds.push(p);
     }
@@ -286,8 +293,12 @@ pub fn space_section<'a>(m: &'a Main) -> Element<'a, Message> {
         setting_row(
             "Who can enter",
             match s.privacy {
-                Some(Privacy::EmailDomain | Privacy::GuestList | Privacy::Jwt | Privacy::Saml) => {
-                    "Its list is edited on kumospace.com"
+                Some(Privacy::EmailDomain) => {
+                    "Only signed-in people with an address at your domain"
+                }
+                Some(Privacy::GuestList) => "Only signed-in people on the Guest List",
+                Some(Privacy::Jwt | Privacy::Saml) => {
+                    "Single sign-on; Kumospace sets it up (hello@kumospace.com)"
                 }
                 _ => "Others knock and wait for an admin",
             },
@@ -315,6 +326,39 @@ pub fn space_section<'a>(m: &'a Main) -> Element<'a, Message> {
                 .width(280)
                 .style(theme::input),
         ));
+    }
+    if matches!(
+        s.privacy,
+        Some(Privacy::GuestList | Privacy::Jwt | Privacy::Saml)
+    ) {
+        let what = if s.privacy == Some(Privacy::GuestList) {
+            "Guest List"
+        } else {
+            "Who may bypass single sign-on"
+        };
+        rows.push(
+            container(
+                column![
+                    column![
+                        label(what).font(theme::MEDIUM),
+                        muted(format!(
+                            "Addresses separated by commas, up to {}; {} now",
+                            admin::GUEST_LIST_MAX,
+                            s.guest_list.len()
+                        )),
+                    ]
+                    .spacing(2),
+                    text_input("name@company.com, name@other.org, …", &d.guest_list)
+                        .on_input(|v| Message::Account(Msg::GuestList(v)))
+                        .size(theme::TEXT)
+                        .padding([7, 10])
+                        .style(theme::input),
+                ]
+                .spacing(8),
+            )
+            .padding([12, 16])
+            .into(),
+        );
     }
     rows.push(setting_row(
         "Guests see who is here",
@@ -349,7 +393,7 @@ pub fn sections<'a>(app: &'a App, m: &'a Main) -> Vec<Element<'a, Message>> {
         out.push(invite_section(m));
     }
     if admin::is_admin(role) {
-        out.push(space_section(m));
+        out.push(space_section(app, m));
     }
     out
 }

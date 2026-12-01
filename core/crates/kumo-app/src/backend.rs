@@ -33,6 +33,9 @@ pub enum Event {
     /// Something in the call the user should hear about (no camera, no permission).
     #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     CallProblem(String),
+    /// A cloud recording in the call started, stopped or failed.
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    Recording(crate::present::RecordingNews),
 }
 
 static EVENTS: Mutex<Option<UnboundedReceiver<Event>>> = Mutex::new(None);
@@ -444,6 +447,137 @@ impl Backend {
                     .map_err(|e| e.to_string())?;
             }
             Ok(emails.len())
+        })
+    }
+
+    /// The space's finished recordings (`GET /v1/recordings/spaces/{space}`).
+    pub fn recordings(
+        &self,
+        space: String,
+    ) -> impl Future<Output = Result<Vec<kumo_core::recording::Recording>, String>>
+    + Send
+    + 'static
+    + use<> {
+        let api = self.api.clone();
+        let demo = self.is_demo();
+        self.run(async move {
+            if demo {
+                return Ok(crate::demo::recordings());
+            }
+            api.recordings(&space).await.map_err(|e| e.to_string())
+        })
+    }
+
+    /// A download link for a recording, good for a few seconds.
+    pub fn recording_link(
+        &self,
+        id: String,
+    ) -> impl Future<Output = Result<String, String>> + Send + 'static + use<> {
+        let api = self.api.clone();
+        let demo = self.is_demo();
+        self.run(async move {
+            if demo {
+                return Err("The demo has no recordings to download".into());
+            }
+            api.recording_link(&id).await.map_err(|e| e.to_string())
+        })
+    }
+
+    /// `POST /v1/recordings`: the recording you started, once Daily gave it an id.
+    pub fn register_recording(
+        &self,
+        body: serde_json::Value,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        let api = self.api.clone();
+        self.run(async move {
+            api.register_recording(&body)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// `POST /v1/recordings/{id}/stop`.
+    pub fn stop_recording(
+        &self,
+        id: String,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        let api = self.api.clone();
+        self.run(async move { api.stop_recording(&id).await.map_err(|e| e.to_string()) })
+    }
+
+    /// Where an invite link leads, signing in as a guest first when nobody is signed in:
+    /// the space, with the invitation and the guest's name for the socket.
+    pub fn resolve_invite(
+        self: &Arc<Self>,
+        link: String,
+        name: String,
+    ) -> impl Future<Output = Result<SpaceRef, String>> + Send + 'static + use<> {
+        use kumo_core::invite::{self, InviteLink};
+        let auth = self.auth.clone();
+        let api = self.api.clone();
+        let key = self.config.firebase_api_key.clone();
+        self.run(async move {
+            let parsed = invite::parse_link(&link).ok_or("That is not a Kumospace invite link")?;
+            if auth.session().await.is_none() {
+                auth.sign_in_anonymously(&key)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            let (first, last) = name.trim().split_once(' ').unwrap_or((name.trim(), ""));
+            let mut guest = crate::settings::GuestJoin {
+                name: invite::guest_name(first, last),
+                ..Default::default()
+            };
+            let space_name = match parsed {
+                InviteLink::Invitation { id } => {
+                    let inv = api.invitation(&id).await.map_err(|e| e.to_string())?;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as f64)
+                        .unwrap_or_default();
+                    if inv.expired(now) {
+                        return Err(
+                            "This link is no longer active. Please ask a Member of this \
+                                    Space for a new invite to join the Space."
+                                .into(),
+                        );
+                    }
+                    guest.invite_token = Some(if inv.id.is_empty() { id } else { inv.id });
+                    guest.floor_id = inv.room_id;
+                    guest.zone_id = inv.zone_id;
+                    inv.space_name
+                }
+                InviteLink::Space {
+                    space_name,
+                    floor_id,
+                    zone_id,
+                    first_name,
+                    last_name,
+                } => {
+                    guest.floor_id = floor_id;
+                    guest.zone_id = zone_id;
+                    if guest.name.is_none() {
+                        guest.name = invite::guest_name(
+                            first_name.as_deref().unwrap_or_default(),
+                            last_name.as_deref().unwrap_or_default(),
+                        );
+                    }
+                    space_name
+                }
+            };
+            // Guests read the space with the invitation (`inviteToken` header on the web).
+            let space = api.space(&space_name).await.ok();
+            let mut space = space
+                .as_ref()
+                .and_then(SpaceRef::from_json)
+                .unwrap_or(SpaceRef {
+                    display_name: space_name.clone(),
+                    uid: String::new(),
+                    name: space_name,
+                    guest: None,
+                });
+            space.guest = Some(guest);
+            Ok(space)
         })
     }
 

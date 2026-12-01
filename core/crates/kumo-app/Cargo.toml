@@ -44,6 +44,7 @@ serde_json.workspace = true
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
 url.workspace = true
 
+uuid = { version = "1.29.3", features = ["v4"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 # Apple Events: kumospace:// links and Dock clicks (macos.rs).
 objc2 = "0.6.5"

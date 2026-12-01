@@ -3865,6 +3865,7 @@ dependencies = [
  "tokio",
  "tray-icon",
  "url",
+ "uuid",
  "winresource",
  "zbus 5.19.0",
 ]

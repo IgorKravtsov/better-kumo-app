@@ -28,6 +28,7 @@ mod memory;
 mod notify;
 mod paths;
 mod pick;
+mod present;
 mod settings;
 mod sound;
 mod theme;

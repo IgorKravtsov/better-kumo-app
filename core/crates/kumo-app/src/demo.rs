@@ -528,6 +528,105 @@ pub fn replies(url: &str, parent: i64) -> Vec<MessageRow> {
     rows
 }
 
+/// The demo space's recordings (the Recordings list in Settings).
+pub fn recordings() -> Vec<kumo_core::recording::Recording> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or_default();
+    kumo_core::recording::finished(kumo_core::recording::parse_list(serde_json::json!([
+        {"id": "demo-rec-1", "status": "finished", "startTimestamp": now - 3600.0 * 26.0,
+         "duration": 1845, "roomId": "demo-floor", "firebaseUid": SELF_ID},
+        {"id": "demo-rec-2", "status": "finished", "startTimestamp": now - 3600.0 * 3.0,
+         "duration": 312, "roomId": "demo-floor", "firebaseUid": "demo-amy",
+         "sharedWithFirebaseUids": [SELF_ID]},
+    ])))
+}
+
+/// A made-up presentation from the first person in the call, with pointers, a drawing and a
+/// stamp on it (`KUMO_DEMO_SHOW=gallery,present`).
+pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::CallView) {
+    use kumo_core::space::pointer::{CursorPosition, CursorUpdate, Stamp};
+    let Some(tile) = call.tiles.iter_mut().find(|t| !t.is_local) else {
+        return;
+    };
+    tile.has_screen = true;
+    let presenter = tile.key.clone();
+    let (w, h) = (1280u32, 720u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let slide = y > 120 && y < 600 && x > 120 && x < 1160;
+            let (r, g, b) = if slide {
+                (245, 246, 250)
+            } else {
+                (30 + (x / 20) as u8, 40, 70 + (y / 12) as u8)
+            };
+            let bar = slide && (200..230).contains(&y) && x < 700;
+            let (r, g, b) = if bar { (40, 60, 120) } else { (r, g, b) };
+            px.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    let now = std::time::Instant::now();
+    let others: Vec<(String, String)> = call
+        .tiles
+        .iter()
+        .filter(|t| !t.is_local && t.key != presenter)
+        .map(|t| (t.key.clone(), t.name.clone()))
+        .collect();
+    let mut updates = Vec::new();
+    for (i, (key, name)) in others.iter().take(2).enumerate() {
+        let at = |x: f64, y: f64, drawing: bool, emoji: Option<&str>| CursorPosition {
+            user_id: Some(key.clone()),
+            user_name: Some(name.clone()),
+            x: Some(x),
+            y: Some(y),
+            emoji: emoji.map(String::from),
+            drawing_color: (emoji.is_none()).then(|| "#EF4444".to_string()),
+            is_drawing: drawing.then_some(true),
+        };
+        let positions = if i == 0 {
+            (0..12)
+                .map(|k| {
+                    at(
+                        0.3 + k as f64 * 0.02,
+                        0.62 + (k as f64 * 0.5).sin() * 0.03,
+                        true,
+                        None,
+                    )
+                })
+                .collect()
+        } else {
+            vec![at(0.7, 0.4, false, Some("1f44d"))]
+        };
+        updates.push(CursorUpdate {
+            presenter_id: presenter.clone(),
+            user_id: key.clone(),
+            cursor_positions: positions,
+        });
+    }
+    main.present.pointers.apply(updates, now);
+    main.present.pointers.stamp(
+        Stamp {
+            presenter_id: presenter.clone(),
+            user_id: main.office.map.self_id.clone().unwrap_or_default(),
+            emoji: "1f389".into(),
+            x: 0.55,
+            y: 0.3,
+            timestamp: None,
+        },
+        now,
+    );
+    main.present.viewing = Some(crate::present::Viewing {
+        presenter,
+        frame: Some((iced::widget::image::Handle::from_rgba(w, h, px), w, h)),
+        pointer_on: true,
+        drawing: false,
+        hover: Some((0.42, 0.5)),
+    });
+    main.gallery = false;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

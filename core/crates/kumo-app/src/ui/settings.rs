@@ -1107,6 +1107,15 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 }
             ),
             section(
+                "Recordings",
+                "What you and others recorded in this space's calls",
+                vec![
+                    container(crate::ui::present::recordings_section(m))
+                        .padding([10, 12])
+                        .into()
+                ]
+            ),
+            section(
                 "Account",
                 "",
                 vec![

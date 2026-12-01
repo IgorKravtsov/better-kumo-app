@@ -5,6 +5,7 @@ pub mod chat;
 pub mod map;
 pub mod minimap;
 pub mod office;
+pub mod present;
 pub mod settings;
 pub mod sidebar;
 pub mod sign_in;

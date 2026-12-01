@@ -5,10 +5,29 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// What the dialog offers.
+#[derive(Clone, Copy)]
+enum Kind {
+    Image,
+    Csv,
+}
+
 /// Blocks until the user picks an image or cancels; run it off the UI thread.
 pub fn image() -> Result<Option<PathBuf>, String> {
-    let out = command().output().map_err(|e| {
-        format!("No file dialog is available ({e}). Drop the photo on the window instead.")
+    pick(Kind::Image)
+}
+
+/// Blocks until the user picks a `.csv` file or cancels (invites from a CSV list).
+pub fn csv() -> Result<Option<PathBuf>, String> {
+    pick(Kind::Csv)
+}
+
+fn pick(kind: Kind) -> Result<Option<PathBuf>, String> {
+    let out = command(kind).output().map_err(|e| match kind {
+        Kind::Image => {
+            format!("No file dialog is available ({e}). Drop the photo on the window instead.")
+        }
+        Kind::Csv => format!("No file dialog is available ({e})."),
     })?;
     if !out.status.success() {
         // Cancelled (osascript exits 1, zenity 1, kdialog 1).
@@ -19,49 +38,66 @@ pub fn image() -> Result<Option<PathBuf>, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn command() -> Command {
+fn command(kind: Kind) -> Command {
     let mut c = Command::new("osascript");
     c.args([
         "-e",
-        r#"POSIX path of (choose file with prompt "Choose a photo" of type {"public.image"})"#,
+        match kind {
+            Kind::Image => {
+                r#"POSIX path of (choose file with prompt "Choose a photo" of type {"public.image"})"#
+            }
+            Kind::Csv => {
+                r#"POSIX path of (choose file with prompt "Choose a .csv file" of type {"public.comma-separated-values-text", "csv"})"#
+            }
+        },
     ]);
     c
 }
 
 #[cfg(target_os = "windows")]
-fn command() -> Command {
+fn command(kind: Kind) -> Command {
+    let filter = match kind {
+        Kind::Image => "Images|*.png;*.jpg;*.jpeg;*.webp;*.gif",
+        Kind::Csv => "CSV files|*.csv",
+    };
     let mut c = Command::new("powershell");
     c.args([
         "-NoProfile",
         "-STA",
         "-Command",
-        "Add-Type -AssemblyName System.Windows.Forms; \
-         $d = New-Object System.Windows.Forms.OpenFileDialog; \
-         $d.Filter = 'Images|*.png;*.jpg;*.jpeg;*.webp;*.gif'; \
-         if ($d.ShowDialog() -eq 'OK') { $d.FileName } else { exit 1 }",
+        &format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $d = New-Object System.Windows.Forms.OpenFileDialog; \
+             $d.Filter = '{filter}'; \
+             if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }} else {{ exit 1 }}"
+        ),
     ]);
     c
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn command() -> Command {
+fn command(kind: Kind) -> Command {
     let zenity = std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("zenity").is_file()));
-    if zenity {
-        let mut c = Command::new("zenity");
-        c.args([
-            "--file-selection",
+    let (title, filter, mime) = match kind {
+        Kind::Image => (
             "--title=Choose a photo",
             "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.gif",
-        ]);
+            "image/png image/jpeg image/webp image/gif",
+        ),
+        Kind::Csv => (
+            "--title=Choose a .csv file",
+            "--file-filter=CSV files | *.csv",
+            "text/csv",
+        ),
+    };
+    if zenity {
+        let mut c = Command::new("zenity");
+        c.args(["--file-selection", title, filter]);
         c
     } else {
         let mut c = Command::new("kdialog");
-        c.args([
-            "--getopenfilename",
-            ".",
-            "image/png image/jpeg image/webp image/gif",
-        ]);
+        c.args(["--getopenfilename", ".", mime]);
         c
     }
 }

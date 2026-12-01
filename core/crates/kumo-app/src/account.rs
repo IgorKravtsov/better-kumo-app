@@ -50,12 +50,17 @@ pub enum Msg {
     SpaceAbout(String),
     SpacePrivacy(Privacy),
     SpacePassword(String),
+    /// The Guest List (or single sign-on's bypass list) as typed: one address a line.
+    GuestList(String),
     GuestsPresent(bool),
     DesktopOnly(bool),
     SaveSpace,
     SpaceSaved(Result<(), String>),
     InviteEmails(String),
     SendInvites,
+    /// "Upload .csv": a file of addresses to invite.
+    PickCsv,
+    CsvPicked(Result<Option<PathBuf>, String>),
     InvitesSent(Result<usize, String>),
     LinkExpiry(InviteExpiry),
     LinkPlace(PlaceKind),
@@ -240,6 +245,8 @@ pub struct AdminDraft {
     pub settings: SpaceSettings,
     pub was: Option<Privacy>,
     pub password: String,
+    /// The Guest List as typed (`settings.guest_list` is parsed from it).
+    pub guest_list: String,
     pub busy: bool,
     pub error: Option<String>,
     pub emails: String,
@@ -253,6 +260,11 @@ pub struct AdminDraft {
 }
 
 impl AdminDraft {
+    /// The privacy kinds offered for the space as loaded (see `SpaceSettings::choices`).
+    pub fn loaded_choices(&self, my_email: Option<&str>) -> Vec<Privacy> {
+        self.loaded.choices(my_email)
+    }
+
     pub fn dirty(&self) -> bool {
         self.settings != self.loaded || !self.password.is_empty()
     }
@@ -264,6 +276,7 @@ impl AdminDraft {
         self.settings = s.clone();
         self.loaded = s.clone();
         self.was = s.privacy;
+        self.guest_list = s.guest_list.join(", ");
     }
 }
 
@@ -468,6 +481,15 @@ impl App {
             Msg::SpaceName(s) => a.admin.settings.display_name = s,
             Msg::SpaceAbout(s) => a.admin.settings.description = s,
             Msg::SpacePrivacy(p) => a.admin.settings.privacy = Some(p),
+            Msg::GuestList(text) => {
+                a.admin.settings.guest_list = text
+                    .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+                    .map(|e| e.trim().trim_matches(|c| c == '<' || c == '>'))
+                    .filter(|e| !e.is_empty())
+                    .map(String::from)
+                    .collect();
+                a.admin.guest_list = text;
+            }
             Msg::SpacePassword(s) => a.admin.password = s,
             Msg::GuestsPresent(on) => a.admin.settings.allow_guests_present = on,
             Msg::DesktopOnly(on) => a.admin.settings.require_desktop_app = on,
@@ -521,6 +543,41 @@ impl App {
                     Err(bad) => {
                         d.invite_error =
                             Some(format!("\u{201c}{bad}\u{201d} is not an email address"))
+                    }
+                }
+            }
+            Msg::PickCsv => {
+                return Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(crate::pick::csv)
+                            .await
+                            .unwrap_or(Ok(None))
+                    },
+                    |r| Msg::CsvPicked(r).into(),
+                );
+            }
+            Msg::CsvPicked(Ok(None)) => {}
+            Msg::CsvPicked(Err(e)) => a.admin.invite_error = Some(e),
+            Msg::CsvPicked(Ok(Some(path))) => {
+                let d = &mut a.admin;
+                let read = std::fs::read(&path)
+                    .map_err(|e| e.to_string())
+                    .map(|b| String::from_utf8_lossy(&b).into_owned());
+                match read.and_then(|csv| admin::parse_csv_emails(&csv)) {
+                    Ok(list) => {
+                        d.inviting = true;
+                        d.invite_error = None;
+                        return Task::perform(
+                            backend.invite(m.space.name.clone(), list, true),
+                            |r| Msg::InvitesSent(r).into(),
+                        );
+                    }
+                    Err(bad) => {
+                        d.invite_error = Some(format!(
+                            "This file doesn\u{2019}t look valid (\u{201c}{bad}\u{201d}). Save a list \
+                             of addresses, one a line, or a spreadsheet with the address as its \
+                             only column, as .csv."
+                        ))
                     }
                 }
             }

@@ -253,14 +253,6 @@ pub enum Privacy {
 }
 
 impl Privacy {
-    /// The kinds Kumo can switch to without more data than a password.
-    pub const SIMPLE: [Privacy; 4] = [
-        Self::Public,
-        Self::RegisteredUsers,
-        Self::Password,
-        Self::Closed,
-    ];
-
     pub fn wire(self) -> &'static str {
         match self {
             Self::Public => "public",

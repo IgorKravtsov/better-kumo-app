@@ -72,10 +72,15 @@ pub enum Icon {
     VolumeX,
     WifiLow,
     X,
+    Pin,
+    PinOff,
+    MousePointer,
+    Download,
+    Square,
 }
 
 impl Icon {
-    const ALL: [Icon; 62] = [
+    const ALL: [Icon; 67] = [
         Icon::Hammer,
         Icon::UndoTwo,
         Icon::RedoTwo,
@@ -138,6 +143,11 @@ impl Icon {
         Icon::VolumeX,
         Icon::WifiLow,
         Icon::X,
+        Icon::Pin,
+        Icon::PinOff,
+        Icon::MousePointer,
+        Icon::Download,
+        Icon::Square,
     ];
 
     fn bytes(self) -> &'static [u8] {
@@ -204,6 +214,11 @@ impl Icon {
             Icon::VolumeX => include_bytes!("../assets/icons/volume-x.svg"),
             Icon::WifiLow => include_bytes!("../assets/icons/wifi-low.svg"),
             Icon::X => include_bytes!("../assets/icons/x.svg"),
+            Icon::Pin => include_bytes!("../assets/icons/pin.svg"),
+            Icon::PinOff => include_bytes!("../assets/icons/pin-off.svg"),
+            Icon::MousePointer => include_bytes!("../assets/icons/mouse-pointer-2.svg"),
+            Icon::Download => include_bytes!("../assets/icons/download.svg"),
+            Icon::Square => include_bytes!("../assets/icons/square.svg"),
         }
     }
 
