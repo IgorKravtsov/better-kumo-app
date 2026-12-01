@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 bytes = "1.12.1"
 anyhow = "1.0.104"
+arboard = "3.7.0"
 auto-launch = "0.6.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 iana-time-zone = "0.1.65"
@@ -25,6 +26,7 @@ libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 mimalloc = { version = "0.1.52", default-features = false }
 notify-rust = "4.19.0"
 open = "5.4.5"
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 serde.workspace = true
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 serde_json.workspace = true

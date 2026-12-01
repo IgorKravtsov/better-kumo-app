@@ -33,6 +33,17 @@ pub struct Settings {
     pub notify_mentions: bool,
     pub notify_nudges: bool,
     pub notify_floor_entries: bool,
+    /// All alert sounds; each kind below can be turned off on its own, as in the official
+    /// app's Settings → Alerts.
+    pub sounds: bool,
+    pub sound_direct: bool,
+    pub sound_mentions: bool,
+    /// Nearby and Public Chat ("Floor messages" in the official app).
+    pub sound_floor_chat: bool,
+    pub sound_nudges: bool,
+    pub sound_knocks: bool,
+    /// Someone enters the Floor; like the official app, only while it has fewer than 30 people.
+    pub sound_enter: bool,
     pub show_names: bool,
     /// Room names over the map. Off by default: the official app has none, and they cover
     /// the name plates at the doors.
@@ -53,6 +64,13 @@ impl Default for Settings {
             notify_mentions: true,
             notify_nudges: true,
             notify_floor_entries: false,
+            sounds: true,
+            sound_direct: true,
+            sound_mentions: true,
+            sound_floor_chat: true,
+            sound_nudges: true,
+            sound_knocks: true,
+            sound_enter: true,
             show_names: true,
             show_rooms: false,
             zoom: 0.5,
@@ -112,6 +130,7 @@ mod tests {
         let loaded = Settings::load(&dir);
         assert_eq!(loaded.zoom, 1.0);
         assert!(loaded.notify_messages);
+        assert!(loaded.sounds && loaded.sound_knocks);
         let _ = fs::remove_dir_all(dir);
     }
 }

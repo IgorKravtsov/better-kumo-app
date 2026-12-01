@@ -1,15 +1,20 @@
 //! The application: state, messages, `update` and `subscription`. Views live in `ui::*`.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::animation::Animation;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::canvas::Cache;
+use iced::widget::text_editor;
 use iced::{Element, Point, Size, Subscription, Task, window};
 use kumo_core::ClientOp;
-use kumo_core::chat::{ChannelRow, ChatEvent, ConnectionState, MessageRow};
+use kumo_core::chat::{
+    Attachment, ChannelCategory, ChannelRow, ChatEvent, ConnectionState, MessageRow,
+    OutgoingMessage,
+};
 use kumo_core::space::{SessionChat, SpaceState, SpaceUpdate};
 use kumo_core::ws::{
     Availability, Command, Direction, JoinData, Position, SessionChatData, UserStatusChange,
@@ -17,8 +22,10 @@ use kumo_core::ws::{
 
 use crate::anim;
 use crate::backend::{self, Backend, Event};
+use crate::composer::{self, Candidate, Composer};
 use crate::images::{Images, Key as ImageKey, Loaded, Shape};
 use crate::settings::{Settings, SpaceRef};
+use crate::sound::{self, Sound};
 use crate::ui;
 use crate::ui::map::{Camera, MapEvent};
 
@@ -205,7 +212,9 @@ pub struct Main {
     pub messages: Vec<MessageRow>,
     pub message_limit: u32,
     pub loading_older: bool,
-    pub draft: String,
+    pub composer: Composer,
+    /// Files are being dragged over the window.
+    pub drop_hover: bool,
     pub editing: Option<i64>,
     pub hovered_message: Option<i64>,
     pub thread: Option<Thread>,
@@ -255,7 +264,8 @@ impl Main {
             messages: Vec::new(),
             message_limit: MESSAGE_PAGE,
             loading_older: false,
-            draft: String::new(),
+            composer: Composer::default(),
+            drop_hover: false,
             editing: None,
             hovered_message: None,
             thread: None,
@@ -293,6 +303,36 @@ impl Main {
 
     pub fn unread_total(&self) -> u64 {
         self.channels.iter().map(|c| c.unread).sum()
+    }
+
+    pub fn open_channel(&self) -> Option<&ChannelRow> {
+        let url = self.open.as_deref()?;
+        self.channels.iter().find(|c| c.url == url)
+    }
+
+    /// Who the `@mention` being typed can complete to: the conversation's members, then the
+    /// rest of the space.
+    pub fn suggestions(&self, backend: &Backend) -> Vec<Candidate> {
+        let Some((.., query)) = self.composer.mention_query() else {
+            return Vec::new();
+        };
+        let channel = self.open_channel();
+        let members = channel.map(|c| c.members.as_slice()).unwrap_or_default();
+        let directory = if query.is_empty() {
+            Vec::new()
+        } else {
+            backend
+                .chat()
+                .map(|e| {
+                    e.directory_snapshot()
+                        .into_values()
+                        .map(|u| (u.user_id, u.name, u.avatar_url))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let in_channel = channel.is_some_and(|c| c.category() == ChannelCategory::Channel);
+        composer::candidates(members, directory, &self.self_id, &query, in_channel)
     }
 }
 
@@ -370,7 +410,26 @@ pub enum Message {
     ChatQuery(String),
     OpenChannel(String),
     DirectOpened(Result<String, String>),
-    Draft(String),
+    Compose(text_editor::Action),
+    /// Picks the n-th `@mention` suggestion.
+    MentionPick(usize),
+    /// Moves the highlighted suggestion up (-1) or down (+1).
+    MentionMove(i32),
+    MentionDismiss,
+    ToggleEmoji,
+    EmojiQuery(String),
+    EmojiGroup(usize),
+    InsertEmoji(String),
+    /// Cmd/Ctrl+V in the composer: files and pictures are attached, text is pasted.
+    Paste,
+    Pasted(composer::Clip),
+    PasteText(Option<String>),
+    FileHovered,
+    FilesHoveredLeft,
+    FileDropped(PathBuf),
+    FileLoaded(Result<Attachment, String>),
+    RemoveFile(usize),
+    PreviewSound(Sound),
     Send,
     ChatDone(Result<(), String>),
     LoadOlder,
@@ -394,6 +453,13 @@ pub enum SettingKey {
     FloorEntries,
     Names,
     RoomNames,
+    Sounds,
+    SoundDirect,
+    SoundMentions,
+    SoundFloorChat,
+    SoundNudges,
+    SoundKnocks,
+    SoundEnter,
 }
 
 impl App {
@@ -494,6 +560,19 @@ impl App {
                 });
                 main.thread_panel.go_mut(true, now);
             }
+            if show.contains("emoji") {
+                main.composer.emoji_open = true;
+            }
+            if show.contains("mention") {
+                main.composer.paste("Thanks @");
+            }
+            if show.contains("attach") {
+                main.composer.attach([Attachment {
+                    name: "Quarterly report.pdf".into(),
+                    mime_type: "application/pdf".into(),
+                    data: vec![0; 180_000],
+                }]);
+            }
             if show.contains("editor") {
                 self.theme_editor = Some(ThemeDraft {
                     id: None,
@@ -586,6 +665,13 @@ impl App {
             crate::notify::show(&title, &body);
         } else if toast {
             self.toast(title, body);
+        }
+    }
+
+    /// Plays an alert sound if sounds are on and this kind is wanted.
+    fn chime(&self, sound: Sound, wanted: bool) {
+        if self.settings.sounds && wanted {
+            sound::play(sound);
         }
     }
 
@@ -959,13 +1045,39 @@ impl App {
                     SettingKey::FloorEntries => &mut s.notify_floor_entries,
                     SettingKey::Names => &mut s.show_names,
                     SettingKey::RoomNames => &mut s.show_rooms,
+                    SettingKey::Sounds => &mut s.sounds,
+                    SettingKey::SoundDirect => &mut s.sound_direct,
+                    SettingKey::SoundMentions => &mut s.sound_mentions,
+                    SettingKey::SoundFloorChat => &mut s.sound_floor_chat,
+                    SettingKey::SoundNudges => &mut s.sound_nudges,
+                    SettingKey::SoundKnocks => &mut s.sound_knocks,
+                    SettingKey::SoundEnter => &mut s.sound_enter,
                 };
                 *flag = !*flag;
                 s.save(&self.backend.data_dir);
             }
+            Message::PreviewSound(s) => sound::play(s),
             message => return self.update_main(message),
         }
         Task::none()
+    }
+
+    fn attach_errors(&mut self, errors: Vec<String>, left_out: usize) {
+        if left_out > 0 {
+            self.toast(
+                format!(
+                    "{left_out} file{} not attached",
+                    if left_out == 1 { "" } else { "s" }
+                ),
+                format!(
+                    "A message takes up to {} files.",
+                    kumo_core::chat::MAX_ATTACHMENTS
+                ),
+            );
+        }
+        for e in errors {
+            self.toast("Could not attach the file", e);
+        }
     }
 
     fn sign_in(&mut self, f: impl FnOnce(&mut SignIn)) {
@@ -1056,6 +1168,11 @@ impl App {
             SpaceUpdate::Sound { data, sender_name } => {
                 let who = sender_name.unwrap_or_else(|| "Someone".into());
                 match data["notificationType"].as_str() {
+                    Some("nudge") => self.chime(Sound::Nudge, self.settings.sound_nudges),
+                    Some("doorKnock") => self.chime(Sound::Knock, self.settings.sound_knocks),
+                    _ => {}
+                }
+                match data["notificationType"].as_str() {
                     Some("nudge") if self.settings.notify_nudges => {
                         self.notify(format!("{who} nudged you"), String::new(), true);
                         if self.focused {
@@ -1075,6 +1192,7 @@ impl App {
                 ..
             } => {
                 let sender = sender_name.unwrap_or_else(|| "Someone".into());
+                self.chime(Sound::Message, self.settings.sound_floor_chat);
                 if let Screen::Main(m) = &mut self.screen {
                     m.session.push(SessionLine {
                         chat,
@@ -1094,8 +1212,13 @@ impl App {
                 };
                 self.notify(title, text, true);
             }
-            SpaceUpdate::FloorEntry { message } if self.settings.notify_floor_entries => {
-                self.notify(message, String::new(), true);
+            SpaceUpdate::FloorEntry { message } => {
+                // As in the official app: no chime on a busy Floor.
+                let few = matches!(&self.screen, Screen::Main(m) if m.office.map.avatars_here().count() < 30);
+                self.chime(Sound::Enter, self.settings.sound_enter && few);
+                if self.settings.notify_floor_entries {
+                    self.notify(message, String::new(), true);
+                }
             }
             SpaceUpdate::Broadcast {
                 kind, sender_name, ..
@@ -1164,6 +1287,13 @@ impl App {
                 );
                 let wanted = (direct && self.settings.notify_messages)
                     || (msg.mentions_me && self.settings.notify_mentions);
+                if !watching {
+                    if msg.mentions_me {
+                        self.chime(Sound::Mention, self.settings.sound_mentions);
+                    } else {
+                        self.chime(Sound::Message, direct && self.settings.sound_direct);
+                    }
+                }
                 if wanted && !watching {
                     let title = if direct {
                         msg.sender_name.clone()
@@ -1295,6 +1425,13 @@ impl App {
             iced::event::listen_with(|event, _status, _id| match event {
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
                 iced::Event::Window(window::Event::Focused) => Some(Message::Focused),
+                iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered),
+                iced::Event::Window(window::Event::FilesHoveredLeft) => {
+                    Some(Message::FilesHoveredLeft)
+                }
+                iced::Event::Window(window::Event::FileDropped(path)) => {
+                    Some(Message::FileDropped(path))
+                }
                 _ => None,
             }),
         ];
@@ -1524,7 +1661,7 @@ impl App {
                 m.thread = None;
                 m.thread_panel = anim::toggle(false, anim::PANEL);
                 m.editing = None;
-                m.draft.clear();
+                m.composer.clear();
                 m.message_limit = MESSAGE_PAGE;
                 backend.with_chat(|c| c.open(&url));
                 self.reload_messages();
@@ -1533,9 +1670,14 @@ impl App {
                     iced::widget::operation::snap_to_end(ui::chat::MESSAGES),
                 ]);
             }
-            Message::Draft(s) => {
-                let typing = !s.trim().is_empty();
-                m.draft = s;
+            Message::Compose(action) => {
+                let edit = action.is_edit();
+                m.composer.editor.perform(action);
+                if !edit {
+                    return Task::none();
+                }
+                m.composer.highlight = 0;
+                let typing = !m.composer.text().trim().is_empty();
                 if let Some(url) = m.open.clone()
                     && let Some(engine) = backend.chat()
                 {
@@ -1548,22 +1690,126 @@ impl App {
                     );
                 }
             }
+            Message::MentionPick(index) => {
+                let found = m.suggestions(&backend);
+                if let Some(c) = found.get(index).or(found.first()) {
+                    m.composer.complete(c);
+                }
+            }
+            Message::MentionMove(delta) => {
+                let n = m.suggestions(&backend).len();
+                if n > 0 {
+                    let h = m.composer.highlight as i32 + delta;
+                    m.composer.highlight = h.rem_euclid(n as i32) as usize;
+                }
+            }
+            Message::MentionDismiss => {
+                if let Some((line, at, _)) = m.composer.mention_query() {
+                    m.composer.dismissed = Some((line, at));
+                }
+            }
+            Message::ToggleEmoji => {
+                m.composer.emoji_open = !m.composer.emoji_open;
+                m.composer.emoji_query.clear();
+                if !m.composer.emoji_open {
+                    return iced::widget::operation::focus(ui::chat::COMPOSER);
+                }
+            }
+            Message::EmojiQuery(q) => m.composer.emoji_query = q,
+            Message::EmojiGroup(g) => {
+                m.composer.emoji_group = g;
+                m.composer.emoji_query.clear();
+            }
+            Message::InsertEmoji(e) => {
+                m.composer.paste(&e);
+                m.composer.emoji_open = false;
+                return iced::widget::operation::focus(ui::chat::COMPOSER);
+            }
+            Message::Paste => {
+                return Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(composer::read_clipboard)
+                            .await
+                            .unwrap_or(composer::Clip::Unavailable)
+                    },
+                    Message::Pasted,
+                );
+            }
+            Message::Pasted(clip) => match clip {
+                composer::Clip::Text(text) => m.composer.paste(&text),
+                composer::Clip::Files(files) => {
+                    let mut errors = Vec::new();
+                    let ok: Vec<Attachment> = files
+                        .into_iter()
+                        .filter_map(|f| f.map_err(|e| errors.push(e)).ok())
+                        .collect();
+                    let left_out = m.composer.attach(ok);
+                    self.attach_errors(errors, left_out);
+                }
+                composer::Clip::Empty => {}
+                // arboard has no clipboard here (Wayland without X): iced's has text.
+                composer::Clip::Unavailable => {
+                    return iced::clipboard::read().map(Message::PasteText);
+                }
+            },
+            Message::PasteText(Some(text)) => m.composer.paste(&text),
+            Message::PasteText(None) => {}
+            Message::FileHovered => m.drop_hover = true,
+            Message::FilesHoveredLeft => m.drop_hover = false,
+            Message::FileDropped(path) => {
+                m.drop_hover = false;
+                let frozen = m.open_channel().is_some_and(|c| c.frozen);
+                if m.open.is_none() || !m.conversation.value() || frozen {
+                    self.toast("Open a conversation to attach files", "");
+                    return Task::none();
+                }
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || composer::load_file(&path))
+                            .await
+                            .map_err(|e| e.to_string())?
+                    },
+                    Message::FileLoaded,
+                );
+            }
+            Message::FileLoaded(Ok(file)) => {
+                let left_out = m.composer.attach([file]);
+                self.attach_errors(Vec::new(), left_out);
+            }
+            Message::FileLoaded(Err(e)) => self.attach_errors(vec![e], 0),
+            Message::RemoveFile(i) if i < m.composer.files.len() => {
+                m.composer.files.remove(i);
+            }
             Message::Send => {
-                let text = m.draft.trim().to_string();
+                let text = m.composer.wire_text();
                 let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
                     return Task::none();
                 };
-                if text.is_empty() {
+                if m.composer.is_empty() {
                     return Task::none();
                 }
-                m.draft.clear();
                 let editing = m.editing.take();
+                if editing.is_some() && text.is_empty() {
+                    m.editing = editing;
+                    return Task::none();
+                }
+                let files = std::mem::take(&mut m.composer.files);
+                m.composer.clear();
                 return Task::batch([
                     Task::perform(
                         backend.run(async move {
                             let r = match editing {
                                 Some(id) => engine.edit_message(&url, id, &text).await,
-                                None => engine.send_text(&url, &text, None).await,
+                                None => {
+                                    engine
+                                        .send(OutgoingMessage {
+                                            channel_url: url.clone(),
+                                            text,
+                                            files,
+                                            parent_id: None,
+                                        })
+                                        .await
+                                }
                             };
                             engine.set_typing(&url, false).await;
                             r.map_err(|e| e.to_string())
@@ -1673,13 +1919,17 @@ impl App {
             Message::Hover(id) => m.hovered_message = id,
             Message::Edit(id) => {
                 if let Some(row) = m.messages.iter().find(|r| r.id == id) {
-                    m.draft = row.text.clone();
+                    let engine = backend.chat();
+                    m.composer.load(&row.text, |uid| {
+                        engine.as_ref().and_then(|e| e.user_name(uid))
+                    });
                     m.editing = Some(id);
+                    return iced::widget::operation::focus(ui::chat::COMPOSER);
                 }
             }
             Message::CancelEdit => {
                 m.editing = None;
-                m.draft.clear();
+                m.composer.clear();
             }
             Message::Delete(id) => {
                 let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
