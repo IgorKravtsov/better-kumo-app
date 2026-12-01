@@ -811,7 +811,8 @@ fn map_view<'a>(
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(Padding {
-                    top: 64.0,
+                    // Below the prompts (knocks, follow requests, calendar reminders) at the top.
+                    top: 64.0f32.max(20.0 + m.prompts.len() as f32 * 56.0),
                     bottom: 96.0,
                     left: 24.0,
                     right: 24.0,
