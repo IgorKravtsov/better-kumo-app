@@ -139,17 +139,13 @@ impl Windows {
                 ("Better Kumo Settings", width, height)
             }
         };
-        // A size saved on a larger display must still fit this one.
-        let (width, height) = match target.primary_monitor() {
-            Some(m) => {
-                let screen: LogicalSize<f64> = m.size().to_logical(m.scale_factor());
-                (
-                    width.min(screen.width - 40.0),
-                    height.min(screen.height - 80.0),
-                )
-            }
-            None => (width, height),
-        };
+        // The window may open on any display, so a remembered size must fit the smallest one.
+        let (width, height) = target
+            .available_monitors()
+            .map(|m| m.size().to_logical::<f64>(m.scale_factor()))
+            .fold((width, height), |(w, h), screen| {
+                (w.min(screen.width - 40.0), h.min(screen.height - 80.0))
+            });
         let builder = WindowBuilder::new()
             .with_title(title)
             .with_inner_size(LogicalSize::new(
