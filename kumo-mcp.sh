@@ -89,7 +89,8 @@ if [ "$found" != "$dir/kumo-mcp" ]; then
   fi
   quoted="'$(printf '%s' "$dir" | sed "s/'/'\\\\''/g")'"
   case "${SHELL:-}" in
-    */fish) say "Run:" "" "  fish_add_path --move $quoted" ;;
+    # fish reads \\ and \' inside single quotes.
+    */fish) say "Run:" "" "  fish_add_path --move '$(printf '%s' "$dir" | sed -e 's/[\\]/&&/g' -e "s/'/\\\\'/g")'" ;;
     */zsh) say "Add this line to ~/.zshrc:" "" "  export PATH=$quoted:\"\$PATH\"" ;;
     *) say "Add this line to ~/.bashrc:" "" "  export PATH=$quoted:\"\$PATH\"" ;;
   esac
