@@ -501,7 +501,7 @@ rustup.rs, then `cargo build --release -p kumo-desktop` in `core/`. The program 
 > Windows and Linux builds are new: they are built and checked by CI on every release, but have had little use so
 > far. Please open an issue if something doesn't work.
 
-The menu:
+The menu (click a status line to open where that part is managed: Kumospace, Settings → Phones, Settings → Meetings):
 
 | Item | Meaning |
 |---|---|
@@ -513,7 +513,8 @@ The menu:
 | **Settings…** | Opens the Settings window: General, Phones (pairing codes, §6.3), Meetings, Recordings, AI agents. Every switch is here: *Start at login*, *Keep Kumospace open* (on by default: opens Kumospace again whenever it is closed; saved in `~/.config/kumowatch/better-kumo.json`), *Install updates automatically*, *Start recording automatically*, *Let AI agents use my chat* |
 | **Help → Setup guide…** | Opens the Setup guide again |
 | **Help → Report a problem…** | Opens Settings → *Report a problem*: write a title and what happened there, and **Open GitHub…** opens a new issue with them filled in. The recent log (names, ids, the space and paths it recognizes removed) goes with it only if you switch it on after reading it there, and is then also saved as a `better-kumo-log-….txt` file to drop onto the issue with screenshots. The phone apps have the same under *You → Report a problem* |
-| **Help → Open log** | Opens the log file (paths below). The Help menu also shows the version |
+| **Help → Open log** | Opens the log file (paths below). |
+| **Better Kumo 0.x.y** | The version you have installed; click it for its release notes |
 | **Check for updates** | Becomes **Update to 0.x.y and restart** when there is one (§8) |
 | **Quit Better Kumo** | If the phone holds the call, it gives the call back to the desktop first |
 

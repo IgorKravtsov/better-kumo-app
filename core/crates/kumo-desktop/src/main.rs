@@ -40,6 +40,7 @@ struct Items {
     kumospace: MenuItem,
     relay: MenuItem,
     meetings: MenuItem,
+    version: MenuItem,
     open_kumospace: MenuItem,
     restart: MenuItem,
     record_now: MenuItem,
@@ -238,9 +239,15 @@ impl kumo_relay::DesktopSwitches for Switches {
 
 fn build_menu(updater: &Updater) -> (Menu, Items) {
     let items = Items {
-        kumospace: MenuItem::new("Kumospace: starting…", false, None),
-        relay: MenuItem::new("Phone control: starting…", false, None),
-        meetings: MenuItem::new("Meetings: starting…", false, None),
+        // Enabled, because macOS greys out the text of disabled items.
+        kumospace: MenuItem::new("Kumospace: starting…", true, None),
+        relay: MenuItem::new("Phone control: starting…", true, None),
+        meetings: MenuItem::new("Meetings: starting…", true, None),
+        version: MenuItem::new(
+            format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")),
+            true,
+            None,
+        ),
         open_kumospace: MenuItem::new("Open Kumospace", true, None),
         restart: MenuItem::new("Restart Kumospace for phone control", true, None),
         record_now: MenuItem::new("Start recording now", false, None),
@@ -265,22 +272,8 @@ fn build_menu(updater: &Updater) -> (Menu, Items) {
         ),
         quit: MenuItem::new(format!("Quit {APP_NAME}"), true, None),
     };
-    let help = Submenu::with_items(
-        "Help",
-        true,
-        &[
-            &items.guide,
-            &items.report,
-            &items.log,
-            &PredefinedMenuItem::separator(),
-            &MenuItem::new(
-                format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION")),
-                false,
-                None,
-            ),
-        ],
-    )
-    .expect("help submenu");
+    let help = Submenu::with_items("Help", true, &[&items.guide, &items.report, &items.log])
+        .expect("help submenu");
     let menu = Menu::new();
     let _ = menu.append_items(&[
         &items.kumospace,
@@ -293,6 +286,7 @@ fn build_menu(updater: &Updater) -> (Menu, Items) {
         &items.settings,
         &help,
         &PredefinedMenuItem::separator(),
+        &items.version,
         &items.update,
         &items.quit,
     ]);
@@ -908,7 +902,16 @@ fn main() {
             };
             if id == items.guide.id() {
                 cx.show(Kind::Guide, None);
-            } else if id == items.open_kumospace.id() {
+            } else if id == items.relay.id() {
+                cx.show(Kind::Settings, Some(Section::Phones));
+            } else if id == items.meetings.id() {
+                cx.show(Kind::Settings, Some(Section::Meetings));
+            } else if id == items.version.id() {
+                let _ = open::that(concat!(
+                    "https://github.com/IgorKravtsov/better-kumo-app/releases/tag/v",
+                    env!("CARGO_PKG_VERSION")
+                ));
+            } else if id == items.open_kumospace.id() || id == items.kumospace.id() {
                 if snapshot.desktop_app == DesktopAppState::NotRunning {
                     let _ = kumospace::launch();
                 } else if cfg!(target_os = "macos") && !kumospace::restarting() {
