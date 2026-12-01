@@ -230,6 +230,8 @@ pub struct Main {
     pub follow_me: bool,
     pub floor_cache: Cache,
     pub overhead_cache: Cache,
+    /// Camera pictures in avatars, by census key (see `calls::video_frames`).
+    pub videos: HashMap<String, iced::widget::image::Handle>,
     pub positions: HashMap<String, Point>,
     last_frame: Option<Instant>,
     pub selected_person: Option<String>,
@@ -293,6 +295,7 @@ impl Main {
             follow_me: true,
             floor_cache: Cache::new(),
             overhead_cache: Cache::new(),
+            videos: HashMap::new(),
             positions: HashMap::new(),
             last_frame: None,
             selected_person: None,
@@ -484,6 +487,7 @@ pub enum Message {
     BetterKumoGone,
     ToggleStartAtLogin,
     ToggleMic,
+    VideoTick,
     ToggleCamera,
     ToggleScreenShare,
     /// Opens one of the Relay's pages (Settings, pairing) in the browser.
@@ -1073,6 +1077,7 @@ impl App {
             }
             Message::KeepBetterKumo => self.better_kumo_conflict = false,
             Message::ToggleMic => self.backend.calls.set_mic(!self.call.mic_on),
+            Message::VideoTick => self.update_videos(),
             Message::ToggleCamera => {
                 let on = !self.backend.calls.camera_on();
                 self.backend.calls.set_camera(&self.backend, on);
@@ -1266,6 +1271,30 @@ impl App {
         Task::none()
     }
 
+    fn wants_video(&self) -> bool {
+        self.call.phase == kumo_core::call::CallPhase::Joined
+            && (self.backend.calls.camera_on() || self.call.tiles.iter().any(|t| t.has_camera))
+    }
+
+    fn update_videos(&mut self) {
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        let me = m.office.map.self_id.clone();
+        for (key, side, pixels) in self.backend.calls.video_frames(&self.call, me.as_deref()) {
+            m.videos.insert(
+                key,
+                iced::widget::image::Handle::from_rgba(side, side, pixels),
+            );
+        }
+        let camera_on = self.backend.calls.camera_on();
+        let call = &self.call;
+        m.videos.retain(|key, _| {
+            (camera_on && me.as_deref() == Some(key.as_str()))
+                || call.tiles.iter().any(|t| t.has_camera && &t.key == key)
+        });
+    }
+
     /// In the Floor's call, as the official app is, once the office has given its credentials
     /// and the user has turned calls on.
     fn join_call_when_ready(&mut self) {
@@ -1392,7 +1421,10 @@ impl App {
                 self.join_call_when_ready();
                 return self.want_office_images();
             }
-            Event::CallChanged => self.call = self.backend.calls.view(),
+            Event::CallChanged => {
+                self.call = self.backend.calls.view();
+                self.update_videos();
+            }
             Event::CallProblem(problem) => {
                 self.notify("Camera".into(), problem, false);
                 self.call = self.backend.calls.view();
@@ -1733,6 +1765,10 @@ impl App {
             subs.push(keyboard::listen().map(Message::Key));
             if m.animating(now) || m.last_frame.is_none() {
                 subs.push(window::frames().map(Message::Frame));
+            }
+            if self.wants_video() {
+                // About 15 pictures a second: enough for faces in avatar circles.
+                subs.push(iced::time::every(Duration::from_millis(66)).map(|_| Message::VideoTick));
             }
             if !self.toasts.is_empty() || m.walk_target.is_some() {
                 subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));

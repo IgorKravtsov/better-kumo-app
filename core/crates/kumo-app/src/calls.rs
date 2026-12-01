@@ -31,6 +31,9 @@ pub struct Calls {
     engine: Mutex<Option<Arc<kumo_daily::media::WebRtcEngine>>>,
     #[cfg(feature = "calls")]
     camera: Mutex<Option<crate::camera::Capture>>,
+    /// The last remote frame shown per person, to skip ones already shown.
+    #[cfg(feature = "calls")]
+    seen: Mutex<std::collections::HashMap<String, usize>>,
     screen: std::sync::atomic::AtomicBool,
     /// A phone took the call over (the Relay's handoff); Kumo stays out until it gives it back.
     handed_off: std::sync::atomic::AtomicBool,
@@ -68,6 +71,49 @@ impl Calls {
     pub fn reclaim(&self) -> bool {
         self.handed_off
             .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// New video frames since the last call, by census key: the people whose camera is on in
+    /// `view`, and `me` with your own camera.
+    pub fn video_frames(&self, view: &CallView, me: Option<&str>) -> Vec<(String, u32, Vec<u8>)> {
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = (view, me);
+            Vec::new()
+        }
+        #[cfg(feature = "calls")]
+        {
+            let mut out = Vec::new();
+            let Ok(mut seen) = self.seen.lock() else {
+                return out;
+            };
+            let engine = self.engine.lock().ok().and_then(|e| e.clone());
+            if let Some(engine) = engine {
+                for tile in view.tiles.iter().filter(|t| t.has_camera && !t.is_local) {
+                    let Some(peer) = &tile.participant_id else {
+                        continue;
+                    };
+                    let Some(frame) = engine.latest_frame(peer, "cam-video") else {
+                        continue;
+                    };
+                    let id = Arc::as_ptr(&frame.data) as usize;
+                    if seen.insert(tile.key.clone(), id) == Some(id) {
+                        continue;
+                    }
+                    if let Some((side, px)) =
+                        square_thumb(frame.width, frame.height, &frame.data, THUMB)
+                    {
+                        out.push((tile.key.clone(), side, px));
+                    }
+                }
+            }
+            if let (Some(me), Ok(capture)) = (me, self.camera.lock())
+                && let Some((side, px)) = capture.as_ref().and_then(|c| c.take_thumb())
+            {
+                out.push((me.to_string(), side, px));
+            }
+            out
+        }
     }
 
     pub fn sharing_screen(&self) -> bool {
@@ -190,6 +236,30 @@ impl Calls {
     }
 }
 
+/// Video in an avatar: a square from the middle of the frame, at most `max` pixels a side
+/// (avatars are small; a full frame per person costs memory and upload time for nothing).
+pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u32, Vec<u8>)> {
+    let side = width.min(height);
+    if side == 0 || rgba.len() < (width * height * 4) as usize {
+        return None;
+    }
+    let out = side.min(max);
+    let (x0, y0) = ((width - side) / 2, (height - side) / 2);
+    let mut pixels = Vec::with_capacity((out * out * 4) as usize);
+    for y in 0..out {
+        let sy = y0 + y * side / out;
+        for x in 0..out {
+            let sx = x0 + x * side / out;
+            let i = ((sy * width + sx) * 4) as usize;
+            pixels.extend_from_slice(&rgba[i..i + 4]);
+        }
+    }
+    Some((out, pixels))
+}
+
+/// The side of a video thumbnail; avatars are 80 px on screen at most, so 2× for retina.
+pub const THUMB: u32 = 160;
+
 /// Who you hear, as the official app decides it: everyone in your room, or, outside rooms,
 /// everyone within the Floor's audio range who is outside rooms too.
 pub fn earshot_zone(state: &SpaceState) -> CallZone {
@@ -294,6 +364,24 @@ mod tests {
                 ..Avatar::default()
             },
         )
+    }
+
+    #[test]
+    fn video_thumbs_are_the_middle_square_scaled_down() {
+        // 4×2: left column red, middle two green, right column blue.
+        let px = |r, g, b| [r, g, b, 255u8];
+        let row: Vec<u8> = [px(255, 0, 0), px(0, 255, 0), px(0, 255, 0), px(0, 0, 255)].concat();
+        let frame = [row.clone(), row].concat();
+        let (side, out) = square_thumb(4, 2, &frame, 160).unwrap();
+        assert_eq!(side, 2);
+        assert!(
+            out.chunks(4).all(|p| p == [0, 255, 0, 255]),
+            "only the middle"
+        );
+        let big = vec![7u8; 640 * 480 * 4];
+        let (side, out) = square_thumb(640, 480, &big, 160).unwrap();
+        assert_eq!((side, out.len()), (160, 160 * 160 * 4));
+        assert!(square_thumb(4, 4, &[0; 3], 160).is_none());
     }
 
     #[test]

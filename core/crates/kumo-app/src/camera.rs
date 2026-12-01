@@ -16,8 +16,12 @@ use nokhwa::utils::{
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 
+type Thumb = Arc<std::sync::Mutex<Option<(u32, Vec<u8>)>>>;
+
 pub struct Capture {
     running: Arc<AtomicBool>,
+    /// Your own picture for your avatar, newest only; taken by the UI.
+    thumb: Thumb,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -26,16 +30,26 @@ impl Capture {
     /// permission) from the capture thread.
     pub fn start(engine: Arc<WebRtcEngine>, on_error: impl Fn(String) + Send + 'static) -> Self {
         let running = Arc::new(AtomicBool::new(true));
-        let flag = running.clone();
+        let thumb = Thumb::default();
+        let (flag, latest) = (running.clone(), thumb.clone());
         let thread = std::thread::Builder::new()
             .name("kumo-camera".into())
             .spawn(move || {
-                if let Err(e) = run(&engine, &flag) {
+                if let Err(e) = run(&engine, &flag, &latest) {
                     on_error(e);
                 }
             })
             .ok();
-        Self { running, thread }
+        Self {
+            running,
+            thumb,
+            thread,
+        }
+    }
+
+    /// The newest picture of you since the last take, if any.
+    pub fn take_thumb(&self) -> Option<(u32, Vec<u8>)> {
+        self.thumb.lock().ok()?.take()
     }
 }
 
@@ -62,7 +76,7 @@ fn open() -> Result<Camera, String> {
         .map_err(|e| format!("No camera: {e}"))
 }
 
-fn run(engine: &WebRtcEngine, running: &AtomicBool) -> Result<(), String> {
+fn run(engine: &WebRtcEngine, running: &AtomicBool, thumb: &Thumb) -> Result<(), String> {
     permission()?;
     let mut camera = open()?;
     camera
@@ -80,6 +94,15 @@ fn run(engine: &WebRtcEngine, running: &AtomicBool) -> Result<(), String> {
             continue;
         };
         engine.push_camera_frame(image.width(), image.height(), image.as_raw());
+        if let Some(t) = crate::calls::square_thumb(
+            image.width(),
+            image.height(),
+            image.as_raw(),
+            crate::calls::THUMB,
+        ) && let Ok(mut slot) = thumb.lock()
+        {
+            *slot = Some(t);
+        }
     }
     let _ = camera.stop_stream();
     Ok(())

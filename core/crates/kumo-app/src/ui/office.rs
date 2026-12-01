@@ -218,6 +218,7 @@ fn map_view<'a>(
         Canvas::new(FloorView {
             map,
             images: &app.images,
+            videos: &m.videos,
             camera: m.camera,
             floor_cache: &m.floor_cache,
             overhead_cache: &m.overhead_cache,

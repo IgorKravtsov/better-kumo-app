@@ -163,6 +163,8 @@ fn sprite_image<'a>(
 pub struct FloorView<'a> {
     pub map: &'a FloorMap,
     pub images: &'a Images,
+    /// Camera pictures that replace avatars, by census key.
+    pub videos: &'a HashMap<String, iced::widget::image::Handle>,
     pub camera: Camera,
     pub floor_cache: &'a Cache,
     pub overhead_cache: &'a Cache,
@@ -472,7 +474,15 @@ impl FloorView<'_> {
             if !full.expand(d).contains(center) {
                 continue;
             }
-            draw_avatar(frame, self.images, &a.avatar_url, &a.name, center, d);
+            match self.videos.get(&a.id) {
+                Some(video) => {
+                    let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
+                    let mut image = canvas::Image::new(video.clone());
+                    image.border_radius = (d * crate::look::get().corner).into();
+                    frame.draw_image(Rectangle::new(top_left, Size::new(d, d)), image);
+                }
+                None => draw_avatar(frame, self.images, &a.avatar_url, &a.name, center, d),
+            }
             if self.selected == Some(a.id.as_str()) {
                 outline(frame, center, d, 4.0, theme::t().primary);
             }
