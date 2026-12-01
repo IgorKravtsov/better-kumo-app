@@ -38,6 +38,15 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap().to_string()
 }
 
+fn numbers(v: Value) -> Value {
+    match v {
+        Value::Number(n) => serde_json::json!(n.as_f64()),
+        Value::Array(a) => Value::Array(a.into_iter().map(numbers).collect()),
+        Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, numbers(v))).collect()),
+        v => v,
+    }
+}
+
 fn codec_options(v: &Value) -> CodecOptions {
     CodecOptions {
         opus_fec: v.get("opusFec").and_then(Value::as_bool),
@@ -134,6 +143,57 @@ async fn matches_mediasoup_client() {
         remote.len(),
         expected["sendRemoteSdps"].as_array().unwrap().len()
     );
+
+    // A simulcast camera with Kumospace's layers, as kumo-daily sends its camera.
+    {
+        let mut pc = send.pc().0.lock().unwrap();
+        pc.offers.clear();
+        pc.offers.push_back(s(&input["sendOfferVideoSimulcast"]));
+    }
+    let layers: Vec<kumo_daily::rtp::RtpEncodingParameters> =
+        serde_json::from_value(input["cameraEncodings"].clone()).unwrap();
+    assert_eq!(
+        layers,
+        kumo_daily::call::camera_encodings(),
+        "kumo-daily's camera layers are the fixture's"
+    );
+    let p = send
+        .produce(
+            &mut device,
+            ProduceOptions {
+                track: &(),
+                track_id: "track-cam-simulcast",
+                kind: MediaKind::Video,
+                encodings: Some(layers),
+                codec_options: Some(codec_options(&input["videoCodecOptions"])),
+                codec: None,
+            },
+            &connects,
+        )
+        .await
+        .unwrap();
+    // Numbers compared as numbers: Rust writes `15.0` where JavaScript writes `15`.
+    assert_eq!(
+        numbers(serde_json::to_value(p.rtp_parameters).unwrap()),
+        numbers(expected["produced"][2]["rtpParameters"].clone()),
+        "simulcast produce"
+    );
+    let remote = send.pc().0.lock().unwrap().remote.clone();
+    let simulcast = &remote[expected["sendRemoteSdps"].as_array().unwrap().len()..];
+    assert_eq!(
+        simulcast.len(),
+        expected["sendRemoteSdpsSimulcast"]
+            .as_array()
+            .unwrap()
+            .len()
+    );
+    for (i, sdp) in simulcast.iter().enumerate() {
+        assert_eq!(
+            sdp,
+            expected["sendRemoteSdpsSimulcast"][i].as_str().unwrap(),
+            "sendRemoteSdpsSimulcast[{i}]"
+        );
+    }
 
     // Receive: audio, then video (plus the probator); then pause and close the audio consumer.
     let pc = FakePc::default();

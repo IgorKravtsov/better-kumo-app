@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use crate::device::{Device, local_rtp_capabilities};
 use crate::room::{IceConfig, RoomClient, RoomError, RoomUrl};
 use crate::roster::{Participant, Roster};
-use crate::rtp::{DtlsParameters, MediaKind, RtpCapabilities};
+use crate::rtp::{DtlsParameters, MediaKind, RtpCapabilities, RtpEncodingParameters};
 use crate::sdp;
 use crate::sdp::remote::CodecOptions;
 use crate::signal::proto::{self, soup, tags};
@@ -65,6 +65,35 @@ impl LocalSource {
             LocalSource::Screen => CodecOptions::default(),
         }
     }
+
+    /// daily-js's `getEncodings`: the camera is sent as simulcast (see [`camera_encodings`]);
+    /// audio and the screen as one encoding read from the SDP.
+    fn encodings(self) -> Option<Vec<RtpEncodingParameters>> {
+        (self == LocalSource::Camera).then(camera_encodings)
+    }
+}
+
+/// The camera's simulcast layers, low to high, as daily-js hands them to mediasoup-client
+/// (`_createEncodingsArray` of the send settings): Kumospace's own `daily_simulcast` settings
+/// (its web client's default `sendSettings.video`, read 2026-12-01: 90 kbit/s at a third of
+/// the size and 15 fps, 340 kbit/s at half and 24 fps, 680 kbit/s at full size and 30 fps;
+/// the camera is captured at up to 640×640, 30 fps). All three are sent, as the web client
+/// does once it raises `maxQuality` to `high`; the SFU forwards each viewer the layer it
+/// asks for. mediasoup-client then names them `r0`–`r2` with `L1T3`.
+pub fn camera_encodings() -> Vec<RtpEncodingParameters> {
+    [
+        (90_000, 3.0, 15.0),
+        (340_000, 2.0, 24.0),
+        (680_000, 1.0, 30.0),
+    ]
+    .into_iter()
+    .map(|(bitrate, down, fps)| RtpEncodingParameters {
+        max_bitrate: Some(bitrate),
+        scale_resolution_down_by: Some(down),
+        max_framerate: Some(fps),
+        ..Default::default()
+    })
+    .collect()
 }
 
 /// Media tags we consume from others.
@@ -764,7 +793,7 @@ impl<E: MediaEngine> CallTask<E> {
                     track: &track,
                     track_id: &track_id,
                     kind: source.kind(),
-                    encodings: None,
+                    encodings: source.encodings(),
                     codec_options: Some(source.codec_options()),
                     codec: None,
                 },

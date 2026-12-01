@@ -102,7 +102,10 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
     assert_eq!(connects.0.lock().unwrap().len(), 1);
 
     // Receive audio and video (plus the probator).
-    let mut recv = RecvTransport::new(options, engine.create_peer_connection(&ice).unwrap());
+    let mut recv = RecvTransport::new(
+        options.clone(),
+        engine.create_peer_connection(&ice).unwrap(),
+    );
     let audio: ConsumerParameters = serde_json::from_value(input["consumerAudio"].clone()).unwrap();
     let video: ConsumerParameters = serde_json::from_value(input["consumerVideo"].clone()).unwrap();
     let a = recv.consume(&device, &audio, &connects).await.unwrap();
@@ -113,6 +116,50 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
     recv.stop(&v.local_id).await.unwrap();
     engine.remote_track_removed("peer-a", "cam-video");
     send.stop(&produced.local_id).await.unwrap();
+    engine.close_source(LocalSource::Camera);
+    send.close();
+
+    // The camera as Kumo sends it in a call: three simulcast layers. libwebrtc must take the
+    // rids into its offer and accept the answer with `a=simulcast:recv r0;r1;r2`.
+    let simulcast = engine.open_source(LocalSource::Camera).unwrap();
+    let mut send = SendTransport::new(
+        options.clone(),
+        engine.create_peer_connection(&ice).unwrap(),
+        "stream-1",
+    );
+    let layers = kumo_daily::call::camera_encodings();
+    let produced_simulcast = send
+        .produce(
+            &mut device,
+            ProduceOptions {
+                track: &simulcast,
+                track_id: &engine.track_id(&simulcast),
+                kind: MediaKind::Video,
+                encodings: Some(layers),
+                codec_options: Some(CodecOptions {
+                    video_google_start_bitrate: Some(1000),
+                    ..Default::default()
+                }),
+                codec: None,
+            },
+            &connects,
+        )
+        .await
+        .unwrap();
+    let rids: Vec<_> = produced_simulcast
+        .rtp_parameters
+        .encodings
+        .iter()
+        .map(|e| e.rid.clone().unwrap_or_default())
+        .collect();
+    assert_eq!(rids, ["r0", "r1", "r2"]);
+    let local =
+        kumo_daily::transport::PeerConnection::local_description(send.pc()).unwrap_or_default();
+    assert!(
+        local.contains("a=simulcast:send r0;r1;r2"),
+        "libwebrtc's offer has no simulcast:\n{local}"
+    );
+    send.stop(&produced_simulcast.local_id).await.unwrap();
     engine.close_source(LocalSource::Camera);
     send.close();
     recv.close();
