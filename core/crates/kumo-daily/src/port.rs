@@ -15,6 +15,9 @@ struct Slot {
     subscribed: Option<Vec<String>>,
 }
 
+/// Hears about cloud recordings in the call (the state machine knows nothing of them).
+pub type RecordingListener = Arc<dyn Fn(crate::recording::RecordingEvent) + Send + Sync>;
+
 /// Joins Daily calls natively for the call state machine.
 pub struct DailyMedia<E: MediaEngine> {
     runtime: Handle,
@@ -22,6 +25,7 @@ pub struct DailyMedia<E: MediaEngine> {
     engine: Option<Arc<E>>,
     lookup_base: Option<String>,
     slots: Arc<Mutex<HashMap<u64, Slot>>>,
+    recordings: Arc<Mutex<Option<RecordingListener>>>,
 }
 
 impl<E: MediaEngine> DailyMedia<E> {
@@ -33,7 +37,28 @@ impl<E: MediaEngine> DailyMedia<E> {
             engine,
             lookup_base: None,
             slots: Arc::default(),
+            recordings: Arc::default(),
         }
+    }
+
+    pub fn set_recording_listener(&self, listener: Option<RecordingListener>) {
+        *self.recordings.lock().expect("recordings") = listener;
+    }
+
+    /// Starts a cloud recording in the joined call; false when there is none.
+    pub fn start_recording(&self, instance_id: &str) -> bool {
+        self.with_call(|c| c.start_recording(instance_id.to_string()))
+    }
+
+    pub fn stop_recording(&self, instance_id: &str) -> bool {
+        self.with_call(|c| c.stop_recording(instance_id.to_string()))
+    }
+
+    fn with_call(&self, f: impl Fn(&DailyCall)) -> bool {
+        let slots = self.slots.lock().expect("slots");
+        let calls: Vec<&DailyCall> = slots.values().filter_map(|s| s.call.as_ref()).collect();
+        calls.iter().for_each(|c| f(c));
+        !calls.is_empty()
     }
 
     /// For tests: a room-lookup server other than `https://gs.daily.co`.
@@ -74,6 +99,7 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
             lookup_base: self.lookup_base.clone(),
         };
         let (engine, http, slots) = (self.engine.clone(), self.http.clone(), self.slots.clone());
+        let recordings = self.recordings.clone();
         self.runtime.spawn(async move {
             let (call, mut events) = match DailyCall::join(options, engine, http).await {
                 Ok(joined) => joined,
@@ -116,6 +142,12 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
                     ),
                     CallEvent::Network(quality) => sink.network(quality),
                     CallEvent::Error(message) => sink.error(message),
+                    CallEvent::Recording(news) => {
+                        let listener = recordings.lock().expect("recordings").clone();
+                        if let Some(listener) = listener {
+                            listener(news);
+                        }
+                    }
                     CallEvent::Reconnecting | CallEvent::Reconnected => {}
                     CallEvent::Left { .. } => {
                         slots.lock().expect("slots").remove(&attempt);

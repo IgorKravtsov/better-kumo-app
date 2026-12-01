@@ -134,6 +134,26 @@ async fn serve_daily(listener: TcpListener, seen: mpsc::UnboundedSender<Value>) 
             }
             "connect-transport" | "resume-consumer" => send(&mut ws, answer(json!({}))).await,
             "send-track" => send(&mut ws, answer(json!({"producerInfo": {"id": "prod-1"}}))).await,
+            "start-cloud-recording" => {
+                let d = &v["msgData"];
+                send(&mut ws, answer(json!({}))).await;
+                send(
+                    &mut ws,
+                    json!({"tag": "soup", "msgData": {"action": "start-cloud-recording",
+                    "recordingId": "rec-1", "instanceId": d["instanceId"], "startedBy": v["from"],
+                    "layout": d["layout"]}}),
+                )
+                .await;
+            }
+            "stop-cloud-recording" => {
+                send(&mut ws, answer(json!({}))).await;
+                send(
+                    &mut ws,
+                    json!({"tag": "soup", "msgData": {"action": "stop-cloud-recording",
+                    "instanceId": v["msgData"]["instanceId"]}}),
+                )
+                .await;
+            }
             "recv-track" => {
                 let mut c = input["consumerAudio"].clone();
                 c["id"] = json!("cons-p1");
@@ -278,6 +298,32 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
         expect_msg(&mut seen, "pause-producer").await["msgData"]["producerId"],
         "prod-1"
     );
+
+    // A cloud recording of you and the people you hear.
+    call.start_recording("inst-1".into());
+    let start = expect_msg(&mut seen, "start-cloud-recording").await;
+    assert_eq!(start["msgData"]["instanceId"], "inst-1");
+    assert_eq!(start["msgData"]["joinToken"], "token");
+    assert_eq!(start["msgData"]["width"], 1920);
+    assert_eq!(
+        start["msgData"]["layout"]["participants"]["video"],
+        json!([call.local_id(), "p1"])
+    );
+    let local = call.local_id().to_string();
+    expect_event(&mut events, |e| {
+        matches!(e, CallEvent::Recording(kumo_daily::recording::RecordingEvent::Started { recording_id, instance_id, recorded, .. })
+            if recording_id == "rec-1" && instance_id == "inst-1" && recorded.len() == 2 && recorded[0] == local)
+    })
+    .await;
+    call.stop_recording("inst-1".into());
+    assert_eq!(
+        expect_msg(&mut seen, "stop-cloud-recording").await["msgData"]["instanceId"],
+        "inst-1"
+    );
+    expect_event(&mut events, |e| {
+        matches!(e, CallEvent::Recording(kumo_daily::recording::RecordingEvent::Stopped { instance_id }) if instance_id == "inst-1")
+    })
+    .await;
 
     // p1 leaves earshot.
     call.subscribe(vec![]);

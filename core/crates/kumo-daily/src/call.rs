@@ -277,6 +277,8 @@ pub enum CallEvent {
     Reconnected,
     /// Your connection's quality changed (sampled every 2 s from the transports' stats).
     Network(kumo_core::call::NetworkQuality),
+    /// A cloud recording started, stopped or failed (anyone's).
+    Recording(crate::recording::RecordingEvent),
     /// A non-fatal problem (a track could not be sent or received).
     Error(String),
     /// The call ended (left, or the connection could not be kept).
@@ -289,6 +291,8 @@ enum Command {
     SetInputs { mic: bool, camera: bool },
     SetScreen(bool),
     Subscribe(Vec<String>),
+    StartRecording(String),
+    StopRecording(String),
     Leave,
 }
 
@@ -382,6 +386,7 @@ impl DailyCall {
             events,
             meter: NetworkMeter::new(),
             network: None,
+            join_token: options.token.clone(),
         };
         tokio::spawn(task.run(signal_events, commands_rx));
         Ok((
@@ -409,6 +414,15 @@ impl DailyCall {
     /// Receive media only from these participants (Daily session ids).
     pub fn subscribe(&self, participant_ids: Vec<String>) {
         let _ = self.commands.send(Command::Subscribe(participant_ids));
+    }
+
+    /// Starts a cloud recording of you and the people you hear, under `instance_id`.
+    pub fn start_recording(&self, instance_id: String) {
+        let _ = self.commands.send(Command::StartRecording(instance_id));
+    }
+
+    pub fn stop_recording(&self, instance_id: String) {
+        let _ = self.commands.send(Command::StopRecording(instance_id));
     }
 
     pub fn leave(&self) {
@@ -472,6 +486,8 @@ struct CallTask<E: MediaEngine> {
     events: mpsc::UnboundedSender<CallEvent>,
     meter: NetworkMeter,
     network: Option<NetworkQuality>,
+    /// The meeting token, for `start-cloud-recording`.
+    join_token: String,
 }
 
 fn sig_err(e: SignalError) -> String {
@@ -521,6 +537,9 @@ impl<E: MediaEngine> CallTask<E> {
                         for id in &s.consumers_closed {
                             self.drop_consumer_by_id(id).await;
                         }
+                        if let Some(news) = crate::recording::parse(&s.data) {
+                            let _ = self.events.send(CallEvent::Recording(news));
+                        }
                         if let Some((peer_id, volume)) = s.active_speaker.clone() {
                             let _ = self.events.send(CallEvent::ActiveSpeaker { peer_id, volume });
                         }
@@ -560,6 +579,18 @@ impl<E: MediaEngine> CallTask<E> {
                         self.wanted = ids.into_iter().collect();
                         self.sync_consumers().await;
                     }
+                    Some(Command::StartRecording(instance)) => self.start_recording(&instance).await,
+                    Some(Command::StopRecording(instance)) => {
+                        if let Err(e) = self
+                            .request(
+                                crate::recording::STOP_CLOUD_RECORDING,
+                                crate::recording::stop_request(&instance),
+                            )
+                            .await
+                        {
+                            let _ = self.events.send(CallEvent::Error(format!("stopping the recording: {e}")));
+                        }
+                    }
                     Some(Command::Leave) | None => {
                         self.close_sfu();
                         self.signal.leave().await;
@@ -570,6 +601,30 @@ impl<E: MediaEngine> CallTask<E> {
         };
         self.close_sfu();
         let _ = self.events.send(CallEvent::Left { reason });
+    }
+
+    /// `start-cloud-recording` for you and everyone you receive (the web client records the
+    /// people in earshot, by Daily session id).
+    async fn start_recording(&mut self, instance: &str) {
+        let mut ids = vec![self.roster.local().id.clone()];
+        ids.extend(
+            self.wanted
+                .iter()
+                .filter(|id| self.roster.get(id).is_some())
+                .cloned(),
+        );
+        let body = crate::recording::start_request(&self.join_token, instance, &ids);
+        if let Err(e) = self
+            .request(crate::recording::START_CLOUD_RECORDING, body)
+            .await
+        {
+            let _ = self.events.send(CallEvent::Recording(
+                crate::recording::RecordingEvent::Error {
+                    instance_id: Some(instance.to_string()),
+                    message: e,
+                },
+            ));
+        }
     }
 
     /// Reads the transports' counters and reports the quality when it changes.
