@@ -14,10 +14,14 @@ mod calls;
 mod camera;
 mod composer;
 mod demo;
+mod desktop;
 mod icons;
+mod idle;
 mod images;
 mod look;
 mod meetings;
+#[cfg(target_os = "macos")]
+mod macos;
 mod memory;
 mod notify;
 mod paths;
@@ -25,13 +29,29 @@ mod settings;
 mod sound;
 mod theme;
 mod themes;
+mod tray;
 mod ui;
+mod updater;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> iced::Result {
     memory::return_freed_memory_at_once();
+    let args: Vec<String> = std::env::args().collect();
+    // Started by the Kumo an update replaced: let it quit first.
+    updater::wait_for_previous(&args);
+    // One Kumo per data folder: a second launch (a `kumospace://` link on Windows and Linux,
+    // or simply opening Kumo again) hands its arguments to the running one and quits.
+    if let desktop::Instance::Handed = desktop::claim(&paths::data_dir(), &args) {
+        return Ok(());
+    }
+    for link in desktop::links(args) {
+        desktop::send(desktop::DesktopEvent::Link(link));
+    }
+    #[cfg(target_os = "macos")]
+    macos::before_launch();
+    updater::clean_up();
     let mut app = iced::application(app::App::boot, app::App::update, app::App::view);
     for font in theme::FONTS {
         app = app.font(font);
@@ -50,6 +70,8 @@ fn main() -> iced::Result {
 fn window() -> iced::window::Settings {
     iced::window::Settings {
         size: iced::Size::new(1440.0, 900.0),
+        // Closing the window hides it in the tray (or quits, per Settings): `App::update`.
+        exit_on_close_request: false,
         // macOS takes the Dock icon from the app bundle; Windows and Linux show this one.
         #[cfg(not(target_os = "macos"))]
         icon: iced::window::icon::from_file_data(

@@ -56,14 +56,30 @@ Source: "{#BinDir}\kumo.exe"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ig
 Source: "{#BinDir}\kumo-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
+[Registry]
+; kumospace:// links (the browser sign-in hand-off) start "Kumo.exe <link>", which hands the link to
+; the running Kumo (core/crates/kumo-app/src/desktop.rs). This takes the scheme over from the
+; Kumospace app for this user; uninstalling Kumo removes it.
+Root: HKA; Subkey: "Software\Classes\kumospace"; ValueType: string; ValueName: ""; ValueData: "URL:Kumospace"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\kumospace"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\kumospace\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\kumospace\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""
+
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Kumo's own updater runs Setup with /SILENT /relaunch=1 after quitting: start the new Kumo.
+Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: RelaunchAfterUpdate
 
 [Code]
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:relaunch|0}') = '1';
+end;
+
 // The uninstaller doesn't use Restart Manager.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var

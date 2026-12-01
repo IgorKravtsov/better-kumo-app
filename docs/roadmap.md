@@ -218,7 +218,7 @@ milestone is usable on its own.
 
 - [x] Window, sign-in (password, `kumospace://login` link or token, the session Better Kumo / `kumo-cli` saved), space
       picker remembered across restarts, sign out, switch space.
-- [ ] Browser sign-in hand-off: register `kumospace://` (Info.plist / registry / `.desktop`) and pass the link to the
+- [x] Browser sign-in hand-off: register `kumospace://` (Info.plist / registry / `.desktop`) and pass the link to the
       running instance.
 - [x] Chat on `ChatEngine`: conversation list with filters, search, unread and mention badges; messages from the
       cache at once, day separators, grouping, Markdown, mentions, photos and GIFs, files, reactions (quick set),
@@ -228,7 +228,7 @@ milestone is usable on its own.
 - [x] Status: Available / Away / Focusing with a message; emotes.
 - [x] Notifications: DMs, mentions, nudges, knocks, Public and Nearby Chat, Floor entries (each switchable); system
       notifications while the window is in the background, in-app toasts otherwise.
-- [ ] Tray icon with unread count and status, start at login, close to tray, single instance.
+- [x] Tray icon with unread count and status, start at login, close to tray, single instance.
 - [x] Message sounds, per the official app's sound settings.
 
 ## D2. The Floor (map)
@@ -270,5 +270,7 @@ milestone is usable on its own.
   settings.
 - [ ] Calendar (`sharedCalendar`, `uploadSelfCalendar`), recordings.
 - [ ] Floor editing (build mode), space settings, invitations, access requests.
-- [ ] Profile editing, avatar upload, guest flows, idle detection.
-- [ ] Packaging: signed macOS app, Windows installer, Linux packages; auto-update (as `kumo-desktop` does).
+- [ ] Profile editing, avatar upload, guest flows.
+- [x] Idle detection: Away after N minutes without input on the computer, back on input.
+- [ ] Packaging: signed (notarized) macOS app, Windows installer, Linux packages.
+- [x] Auto-update (as `kumo-desktop` does): macOS and Windows Setup in place, Homebrew / APT / portable told how.

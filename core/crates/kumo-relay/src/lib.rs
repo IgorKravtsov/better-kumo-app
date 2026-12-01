@@ -6,7 +6,7 @@ pub mod devices;
 pub mod diagnostics;
 pub mod events;
 mod folder_picker;
-mod idle;
+pub mod idle;
 pub mod mcp_setup;
 pub mod mcp_version;
 mod meetings;

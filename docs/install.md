@@ -970,8 +970,22 @@ screen. Every release has it next to Better Kumo, under the same version.
   software).
 
 Kumo keeps its sign-in, chat cache and settings in `~/Library/Application Support/Kumo` (macOS), `%APPDATA%\Kumo`
-(Windows) or `~/.local/share/kumo` (Linux). It does not update itself: update it like any app of its channel
-(`brew upgrade --cask kumo`, `sudo apt upgrade`, or the new installer). To build it yourself: `cargo run --release -p kumo-app`
+(Windows) or `~/.local/share/kumo` (Linux).
+
+- **Updates:** Kumo checks for a new release by itself (Settings → **This computer** → **Updates**). From
+  `/Applications` on macOS and from the Windows Setup it installs it after checking its signature and restarts; with
+  Homebrew, APT, the portable zip or the tarball it shows the command to run or the download page.
+- **Tray:** closing the window keeps Kumo in the menu bar (macOS) or tray, with the unread count, your status and
+  Open / Available / Away / Focusing / Quit; turn **Keep running in the tray** off to quit on close. On Linux the tray
+  is a StatusNotifierItem: KDE, Cinnamon, XFCE and Ubuntu show it, plain GNOME needs the AppIndicator extension
+  (without a tray, closing quits).
+- **Away when idle:** after 10 minutes without keyboard or mouse input (5, 15, 30 or off in the same section) your
+  status turns Away, and Available again when you return. Linux reads the idle time from GNOME or KDE over D-Bus.
+- **Browser sign-in:** Kumo opens `kumospace://` links, so **Sign in with the browser** on its first screen comes back
+  to it. On Windows this takes `kumospace://` over from the Kumospace app (uninstalling Kumo gives it back only after
+  the Kumospace app registers it again). Opening Kumo a second time brings the running one to the front.
+
+To build it yourself: `cargo run --release -p kumo-app`
 in `core/`, or `scripts/build-kumo-macos.sh`, `scripts/build-kumo-windows.sh`, `scripts/build-kumo-linux.sh` for the
 packages.
 

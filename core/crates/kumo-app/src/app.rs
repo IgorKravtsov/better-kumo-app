@@ -58,6 +58,15 @@ pub struct App {
     pub audio_devices: (Vec<String>, Vec<String>),
     /// Census keys of the people speaking in the call.
     pub speaking: Vec<String>,
+    /// Kumo's window, once open: the tray and links show it.
+    window: Option<window::Id>,
+    /// Made once the window is open (macOS wants the event loop running).
+    tray: Option<crate::tray::Tray>,
+    /// Kumo set Away because nobody was at the computer (see `idle`).
+    idle_away: bool,
+    pub update: crate::updater::UpdateState,
+    /// How this copy of Kumo gets a newer version.
+    pub update_way: crate::updater::Way,
 }
 
 /// The four colours of a theme under edit, as typed (hex).
@@ -472,6 +481,20 @@ impl Main {
 #[derive(Debug, Clone)]
 pub enum Message {
     Backend(Event),
+    /// The tray, a second launch or a `kumospace://` link (see `desktop`).
+    Desktop(crate::desktop::DesktopEvent),
+    WindowOpened(window::Id),
+    CloseRequested(window::Id),
+    IdleCheck,
+    IdleRead(Option<u64>),
+    IdleMinutes(u32),
+    /// Looks for a newer Kumo; `true` when the user asked (a failure is then shown).
+    UpdateCheck(bool),
+    UpdateChecked(bool, Result<String, String>),
+    UpdateInstall,
+    UpdateProgress(u8),
+    UpdateInstalled(Result<(), String>),
+    CopyText(String),
     ImageLoaded(ImageKey, Result<Loaded, String>),
     // Sign-in
     Email(String),
@@ -610,6 +633,7 @@ pub enum SettingKey {
     Names,
     RoomNames,
     Calls,
+    CloseToTray,
     DoubleClickWalk,
     Shortcuts,
     MiniMap,
@@ -643,13 +667,25 @@ impl App {
             call: Default::default(),
             audio_devices: Default::default(),
             speaking: Vec::new(),
+            window: None,
+            tray: None,
+            idle_away: false,
+            update: Default::default(),
+            update_way: crate::updater::Install::current().way(),
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
         let task = app.after_sign_in();
+        let first_check = Task::perform(tokio::time::sleep(crate::updater::FIRST_CHECK), |_| {
+            Message::UpdateCheck(false)
+        });
         (
             app,
-            Task::batch([task, iced::system::theme().map(Message::SystemTheme)]),
+            Task::batch([
+                task,
+                iced::system::theme().map(Message::SystemTheme),
+                first_check,
+            ]),
         )
     }
 
@@ -781,8 +817,15 @@ impl App {
             {
                 main.push_prompt(PromptKind::Follow, id.clone(), name.clone());
             }
-            let scroll_to_avatars = show.contains("avatars");
-            if scroll_to_avatars {
+            // Settings scrolled to Avatars or to This computer (tray, idle, updates).
+            let scroll = if show.contains("avatars") {
+                Some(420.0)
+            } else if show.contains("desktop") {
+                Some(1380.0)
+            } else {
+                None
+            };
+            if scroll.is_some() {
                 main.settings_dialog.go_mut(true, now);
             }
             if show.contains("gallery") {
@@ -818,10 +861,10 @@ impl App {
                 main.gallery = true;
             }
             self.screen = Screen::Main(Box::new(main));
-            if scroll_to_avatars {
+            if let Some(y) = scroll {
                 return iced::widget::operation::scroll_to(
                     ui::settings::SETTINGS_SCROLL,
-                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 420.0 },
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
                 );
             }
             return Task::none();
@@ -987,8 +1030,144 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        self.sync_tray();
+        task
+    }
+
+    /// The tray follows the unread count and your status.
+    fn sync_tray(&mut self) {
+        let Some(tray) = &mut self.tray else { return };
+        let state = match &self.screen {
+            Screen::Main(m) => crate::tray::TrayState {
+                unread: m.unread_total(),
+                availability: m.office.me().and_then(|p| {
+                    Availability::ALL
+                        .into_iter()
+                        .find(|a| a.as_str() == p.availability)
+                }),
+            },
+            _ => Default::default(),
+        };
+        tray.set(&state);
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
+        if let Message::SetStatus(_) = message {
+            // The user's own choice; idle detection no longer owns the status.
+            self.idle_away = false;
+        }
         match message {
             Message::Backend(event) => return self.on_backend(event),
+            Message::Desktop(event) => return self.on_desktop(event),
+            Message::WindowOpened(id) => {
+                self.window.get_or_insert(id);
+                if self.tray.is_none() {
+                    self.tray = crate::tray::Tray::new();
+                }
+                #[cfg(target_os = "macos")]
+                crate::macos::after_launch();
+            }
+            Message::IdleCheck => {
+                return Task::perform(crate::idle::idle_seconds(), Message::IdleRead);
+            }
+            Message::IdleRead(seconds) => return self.on_idle(seconds),
+            Message::UpdateCheck(clicked) => {
+                use crate::updater::UpdateState as U;
+                let busy = matches!(
+                    self.update,
+                    U::Checking | U::Downloading { .. } | U::Restarting(_)
+                );
+                if busy || self.update_way == crate::updater::Way::Never {
+                    return Task::none();
+                }
+                self.update = U::Checking;
+                let fut = self
+                    .backend
+                    .run(crate::updater::latest_version(self.backend.http.clone()));
+                return Task::perform(fut, move |r| Message::UpdateChecked(clicked, r));
+            }
+            Message::UpdateChecked(clicked, result) => {
+                use crate::updater::{UpdateState as U, VERSION, is_newer};
+                let before = std::mem::take(&mut self.update);
+                self.update = match result {
+                    Ok(latest) if is_newer(&latest, VERSION) => {
+                        if before != U::Available(latest.clone()) && !clicked {
+                            self.toast(
+                                format!("Kumo {latest} is available"),
+                                "Settings → This computer → Updates.",
+                            );
+                        }
+                        U::Available(latest)
+                    }
+                    Ok(_) => U::UpToDate,
+                    Err(e) if clicked => U::Failed(e),
+                    // A failed background check keeps what was known.
+                    Err(_) => before,
+                };
+            }
+            Message::UpdateInstall => {
+                use crate::updater::UpdateState as U;
+                let U::Available(version) = &self.update else {
+                    return Task::none();
+                };
+                let version = version.clone();
+                self.update = U::Downloading {
+                    version: version.clone(),
+                    percent: 0,
+                };
+                let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+                let fut = self.backend.run(crate::updater::install(
+                    self.backend.http.clone(),
+                    version,
+                    move |p| {
+                        let _ = tx.unbounded_send(p);
+                    },
+                ));
+                return Task::batch([
+                    Task::run(rx, Message::UpdateProgress),
+                    Task::perform(fut, Message::UpdateInstalled),
+                ]);
+            }
+            Message::UpdateProgress(p) => {
+                if let crate::updater::UpdateState::Downloading { percent, .. } = &mut self.update {
+                    *percent = p;
+                }
+            }
+            Message::UpdateInstalled(result) => {
+                use crate::updater::UpdateState as U;
+                let version = match &self.update {
+                    U::Downloading { version, .. } => version.clone(),
+                    _ => String::new(),
+                };
+                match result {
+                    Ok(()) => {
+                        eprintln!("kumo: update {version} installed, restarting");
+                        self.update = U::Restarting(version);
+                        // macOS starts the new app here; on Windows Setup starts it.
+                        crate::updater::relaunch();
+                        return iced::exit();
+                    }
+                    Err(e) => {
+                        eprintln!("kumo: update {version} failed: {e}");
+                        self.update = U::Failed(e);
+                    }
+                }
+            }
+            Message::CopyText(text) => {
+                self.toast("Copied", text.clone());
+                return iced::clipboard::write(text);
+            }
+            Message::IdleMinutes(minutes) => {
+                self.settings.away_when_idle_minutes = minutes;
+                self.settings.save(&self.backend.data_dir);
+            }
+            Message::CloseRequested(id) => {
+                if self.settings.close_to_tray && crate::tray::available() {
+                    return window::set_mode(id, window::Mode::Hidden);
+                }
+                return iced::exit();
+            }
             Message::ImageLoaded(key, result) => {
                 let sprite = matches!(key.shape, Shape::Fit { .. });
                 self.images.finish(key, result);
@@ -1306,6 +1485,7 @@ impl App {
                     SettingKey::Names => &mut s.show_names,
                     SettingKey::RoomNames => &mut s.show_rooms,
                     SettingKey::Calls => &mut s.join_calls,
+                    SettingKey::CloseToTray => &mut s.close_to_tray,
                     SettingKey::DoubleClickWalk => &mut s.double_click_to_walk,
                     SettingKey::Shortcuts => &mut s.keyboard_shortcuts,
                     SettingKey::MiniMap => &mut s.show_minimap,
@@ -1332,6 +1512,88 @@ impl App {
             message => return self.update_main(message),
         }
         Task::none()
+    }
+
+    fn on_desktop(&mut self, event: crate::desktop::DesktopEvent) -> Task<Message> {
+        use crate::desktop::{DesktopEvent, LinkAction};
+        match event {
+            DesktopEvent::Show => return self.show_window(),
+            DesktopEvent::Quit => return iced::exit(),
+            DesktopEvent::SetStatus(availability) => {
+                if matches!(self.screen, Screen::Main(_)) {
+                    return self.handle(Message::SetStatus(availability));
+                }
+            }
+            DesktopEvent::Link(link) => match crate::desktop::link_action(&link) {
+                LinkAction::SignIn => {
+                    // Never the link itself: it carries a sign-in token.
+                    eprintln!("kumo: sign-in link received");
+                    if crate::demo::dir().is_some() {
+                        // Demo mode never signs in: the link only proves the hand-off works.
+                        self.toast("Sign-in link received", "Demo mode: not signing in.");
+                    } else if let Screen::SignIn(f) = &mut self.screen {
+                        f.link = link;
+                        return self.update(Message::SignInWithLink);
+                    } else {
+                        self.toast(
+                            "Already signed in",
+                            "Sign out first to use another account.",
+                        );
+                    }
+                }
+                LinkAction::OpenChannel(url) => {
+                    if matches!(self.screen, Screen::Main(_)) {
+                        return self.update_main(Message::OpenChannel(url));
+                    }
+                }
+                LinkAction::Show => {}
+            },
+        }
+        Task::none()
+    }
+
+    fn on_idle(&mut self, seconds: Option<u64>) -> Task<Message> {
+        use crate::idle::Step;
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let Some(me) = m.office.me() else {
+            return Task::none();
+        };
+        let availability = Availability::ALL
+            .into_iter()
+            .find(|a| a.as_str() == me.availability);
+        let step = crate::idle::step(
+            seconds,
+            self.settings.away_when_idle_minutes,
+            availability,
+            self.idle_away || me.idle,
+        );
+        let (availability, set_by) = match step {
+            Some(Step::GoAway) => (Availability::Away, Some("idle".to_string())),
+            Some(Step::ComeBack) => (Availability::Available, None),
+            None => return Task::none(),
+        };
+        self.idle_away = step == Some(Step::GoAway);
+        self.backend.send(ClientOp::SetUserStatus(UserStatusChange {
+            availability,
+            // The status message stays.
+            message: me.status_message.clone(),
+            set_by,
+        }));
+        Task::none()
+    }
+
+    /// Brings the window back from the tray, the Dock or behind other windows.
+    fn show_window(&self) -> Task<Message> {
+        let Some(id) = self.window else {
+            return Task::none();
+        };
+        Task::batch([
+            window::set_mode(id, window::Mode::Windowed),
+            window::minimize(id, false),
+            window::gain_focus(id),
+        ])
     }
 
     fn wants_video(&self) -> bool {
@@ -1822,6 +2084,9 @@ impl App {
         let now = Instant::now();
         let mut subs = vec![
             Subscription::run(backend::events).map(Message::Backend),
+            Subscription::run(crate::desktop::events).map(Message::Desktop),
+            window::open_events().map(Message::WindowOpened),
+            window::close_requests().map(Message::CloseRequested),
             iced::system::theme_changes().map(Message::SystemTheme),
             iced::event::listen_with(|event, _status, _id| match event {
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
@@ -1844,6 +2109,15 @@ impl App {
             if self.wants_video() {
                 // About 15 pictures a second: enough for faces in avatar circles.
                 subs.push(iced::time::every(Duration::from_millis(66)).map(|_| Message::VideoTick));
+            }
+            if self.update_way != crate::updater::Way::Never {
+                subs.push(
+                    iced::time::every(crate::updater::CHECK_EVERY)
+                        .map(|_| Message::UpdateCheck(false)),
+                );
+            }
+            if self.settings.away_when_idle_minutes > 0 {
+                subs.push(iced::time::every(crate::idle::CHECK_EVERY).map(|_| Message::IdleCheck));
             }
             if !self.toasts.is_empty() || m.walk_target.is_some() {
                 subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
@@ -2139,6 +2413,7 @@ impl App {
                 backend.send(ClientOp::SetUserStatus(UserStatusChange {
                     availability,
                     message: m.status_message.trim().to_string(),
+                    set_by: None,
                 }));
                 m.status_menu.go_mut(false, Instant::now());
             }

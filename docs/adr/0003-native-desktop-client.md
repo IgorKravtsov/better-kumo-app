@@ -96,6 +96,30 @@ phones; `kumo-app` is UI and glue.
   played with `rodio` (playback only, no decoders) at the official 20 % volume. The output device is opened for each
   sound and closed after it, so nothing runs while Kumo is quiet.
 
+- **On the desktop** (`desktop.rs`, `macos.rs`, `tray.rs`, `idle.rs`, `updater.rs`):
+  - *One copy per data folder.* The first Kumo listens on a loopback port and writes the port and a random secret to
+    `instance` in its data folder (user-only); a later launch sends the secret and its arguments and quits, and the
+    running one shows its window and acts on any `kumospace://` link among them. Loopback TCP rather than a Unix socket
+    or a named pipe: one implementation on all three systems, from `std`.
+  - *`kumospace://` links.* Windows (installer registry entry) and Linux (`MimeType=x-scheme-handler/kumospace`) start
+    `kumo <link>`, which reaches the running Kumo as above. macOS sends a running app an Apple Event instead, and winit
+    0.30 (under iced) implements neither `application:openURLs:` nor the reopen event, so Kumo installs its own
+    `NSAppleEventManager` handlers: `GURL` before the event loop starts (AppKit delivers the link that launched the app
+    right after launching) and `rapp` (a Dock click) once running, since AppKit installs its own while launching. Both
+    were tested with a bundle: a cold launch by URL, a URL to the running app, a second launch and a Dock reopen.
+    `login?token=` signs in from the sign-in screen; `chat/channel?channelUrl=` opens the conversation.
+  - *Tray.* macOS and Windows: `tray-icon`, as Better Kumo uses, created on the main thread once the window opens.
+    Linux: a StatusNotifierItem over D-Bus (`ksni`, on the zbus iced already pulls in), so no GTK or libappindicator
+    is linked or loaded and the package's dependencies stay. Closing the window hides it while a tray shows
+    (`exit_on_close_request: false`, `close_requests`).
+  - *Idle.* Away with `setBy: "idle"` after the chosen minutes without input (system idle time: the Relay's reader on
+    macOS and Windows, Mutter's IdleMonitor or `org.freedesktop.ScreenSaver` on Linux), Available on the next input;
+    only Available turns Away and only an idle Away turns back. The official app's own threshold was not read
+    **(inferred: 10 minutes as the default)**.
+  - *Updates* as Better Kumo's updater does them (GitHub's `releases/latest` redirect, minisign signatures in the
+    `release-files` prerelease, the file name bound in the trusted comment): macOS swaps Kumo.app and starts the new
+    one with `--after-update <pid>`, Windows runs Setup with `/SILENT /relaunch=1`; Homebrew and APT get their command.
+
 ## Considered options
 
 - **daily-js in a hidden system WebView for media only**: ready sooner and robust to Daily's changes, at roughly
@@ -109,6 +133,7 @@ phones; `kumo-app` is UI and glue.
 - Kumo appears in the Office as its own session (platform `web`), like a browser tab. Running it next to the
   official app shows the user twice.
 - Sign-in uses Kumospace's own flows (password, `kumospace://login` links, or the session Better Kumo / `kumo-cli`
-  saved). A `kumospace://` URL handler for the browser hand-off is still to do.
+  saved); the browser hand-off comes back through the `kumospace://` handler. On Windows Kumo's installer takes the
+  scheme over from the Kumospace app for the user.
 - `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
-  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`emoji`, `mention`, `attach` put the composer in those states).
+  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states).

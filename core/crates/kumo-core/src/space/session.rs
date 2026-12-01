@@ -34,6 +34,8 @@ pub struct Person {
     pub name: String,
     pub avatar_url: String,
     pub availability: String,
+    /// The status message ("lunch"), empty when none.
+    pub status_message: String,
     pub idle: bool,
     pub zone_id: Option<String>,
     pub floor_id: Option<String>,
@@ -728,6 +730,13 @@ impl SpaceState {
                                 idle: match &u.user_status {
                                     Some(st) => st.idle(),
                                     None => existing.as_ref().is_some_and(|e| e.idle),
+                                },
+                                status_message: match &u.user_status {
+                                    Some(st) => st.message.clone().unwrap_or_default(),
+                                    None => existing
+                                        .as_ref()
+                                        .map(|e| e.status_message.clone())
+                                        .unwrap_or_default(),
                                 },
                                 availability: u
                                     .user_status

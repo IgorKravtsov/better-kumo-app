@@ -367,11 +367,12 @@ jobs:
           mv dist/* install/
           key="$(mktemp)"
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
-          # Only the files the in-app updater installs (updater.rs, Install::asset).
-          for name in "Better-Kumo-macOS-arm64-${v}.zip" "Better-Kumo-macOS-x64-${v}.zip" "Better-Kumo-macOS-${v}.zip" "Better-Kumo-Windows-x64-${v}.zip" "Better-Kumo-Linux-x64-${v}-webkit.tar.gz" "better-kumo_${v}_amd64.deb"; do
+          # Only the files the in-app updaters install (Install::asset in kumo-desktop's and kumo-app's updater.rs).
+          for name in "Better-Kumo-macOS-arm64-${v}.zip" "Better-Kumo-macOS-x64-${v}.zip" "Better-Kumo-macOS-${v}.zip" "Better-Kumo-Windows-x64-${v}.zip" "Better-Kumo-Linux-x64-${v}-webkit.tar.gz" "better-kumo_${v}_amd64.deb" \
+            "Kumo-macOS-arm64-${v}.zip" "Kumo-macOS-x64-${v}.zip" "Kumo-Windows-x64-${v}-Setup.exe"; do
             minisign -S -s "$key" -m "install/$name" -x "service/$name.minisig" > /dev/null
             minisign -V -q -p packaging/release-minisign.pub -m "install/$name" -x "service/$name.minisig"
-            # Better Kumo also requires the signed file name, which minisign writes into the trusted comment.
+            # The apps also require the signed file name, which minisign writes into the trusted comment.
             grep -qF "$(printf '\tfile:%s\t' "$name")" "service/$name.minisig" || { echo "$name.minisig does not name $name"; exit 1; }
           done
           rm -f "$key"
@@ -404,6 +405,7 @@ jobs:
           - **macOS** (13+): \`Kumo-macOS-arm64-${tag#v}.zip\` (Apple Silicon) or \`Kumo-macOS-x64-${tag#v}.zip\` (Intel), or \`brew install --cask kumo\` from the tap above. Not notarized: right-click → Open the first time.
           - **Windows** (10/11, x64): \`Kumo-Windows-x64-${tag#v}-Setup.exe\`, no administrator rights needed; or the portable \`Kumo-Windows-x64-${tag#v}.zip\`.
           - **Linux** (x64): \`sudo apt install kumo\` from the APT repository, or \`kumo_${tag#v}_amd64.deb\`, or \`Kumo-Linux-x64-${tag#v}.tar.gz\`.
+          - **Updating**: Kumo checks for updates by itself (Settings → This computer → Updates); on macOS and with the Windows Setup it installs them after checking their signature.
 
           Setup guide: https://github.com/${{ github.repository }}/blob/main/docs/install.md"
           gh release create "$tag" install/* --repo "${{ github.repository }}" --title "Better Kumo ${tag#v}" --notes "$notes" \

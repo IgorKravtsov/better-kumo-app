@@ -557,14 +557,6 @@ fn bundled_section(app: &App) -> Element<'_, Message> {
             "Notifications per status, ntfy, AI agents (MCP), webhooks, meetings: the Better Kumo settings page.",
             link("Open", ""),
         ),
-        setting_row(
-            "Start at login",
-            "Open Kumo when you sign in to this computer.",
-            toggler(app.start_at_login)
-                .size(18)
-                .style(theme::toggle)
-                .on_toggle(|_| Message::ToggleStartAtLogin),
-        ),
     ];
     if crate::bundled::better_kumo_running() && status.is_none() {
         rows.push(setting_row(
@@ -585,6 +577,124 @@ fn bundled_section(app: &App) -> Element<'_, Message> {
         "Better Kumo is built in: no tray app needed.",
         rows,
     )
+}
+
+/// Settings → This computer: start at login, the tray, idle, updates.
+fn desktop_section(app: &App) -> Element<'_, Message> {
+    let s = &app.settings;
+    let switch = |title: &'static str, hint: &'static str, on: bool, msg: Message| {
+        setting_row(
+            title,
+            hint,
+            toggler(on)
+                .size(18)
+                .style(theme::toggle)
+                .on_toggle(move |_| msg.clone()),
+        )
+    };
+    let rows = vec![
+        switch(
+            "Start at login",
+            "Open Kumo when you sign in to this computer.",
+            app.start_at_login,
+            Message::ToggleStartAtLogin,
+        ),
+        switch(
+            if cfg!(target_os = "macos") {
+                "Keep running in the menu bar"
+            } else {
+                "Keep running in the tray"
+            },
+            "Closing the window hides Kumo; the tray icon brings it back. Off: closing quits.",
+            s.close_to_tray,
+            Message::ToggleSetting(SettingKey::CloseToTray),
+        ),
+        setting_row(
+            "Away when idle",
+            "After this many minutes without keyboard or mouse input, your status turns Away; \
+             it turns back to Available when you return.",
+            container(
+                row(crate::idle::MINUTES.iter().map(|&n| {
+                    let label = if n == 0 {
+                        "Off".to_string()
+                    } else {
+                        format!("{n} min")
+                    };
+                    button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+                        .padding([5, 10])
+                        .style(theme::segment(n == s.away_when_idle_minutes))
+                        .on_press(Message::IdleMinutes(n))
+                        .into()
+                }))
+                .spacing(2),
+            )
+            .padding(2)
+            .style(theme::track),
+        ),
+        update_row(app),
+    ];
+    section("This computer", "", rows)
+}
+
+/// Kumo's version, what the updater knows and the one thing to do about it.
+fn update_row(app: &App) -> Element<'_, Message> {
+    use crate::updater::{RELEASES, UpdateState as U, VERSION, Way};
+    let action = |label: String, msg: Option<Message>, primary: bool| -> Element<'_, Message> {
+        button(text(label).size(theme::TEXT).font(theme::MEDIUM))
+            .padding([6, 12])
+            .style(if primary {
+                theme::primary
+            } else {
+                theme::outline
+            })
+            .on_press_maybe(msg)
+            .into()
+    };
+    let check = || action("Check now".into(), Some(Message::UpdateCheck(true)), false);
+    let (hint, control): (String, Element<'_, Message>) = match (&app.update, &app.update_way) {
+        (_, Way::Never) => (
+            format!("Kumo {VERSION}, built from source: update with git pull."),
+            Space::new().width(0).into(),
+        ),
+        (U::Available(v), Way::InApp) => (
+            format!(
+                "Kumo {v} is available (you have {VERSION}). Kumo checks its signature, installs it and restarts."
+            ),
+            action(format!("Update to {v}"), Some(Message::UpdateInstall), true),
+        ),
+        (U::Available(v), Way::Command(cmd)) => (
+            format!("Kumo {v} is available (you have {VERSION}). Update it in a terminal: {cmd}"),
+            action(
+                "Copy command".into(),
+                Some(Message::CopyText(cmd.to_string())),
+                true,
+            ),
+        ),
+        (U::Available(v), Way::Download) => (
+            format!("Kumo {v} is available (you have {VERSION})."),
+            action(
+                "Download".into(),
+                Some(Message::OpenUrl(RELEASES.to_string())),
+                true,
+            ),
+        ),
+        (U::Checking, _) => (
+            format!("Kumo {VERSION}. Checking for updates…"),
+            action("Check now".into(), None, false),
+        ),
+        (U::Downloading { version, percent }, _) => (
+            format!("Downloading Kumo {version}… {percent}%"),
+            action("Updating…".into(), None, true),
+        ),
+        (U::Restarting(v), _) => (
+            format!("Kumo {v} is installed; restarting…"),
+            Space::new().width(0).into(),
+        ),
+        (U::Failed(e), _) => (format!("Kumo {VERSION}. The update failed: {e}."), check()),
+        (U::UpToDate, _) => (format!("Kumo {VERSION} is the latest version."), check()),
+        (U::Unknown, _) => (format!("Kumo {VERSION}."), check()),
+    };
+    setting_row("Updates", hint, control)
 }
 
 /// Settings → Avatars and names: everything about how people look on the map.
@@ -880,6 +990,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         appearance_section(app),
         avatar_section(app),
         bundled_section(app),
+        desktop_section(app),
         section(
             "Notifications",
             "System notifications while Kumo is in the background, toasts while you use it.",
