@@ -866,7 +866,8 @@ others can read it; on Windows your user folder's permissions); `--remote-file` 
 This is what `check_events`' `next` tells an agent connected over HTTP to run: it starts the watcher without ever
 reading the token, so it never has to dig it out of its MCP configuration (which agents' safety checks rightly refuse).
 Heartbeats are dropped; a server error, a refused token, a lost connection (no line for 150 seconds) or the end of the
-stream prints `{"kind":"error",…}` and exits with status 1. After `kumo-mcp token --rotate` run `save-remote` again.
+stream prints `{"kind":"error",…}` and exits with status 1. After `kumo-mcp token --rotate` run `save-remote` again. Each user keeps one saved server; saving another replaces it
+(`--remote-file` on both commands keeps several). The token prompt does not echo.
 `kumo-mcp` comes with Better Kumo (the Homebrew cask puts it on the PATH; otherwise
 `/Applications/Better Kumo.app/Contents/MacOS/kumo-mcp`) or `scripts/install-mcp.sh`.
 

@@ -18,6 +18,8 @@ const SILENCE: Duration = Duration::from_secs(150);
 const CONNECT: Duration = Duration::from_secs(10);
 const ANSWER: Duration = Duration::from_secs(30);
 const LAST_LINE: Duration = Duration::from_secs(1);
+const MAX_LINE: usize = 1 << 20;
+const MAX_ERROR_BODY: usize = 4096;
 
 pub fn default_path() -> PathBuf {
     http::default_token_path().with_file_name(REMOTE_FILE)
@@ -63,13 +65,15 @@ pub fn save(path: &Path, url: &str) -> anyhow::Result<()> {
     let url = url.trim();
     check_url(url)?;
     let stdin = std::io::stdin();
-    if stdin.is_terminal() {
-        eprint!(
-            "Paste the token (run `kumo-mcp token` on the computer that runs serve-http), then press Enter: "
-        );
-    }
-    let mut token = String::new();
-    stdin.lock().read_line(&mut token)?;
+    let token = if stdin.is_terminal() {
+        rpassword::prompt_password(
+            "Paste the token (run `kumo-mcp token` on the computer that runs serve-http), then press Enter: ",
+        )?
+    } else {
+        let mut token = String::new();
+        stdin.lock().read_line(&mut token)?;
+        token
+    };
     let token = token
         .trim()
         .trim_start_matches("Bearer ")
@@ -110,12 +114,22 @@ pub fn load(path: &Path) -> anyhow::Result<Remote> {
     })
 }
 
-// One rule goes as plain parameters, which older servers understand too.
+// One rule goes as plain parameters, which older servers understand too, unless a value has
+// a comma: the server splits the plain lists on commas.
 fn query(rules: Option<&[RuleParams]>) -> anyhow::Result<String> {
     let Some(rules) = rules else {
         return Ok(String::new());
     };
-    if let [rule] = rules {
+    let has_comma = |rule: &RuleParams| {
+        [&rule.people, &rule.kinds, &rule.places]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|v| v.contains(','))
+    };
+    if let [rule] = rules
+        && !has_comma(rule)
+    {
         // The label is always sent: an empty query would mean the saved rules.
         let label = rule
             .label
@@ -183,14 +197,12 @@ async fn stream(
         bail!(
             "{} refused the saved token; ask the user to save the current one with `kumo-mcp save-remote --url {}`",
             remote.url,
-            remote.url
+            crate::server::shell_quote(&remote.url)
         );
     }
     if !status.is_success() {
-        let text = tokio::time::timeout(ANSWER, response.text())
+        let text = tokio::time::timeout(ANSWER, error_body(response))
             .await
-            .ok()
-            .and_then(Result::ok)
             .unwrap_or_default();
         bail!("{} answered {status}: {}", remote.url, text.trim());
     }
@@ -201,13 +213,27 @@ async fn stream(
     pass_lines(response, out).await
 }
 
+async fn error_body(mut response: reqwest::Response) -> String {
+    let mut body = Vec::new();
+    while body.len() < MAX_ERROR_BODY {
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            _ => break,
+        }
+    }
+    body.truncate(MAX_ERROR_BODY);
+    String::from_utf8_lossy(&body).into_owned()
+}
+
 async fn pass_lines(
     mut response: reqwest::Response,
     out: &mut (impl AsyncWrite + Unpin),
 ) -> anyhow::Result<()> {
     let mut pending = Vec::new();
+    // Counted from the last whole line: bytes without a newline don't prove the stream is alive.
+    let mut deadline = tokio::time::Instant::now() + SILENCE;
     loop {
-        let chunk = tokio::time::timeout(SILENCE, response.chunk())
+        let chunk = tokio::time::timeout_at(deadline, response.chunk())
             .await
             .map_err(|_| anyhow::anyhow!("the server went silent; the connection is lost"))?
             .context("the connection to the server broke")?;
@@ -215,7 +241,11 @@ async fn pass_lines(
             bail!("the server ended the event stream");
         };
         pending.extend_from_slice(&chunk);
+        if pending.len() > MAX_LINE && !pending.contains(&b'\n') {
+            bail!("the server sent a line longer than {MAX_LINE} bytes");
+        }
         while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+            deadline = tokio::time::Instant::now() + SILENCE;
             let line: Vec<u8> = pending.drain(..=end).collect();
             let Ok(value) = serde_json::from_slice::<Value>(&line) else {
                 continue;
@@ -299,6 +329,8 @@ mod tests {
             places: None,
         };
         assert_eq!(query(Some(&[any])).unwrap(), "?label=rule%201");
+        let comma = query(Some(&[rule(None, &["Smith, Amy"])])).unwrap();
+        assert!(comma.starts_with("?rules=%5B"), "{comma}");
         let several = query(Some(&[rule(None, &["a"]), rule(None, &["b"])])).unwrap();
         assert!(several.starts_with("?rules=%5B"), "{several}");
     }
@@ -351,6 +383,29 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.to_string().contains("404"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_line_without_end_is_refused_once_too_long() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/events",
+            axum::routing::get(|| async { "a".repeat(MAX_LINE + 10) }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let remote = Remote {
+            url: format!("http://{address}/mcp"),
+            token: "t".repeat(64),
+        };
+        let err = stream(
+            &remote,
+            remote.events_url().unwrap().as_str(),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("longer than"), "{err}");
     }
 
     #[test]

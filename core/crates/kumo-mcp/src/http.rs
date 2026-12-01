@@ -52,15 +52,11 @@ pub fn load_token(path: &Path) -> anyhow::Result<Option<String>> {
 }
 
 #[cfg(unix)]
-fn check_private(path: &Path) -> anyhow::Result<()> {
+fn check_private(path: &Path, metadata: &std::fs::Metadata) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(path)
-        .with_context(|| format!("cannot read {}", path.display()))?
-        .permissions()
-        .mode();
-    if mode & 0o077 != 0 {
+    if metadata.permissions().mode() & 0o077 != 0 {
         bail!(
-            "{} can be read by other users; run `chmod 600 {}` or `kumo-mcp token --rotate`",
+            "{} can be read by other users; run `chmod 600 {}`",
             path.display(),
             path.display()
         );
@@ -69,7 +65,7 @@ fn check_private(path: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn check_private(_path: &Path) -> anyhow::Result<()> {
+fn check_private(_path: &Path, _metadata: &std::fs::Metadata) -> anyhow::Result<()> {
     Ok(())
 }
 
@@ -116,12 +112,17 @@ pub fn write_private(path: &Path, text: &str) -> anyhow::Result<()> {
 }
 
 pub fn read_private(path: &Path) -> anyhow::Result<Option<String>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
+    use std::io::Read;
+    let cannot = || format!("cannot read {}", path.display());
+    // One handle for the check and the read, so the file cannot be swapped in between.
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        Err(e) => return Err(e).with_context(cannot),
     };
-    check_private(path)?;
+    check_private(path, &file.metadata().with_context(cannot)?)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).with_context(cannot)?;
     Ok(Some(text))
 }
 
