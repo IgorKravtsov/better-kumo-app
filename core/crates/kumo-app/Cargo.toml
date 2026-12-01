@@ -19,6 +19,7 @@ calls = ["dep:kumo-daily", "kumo-daily/media", "dep:nokhwa"]
 bytes = "1.12.1"
 anyhow = "1.0.104"
 arboard = "3.7.0"
+base64 = "0.22.1"
 auto-launch = "0.6.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 iana-time-zone = "0.1.65"
@@ -46,4 +47,5 @@ url.workspace = true
 winresource = "0.1.34"
 
 [dev-dependencies]
+kumo-meetings = { path = "../kumo-meetings" }
 tokio = { version = "1.54.1", features = ["rt", "macros"] }

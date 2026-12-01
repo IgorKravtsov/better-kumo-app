@@ -17,6 +17,7 @@ mod demo;
 mod icons;
 mod images;
 mod look;
+mod meetings;
 mod memory;
 mod notify;
 mod paths;

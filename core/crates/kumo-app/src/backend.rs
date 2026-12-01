@@ -283,6 +283,12 @@ impl Backend {
         let space = space.name.clone();
         let page: Arc<dyn kumo_relay::desktop::DevTools> =
             Arc::new(crate::bridge::KumoPage::new(Arc::downgrade(self)));
+        // Meetings record Kumo's own call; without calls there is none to record.
+        let meetings: Option<Arc<dyn kumo_relay::MeetingPage>> =
+            crate::calls::AVAILABLE.then(|| {
+                Arc::new(crate::meetings::KumoMeetings::new(Arc::downgrade(self)))
+                    as Arc<dyn kumo_relay::MeetingPage>
+            });
         self.rt.spawn(async move {
             if let Err(e) = kumo_relay::setup_from_session(&path, session, &space).await {
                 bundled.set_error(format!("{e:#}"));
@@ -294,7 +300,7 @@ impl Backend {
                 std::future::pending(),
                 move |r| ready.set_relay(r),
                 page,
-                None,
+                meetings,
             )
             .await
             {

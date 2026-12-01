@@ -131,7 +131,7 @@ fn call_peers(s: &SpaceState) -> Vec<String> {
         .collect()
 }
 
-fn call_room_name(s: &SpaceState) -> String {
+pub(crate) fn call_room_name(s: &SpaceState) -> String {
     s.map
         .me()
         .and_then(|m| m.zone_id.as_ref())
@@ -317,7 +317,7 @@ impl KumoPage {
         Self { backend }
     }
 
-    fn answer(&self, expression: &str) -> anyhow::Result<Value> {
+    pub(crate) fn answer(&self, expression: &str) -> anyhow::Result<Value> {
         let backend = self
             .backend
             .upgrade()

@@ -1,0 +1,290 @@
+//! Meetings (recording and transcription), through Kumo: Better Kumo's meetings service reads a
+//! call from the official app's page with a small script (`window.__kumoMeet.tick(capture)`,
+//! `kumo-meetings`' `page.js`): who is in the call, who you hear, the Zone, and every voice as
+//! 16 kHz mono PCM. Kumo answers the same calls from its own call, with the audio kumo-daily
+//! taps from libwebrtc, as `bridge.rs` answers the Desktop bridge's.
+//!
+//! The taps run only while the service asks for capture (recording, or listening for a meeting
+//! to start); otherwise nothing is captured or kept.
+
+use std::sync::Weak;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::future::BoxFuture;
+use kumo_core::call::{CallPhase, CallView};
+use kumo_core::desktop::NearbyRoom;
+use kumo_relay::MeetingPage;
+use serde_json::{Value, json};
+
+use crate::backend::Backend;
+use crate::bridge::KumoPage;
+
+/// 16 kHz mono PCM heard in the call; `peer_id` is the Daily participant, `None` is you.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heard {
+    pub peer_id: Option<String>,
+    pub at_ms: i64,
+    pub samples: Vec<i16>,
+}
+
+/// What the meetings service asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// `page.js` itself: there is nothing to install.
+    Install,
+    Tick {
+        capture: bool,
+    },
+}
+
+fn ask(expression: &str) -> Option<Ask> {
+    let e = expression.trim();
+    if e.starts_with("(() =>") {
+        return Some(Ask::Install);
+    }
+    if !e.contains("window.__kumoMeet") {
+        return None;
+    }
+    if e.contains(".tick(true)") {
+        Some(Ask::Tick { capture: true })
+    } else if e.contains(".tick(false)") {
+        Some(Ask::Tick { capture: false })
+    } else {
+        None
+    }
+}
+
+/// `window.__kumoMeet.tick(capture)`'s answer: `me` and `people` by census key (as the official
+/// app's Daily `user_id`), the people you hear being the ones in the call with you; `zone` is
+/// your Zone's name, empty outside Zones.
+fn tick(view: &CallView, zone: &str, capture: bool, heard: Vec<Heard>) -> Value {
+    if view.phase != CallPhase::Joined {
+        return json!({
+            "inCall": false, "me": null, "people": [], "zone": "", "capturing": 0, "chunks": [],
+        });
+    }
+    let person = |t: &kumo_core::call::CallTile| json!({"id": t.key, "name": t.name});
+    let me = view.tiles.iter().find(|t| t.is_local);
+    let people: Vec<_> = view
+        .tiles
+        .iter()
+        .filter(|t| !t.is_local && t.in_call)
+        .collect();
+    let chunks: Vec<Value> = heard
+        .into_iter()
+        .filter_map(|h| {
+            let tile = match &h.peer_id {
+                None => me?,
+                Some(peer) => *people
+                    .iter()
+                    .find(|t| t.participant_id.as_deref() == Some(peer))?,
+            };
+            let bytes: Vec<u8> = h.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+            Some(json!({
+                "id": tile.key, "name": tile.name, "me": tile.is_local, "at": h.at_ms,
+                "pcm": STANDARD.encode(bytes),
+            }))
+        })
+        .collect();
+    let capturing = if capture {
+        people.len() + usize::from(view.mic_on && me.is_some())
+    } else {
+        0
+    };
+    json!({
+        "inCall": true,
+        "me": me.map(person),
+        "people": people.iter().map(|t| person(t)).collect::<Vec<_>>(),
+        "zone": zone,
+        "capturing": capturing,
+        "error": null,
+        "chunks": chunks,
+    })
+}
+
+/// Kumo as the meetings service's page.
+pub struct KumoMeetings {
+    backend: Weak<Backend>,
+}
+
+impl KumoMeetings {
+    pub fn new(backend: Weak<Backend>) -> Self {
+        Self { backend }
+    }
+
+    fn answer(&self, expression: &str) -> anyhow::Result<Value> {
+        let backend = self
+            .backend
+            .upgrade()
+            .ok_or_else(|| anyhow::anyhow!("Kumo is closing"))?;
+        match ask(expression) {
+            Some(Ask::Install) => Ok(Value::Bool(true)),
+            Some(Ask::Tick { capture }) => {
+                let view = backend.calls.view();
+                let joined = view.phase == CallPhase::Joined;
+                let heard = backend.calls.heard(capture && joined);
+                let zone = backend
+                    .space_snapshot_quiet()
+                    .map(|s| crate::bridge::call_room_name(&s))
+                    .unwrap_or_default();
+                Ok(tick(&view, &zone, capture, heard))
+            }
+            None => anyhow::bail!(
+                "Kumo does not answer this meetings call: {}",
+                expression.chars().take(60).collect::<String>()
+            ),
+        }
+    }
+
+    /// "Recording started" in Nearby Chat, as the official app's page sends it.
+    fn send_nearby(&self, text: &str) -> anyhow::Result<()> {
+        let page = KumoPage::new(self.backend.clone());
+        for _ in 0..3 {
+            let room = NearbyRoom::from_page(page.answer("window.__kumo.nearby()")?)?;
+            let expression = format!(
+                "window.__kumo.sendNearby({}, {})",
+                Value::String(room.outgoing(text).to_frame()),
+                Value::from(room.floor_id())
+            );
+            match page.answer(&expression)? {
+                Value::Bool(true) => return Ok(()),
+                Value::String(s) if s == "moved" => continue,
+                _ => anyhow::bail!("Kumo is not connected to the office"),
+            }
+        }
+        anyhow::bail!("the people nearby keep changing, try again")
+    }
+}
+
+impl MeetingPage for KumoMeetings {
+    fn evaluate<'a>(&'a self, expression: &'a str) -> BoxFuture<'a, anyhow::Result<Value>> {
+        Box::pin(async move { self.answer(expression) })
+    }
+
+    fn announce<'a>(&'a self, text: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move { self.send_nearby(text) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kumo_core::call::CallTile;
+    use kumo_meetings::page::{PAGE_JS, parse_tick, read};
+
+    fn tile(key: &str, peer: &str, local: bool, in_call: bool) -> CallTile {
+        CallTile {
+            key: key.into(),
+            participant_id: Some(peer.into()),
+            name: key.to_uppercase(),
+            avatar: String::new(),
+            presence: kumo_core::desktop::Presence::of(None, false),
+            is_local: local,
+            in_call,
+            mic_on: true,
+            has_camera: false,
+            has_screen: false,
+            speaking: false,
+        }
+    }
+
+    fn joined() -> CallView {
+        CallView {
+            phase: CallPhase::Joined,
+            mic_on: true,
+            tiles: vec![
+                tile("me", "p-me", true, true),
+                tile("anna", "p-anna", false, true),
+                tile("bob", "p-bob", false, false),
+            ],
+            ..CallView::idle()
+        }
+    }
+
+    #[test]
+    fn the_service_reads_kumo_s_call_as_the_page_s() {
+        let heard = vec![
+            Heard {
+                peer_id: Some("p-anna".into()),
+                at_ms: 1_000,
+                samples: vec![1, -1, i16::MIN],
+            },
+            Heard {
+                peer_id: None,
+                at_ms: 1_100,
+                samples: vec![5],
+            },
+            Heard {
+                peer_id: Some("p-stranger".into()),
+                at_ms: 1_200,
+                samples: vec![9],
+            },
+        ];
+        let t = parse_tick(tick(&joined(), "Kitchen", true, heard)).unwrap();
+        assert!(t.in_call);
+        assert_eq!(t.me.as_ref().unwrap().id, "me");
+        assert_eq!(
+            t.earshot().into_iter().collect::<Vec<_>>(),
+            ["anna"],
+            "only the people in the call with you"
+        );
+        assert_eq!(t.zone, "Kitchen");
+        assert_eq!(t.capturing, 2);
+        assert_eq!(t.chunks.len(), 2, "nobody outside earshot");
+        assert_eq!(t.chunks[0].speaker.id, "anna");
+        assert_eq!(t.chunks[0].speaker.name, "ANNA");
+        assert_eq!(t.chunks[0].samples, [1, -1, i16::MIN]);
+        assert_eq!(t.chunks[0].at_ms, 1_000);
+        assert!(t.chunks[1].speaker.me);
+    }
+
+    #[test]
+    fn out_of_a_call_nobody_is_heard() {
+        let t = parse_tick(tick(&CallView::idle(), "Kitchen", true, Vec::new())).unwrap();
+        assert!(!t.in_call && t.me.is_none() && t.earshot().is_empty());
+        let t = parse_tick(tick(&joined(), "", false, Vec::new())).unwrap();
+        assert_eq!(t.capturing, 0);
+    }
+
+    #[test]
+    fn answers_the_meetings_script_calls() {
+        assert_eq!(ask(PAGE_JS), Some(Ask::Install));
+        let v = kumo_relay::MEETING_PAGE_VERSION;
+        let tick = |c: bool| {
+            format!(
+                "window.__kumoMeet && window.__kumoMeet.v === {v} ? window.__kumoMeet.tick({c}) : null"
+            )
+        };
+        assert_eq!(ask(&tick(true)), Some(Ask::Tick { capture: true }));
+        assert_eq!(ask(&tick(false)), Some(Ask::Tick { capture: false }));
+        assert_eq!(ask("window.__kumo.state()"), None);
+    }
+
+    /// The service's own reader against these answers: no reinstall loop, one evaluation a tick.
+    struct Fake(std::sync::Mutex<usize>);
+
+    impl MeetingPage for Fake {
+        fn evaluate<'a>(&'a self, e: &'a str) -> BoxFuture<'a, anyhow::Result<Value>> {
+            *self.0.lock().unwrap() += 1;
+            let value = match ask(e) {
+                Some(Ask::Install) => Value::Bool(true),
+                Some(Ask::Tick { capture }) => tick(&joined(), "Kitchen", capture, Vec::new()),
+                None => Value::Null,
+            };
+            Box::pin(async move { Ok(value) })
+        }
+
+        fn announce<'a>(&'a self, _: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_meetings_reader_takes_the_answers() {
+        let page = Fake(std::sync::Mutex::new(0));
+        let t = read(&page, true).await.unwrap();
+        assert!(t.in_call);
+        assert_eq!(*page.0.lock().unwrap(), 1);
+    }
+}
