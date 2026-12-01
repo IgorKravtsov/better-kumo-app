@@ -17,7 +17,7 @@ use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, 
 
 pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
 
-fn setting_row<'a>(
+pub(crate) fn setting_row<'a>(
     title: &'a str,
     hint: impl text::IntoFragment<'a>,
     control: impl Into<Element<'a, Message>>,
@@ -36,7 +36,7 @@ fn setting_row<'a>(
     .into()
 }
 
-fn section<'a>(
+pub(crate) fn section<'a>(
     title: &'a str,
     hint: &'a str,
     rows: Vec<Element<'a, Message>>,
@@ -986,96 +986,102 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let who = account.as_ref().map_or("—".to_string(), |a| {
         a.email.clone().unwrap_or(a.uid.clone())
     });
-    let content = column![
-        appearance_section(app),
-        avatar_section(app),
-        bundled_section(app),
-        desktop_section(app),
-        section(
-            "Notifications",
-            "System notifications while Kumo is in the background, toasts while you use it.",
-            vec![
-                switch(
-                    "Direct messages",
-                    "DMs and group DMs",
-                    s.notify_messages,
-                    SettingKey::Messages
-                ),
-                switch(
-                    "Mentions",
-                    "@you, @here and @channel in channels",
-                    s.notify_mentions,
-                    SettingKey::Mentions
-                ),
-                switch(
-                    "Nudges and knocks",
-                    "Someone nudges you or knocks on your door",
-                    s.notify_nudges,
-                    SettingKey::Nudges
-                ),
-                switch(
-                    "People joining your floor",
-                    "\u{201c}Amy joined the Floor\u{201d}",
-                    s.notify_floor_entries,
-                    SettingKey::FloorEntries
-                ),
-            ]
-        ),
-        sounds_section(app),
-        section(
-            "Office",
-            "How the floor map looks and works.",
-            vec![
-                switch(
-                    "Names on the map",
-                    "Show everyone's name under their avatar",
-                    s.show_names,
-                    SettingKey::Names
-                ),
-                switch(
-                    "Room names on the map",
-                    "Off by default, as in the Kumospace app: they can cover the name plates",
-                    s.show_rooms,
-                    SettingKey::RoomNames
-                ),
-                switch(
-                    "Double-click to walk",
-                    "Off: one click walks",
-                    s.double_click_to_walk,
-                    SettingKey::DoubleClickWalk
-                ),
-                switch(
-                    "Mini-map",
-                    "The whole Floor in the map's corner (M)",
-                    s.show_minimap,
-                    SettingKey::MiniMap
-                ),
-                switch(
-                    "Keyboard shortcuts",
-                    "Single keys on the map: O Door, H Home, M mini-map… (? lists them)",
-                    s.keyboard_shortcuts,
-                    SettingKey::Shortcuts
-                )
-            ]
-        ),
-        section(
-            "Calls",
-            if crate::calls::AVAILABLE {
-                "Kumo's own Daily client: no browser engine."
-            } else {
-                "This build of Kumo has no calls."
-            },
-            {
-                let mut rows = vec![switch(
-                    "Join calls on the Floor",
-                    "Hear the people in earshot and talk with the mic, like the Kumospace app. \
+    let mut content = column![].spacing(24);
+    for s in crate::ui::account::sections(app, m) {
+        content = content.push(s);
+    }
+    let content = content.push(
+        column![
+            appearance_section(app),
+            avatar_section(app),
+            bundled_section(app),
+            desktop_section(app),
+            section(
+                "Notifications",
+                "System notifications while Kumo is in the background, toasts while you use it.",
+                vec![
+                    switch(
+                        "Direct messages",
+                        "DMs and group DMs",
+                        s.notify_messages,
+                        SettingKey::Messages
+                    ),
+                    switch(
+                        "Mentions",
+                        "@you, @here and @channel in channels",
+                        s.notify_mentions,
+                        SettingKey::Mentions
+                    ),
+                    switch(
+                        "Nudges and knocks",
+                        "Someone nudges you or knocks on your door",
+                        s.notify_nudges,
+                        SettingKey::Nudges
+                    ),
+                    switch(
+                        "People joining your floor",
+                        "\u{201c}Amy joined the Floor\u{201d}",
+                        s.notify_floor_entries,
+                        SettingKey::FloorEntries
+                    ),
+                ]
+            ),
+            sounds_section(app),
+            section(
+                "Office",
+                "How the floor map looks and works.",
+                vec![
+                    switch(
+                        "Names on the map",
+                        "Show everyone's name under their avatar",
+                        s.show_names,
+                        SettingKey::Names
+                    ),
+                    switch(
+                        "Room names on the map",
+                        "Off by default, as in the Kumospace app: they can cover the name plates",
+                        s.show_rooms,
+                        SettingKey::RoomNames
+                    ),
+                    switch(
+                        "Double-click to walk",
+                        "Off: one click walks",
+                        s.double_click_to_walk,
+                        SettingKey::DoubleClickWalk
+                    ),
+                    switch(
+                        "Mini-map",
+                        "The whole Floor in the map's corner (M)",
+                        s.show_minimap,
+                        SettingKey::MiniMap
+                    ),
+                    switch(
+                        "Keyboard shortcuts",
+                        "Single keys on the map: O Door, H Home, M mini-map… (? lists them)",
+                        s.keyboard_shortcuts,
+                        SettingKey::Shortcuts
+                    )
+                ]
+            ),
+            section(
+                "Calls",
+                if crate::calls::AVAILABLE {
+                    "Kumo's own Daily client: no browser engine."
+                } else {
+                    "This build of Kumo has no calls."
+                },
+                {
+                    let mut rows = vec![switch(
+                        "Join calls on the Floor",
+                        "Hear the people in earshot and talk with the mic, like the Kumospace app. \
                      Colleagues see you in the call while this is on.",
-                    s.join_calls,
-                    SettingKey::Calls,
-                )];
-                let (mics, speakers) = &app.audio_devices;
-                let pick =
-                    |list: &'a [String], chosen: &'a Option<String>, on: fn(String) -> Message| {
+                        s.join_calls,
+                        SettingKey::Calls,
+                    )];
+                    let (mics, speakers) = &app.audio_devices;
+                    let pick = |list: &'a [String],
+                                chosen: &'a Option<String>,
+                                on: fn(String) -> Message| {
                         iced::widget::pick_list(list, chosen.clone(), on)
                             .placeholder("System default")
                             .text_size(theme::TEXT)
@@ -1083,56 +1089,57 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                             .style(theme::pick)
                             .menu_style(theme::pick_menu)
                     };
-                if s.join_calls && !mics.is_empty() {
-                    rows.push(setting_row(
-                        "Microphone",
-                        "",
-                        pick(mics, &s.mic_device, Message::MicDevice),
-                    ));
+                    if s.join_calls && !mics.is_empty() {
+                        rows.push(setting_row(
+                            "Microphone",
+                            "",
+                            pick(mics, &s.mic_device, Message::MicDevice),
+                        ));
+                    }
+                    if s.join_calls && !speakers.is_empty() {
+                        rows.push(setting_row(
+                            "Speakers",
+                            "",
+                            pick(speakers, &s.speaker_device, Message::SpeakerDevice),
+                        ));
+                    }
+                    rows
                 }
-                if s.join_calls && !speakers.is_empty() {
-                    rows.push(setting_row(
-                        "Speakers",
-                        "",
-                        pick(speakers, &s.speaker_device, Message::SpeakerDevice),
-                    ));
-                }
-                rows
-            }
-        ),
-        section(
-            "Account",
-            "",
-            vec![
-                setting_row(
-                    "Signed in",
-                    who,
-                    button(icon_label(Icon::LogOut, "Sign out", theme::t().muted))
-                        .padding([6, 10])
-                        .style(theme::outline)
-                        .on_press(Message::SignOut),
-                ),
-                setting_row(
-                    "Space",
-                    format!("{} · kumospace.com/{}", m.space.display_name, m.space.name),
-                    button(icon_label(Icon::Repeat, "Switch", theme::t().muted))
-                        .padding([6, 10])
-                        .style(theme::outline)
-                        .on_press(Message::SwitchSpace),
-                ),
+            ),
+            section(
+                "Account",
+                "",
+                vec![
+                    setting_row(
+                        "Signed in",
+                        who,
+                        button(icon_label(Icon::LogOut, "Sign out", theme::t().muted))
+                            .padding([6, 10])
+                            .style(theme::outline)
+                            .on_press(Message::SignOut),
+                    ),
+                    setting_row(
+                        "Space",
+                        format!("{} · kumospace.com/{}", m.space.display_name, m.space.name),
+                        button(icon_label(Icon::Repeat, "Switch", theme::t().muted))
+                            .padding([6, 10])
+                            .style(theme::outline)
+                            .on_press(Message::SwitchSpace),
+                    ),
+                ]
+            ),
+            column![
+                subtle(format!(
+                    "Kumo {} · native Kumospace client · Rust and iced",
+                    env!("CARGO_PKG_VERSION")
+                )),
+                subtle(format!("Data in {}", app.backend.data_dir.display())),
             ]
-        ),
-        column![
-            subtle(format!(
-                "Kumo {} · native Kumospace client · Rust and iced",
-                env!("CARGO_PKG_VERSION")
-            )),
-            subtle(format!("Data in {}", app.backend.data_dir.display())),
+            .spacing(2),
+            Space::new().height(24),
         ]
-        .spacing(2),
-        Space::new().height(24),
-    ]
-    .spacing(24);
+        .spacing(24),
+    );
     scrollable(container(content).padding([20, 20]))
         .id(SETTINGS_SCROLL)
         .height(Length::Shrink)

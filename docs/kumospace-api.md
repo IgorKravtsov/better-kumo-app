@@ -86,6 +86,25 @@ Error codes surfaced: `ApiError.detail` is shown in the UI (e.g. "This chat coul
 
 ---
 
+## 2a. Profile, calendar and space administration (web client, read 2026-12-01)
+
+From the official web client's bundles (downloaded read-only from the desktop app over DevTools, and its public
+lazy-loaded pages); nothing was sent to confirm them.
+
+| What | Endpoint / op |
+|---|---|
+| Name | `PUT /v1/users/me {displayName}`, then WS `updateUser` |
+| Profile fields | `PUT /v1/users/me/profile/{space} {phoneNumber, jobTitle, description}`; WS `userProfiles` / `updateUserProfile` |
+| Photo | Firebase Storage multipart upload to `avatars/{uid}/default.jpg` in `kumospace.appspot.com`, then Firebase `accounts:update {photoUrl}` |
+| Calendar | `GET /v1/calendar/events?startDateTime&endDateTime` (401: no calendar connected); WS `uploadSelfCalendar {events}`, `setCensusCalendarEvent {calendarEvent}`, `sharedCalendar` |
+| Reminder targets | the event's `kumoRoom` (`join` then `navigateToZone`); a Zoom/Meet/Teams/Skype link in `location` |
+| Invites | `POST /v1/userInvitations/bulk {emails, spaceName, usedCsv}`; `POST /v1/invitations {spaceName, expiringTimeSelected, roomId?, zoneId?}` → `/invite/{id}` |
+| Space settings | `PUT /v1/spaces/{space} {displayName, spaceDescription, disableGuestPresent, requireDesktopApp, privacySettings?}` |
+| Access requests | census `connectionStatus: "pendingApproval"`; WS `handlePendingAccessRequest {action: approve\|deny, userId}` |
+
+**Inferred:** `updateUser {avatarUrl}` after a photo upload; owners and admins answer access requests and edit space
+settings; "you" in a calendar event is matched by the account email (the web client also uses the calendar account).
+
 ## 3. WebSocket `wss://ws.kumospace.com`
 
 ### URL / handshake: `buildConnectionUrl({spaceName, idToken, cachedUser})` (L1703467–1703517)

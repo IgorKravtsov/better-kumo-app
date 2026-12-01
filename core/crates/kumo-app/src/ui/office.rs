@@ -10,7 +10,9 @@ use iced::widget::{
     text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Length, Padding, Vector, alignment, color};
+use kumo_core::calendar::MeetingTarget;
 use kumo_core::space::{Person, SessionChat};
+use kumo_core::ws::AccessDecision;
 
 use crate::anim;
 use crate::app::{
@@ -338,7 +340,10 @@ fn map_view<'a>(
             subtle(room),
             subtle("·"),
             if m.office.connected {
-                subtle(format!("{} online", m.office.people.len()))
+                subtle(format!(
+                    "{} online",
+                    m.office.people.values().filter(|p| !p.pending).count()
+                ))
             } else {
                 text("Connecting…").size(theme::TEXT_XS).color(t().mention)
             },
@@ -785,7 +790,7 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let mut groups: BTreeMap<(u8, String), Vec<&Person>> = BTreeMap::new();
     let my_floor = m.office.map.current_floor_id();
     for p in m.office.people.values() {
-        if !q.is_empty() && !p.name.to_lowercase().contains(&q) {
+        if p.pending || (!q.is_empty() && !p.name.to_lowercase().contains(&q)) {
             continue;
         }
         let floor_name = p
@@ -801,6 +806,16 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         groups.entry(key).or_default().push(p);
     }
     let mut list = column![].spacing(1);
+    if kumo_core::admin::is_admin(m.office.my_role()) {
+        let pending = m.office.pending();
+        if !pending.is_empty() {
+            list = list.push(group_title("Asking to join", pending.len()));
+            for p in pending {
+                list = list.push(access_row(app, p));
+            }
+        }
+    }
+    let viewer = app.backend.session().and_then(|s| s.email);
     for ((_, title), mut people) in groups {
         people.sort_by(|a, b| {
             (
@@ -814,20 +829,7 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                     b.name.to_lowercase(),
                 ))
         });
-        list = list.push(
-            container(
-                row![
-                    text(title)
-                        .size(theme::TEXT_SM)
-                        .font(theme::MEDIUM)
-                        .color(theme::t().subtle)
-                        .width(Length::Fill),
-                    subtle(people.len().to_string()),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .padding([8, 6]),
-        );
+        list = list.push(group_title(title, people.len()));
         for p in people {
             let selected = m.selected_person.as_deref() == Some(p.key.as_str());
             let room = p
@@ -840,7 +842,17 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             } else {
                 p.name.clone()
             };
-            let mut info = column![text(name).size(theme::TEXT).wrapping(text::Wrapping::None)];
+            let mut line = row![text(name).size(theme::TEXT).wrapping(text::Wrapping::None)]
+                .spacing(5)
+                .align_y(Alignment::Center);
+            if p.calendar_event.is_some() {
+                line = line.push(tip(
+                    icon(Icon::Calendar, 12.0, theme::t().muted),
+                    "In a meeting",
+                    tooltip::Position::Top,
+                ));
+            }
+            let mut info = column![line];
             if let Some(room) = room {
                 info = info.push(subtle(room));
             }
@@ -869,8 +881,8 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                     Some(p.key.clone())
                 })),
             );
-            if selected && !p.is_self {
-                list = list.push(person_card(m, p));
+            if selected {
+                list = list.push(person_card(m, p, viewer.as_deref()));
             }
         }
     }
@@ -884,7 +896,165 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     .into()
 }
 
-fn person_card<'a>(m: &'a Main, p: &'a Person) -> Element<'a, Message> {
+fn group_title<'a>(title: impl text::IntoFragment<'a>, count: usize) -> Element<'a, Message> {
+    container(
+        row![
+            text(title)
+                .size(theme::TEXT_SM)
+                .font(theme::MEDIUM)
+                .color(theme::t().subtle)
+                .width(Length::Fill),
+            subtle(count.to_string()),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 6])
+    .into()
+}
+
+/// Someone waiting at the door, with the web client's ✕ (deny) and ✓ (let in).
+fn access_row<'a>(app: &'a App, p: &'a Person) -> Element<'a, Message> {
+    let answer = |glyph: Icon, hint: &'static str, d: AccessDecision, primary: bool| {
+        tip(
+            button(icon(
+                glyph,
+                13.0,
+                if primary {
+                    theme::on(theme::t().primary)
+                } else {
+                    theme::t().muted
+                },
+            ))
+            .padding(5)
+            .style(if primary {
+                theme::primary
+            } else {
+                theme::outline
+            })
+            .on_press(Message::Account(crate::account::Msg::Access(
+                p.key.clone(),
+                d,
+            ))),
+            hint,
+            tooltip::Position::Top,
+        )
+    };
+    container(
+        row![
+            avatar_with_status(
+                &app.images,
+                &p.avatar_url,
+                &p.name,
+                &p.availability,
+                26.0,
+                theme::t().card
+            ),
+            column![
+                text(&p.name)
+                    .size(theme::TEXT)
+                    .wrapping(text::Wrapping::None),
+                subtle("Waiting to be let in"),
+            ]
+            .width(Length::Fill),
+            answer(Icon::X, "Deny", AccessDecision::Deny, false),
+            answer(Icon::Check, "Let in", AccessDecision::Approve, true),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 6])
+    .into()
+}
+
+/// "Today" on a profile card: the person's meetings from `sharedCalendar` (members see them,
+/// as in the web client), past ones left out.
+fn calendar_lines<'a>(
+    m: &'a Main,
+    p: &'a Person,
+    viewer: Option<&str>,
+) -> Option<Element<'a, Message>> {
+    let member = kumo_core::admin::can_invite(m.office.my_role()) || m.office.my_role().is_none();
+    let events = m.office.shared_calendar.get(&p.uid)?;
+    if !member {
+        return None;
+    }
+    let now = jiff::Zoned::now();
+    let today = kumo_core::calendar::today(events, &now);
+    let left: Vec<_> = today
+        .into_iter()
+        .filter(|e| e.end().is_none_or(|end| end > now.timestamp()))
+        .take(4)
+        .collect();
+    let clock_of = |t: Option<jiff::Timestamp>| {
+        t.map(|t| {
+            t.to_zoned(now.time_zone().clone())
+                .strftime("%-I:%M %p")
+                .to_string()
+        })
+        .unwrap_or_default()
+    };
+    let mut lines = column![
+        row![
+            icon(Icon::Calendar, 13.0, t().muted),
+            text("Today").size(theme::TEXT_SM).font(theme::MEDIUM),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+    ]
+    .spacing(4);
+    if left.is_empty() {
+        lines = lines.push(subtle("No upcoming events"));
+    }
+    for e in left {
+        lines = lines.push(
+            row![
+                subtle(clock_of(e.start())).width(64),
+                text(e.title_for(viewer))
+                    .size(theme::TEXT_SM)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(6),
+        );
+    }
+    Some(lines.into())
+}
+
+fn person_card<'a>(m: &'a Main, p: &'a Person, viewer: Option<&str>) -> Element<'a, Message> {
+    let job = m
+        .office
+        .profiles
+        .get(&p.uid)
+        .and_then(|pr| pr.job_title.clone())
+        .filter(|j| !j.trim().is_empty());
+    let meeting = p.calendar_event.as_ref().map(|e| {
+        let until = kumo_core::calendar::parse_time(&e.end_time)
+            .map(|t| {
+                t.to_zoned(jiff::tz::TimeZone::system())
+                    .strftime(" until %-I:%M %p")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        format!("In a meeting{until}")
+    });
+    let mut head = column![].spacing(2);
+    if let Some(job) = job {
+        head = head.push(label(job));
+    }
+    if let Some(meeting) = meeting {
+        head = head.push(muted(meeting));
+    }
+    let calendar = calendar_lines(m, p, viewer);
+    if p.is_self {
+        let mut col = column![head].spacing(8);
+        if let Some(c) = calendar {
+            col = col.push(c);
+        }
+        return container(col)
+            .padding(10)
+            .width(Length::Fill)
+            .style(theme::card)
+            .into();
+    }
     let map = &m.office.map;
     let me = map.self_id.as_deref();
     let i_follow = map.me().and_then(|a| a.following.as_deref()) == Some(p.key.as_str());
@@ -925,8 +1095,13 @@ fn person_card<'a>(m: &'a Main, p: &'a Person) -> Element<'a, Message> {
             same_floor.then(|| Message::Follow(p.key.clone())),
         )
     };
+    let mut extra = column![].spacing(8);
+    if let Some(c) = calendar {
+        extra = extra.push(c);
+    }
     container(
         column![
+            head,
             muted(format!(
                 "{} · {}",
                 theme::availability_label(&p.availability),
@@ -956,6 +1131,7 @@ fn person_card<'a>(m: &'a Main, p: &'a Person) -> Element<'a, Message> {
                 (same_floor && !follows_me).then(|| Message::RequestFollow(p.key.clone())),
             )]
             .spacing(6),
+            extra,
         ]
         .spacing(8),
     )
@@ -1117,6 +1293,23 @@ fn prompt_card<'a>(m: &'a Main, p: &'a Prompt) -> Element<'a, Message> {
             format!("{} requested you to follow", p.name),
             Some("Follow"),
         ),
+        PromptKind::Meeting { target, .. } => (
+            Icon::Calendar,
+            p.name.clone(),
+            target.as_ref().map(|t| match t {
+                MeetingTarget::Zone { .. } => "Go to Room",
+                MeetingTarget::Floor(_) | MeetingTarget::KumospaceUrl(_) => "Go to",
+                MeetingTarget::Video(_) => "Join Meeting",
+            }),
+        ),
+    };
+    let heading = text(title).size(theme::TEXT).font(theme::MEDIUM);
+    let heading: Element<'a, Message> = match &p.kind {
+        PromptKind::Meeting { line, .. } => column![heading, subtle(line.clone())]
+            .spacing(1)
+            .width(Length::Fill)
+            .into(),
+        _ => heading.width(Length::Fill).into(),
     };
     let mut actions = row![].spacing(6);
     if !p.uid.is_empty() {
@@ -1128,10 +1321,7 @@ fn prompt_card<'a>(m: &'a Main, p: &'a Prompt) -> Element<'a, Message> {
     container(opaque(
         row![
             icon(glyph, 16.0, t().primary),
-            text(title)
-                .size(theme::TEXT)
-                .font(theme::MEDIUM)
-                .width(Length::Fill),
+            heading,
             actions,
             button(icon(Icon::X, 14.0, t().muted))
                 .padding(4)

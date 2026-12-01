@@ -268,9 +268,14 @@ milestone is usable on its own.
   (`kumo-app/src/meetings.rs` answers `window.__kumoMeet`; kumo-daily taps each remote audio track and
   your microphone as 16 kHz mono only while recording or listening for a meeting), with Better Kumo's
   settings.
-- [ ] Calendar (`sharedCalendar`, `uploadSelfCalendar`), recordings.
-- [ ] Floor editing (build mode), space settings, invitations, access requests.
-- [ ] Profile editing, avatar upload, guest flows.
+- [x] Calendar: today's events, the current meeting on people, reminders with Go to Room / Join Meeting;
+      connecting Google or Outlook stays on kumospace.com (OAuth).
+- [ ] Recordings (Kumospace's own).
+- [x] Space settings (name, description, who can enter, guests, desktop only), invitations by email and link,
+      access requests (approve / deny).
+- [ ] Floor editing (build mode); guest, domain, JWT and SAML access lists; CSV invites.
+- [x] Profile editing (name, job title, phone, about), photo upload with a square crop.
+- [ ] Guest flows.
 - [x] Idle detection: Away after N minutes without input on the computer, back on input.
 - [ ] Packaging: signed (notarized) macOS app, Windows installer, Linux packages.
 - [x] Auto-update (as `kumo-desktop` does): macOS and Windows Setup in place, Homebrew / APT / portable told how.

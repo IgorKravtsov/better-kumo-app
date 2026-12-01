@@ -5,6 +5,7 @@ use url::Url;
 pub enum HttpMethod {
     Get,
     Post,
+    Put,
     Delete,
 }
 
@@ -37,14 +38,40 @@ pub enum Endpoint {
         channel_url: String,
         message_id: String,
     },
+    /// `PUT /v1/users/me {displayName}`: the account's name.
+    UpdateMe,
+    /// `PUT /v1/users/me/profile/{space} {phoneNumber, jobTitle, description}`.
+    UpdateMyProfile {
+        space_name: String,
+    },
+    /// `GET /v1/calendar/events?startDateTime&endDateTime`: the user's own events, from the
+    /// calendar they connected on kumospace.com.
+    CalendarEvents {
+        start: String,
+        end: String,
+    },
+    /// `POST /v1/userInvitations/bulk {emails, spaceName, usedCsv}`: invite by email.
+    BulkInvite,
+    /// `POST /v1/invitations {spaceName, expiringTimeSelected, roomId?, zoneId?}`: an expiring
+    /// invite link, `https://www.kumospace.com/invite/{id}`.
+    CreateInvitation,
+    /// `PUT /v1/spaces/{space}`: Settings and Privacy.
+    UpdateSpace {
+        space_name: String,
+    },
 }
 
 impl Endpoint {
     pub fn method(&self) -> HttpMethod {
         match self {
-            Endpoint::CreateChatChannel | Endpoint::ResetPassword | Endpoint::DesktopLoginToken => {
-                HttpMethod::Post
-            }
+            Endpoint::CreateChatChannel
+            | Endpoint::ResetPassword
+            | Endpoint::DesktopLoginToken
+            | Endpoint::BulkInvite
+            | Endpoint::CreateInvitation => HttpMethod::Post,
+            Endpoint::UpdateMe
+            | Endpoint::UpdateMyProfile { .. }
+            | Endpoint::UpdateSpace { .. } => HttpMethod::Put,
             Endpoint::SoftDeleteFileMessage { .. } | Endpoint::DeleteChatMessage { .. } => {
                 HttpMethod::Delete
             }
@@ -73,6 +100,12 @@ impl Endpoint {
                 channel_url,
                 message_id,
             } => s(&["chat", "channel", channel_url, "messages", message_id]),
+            Endpoint::UpdateMe => s(&["users", "me"]),
+            Endpoint::UpdateMyProfile { space_name } => s(&["users", "me", "profile", space_name]),
+            Endpoint::CalendarEvents { .. } => s(&["calendar", "events"]),
+            Endpoint::BulkInvite => s(&["userInvitations", "bulk"]),
+            Endpoint::CreateInvitation => s(&["invitations"]),
+            Endpoint::UpdateSpace { space_name } => s(&["spaces", space_name]),
         }
     }
 
@@ -91,6 +124,9 @@ impl Endpoint {
                     params.push(("next".into(), cursor.clone()));
                 }
                 params
+            }
+            Endpoint::CalendarEvents { start, end } => {
+                q(&[("startDateTime", start), ("endDateTime", end)])
             }
             _ => Vec::new(),
         }
@@ -240,6 +276,43 @@ mod tests {
             .method(),
             HttpMethod::Delete
         );
+    }
+
+    #[test]
+    fn builds_profile_calendar_and_admin_requests() {
+        let profile = Endpoint::UpdateMyProfile {
+            space_name: "acme".into(),
+        };
+        assert_eq!(profile.method(), HttpMethod::Put);
+        assert_eq!(
+            profile.url(BASE).unwrap().as_str(),
+            "https://api.kumospace.com/v1/users/me/profile/acme"
+        );
+        assert_eq!(Endpoint::UpdateMe.method(), HttpMethod::Put);
+        assert_eq!(Endpoint::UpdateMe.url(BASE).unwrap().path(), "/v1/users/me");
+        let events = Endpoint::CalendarEvents {
+            start: "2026-11-30T23:00:00.000Z".into(),
+            end: "2026-12-01T22:59:59.999Z".into(),
+        };
+        assert_eq!(events.method(), HttpMethod::Get);
+        assert_eq!(
+            events.url(BASE).unwrap().as_str(),
+            "https://api.kumospace.com/v1/calendar/events?startDateTime=2026-11-30T23%3A00%3A00.000Z&endDateTime=2026-12-01T22%3A59%3A59.999Z"
+        );
+        assert_eq!(Endpoint::BulkInvite.method(), HttpMethod::Post);
+        assert_eq!(
+            Endpoint::BulkInvite.url(BASE).unwrap().path(),
+            "/v1/userInvitations/bulk"
+        );
+        assert_eq!(
+            Endpoint::CreateInvitation.url(BASE).unwrap().path(),
+            "/v1/invitations"
+        );
+        let space = Endpoint::UpdateSpace {
+            space_name: "acme".into(),
+        };
+        assert_eq!(space.method(), HttpMethod::Put);
+        assert_eq!(space.url(BASE).unwrap().path(), "/v1/spaces/acme");
     }
 
     #[test]

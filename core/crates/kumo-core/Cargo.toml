@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+jiff = "0.2.16"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2", "query", "multipart"] }
 rusqlite = { version = "0.42.0", features = ["bundled"] }

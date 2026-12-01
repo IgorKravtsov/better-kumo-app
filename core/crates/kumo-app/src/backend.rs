@@ -344,6 +344,139 @@ impl Backend {
         self.space.lock().ok()?.as_ref().map(SpaceSession::snapshot)
     }
 
+    /// The offline demo Floor is showing: account actions answer without the network.
+    pub fn is_demo(&self) -> bool {
+        self.demo.lock().is_ok_and(|d| d.is_some())
+    }
+
+    /// Changes the demo Floor as the server would after an account action.
+    pub fn demo_edit(&self, f: impl FnOnce(&mut SpaceState)) {
+        if let Ok(mut demo) = self.demo.lock()
+            && let Some(state) = demo.as_mut()
+        {
+            f(state);
+            let _ = self.tx.send(Event::SpaceChanged);
+        }
+    }
+
+    /// Saves the name (when it changed) and this space's profile fields.
+    pub fn save_profile(
+        &self,
+        space: String,
+        name: Option<String>,
+        profile: kumo_core::profile::UserProfile,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        let api = self.api.clone();
+        let demo = self.is_demo();
+        self.run(async move {
+            if demo {
+                return Ok(());
+            }
+            if let Some(name) = &name {
+                api.update_display_name(name)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            api.update_profile(&space, &profile)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// Uploads a cropped photo and makes it the account's picture; answers its URL.
+    pub fn upload_avatar(
+        &self,
+        jpeg: Vec<u8>,
+    ) -> impl Future<Output = Result<String, String>> + Send + 'static + use<> {
+        let auth = self.auth.clone();
+        let http = self.http.clone();
+        let demo = self.is_demo();
+        self.run(async move {
+            if demo {
+                return Ok(String::new());
+            }
+            let token = auth.id_token().await.map_err(|e| e.to_string())?;
+            let uid = auth.uid().await.map_err(|e| e.to_string())?;
+            let url = kumo_core::profile::upload_avatar(&http, &token, &uid, jpeg)
+                .await
+                .map_err(|e| e.to_string())?;
+            auth.update_photo_url(&url)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(url)
+        })
+    }
+
+    /// Today's events of the calendar connected on kumospace.com; `None` when none is.
+    pub fn calendar_today(
+        &self,
+    ) -> impl Future<Output = Result<Option<Vec<serde_json::Value>>, String>> + Send + 'static + use<>
+    {
+        let api = self.api.clone();
+        let demo = self.is_demo();
+        self.run(async move {
+            if demo {
+                return Ok(Some(crate::demo::calendar_events()));
+            }
+            let now = jiff::Zoned::now();
+            let (start, end) = kumo_core::calendar::day_bounds(now.date(), now.time_zone())
+                .ok_or("Could not work out today's dates")?;
+            api.calendar_events(&start, &end)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn invite(
+        &self,
+        space: String,
+        emails: Vec<String>,
+    ) -> impl Future<Output = Result<usize, String>> + Send + 'static + use<> {
+        let api = self.api.clone();
+        let demo = self.is_demo();
+        self.run(async move {
+            if !demo {
+                api.invite_by_email(&space, &emails)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(emails.len())
+        })
+    }
+
+    pub fn invite_link(
+        &self,
+        body: serde_json::Value,
+    ) -> impl Future<Output = Result<String, String>> + Send + 'static + use<> {
+        let api = self.api.clone();
+        let demo = self.is_demo();
+        self.run(async move {
+            if demo {
+                return Ok("https://www.kumospace.com/invite/demo-link".into());
+            }
+            api.create_invitation(&body)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub fn save_space(
+        &self,
+        space: String,
+        body: serde_json::Value,
+    ) -> impl Future<Output = Result<(), String>> + Send + 'static + use<> {
+        let api = self.api.clone();
+        let demo = self.is_demo();
+        self.run(async move {
+            if demo {
+                return Ok(());
+            }
+            api.update_space(&space, &body)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
     pub fn space_connected(&self) -> bool {
         self.space_snapshot_quiet().is_some_and(|s| s.connected)
     }

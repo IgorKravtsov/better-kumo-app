@@ -1,3 +1,4 @@
+pub mod account;
 pub mod chat;
 pub mod map;
 pub mod minimap;
@@ -132,6 +133,18 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             .translate(move |_, _| Vector::new(0.0, (1.0 - settings_t) * 10.0));
         layers.push(modal(
             stack![scrim, container(dialog).center(Length::Fill).padding(40)].into(),
+        ));
+    }
+    if let Some(crop) = &m.account.crop {
+        layers.push(modal(
+            stack![
+                container(Space::new().width(Length::Fill).height(Length::Fill))
+                    .style(theme::scrim(1.0)),
+                container(opaque(account::crop_dialog(crop)))
+                    .center(Length::Fill)
+                    .padding(40)
+            ]
+            .into(),
         ));
     }
     let floor_dialog = match (&m.password, m.shortcuts_open) {

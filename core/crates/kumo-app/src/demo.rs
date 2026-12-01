@@ -56,7 +56,131 @@ pub fn load(dir: &Path) -> SpaceState {
     for op in ops.into_iter().flatten() {
         state.apply(op);
     }
+    account_extras(&mut state);
     state
+}
+
+/// The demo user's address, for working out which demo meetings are theirs.
+pub const EMAIL: &str = "you@demo.invalid";
+
+fn first_zone(dir: &Path) -> Option<String> {
+    read(dir, "zones.json")
+        .as_object()?
+        .values()
+        .filter_map(|z| z["id"].as_str().map(String::from))
+        .next_back()
+}
+
+fn at(minutes: i64) -> String {
+    (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(minutes)).to_string()
+}
+
+/// Made-up profile, calendar and admin data, so those screens show something offline: you are
+/// an admin, a guest waits at the door, people have job titles and meetings.
+fn account_extras(state: &mut SpaceState) {
+    use std::sync::Arc;
+
+    use kumo_core::calendar::{CensusCalendarEvent, events_of};
+    use kumo_core::profile::UserProfile;
+
+    let me_key = state.me().map(|p| p.key.clone());
+    let self_uid = state.self_uid.get_or_insert_with(|| SELF_ID.into()).clone();
+    for p in state.people.values_mut() {
+        if p.uid.is_empty() {
+            p.uid = if Some(&p.key) == me_key.as_ref() {
+                self_uid.clone()
+            } else {
+                p.key.clone()
+            };
+        }
+    }
+    if state.roles.is_empty() {
+        state.roles = Arc::new([(self_uid.clone(), "admin".to_string())].into());
+    }
+    if state.settings.display_name.is_empty() {
+        state.settings.display_name = "Demo floor".into();
+        state.settings.description = "Where the demo team works".into();
+        state.settings.privacy = Some(kumo_core::admin::Privacy::Closed);
+        state.settings.allow_guests_present = true;
+    }
+    let other = state
+        .people
+        .values()
+        .filter(|p| !p.is_self)
+        .map(|p| p.uid.clone())
+        .min();
+    let profile = |job: &str, phone: &str, about: &str| UserProfile {
+        job_title: Some(job.into()),
+        phone_number: Some(phone.into()),
+        description: Some(about.into()),
+    };
+    let profiles = Arc::make_mut(&mut state.profiles);
+    profiles.insert(
+        self_uid.clone(),
+        profile(
+            "Product designer",
+            "",
+            "Floors, furniture and the odd emoji.",
+        ),
+    );
+    if let Some(uid) = &other {
+        profiles.insert(
+            uid.clone(),
+            profile("Engineer", "+1 (555) 010-2030", "Ask me about calls."),
+        );
+        let events = events_of(&json!([
+            {"id": "o1", "summary": "Planning", "startTime": at(-15), "endTime": at(30)},
+            {"id": "o2", "summary": "1:1", "startTime": at(60), "endTime": at(90),
+             "isPrivate": true, "shouldShowAsBusy": true, "organizerEmail": "someone@demo.invalid"},
+            {"id": "o3", "summary": "Retro", "startTime": at(150), "endTime": at(210)},
+        ]));
+        Arc::make_mut(&mut state.shared_calendar).insert(uid.clone(), events);
+        if let Some(p) = state.people.values_mut().find(|p| &p.uid == uid) {
+            p.calendar_event = Some(CensusCalendarEvent {
+                name: Some("Planning".into()),
+                start_time: at(-15),
+                end_time: at(30),
+                ..CensusCalendarEvent::default()
+            });
+        }
+    }
+    state.people.insert(
+        "demo-guest".into(),
+        kumo_core::space::Person {
+            key: "demo-guest".into(),
+            uid: "demo-guest".into(),
+            name: "Jordan Visitor".into(),
+            avatar_url: String::new(),
+            availability: "available".into(),
+            idle: false,
+            zone_id: None,
+            floor_id: None,
+            is_self: false,
+            pending: true,
+            calendar_event: None,
+            status_message: String::new(),
+        },
+    );
+}
+
+/// Your demo calendar: a meeting going on, one starting in three minutes in a room of the
+/// demo Floor, and a video call later.
+pub fn calendar_events() -> Vec<Value> {
+    let zone = dir().and_then(|d| first_zone(&d));
+    let mut soon = json!({
+        "id": "m2", "summary": "Team sync", "startTime": at(3), "endTime": at(33),
+        "organizerEmail": EMAIL, "location": "Main room"
+    });
+    if let Some(z) = zone {
+        soon["kumoRoom"] = json!({"spaceName": "demo", "zoneId": z});
+    }
+    vec![
+        json!({"id": "m1", "summary": "Design review", "startTime": at(-10), "endTime": at(20),
+               "organizerEmail": EMAIL, "attendees": [{"email": EMAIL, "replyStatus": "accepted"}]}),
+        soon,
+        json!({"id": "m3", "summary": "Customer call", "startTime": at(120), "endTime": at(150),
+               "organizerEmail": EMAIL, "location": "https://meet.google.com/abc-defg-hij"}),
+    ]
 }
 
 /// Plays the server's part for what the user does on the demo Floor: Doors open and close,
