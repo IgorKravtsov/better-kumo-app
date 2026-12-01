@@ -9,6 +9,9 @@
 //! - Camera: libwebrtc has no camera capture; the app pushes frames
 //!   ([`WebRtcEngine::push_camera_frame`]).
 //! - Screen: libwebrtc's desktop capturer.
+//! - Meetings: the call's audio as 16 kHz mono PCM while asked ([`WebRtcEngine::listen`]).
+
+mod listen;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,6 +85,7 @@ pub struct WebRtcEngine {
     local: Mutex<HashMap<LocalSource, LocalTrack>>,
     remote_video: Mutex<HashMap<(String, String), RemoteVideo>>,
     listener: Mutex<Option<FrameListener>>,
+    heard: listen::Listener,
 }
 
 impl WebRtcEngine {
@@ -95,10 +99,11 @@ impl WebRtcEngine {
         }
         Arc::new(Self {
             factory,
-            runtime,
+            runtime: runtime.clone(),
             local: Mutex::default(),
             remote_video: Mutex::default(),
             listener: Mutex::default(),
+            heard: listen::Listener::new(runtime.clone()),
         })
     }
 
@@ -123,7 +128,25 @@ impl WebRtcEngine {
     }
 
     pub fn set_recording_device(&self, guid: &str) -> bool {
+        let name = self
+            .recording_devices()
+            .into_iter()
+            .find(|d| d.guid == guid)
+            .map(|d| d.name);
+        self.heard.set_mic_name(name);
         self.factory.set_recording_device_by_guid(guid)
+    }
+
+    /// Keeps the call's audio coming as 16 kHz mono PCM ([`Self::take_heard`]): every remote
+    /// person's microphone, and yours while it is on. Call it on every poll; `false`, or no poll
+    /// for five seconds, stops it and frees what was not taken.
+    pub fn listen(&self, on: bool) {
+        self.heard.listen(on);
+    }
+
+    /// The audio heard since the last call, oldest first.
+    pub fn take_heard(&self) -> Vec<crate::pcm::PcmChunk> {
+        self.heard.take()
     }
 
     pub fn set_playout_device(&self, guid: &str) -> bool {
@@ -355,6 +378,9 @@ impl MediaEngine for WebRtcEngine {
             LocalSource::Screen => self.open_screen()?,
         };
         let track = local.track.clone();
+        if source == LocalSource::Microphone {
+            self.heard.set_mic_live(true);
+        }
         if let Some(old) = self.local.lock().expect("local").insert(source, local)
             && let Some(stop) = old.stop
         {
@@ -371,9 +397,15 @@ impl MediaEngine for WebRtcEngine {
         if let Some(t) = self.local.lock().expect("local").get(&source) {
             t.track.set_enabled(enabled);
         }
+        if source == LocalSource::Microphone {
+            self.heard.set_mic_live(enabled);
+        }
     }
 
     fn close_source(&self, source: LocalSource) {
+        if source == LocalSource::Microphone {
+            self.heard.set_mic_live(false);
+        }
         if let Some(t) = self.local.lock().expect("local").remove(&source) {
             t.track.set_enabled(false);
             if let Some(stop) = t.stop {
@@ -383,9 +415,15 @@ impl MediaEngine for WebRtcEngine {
     }
 
     fn remote_track_added(&self, peer_id: &str, media_tag: &str, track: MediaStreamTrack) {
-        // Remote audio plays through the audio device module by itself.
-        let MediaStreamTrack::Video(video) = track else {
-            return;
+        // Remote audio plays through the audio device module by itself; meetings may listen.
+        let video = match track {
+            MediaStreamTrack::Video(video) => video,
+            MediaStreamTrack::Audio(audio) => {
+                if media_tag == "cam-audio" {
+                    self.heard.remote_added(peer_id, audio);
+                }
+                return;
+            }
         };
         let latest = Arc::new(Mutex::new(None));
         let (slot, key) = (latest.clone(), (peer_id.to_string(), media_tag.to_string()));
@@ -421,6 +459,9 @@ impl MediaEngine for WebRtcEngine {
     }
 
     fn remote_track_removed(&self, peer_id: &str, media_tag: &str) {
+        if media_tag == "cam-audio" {
+            self.heard.remote_removed(peer_id);
+        }
         if let Some(v) = self
             .remote_video
             .lock()

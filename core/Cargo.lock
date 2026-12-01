@@ -3863,6 +3863,7 @@ dependencies = [
 name = "kumo-daily"
 version = "0.2.28"
 dependencies = [
+ "cpal",
  "futures-util",
  "indexmap",
  "kumo-core",
