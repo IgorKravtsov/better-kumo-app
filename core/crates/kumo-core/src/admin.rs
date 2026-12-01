@@ -23,6 +23,12 @@ pub fn is_admin(role: Option<&str>) -> bool {
     matches!(role, Some("owner" | "admin"))
 }
 
+/// Roles that may mute someone else's microphone (`muteParticipant`): the web client offers
+/// "Mute" to members and up.
+pub fn can_mute_others(role: Option<&str>) -> bool {
+    can_invite(role)
+}
+
 /// Roles that may invite (everyone but guests and banned users).
 pub fn can_invite(role: Option<&str>) -> bool {
     matches!(

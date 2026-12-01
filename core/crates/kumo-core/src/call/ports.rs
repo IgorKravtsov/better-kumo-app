@@ -87,4 +87,8 @@ impl MediaSink {
     pub fn audio_levels(&self, levels: Vec<AudioLevel>) {
         self.send(MediaEvent::AudioLevels(levels));
     }
+
+    pub fn network(&self, quality: super::NetworkQuality) {
+        self.send(MediaEvent::Network(quality));
+    }
 }

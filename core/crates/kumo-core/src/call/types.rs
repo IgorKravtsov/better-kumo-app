@@ -1,3 +1,4 @@
+use super::network::NetworkQuality;
 use crate::desktop::Presence;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,8 @@ pub struct CallView {
     pub camera_on: bool,
     pub tiles: Vec<CallTile>,
     pub active_speaker: Option<String>,
+    /// Your connection, from the call's packet loss; `None` until measured.
+    pub network: Option<NetworkQuality>,
 }
 
 impl CallView {
@@ -60,6 +63,7 @@ impl CallView {
             camera_on: false,
             tiles: Vec::new(),
             active_speaker: None,
+            network: None,
         }
     }
 }
@@ -132,11 +136,18 @@ pub struct AudioLevel {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MediaEvent {
     Joined,
-    JoinFailed { code: String, message: String },
+    JoinFailed {
+        code: String,
+        message: String,
+    },
     Left,
-    Error { message: String },
+    Error {
+        message: String,
+    },
     Participants(Vec<MediaParticipant>),
     AudioLevels(Vec<AudioLevel>),
+    /// Your connection's quality, measured every [`super::NETWORK_SAMPLE_EVERY`].
+    Network(NetworkQuality),
 }
 
 pub fn is_token_problem(message: &str) -> bool {

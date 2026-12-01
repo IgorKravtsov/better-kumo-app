@@ -86,6 +86,22 @@ pub struct SpaceState {
     pub owner_id: Option<String>,
     /// Settings and Privacy, from the `config`.
     pub settings: SpaceSettings,
+    /// Broadcasts on now (`broadcastStarted` until `broadcastEnded`). Their media goes over
+    /// Agora, not the Floor's Daily call.
+    pub broadcasts: Vec<ActiveBroadcast>,
+}
+
+/// A Broadcast or a presentation to the whole Floor (or space): the web client's "stage".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveBroadcast {
+    pub id: String,
+    pub kind: BroadcastKind,
+    /// Census key of whoever started it.
+    pub host_id: String,
+    /// Census keys of the people on it (the host included).
+    pub presenter_ids: Vec<String>,
+    /// `room` (the Floor) or `space`.
+    pub range: Option<String>,
 }
 
 impl SpaceState {
@@ -222,6 +238,9 @@ pub enum SpaceUpdate {
         name: String,
     },
     Notice(String),
+    /// A host turned your microphone off (`hostMute`); also sent when you enter a room that
+    /// mutes people on entering **(inferred: the web client has no other mute-on-enter code)**.
+    HostMuted,
     Error {
         code: String,
         message: String,
@@ -583,18 +602,44 @@ impl SpaceState {
         true
     }
 
-    fn broadcast(&self, b: BroadcastStarted) -> Vec<SpaceUpdate> {
+    fn broadcast(&mut self, b: BroadcastStarted) -> Vec<SpaceUpdate> {
+        let kind = match b.kind.as_deref() {
+            Some("screen") => BroadcastKind::Screen,
+            _ => BroadcastKind::Camera,
+        };
+        let id = b.id.clone().unwrap_or_else(|| b.host_user_id.clone());
+        self.broadcasts.retain(|x| x.id != id);
+        self.broadcasts.push(ActiveBroadcast {
+            id,
+            kind,
+            host_id: b.host_user_id.clone(),
+            presenter_ids: b.presenter_ids.clone(),
+            range: b.range.clone(),
+        });
         if self.is_me(&b.host_user_id) || b.presenter_ids.iter().any(|id| self.is_me(id)) {
-            return Vec::new();
+            return vec![SpaceUpdate::Changed];
         }
-        vec![SpaceUpdate::Broadcast {
-            kind: match b.kind.as_deref() {
-                Some("screen") => BroadcastKind::Screen,
-                _ => BroadcastKind::Camera,
+        vec![
+            SpaceUpdate::Broadcast {
+                kind,
+                sender_name: self.name_of(&b.host_user_id),
+                host_id: b.host_user_id,
             },
-            sender_name: self.name_of(&b.host_user_id),
-            host_id: b.host_user_id,
-        }]
+            SpaceUpdate::Changed,
+        ]
+    }
+
+    /// Census keys of the people presenting on camera: the web client turns their Floor voice
+    /// down to nothing, since the Broadcast carries it.
+    pub fn camera_presenters(&self) -> Vec<&str> {
+        self.broadcasts
+            .iter()
+            .filter(|b| b.kind == BroadcastKind::Camera)
+            .flat_map(|b| {
+                std::iter::once(b.host_id.as_str())
+                    .chain(b.presenter_ids.iter().map(String::as_str))
+            })
+            .collect()
     }
 
     fn session_message(
@@ -949,6 +994,17 @@ impl SpaceState {
             }
             ServerOp::PlaySound(data) => self.sound(data, now),
             ServerOp::BroadcastStarted(b) => self.broadcast(b),
+            ServerOp::BroadcastEnded(data) => {
+                let id = data.as_ref().and_then(|d| d["broadcastId"].as_str());
+                let before = self.broadcasts.len();
+                self.broadcasts.retain(|b| Some(b.id.as_str()) != id);
+                if self.broadcasts.len() == before {
+                    Vec::new()
+                } else {
+                    vec![SpaceUpdate::Changed]
+                }
+            }
+            ServerOp::HostMute(_) => vec![SpaceUpdate::HostMuted],
             ServerOp::Error(e) => vec![SpaceUpdate::Error {
                 code: e.code.unwrap_or_default(),
                 message: e.message.unwrap_or_default(),
@@ -1290,36 +1346,51 @@ mod tests {
                 &mut state,
                 r#"{"op":"broadcastStarted","data":{"id":"b1","type":"screen","hostUserId":"c-amy","presenterIds":["c-amy"],"range":"space"}}"#
             ),
-            vec![SpaceUpdate::Broadcast {
-                kind: BroadcastKind::Screen,
-                host_id: "c-amy".into(),
-                sender_name: Some("Amy".into()),
-            }]
+            vec![
+                SpaceUpdate::Broadcast {
+                    kind: BroadcastKind::Screen,
+                    host_id: "c-amy".into(),
+                    sender_name: Some("Amy".into()),
+                },
+                SpaceUpdate::Changed
+            ]
         );
         assert_eq!(
             frame(
                 &mut state,
                 r#"{"op":"broadcastStarted","data":{"id":"b2","type":"camera","hostUserId":"c-new"}}"#
             ),
-            vec![SpaceUpdate::Broadcast {
-                kind: BroadcastKind::Camera,
-                host_id: "c-new".into(),
-                sender_name: None,
-            }]
+            vec![
+                SpaceUpdate::Broadcast {
+                    kind: BroadcastKind::Camera,
+                    host_id: "c-new".into(),
+                    sender_name: None,
+                },
+                SpaceUpdate::Changed
+            ]
         );
-        assert!(
+        assert_eq!(
             frame(
                 &mut state,
                 r#"{"op":"broadcastStarted","data":{"id":"b3","type":"camera","hostUserId":"c-me"}}"#
-            )
-            .is_empty()
+            ),
+            vec![SpaceUpdate::Changed]
         );
-        assert!(
+        assert_eq!(
             frame(
                 &mut state,
                 r#"{"op":"broadcastStarted","data":{"id":"b4","type":"camera","hostUserId":"c-me-phone"}}"#
-            )
-            .is_empty()
+            ),
+            vec![SpaceUpdate::Changed]
+        );
+        assert_eq!(state.broadcasts.len(), 4);
+        assert_eq!(state.camera_presenters(), ["c-new", "c-me", "c-me-phone"]);
+        assert_eq!(
+            frame(
+                &mut state,
+                r#"{"op":"broadcastEnded","data":{"broadcastId":"b1"}}"#
+            ),
+            vec![SpaceUpdate::Changed]
         );
         assert!(
             frame(
@@ -1327,6 +1398,11 @@ mod tests {
                 r#"{"op":"broadcastEnded","data":{"broadcastId":"b1"}}"#
             )
             .is_empty()
+        );
+        assert_eq!(state.broadcasts.len(), 3);
+        assert_eq!(
+            frame(&mut state, r#"{"op":"hostMute"}"#),
+            vec![SpaceUpdate::HostMuted]
         );
     }
 

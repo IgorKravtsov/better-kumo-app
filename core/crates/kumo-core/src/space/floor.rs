@@ -16,8 +16,34 @@ use crate::ws::Entity;
 /// Depth of avatars: above floor furniture (elevation ≤ 7 in the templates seen), below
 /// overhead items (elevation 11 and up).
 pub const AVATAR_ELEVATION: f64 = 10.0;
-/// Default audio range when a Floor says `"room"`: the whole Zone (the web client uses 560).
+/// The range used when a Floor gives none, and the web client's reach for furniture on a
+/// `"room"` Floor.
 pub const ROOM_AUDIO_RANGE: f64 = 560.0;
+
+/// How far voices carry outside rooms (a Floor's `audioRange`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AudioRange {
+    /// World pixels from you.
+    Distance(f64),
+    /// `"room"`: everyone outside rooms on the Floor hears everyone else there.
+    Floor,
+}
+
+impl AudioRange {
+    fn parse(v: &Value) -> Option<Self> {
+        match v {
+            Value::String(s) if s == "room" => Some(AudioRange::Floor),
+            v => v.as_f64().map(AudioRange::Distance),
+        }
+    }
+
+    pub fn distance(self) -> Option<f64> {
+        match self {
+            AudioRange::Distance(d) => Some(d),
+            AudioRange::Floor => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Tile {
@@ -32,8 +58,7 @@ pub struct FloorInfo {
     pub name: String,
     pub width: f64,
     pub height: f64,
-    /// `None` when the Floor's range is `"room"` (you hear your whole Zone).
-    pub audio_range: Option<f64>,
+    pub audio_range: Option<AudioRange>,
     pub background: Option<Tile>,
     pub thumbnail: Option<String>,
     /// `privacySettings.type`: `open`, `password` (non-members type a password to enter) or
@@ -144,6 +169,10 @@ pub struct Avatar {
     pub is_self: bool,
     /// The census key of the person this one follows.
     pub following: Option<String>,
+    /// Sound turned off (the entity's `soundEnabled: false`): they hear nobody.
+    pub deafened: bool,
+    /// Their connection when it is weak (`networkThreshold`); `None` when fine or unknown.
+    pub network: Option<crate::call::NetworkQuality>,
 }
 
 /// Everything needed to draw the current Floor. Big collections sit behind `Arc` so a snapshot
@@ -237,7 +266,8 @@ impl FloorMap {
             .map(|(a, _)| a)
     }
 
-    /// People I can hear: same Zone, or both outside a Zone and within the audio range.
+    /// People I can hear, as the web client decides it (`permissions` bundle, `kn`): same
+    /// Zone, or both outside a Zone and within the audio range (anywhere on a `"room"` Floor).
     pub fn in_earshot(&self) -> Vec<&Avatar> {
         let Some(me) = self.me() else {
             return Vec::new();
@@ -245,12 +275,15 @@ impl FloorMap {
         let range = self
             .current_floor()
             .and_then(|f| f.audio_range)
-            .unwrap_or(ROOM_AUDIO_RANGE);
+            .unwrap_or(AudioRange::Distance(ROOM_AUDIO_RANGE));
         self.avatars_here()
             .filter(|a| !a.is_self)
             .filter(|a| match (&me.zone_id, &a.zone_id) {
                 (Some(mine), Some(theirs)) => mine == theirs,
-                (None, None) => (a.x - me.x).hypot(a.y - me.y) <= range,
+                (None, None) => match range {
+                    AudioRange::Floor => true,
+                    AudioRange::Distance(d) => (a.x - me.x).hypot(a.y - me.y) <= d,
+                },
                 _ => false,
             })
             .collect()
@@ -368,6 +401,13 @@ impl FloorMap {
             if let Some(t) = e.hand_raised_timestamp {
                 a.hand_raised = t > 0.0;
             }
+            if let Some(on) = e.sound_enabled {
+                a.deafened = !on;
+            }
+            if let Some(n) = &e.network_threshold {
+                a.network = crate::call::NetworkQuality::parse(n)
+                    .filter(|q| *q != crate::call::NetworkQuality::Good);
+            }
             if let Some(f) = &e.following_user_id {
                 a.following = f.clone().filter(|s| !s.is_empty());
             }
@@ -420,7 +460,7 @@ fn parse_floor(v: &Value) -> Option<FloorInfo> {
         name: v["displayName"].as_str().unwrap_or_default().to_string(),
         width: num(&v["width"]),
         height: num(&v["height"]),
-        audio_range: v["audioRange"].as_f64(),
+        audio_range: AudioRange::parse(&v["audioRange"]),
         background: tile(&v["backgroundType"], &v["backgroundData"]),
         thumbnail: v["thumbnails"]["large"]
             .as_str()
@@ -565,6 +605,29 @@ mod tests {
         let heard: Vec<&str> = map.in_earshot().iter().map(|a| a.id.as_str()).collect();
         assert_eq!(heard, vec!["amy"]);
         assert_eq!(map.avatar_at(352.0, 318.0, 40.0).unwrap().name, "Amy");
+    }
+
+    #[test]
+    fn a_room_range_floor_carries_voices_everywhere_outside_rooms() {
+        let mut map = FloorMap::default();
+        map.set_config(&json!({"rooms": [{"id": "f1", "audioRange": "room"}]}));
+        assert_eq!(map.floors[0].audio_range, Some(AudioRange::Floor));
+        map.apply_entities(&entities(json!([
+            {"id": "me", "type": "user", "self": true, "x": 0, "y": 0, "roomName": "f1"},
+            {"id": "far", "type": "user", "x": 5000, "y": 3000, "roomName": "f1",
+             "soundEnabled": false, "networkThreshold": "very-low"},
+            {"id": "inside", "type": "user", "x": 10, "y": 10, "roomName": "f1", "zoneId": "z1"}
+        ])));
+        let heard: Vec<&str> = map.in_earshot().iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(heard, vec!["far"]);
+        let far = &map.avatars["far"];
+        assert!(far.deafened);
+        assert_eq!(far.network, Some(crate::call::NetworkQuality::VeryLow));
+        map.apply_entities(&entities(json!([
+            {"id": "far", "soundEnabled": true, "networkThreshold": "good"}
+        ])));
+        assert!(!map.avatars["far"].deafened);
+        assert_eq!(map.avatars["far"].network, None);
     }
 
     #[test]

@@ -763,3 +763,19 @@ async fn a_desktop_retry_hands_off_again_and_renews_the_new_lease() {
     settle().await;
     assert_eq!(h.relay.reclaims(), ["lease-2"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_call_reports_its_network_quality_while_joined() {
+    use kumo_core::call::NetworkQuality;
+    let h = Harness::new();
+    h.joined_office().await;
+    assert_eq!(h.view().network, None);
+    let before = h.changes();
+    h.media.sink(1).network(NetworkQuality::Low);
+    settle().await;
+    assert_eq!(h.view().network, Some(NetworkQuality::Low));
+    assert_eq!(h.changes(), before + 1);
+    h.app.leave();
+    settle().await;
+    assert_eq!(h.view().network, None);
+}

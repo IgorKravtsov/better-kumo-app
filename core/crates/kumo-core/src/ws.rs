@@ -329,6 +329,23 @@ pub enum ClientOp {
         )]
         calendar_event: Option<crate::calendar::CensusCalendarEvent>,
     },
+    /// Turns your sound off or back on ("Sound" in the dock). The web client sends the current
+    /// `soundEnabled` as `isDeafened` (a toggle); the server answers with your entity's new
+    /// `soundEnabled`.
+    DeafenSelf {
+        #[serde(rename = "isDeafened")]
+        is_deafened: bool,
+    },
+    /// Mutes someone's microphone (members and up; "Mute" on a profile card). They get
+    /// `hostMute`.
+    MuteParticipant {
+        /// Their census id.
+        #[serde(rename = "mutedId")]
+        muted_id: String,
+    },
+    /// Your connection as the call measures it: `good`, `low` or `very-low`
+    /// ([`crate::call::NetworkQuality::wire`]); others see it as your `networkThreshold`.
+    SetNetworkThreshold(String),
     /// Lets someone waiting at the door in, or not (admins).
     HandlePendingAccessRequest {
         action: AccessDecision,
@@ -416,6 +433,10 @@ pub struct Entity {
     pub avatar_url: Option<String>,
     pub emoji: Option<String>,
     pub hand_raised_timestamp: Option<f64>,
+    /// `false` while the person has turned their sound off (deafened).
+    pub sound_enabled: Option<bool>,
+    /// `good`, `low` or `very-low`, from their call's packet loss.
+    pub network_threshold: Option<String>,
     /// Whom this person follows: absent leaves it as it was, `null` means nobody.
     #[serde(default, deserialize_with = "present")]
     pub following_user_id: Option<Option<String>>,
@@ -454,6 +475,9 @@ pub struct BroadcastStarted {
     pub host_user_id: String,
     #[serde(default)]
     pub presenter_ids: Vec<String>,
+    /// `room` (the Floor) or `space`; who sees and hears it.
+    #[serde(default)]
+    pub range: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -613,6 +637,29 @@ mod tests {
             ClientOp::RefreshDailyToken.to_frame(),
             r#"{"op":"refreshDailyToken"}"#
         );
+    }
+
+    #[test]
+    fn call_ops_match_the_web_client() {
+        round_trip(
+            ClientOp::DeafenSelf { is_deafened: true },
+            r#"{"op":"deafenSelf","data":{"isDeafened":true}}"#,
+        );
+        round_trip(
+            ClientOp::MuteParticipant {
+                muted_id: "c-amy".into(),
+            },
+            r#"{"op":"muteParticipant","data":{"mutedId":"c-amy"}}"#,
+        );
+        round_trip(
+            ClientOp::SetNetworkThreshold("very-low".into()),
+            r#"{"op":"setNetworkThreshold","data":"very-low"}"#,
+        );
+        let e: Entity =
+            serde_json::from_str(r#"{"id":"c1","soundEnabled":false,"networkThreshold":"low"}"#)
+                .unwrap();
+        assert_eq!(e.sound_enabled, Some(false));
+        assert_eq!(e.network_threshold.as_deref(), Some("low"));
     }
 
     fn round_trip(op: ClientOp, frame: &str) {
@@ -836,6 +883,7 @@ mod tests {
                 kind: Some("screen".into()),
                 host_user_id: "c-amy".into(),
                 presenter_ids: vec!["c-amy".into()],
+                range: Some("space".into()),
             })
         );
         assert!(matches!(
