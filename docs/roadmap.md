@@ -223,13 +223,13 @@ milestone is usable on its own.
 - [x] Chat on `ChatEngine`: conversation list with filters, search, unread and mention badges; messages from the
       cache at once, day separators, grouping, Markdown, mentions, photos and GIFs, files, reactions (quick set),
       threads, edit, delete, typing, load older, frozen channels.
-- [ ] Composer: multi-line editor, `@mention` autocomplete, emoji picker, pasting and dropping images and files.
+- [x] Composer: multi-line editor, `@mention` autocomplete, emoji picker, pasting and dropping images and files.
 - [x] People: everyone in the space by Floor and room, search, Message / Go to / Follow / Nudge.
 - [x] Status: Available / Away / Focusing with a message; emotes.
 - [x] Notifications: DMs, mentions, nudges, knocks, Public and Nearby Chat, Floor entries (each switchable); system
       notifications while the window is in the background, in-app toasts otherwise.
 - [ ] Tray icon with unread count and status, start at login, close to tray, single instance.
-- [ ] Message sounds, per the official app's sound settings.
+- [x] Message sounds, per the official app's sound settings.
 
 ## D2. The Floor (map)
 
