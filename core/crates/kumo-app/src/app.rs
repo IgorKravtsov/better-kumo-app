@@ -2069,8 +2069,22 @@ impl App {
             }
             SpaceUpdate::Notice(text) => self.toast(text, ""),
             SpaceUpdate::HostMuted => {
+                // The web client turns the microphone off without a word; Kumo says why.
                 self.backend.calls.set_mic(false);
-                self.toast("You were muted", "A host turned your microphone off.");
+                let room = match &self.screen {
+                    Screen::Main(m) => m.office.map.me().and_then(|me| {
+                        let zone = m.office.map.zones.get(me.zone_id.as_ref()?)?;
+                        zone.mute_on_enter.then(|| zone.name.clone())
+                    }),
+                    _ => None,
+                };
+                match room {
+                    Some(name) => self.toast(
+                        "You were muted",
+                        format!("{name} mutes people as they enter. Turn your mic on when you want to talk."),
+                    ),
+                    None => self.toast("You were muted", "A host turned your microphone off."),
+                }
             }
             SpaceUpdate::Error { code, message } => {
                 let password = matches!(

@@ -95,6 +95,9 @@ pub struct ZoneShape {
     pub width: f64,
     pub height: f64,
     pub open: bool,
+    /// "Mute users automatically when entering Room" (`muteOnEnter`). The web client has no
+    /// code for it: the server mutes whoever enters (presumably with `hostMute`).
+    pub mute_on_enter: bool,
     pub background: Option<Tile>,
     pub walls: Vec<Wall>,
 }
@@ -517,6 +520,7 @@ fn parse_zone(id: &str, v: &Value) -> Option<ZoneShape> {
         width: num(&v["width"]),
         height: num(&v["height"]),
         open: v["status"].as_str() != Some("closed"),
+        mute_on_enter: v["muteOnEnter"].as_bool().unwrap_or(false),
         background: tile(&v["backgroundType"], &v["backgroundData"]),
         walls,
     })
@@ -568,7 +572,7 @@ mod tests {
         }]}));
         map.apply_zones(&json!({"created": {"z1": {
             "id": "z1", "x": 100, "y": 200, "width": 600, "height": 400, "status": "open",
-            "displayName": "Rose Office", "type": "office",
+            "displayName": "Rose Office", "type": "office", "muteOnEnter": true,
             "wallSegments": [{"id": "w1", "x": 0, "y": 120, "width": 40, "height": 280,
                 "textureUrl": "https://a/w.png", "orientation": "corner", "behavior": {"type": "none"}}]
         }}}));
@@ -597,6 +601,7 @@ mod tests {
         let zone = &map.zones["z1"];
         assert_eq!((zone.walls[0].x, zone.walls[0].y), (100.0, 320.0));
         assert!(zone.walls[0].corner);
+        assert!(zone.mute_on_enter);
         assert_eq!(map.zone_at(150.0, 250.0).unwrap().name, "Rose Office");
         assert_eq!(
             map.furniture[0].depth(4000.0),
