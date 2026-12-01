@@ -3,6 +3,8 @@
 #   curl -fsSL https://igorkravtsov.github.io/better-kumo-app/kumo-mcp.sh | sh -s -- --url http://<host>:8788/mcp
 set -eu
 
+# Everything runs from the last line, so a download cut short through `| sh` runs nothing.
+main() {
 REPO="IgorKravtsov/better-kumo-app"
 url=""
 version=""
@@ -102,3 +104,6 @@ if [ -n "$url" ]; then
     fail "kumo-mcp is installed, but there is no terminal to ask for the token. Run: $dir/kumo-mcp save-remote --url '$url'"
   fi
 fi
+}
+
+main "$@"
