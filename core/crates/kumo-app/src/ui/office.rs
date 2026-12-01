@@ -121,6 +121,89 @@ fn camera_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
     )
 }
 
+fn gallery_item<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message> {
+    let hint = call_hint(app);
+    dock_item(
+        Icon::LayoutGrid,
+        "Gallery",
+        if hint.is_none() {
+            t().foreground
+        } else {
+            t().subtle
+        },
+        hint.is_none().then_some(Message::ToggleGallery),
+        m.gallery,
+        hint,
+        compact,
+    )
+}
+
+/// Everyone in the call as tiles: their video, or their photo, with name and mic.
+fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    const W: f32 = 200.0;
+    const H: f32 = 150.0;
+    let tiles = app.call.tiles.iter().filter(|t| t.in_call).map(|tile| {
+        let picture: Element<_> = match m.videos.get(&tile.key) {
+            Some(video) => iced::widget::image(video.clone())
+                .width(W)
+                .height(H)
+                .content_fit(iced::ContentFit::Cover)
+                .border_radius(8)
+                .into(),
+            None => container(crate::ui::widgets::avatar(
+                &app.images,
+                &tile.avatar,
+                &tile.name,
+                72.0,
+            ))
+            .center_x(W)
+            .center_y(H)
+            .into(),
+        };
+        let mic = icon(
+            if tile.mic_on { Icon::Mic } else { Icon::MicOff },
+            14.0,
+            if tile.mic_on {
+                t().foreground
+            } else {
+                t().destructive
+            },
+        );
+        let name = row![
+            mic,
+            text(&tile.name)
+                .size(theme::TEXT_SM)
+                .wrapping(text::Wrapping::None)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let speaking = tile.speaking;
+        container(column![picture, name].spacing(6).width(W))
+            .padding(6)
+            .style(move |_: &iced::Theme| container::Style {
+                background: Some(t().card.into()),
+                border: iced::Border {
+                    color: if speaking {
+                        Color::from_rgb(0.18, 0.75, 0.38)
+                    } else {
+                        t().border
+                    },
+                    width: if speaking { 2.0 } else { 1.0 },
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into()
+    });
+    let grid = iced::widget::row(tiles).spacing(10).wrap();
+    opaque(
+        container(scrollable(grid).spacing(4))
+            .padding(12)
+            .max_width(4.0 * (W + 22.0) + 24.0)
+            .style(theme::popover(1.0)),
+    )
+}
+
 fn present_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
     let hint = call_hint(app);
     let on = hint.is_none() && app.backend.calls.sharing_screen();
@@ -458,15 +541,7 @@ fn map_view<'a>(
                 Some(SOON),
                 compact
             ),
-            dock_item(
-                Icon::LayoutGrid,
-                "Gallery",
-                off,
-                None,
-                false,
-                Some(SOON),
-                compact
-            ),
+            gallery_item(app, m, compact),
             dock_item(
                 Icon::PictureInPictureTwo,
                 "Pop-out",
@@ -522,6 +597,21 @@ fn map_view<'a>(
                 .padding(14)
                 .align_x(alignment::Horizontal::Right)
                 .align_y(alignment::Vertical::Bottom)
+                .into(),
+        );
+    }
+    if m.gallery && app.call.phase == kumo_core::call::CallPhase::Joined {
+        layers.push(
+            container(gallery(app, m))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 64.0,
+                    bottom: 96.0,
+                    left: 24.0,
+                    right: 24.0,
+                })
+                .center_x(Length::Fill)
                 .into(),
         );
     }

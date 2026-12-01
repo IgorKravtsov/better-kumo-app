@@ -276,6 +276,8 @@ pub struct Main {
     pub typing: HashMap<String, Vec<String>>,
     // Floor extras
     pub prompts: Vec<Prompt>,
+    /// The call's gallery over the map (the dock's Gallery).
+    pub gallery: bool,
     next_prompt: u64,
     pub password: Option<PasswordPrompt>,
     pending_join: Option<PendingJoin>,
@@ -333,6 +335,7 @@ impl Main {
             thread: None,
             typing: HashMap::new(),
             prompts: Vec::new(),
+            gallery: false,
             next_prompt: 0,
             password: None,
             pending_join: None,
@@ -492,6 +495,7 @@ pub enum Message {
     ToggleStartAtLogin,
     ToggleMic,
     VideoTick,
+    ToggleGallery,
     MicDevice(String),
     SpeakerDevice(String),
     ToggleCamera,
@@ -780,6 +784,38 @@ impl App {
             let scroll_to_avatars = show.contains("avatars");
             if scroll_to_avatars {
                 main.settings_dialog.go_mut(true, now);
+            }
+            if show.contains("gallery") {
+                // A made-up call with the demo's people in earshot.
+                use kumo_core::call::{CallPhase, CallTile, CallView};
+                let tiles = main
+                    .office
+                    .map
+                    .in_earshot()
+                    .into_iter()
+                    .chain(main.office.map.me())
+                    .enumerate()
+                    .map(|(i, a)| CallTile {
+                        key: a.id.clone(),
+                        participant_id: Some(a.id.clone()),
+                        name: a.name.clone(),
+                        avatar: a.avatar_url.clone(),
+                        presence: kumo_core::desktop::Presence::Offline,
+                        is_local: a.is_self,
+                        in_call: true,
+                        mic_on: i % 2 == 0,
+                        has_camera: false,
+                        has_screen: false,
+                        speaking: i == 0,
+                    })
+                    .collect();
+                self.call = CallView {
+                    phase: CallPhase::Joined,
+                    tiles,
+                    ..CallView::idle()
+                };
+                self.settings.join_calls = true;
+                main.gallery = true;
             }
             self.screen = Screen::Main(Box::new(main));
             if scroll_to_avatars {
@@ -1086,6 +1122,11 @@ impl App {
             Message::KeepBetterKumo => self.better_kumo_conflict = false,
             Message::ToggleMic => self.backend.calls.set_mic(!self.call.mic_on),
             Message::VideoTick => self.update_videos(),
+            Message::ToggleGallery => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.gallery = !m.gallery;
+                }
+            }
             Message::MicDevice(name) => {
                 self.backend
                     .calls
