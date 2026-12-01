@@ -167,11 +167,23 @@ fn place(
         })
         .unwrap_or(fallback);
     let (area, k) = (display.area, display.scale);
-    // On a display smaller than the minimum (1280x720 at 200%), fitting wins.
-    let fit = |want: f64, room: f64, min: f64| want.min(room).max(min.min(room));
+    // On a display smaller than the minimum (1280x720 at 200%) fitting wins, down to the size
+    // `show` restores, so what is saved here opens the same.
+    let fit =
+        |want: f64, room: f64, min: f64, floor: f64| want.min(room).max(min.min(room).max(floor));
     let inner = LogicalSize::new(
-        fit(inner.width, (area.width - frame.0) / k - 40.0, min.width),
-        fit(inner.height, (area.height - frame.1) / k - 80.0, min.height),
+        fit(
+            inner.width,
+            (area.width - frame.0) / k - 40.0,
+            min.width,
+            SMALLEST.width,
+        ),
+        fit(
+            inner.height,
+            (area.height - frame.1) / k - 80.0,
+            min.height,
+            SMALLEST.height,
+        ),
     );
     let (width, height) = (inner.width * k + frame.0, inner.height * k + frame.1);
     let clamp = |at: f64, start: f64, room: f64, len: f64| at.min(start + room - len).max(start);
@@ -657,6 +669,14 @@ mod tests {
                 main
             ),
             (rect(40.0, 0.0, 1472.0, 900.0), size(1472.0, 900.0))
+        );
+        let tiny = Display {
+            area: rect(0.0, 0.0, 600.0, 400.0),
+            scale: 2.0,
+        };
+        assert_eq!(
+            place(tiny.area, no_frame, size(880.0, 640.0), MIN, &[tiny], tiny),
+            (rect(0.0, 0.0, 640.0, 480.0), size(320.0, 240.0))
         );
         let small = Display {
             area: rect(0.0, 0.0, 1280.0, 720.0),
