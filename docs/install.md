@@ -1000,6 +1000,49 @@ To build it yourself: `cargo run --release -p kumo-app`
 in `core/`, or `scripts/build-kumo-macos.sh`, `scripts/build-kumo-windows.sh`, `scripts/build-kumo-linux.sh` for the
 packages.
 
+### 6.9 Kumo in a web browser
+
+The same Kumo also runs in a browser tab: kumo-app compiled to WebAssembly, drawing with WebGL2. It is a static
+folder (`index.html`, `kumo.js`, `kumo_bg.wasm`) that talks to Kumospace, Firebase and Sendbird directly from the
+page; there is no server part.
+
+**Build and open it** (from the repository):
+
+```sh
+rustup target add wasm32-unknown-unknown
+rustup component add llvm-tools          # llvm-ar: SQLite's C is compiled to wasm
+cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' core/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" --locked
+scripts/build-kumo-web.sh                # → dist/kumo-web/ (wasm-opt from binaryen shrinks it when installed)
+python3 -m http.server -d dist/kumo-web 8080
+```
+
+Then open <http://localhost:8080/>. <http://localhost:8080/?demo> opens a made-up demo Floor and chat without
+signing in or connecting (`&KUMO_DEMO_SHOW=settings`, `&KUMO_DEMO_OPEN=demo-general` and the other `KUMO_DEMO_*`
+switches work as query parameters). It needs a browser with WebAssembly and WebGL2 (any current Chrome, Edge,
+Firefox or Safari). Any static web server works; serve `.wasm` as `application/wasm` and compressed (about 6 MB
+gzip, 4 MB brotli for 17 MB).
+
+**What works:** signing in with a password, with a `kumospace://login` link, or as a guest with an invite link; the
+Floor, walking, people, statuses, rooms, chats and threads, reactions, search, notifications (the browser asks the
+first time), sounds, the calendar, profile and space settings. The tab's title shows the unread count and your
+status. The sign-in, settings and theme stay in the browser's storage for this site; the chat cache is in memory and
+syncs again on reload.
+
+**Not in the browser (yet):**
+- **Calls** (audio, video, screen sharing): Mic and Camera say so. Use the desktop Kumo for calls.
+- Better Kumo's Relay (phones, AI agents, webhooks, meetings), start at login, idle detection, the updater (the page
+  is the update) and the tray: desktop only.
+- Choosing a photo or file from disk and pasting files or pictures (dropping text and pasting text work).
+- Colour emoji are drawn only where the bundled fonts have them.
+- **Sign in with the browser** (Google, Microsoft, SSO) cannot come back to a page: copy the `kumospace://login` link
+  from a signed-in device instead.
+- The Office WebSocket (`wss://ws.kumospace.com`) authenticates with the ID token in its URL, and the desktop Kumo,
+  which sends no `Origin`, is accepted; whether the server refuses a page served from another site than
+  kumospace.com has not been tried. If the Office never connects from your address, that is why.
+
+**GitHub Pages:** release.yml can publish each release under `/kumo/` of the repository's Pages site. Turn it on
+with Settings → Pages → Source **GitHub Actions** and the repository variable `KUMO_WEB_PAGES` = `true`.
+
 ## 7. Notifications
 
 ### 7.1 Choose what reaches you
