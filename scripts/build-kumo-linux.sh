@@ -39,13 +39,15 @@ install -Dm644 "$ROOT/LICENSE" "$ROOTFS/usr/share/doc/kumo/copyright"
 mkdir -p "$ROOTFS/DEBIAN"
 # The program links only libc; winit and wgpu load the rest at run time (dlopen), so
 # dpkg-shlibdeps can't see them. scripts/check-kumo-linux.sh checks that these bring every one.
-# Vulkan or EGL drive the GPU; without them Kumo draws in software.
+# Vulkan or EGL drive the GPU; without them Kumo draws in software. ALSA and GLib name the real packages
+# (t64 on Ubuntu 24.04+, versioned before): an unversioned `libasound2` lets apt pick liboss4-salsa-asound2,
+# which lacks symbols Kumo links.
 cat > "$ROOTFS/DEBIAN/control" <<CONTROL
 Package: kumo
 Version: $VERSION
 Architecture: $DEB_ARCH
 Maintainer: Igor Kravtsov <86327720+IgorKravtsov@users.noreply.github.com>
-Depends: libc6, libgcc-s1, libglib2.0-0, libasound2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6
+Depends: libc6, libgcc-s1, libglib2.0-0t64 | libglib2.0-0 (>= 2.56), libasound2t64 | libasound2 (>= 1.1), libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6
 Recommends: libvulkan1, libegl1, libwayland-egl1, mesa-vulkan-drivers, libegl-mesa0
 Section: net
 Priority: optional
