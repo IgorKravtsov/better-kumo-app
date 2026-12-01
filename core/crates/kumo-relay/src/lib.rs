@@ -36,6 +36,9 @@ use kumo_core::desktop::{DesktopState, PageError};
 use kumo_core::events::{EventsPage, MessageScope, OfficeEvent, WatchRules, Who};
 use kumo_core::http::{build_http_client, now_ms};
 use kumo_core::{Auth, AuthSession, FileSessionStore, FirebaseAuth, KumoApi, KumoConfig};
+pub use kumo_meetings::MeetingPage;
+/// The meetings script's version, which an app answering it itself checks for.
+pub use kumo_meetings::page::PAGE_VERSION as MEETING_PAGE_VERSION;
 use kumo_meetings::{MeetingEntry, Meetings, MeetingsConfig, MeetingsStatus};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -1176,14 +1179,23 @@ pub async fn run_without_desktop(
 }
 
 /// The Relay inside an app that is itself the Kumospace client and answers the Desktop
-/// bridge's page calls from its own state (Kumo): phones see and steer that app's avatar.
+/// bridge's page calls from its own state (Kumo): phones see and steer that app's avatar. With
+/// `meetings`, that app also answers the meetings script (`window.__kumoMeet`) from its own call,
+/// and meetings are recorded and transcribed from it.
 pub async fn run_with_page(
     path: &Path,
     shutdown: impl Future<Output = ()> + Send + 'static,
     on_ready: impl FnOnce(Arc<Relay>),
     page: Arc<dyn desktop::DevTools>,
+    meetings: Option<Arc<dyn MeetingPage>>,
 ) -> anyhow::Result<()> {
-    run_with(path, shutdown, on_ready, DesktopSource::Page(page)).await
+    run_with(
+        path,
+        shutdown,
+        on_ready,
+        DesktopSource::Page { page, meetings },
+    )
+    .await
 }
 
 /// Where the Desktop bridge reads the office from.
@@ -1191,8 +1203,11 @@ enum DesktopSource {
     /// relay.toml's `desktop_cdp`: the Kumospace desktop app over DevTools.
     Config,
     None,
-    /// An app answering the page calls itself; it has no Daily tracks to record meetings from.
-    Page(Arc<dyn desktop::DevTools>),
+    /// An app answering the page calls itself, and the meetings script's when it records.
+    Page {
+        page: Arc<dyn desktop::DevTools>,
+        meetings: Option<Arc<dyn MeetingPage>>,
+    },
 }
 
 async fn run_with(
@@ -1230,9 +1245,9 @@ async fn run_with(
         .context("Kumospace returned the space without a uid")?
         .to_string();
 
-    let page = match source {
-        DesktopSource::Page(page) => Some(page),
-        _ => None,
+    let (page, meeting_page) = match source {
+        DesktopSource::Page { page, meetings } => (Some(page), meetings),
+        _ => (None, None),
     };
     let from_page = page.is_some();
     let desktop = match page {
@@ -1253,10 +1268,13 @@ async fn run_with(
         config_path: Some(path.to_path_buf()),
         agents_path: kumo_core::desktop::AgentAccess::default_path(),
         watch_path: WatchRules::default_path(),
-        meetings: desktop
-            .as_ref()
-            .filter(|_| !from_page)
-            .map(|d| meetings::for_desktop(&config, d)),
+        meetings: match meeting_page {
+            Some(page) => Some(meetings::with_page(&config, page)),
+            None => desktop
+                .as_ref()
+                .filter(|_| !from_page)
+                .map(|d| meetings::for_desktop(&config, d)),
+        },
         desktop,
     });
     relay.access.wait_for_phone(config.waiting_for_phone());
