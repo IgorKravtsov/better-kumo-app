@@ -5,7 +5,9 @@
 //! with the labels.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Action, Cache, Fill, Frame, Geometry, Path, Stroke, Text};

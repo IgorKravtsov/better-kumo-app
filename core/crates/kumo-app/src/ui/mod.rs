@@ -11,7 +11,7 @@ pub mod sidebar;
 pub mod sign_in;
 pub mod widgets;
 
-use std::time::Instant;
+use web_time::Instant;
 
 use iced::widget::{Space, button, column, container, float, mouse_area, opaque, row, stack, text};
 use iced::{Alignment, Element, Length, Padding, Vector, alignment};

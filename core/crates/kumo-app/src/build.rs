@@ -424,7 +424,7 @@ impl App {
                 }
             }
             Msg::OpenLink(url) => {
-                let _ = open::that_detached(url);
+                crate::os::open_url(url);
             }
             Msg::CloseShown => m.shown = None,
         }
@@ -563,7 +563,7 @@ impl App {
         }
         match furniture::interaction(&f) {
             Interaction::Link { url } => {
-                let _ = open::that_detached(url);
+                crate::os::open_url(url);
             }
             Interaction::Image { url } => {
                 m.shown = Some(Shown { id, pushed: false });

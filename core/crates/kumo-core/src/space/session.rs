@@ -303,7 +303,7 @@ pub const SENDER_KEYS: &[&str] = &[
     "entityId",
 ];
 
-pub trait SpaceListener: Send + Sync {
+pub trait SpaceListener: crate::platform::MaybeSend + crate::platform::MaybeSync {
     fn on_space(&self, update: SpaceUpdate);
 }
 

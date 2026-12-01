@@ -38,6 +38,7 @@ impl TrayState {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 
 /// A tray icon is showing, so a closed window can still be brought back.
@@ -45,9 +46,11 @@ pub fn available() -> bool {
     AVAILABLE.load(Ordering::Relaxed)
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const ICON_PNG: &[u8] = include_bytes!("../../../../packaging/kumo/linux/kumo-64.png");
 
 /// Kumo's icon as RGBA, with a red dot in the top right corner while something is unread.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn icon_rgba(unread: bool) -> (Vec<u8>, u32, u32) {
     let Ok(img) = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png) else {
         return (vec![0; 4 * 32 * 32], 32, 32);
@@ -77,17 +80,37 @@ fn icon_rgba(unread: bool) -> (Vec<u8>, u32, u32) {
     (img.into_raw(), w, h)
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const STATUSES: [(&str, Availability); 3] = [
     ("available", Availability::Available),
     ("away", Availability::Away),
     ("focusing", Availability::Focusing),
 ];
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn label(a: Availability) -> &'static str {
     crate::theme::availability_label(a.as_str())
 }
 
 pub use platform::Tray;
+
+/// The browser has no tray: the tab's title carries the unread count and the status.
+#[cfg(target_arch = "wasm32")]
+mod platform {
+    use super::TrayState;
+
+    pub struct Tray;
+
+    impl Tray {
+        pub fn new() -> Option<Self> {
+            Some(Self)
+        }
+
+        pub fn set(&mut self, state: &TrayState) {
+            crate::web::set_title(&state.tooltip());
+        }
+    }
+}
 
 #[cfg(any(target_os = "macos", windows))]
 mod platform {
@@ -185,7 +208,7 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))]
 mod platform {
     use ksni::TrayMethods;
     use ksni::menu::{CheckmarkItem, StandardItem};

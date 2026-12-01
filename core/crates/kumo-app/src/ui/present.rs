@@ -2,7 +2,7 @@
 //! stamps (the web client's pointer sharing), the dock's Record, who else is recording, and
 //! the space's recordings.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Action, Frame, Geometry, Path, Stroke};

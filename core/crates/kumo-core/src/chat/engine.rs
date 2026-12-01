@@ -88,7 +88,7 @@ pub struct IncomingMessage {
     pub channel_is_open: bool,
 }
 
-pub trait ChatListener: Send + Sync {
+pub trait ChatListener: crate::platform::MaybeSend + crate::platform::MaybeSync {
     fn on_event(&self, event: ChatEvent);
 }
 

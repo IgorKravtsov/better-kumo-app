@@ -553,19 +553,19 @@ impl OfficeCallSource for Office {
 struct NoRelay;
 
 impl RelayCalls for NoRelay {
-    fn handoff(&self) -> futures_util::future::BoxFuture<'static, Result<Grant, HandoffFailure>> {
+    fn handoff(&self) -> kumo_core::platform::BoxFuture<'static, Result<Grant, HandoffFailure>> {
         Box::pin(async { Err(HandoffFailure::Unreachable) })
     }
 
-    fn renew(&self, _: String) -> futures_util::future::BoxFuture<'static, RenewOutcome> {
+    fn renew(&self, _: String) -> kumo_core::platform::BoxFuture<'static, RenewOutcome> {
         Box::pin(async { RenewOutcome::Unreachable })
     }
 
-    fn reclaim(&self, _: String) -> futures_util::future::BoxFuture<'static, ()> {
+    fn reclaim(&self, _: String) -> kumo_core::platform::BoxFuture<'static, ()> {
         Box::pin(async {})
     }
 
-    fn zone(&self) -> futures_util::future::BoxFuture<'static, Option<CallZone>> {
+    fn zone(&self) -> kumo_core::platform::BoxFuture<'static, Option<CallZone>> {
         Box::pin(async { None })
     }
 }

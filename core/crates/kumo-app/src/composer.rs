@@ -311,6 +311,7 @@ pub fn load_file(path: &Path) -> Result<Attachment, String> {
 
 /// What Cmd/Ctrl+V pastes into the composer.
 #[derive(Debug, Clone)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub enum Clip {
     /// Files copied in the file manager, or a copied picture (a screenshot) as PNG.
     Files(Vec<Result<Attachment, String>>),
@@ -322,6 +323,14 @@ pub enum Clip {
 
 /// Reads the clipboard: files first, then text (an app that copies text often adds a picture
 /// of it too), then a picture. Blocking; run it off the UI thread.
+#[cfg(target_arch = "wasm32")]
+pub fn read_clipboard() -> Clip {
+    Clip::Unavailable
+}
+
+/// Reads the clipboard: files first, then text (an app that copies text often adds a picture
+/// of it too), then a picture. Blocking; run it off the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_clipboard() -> Clip {
     let Ok(mut clipboard) = arboard::Clipboard::new() else {
         return Clip::Unavailable;
@@ -343,6 +352,7 @@ pub fn read_clipboard() -> Clip {
 }
 
 /// A copied picture (RGBA) as a PNG attachment.
+#[cfg(not(target_arch = "wasm32"))]
 fn png(width: usize, height: usize, rgba: Vec<u8>) -> Result<Attachment, String> {
     let rgba = image::RgbaImage::from_raw(width as u32, height as u32, rgba)
         .ok_or("the copied picture could not be read")?;

@@ -3,7 +3,9 @@
 //! own recordings. The wire formats live in `kumo_core::{space::pointer, recording}` and
 //! `kumo_daily::recording`; this is the app's state and behaviour around them.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use iced::Task;
 use iced::widget::image::Handle;
@@ -311,7 +313,7 @@ impl App {
                 task = Task::perform(backend.recording_link(id), |r| Msg::DownloadLink(r).into());
             }
             Msg::DownloadLink(Ok(url)) => {
-                let _ = open::that_detached(url);
+                crate::os::open_url(url);
             }
             Msg::DownloadLink(Err(e)) => {
                 toast = Some(("Could not retrieve download link".into(), e));

@@ -1,7 +1,9 @@
 //! Motion, after T3 Code: surfaces that slide or pop in use its "drawer" curve,
 //! `cubic-bezier(0.32, 0.72, 0, 1)`, over ~200 ms.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use iced::animation::{Animation, Easing};
 

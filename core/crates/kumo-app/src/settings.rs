@@ -1,5 +1,6 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -119,18 +120,37 @@ impl Default for Settings {
     }
 }
 
+/// The settings' key in the browser's `localStorage`.
+#[cfg(target_arch = "wasm32")]
+const STORAGE_KEY: &str = "kumo.settings";
+
 impl Settings {
-    pub fn path(dir: &Path) -> PathBuf {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn path(dir: &Path) -> std::path::PathBuf {
         dir.join("settings.json")
     }
 
     pub fn load(dir: &Path) -> Self {
-        fs::read_to_string(Self::path(dir))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
+        #[cfg(target_arch = "wasm32")]
+        let text = {
+            let _ = dir;
+            crate::web::load(STORAGE_KEY)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let text = fs::read_to_string(Self::path(dir)).ok();
+        text.and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
 
+    /// The browser keeps them in `localStorage`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn save(&self, _: &Path) {
+        if let Ok(text) = serde_json::to_string(self) {
+            crate::web::store(STORAGE_KEY, &text);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&self, dir: &Path) {
         if fs::create_dir_all(dir).is_err() {
             return;

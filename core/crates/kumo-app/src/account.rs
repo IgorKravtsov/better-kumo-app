@@ -5,7 +5,9 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use iced::Task;
 use iced::widget::image::Handle;
@@ -387,7 +389,7 @@ impl App {
             Msg::PickPhoto => {
                 return Task::perform(
                     async {
-                        tokio::task::spawn_blocking(crate::pick::image)
+                        crate::os::blocking(crate::pick::image)
                             .await
                             .map_err(|e| e.to_string())?
                     },
@@ -549,7 +551,7 @@ impl App {
             Msg::PickCsv => {
                 return Task::perform(
                     async {
-                        tokio::task::spawn_blocking(crate::pick::csv)
+                        crate::os::blocking(crate::pick::csv)
                             .await
                             .unwrap_or(Ok(None))
                     },
@@ -755,7 +757,7 @@ impl App {
             }
             MeetingTarget::Floor(f) => m.join_floor(&backend, f, None, None),
             MeetingTarget::KumospaceUrl(url) | MeetingTarget::Video(url) => {
-                let _ = open::that_detached(url);
+                crate::os::open_url(url);
             }
         }
     }
@@ -764,7 +766,7 @@ impl App {
 fn open_photo(path: PathBuf) -> Task<Message> {
     Task::perform(
         async move {
-            tokio::task::spawn_blocking(move || load_photo(&path))
+            crate::os::blocking(move || load_photo(&path))
                 .await
                 .map_err(|e| e.to_string())?
         },

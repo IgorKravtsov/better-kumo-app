@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use iced::animation::Animation;
 use iced::keyboard::{self, Key, key::Named};
@@ -733,7 +735,7 @@ impl App {
         crate::look::set(&app.settings.avatar);
         let task = app.after_sign_in();
         let (_, open) = window::open(crate::window());
-        let first_check = Task::perform(tokio::time::sleep(crate::updater::FIRST_CHECK), |_| {
+        let first_check = Task::perform(crate::os::sleep(crate::updater::FIRST_CHECK), |_| {
             Message::UpdateCheck(false)
         });
         (
@@ -825,20 +827,20 @@ impl App {
                 guest: None,
             };
             let mut office = crate::demo::load(&dir);
-            if std::env::var("KUMO_DEMO_SHOW").is_ok_and(|s| s.contains("extras")) {
+            if crate::os::env("KUMO_DEMO_SHOW").is_some_and(|s| s.contains("extras")) {
                 crate::demo::call_extras(&mut office);
             }
             self.backend.start_demo(office);
             let mut main = Main::new(space, self.settings.zoom);
             main.self_id = crate::demo::SELF_ID.into();
             main.channels = crate::demo::channels();
-            if let Ok(url) = std::env::var("KUMO_DEMO_OPEN") {
+            if let Some(url) = crate::os::env("KUMO_DEMO_OPEN") {
                 main.conversation = anim::toggle(true, anim::PANEL);
                 main.messages = crate::demo::messages(&url);
                 main.open = Some(url);
             }
             // Opens panels at start, for screenshots of the demo.
-            let show = std::env::var("KUMO_DEMO_SHOW").unwrap_or_default();
+            let show = crate::os::env("KUMO_DEMO_SHOW").unwrap_or_default();
             let now = Instant::now();
             if show.contains("settings") {
                 main.settings_dialog.go_mut(true, now);
@@ -929,8 +931,7 @@ impl App {
             }
             // Settings scrolled to Avatars, to This computer (tray, idle, updates), or to
             // `KUMO_DEMO_SCROLL=<px>`, for screenshots of its lower sections.
-            let scroll = std::env::var("KUMO_DEMO_SCROLL")
-                .ok()
+            let scroll = crate::os::env("KUMO_DEMO_SCROLL")
                 .and_then(|v| v.parse::<f32>().ok())
                 .or(if show.contains("avatars") {
                     Some(2000.0)
@@ -1451,7 +1452,7 @@ impl App {
                 }
             }
             Message::OpenBrowserSignIn => {
-                let _ = open::that_detached(backend::BROWSER_LOGIN_URL);
+                crate::os::open_url(backend::BROWSER_LOGIN_URL);
             }
             Message::SignedIn(Ok(())) => return self.after_sign_in(),
             Message::SignedIn(Err(e)) => self.sign_in(|f| {
@@ -1525,7 +1526,7 @@ impl App {
                 crate::bundled::quit_better_kumo();
                 self.better_kumo_conflict = false;
                 // Give it a moment to let go of the Relay's port.
-                return Task::perform(tokio::time::sleep(Duration::from_millis(1500)), |_| {
+                return Task::perform(crate::os::sleep(Duration::from_millis(1500)), |_| {
                     Message::BetterKumoGone
                 });
             }
@@ -1618,7 +1619,7 @@ impl App {
             }
             Message::OpenRelayPage(fragment) => match self.backend.bundled.settings_url() {
                 Some(url) => {
-                    let _ = open::that_detached(format!("{url}{fragment}"));
+                    crate::os::open_url(format!("{url}{fragment}"));
                 }
                 None => self.toast(
                     "Phones and agents are not running",
@@ -1756,7 +1757,7 @@ impl App {
             }
             Message::OpenUrl(url) => {
                 if url.starts_with("https://") || url.starts_with("http://") {
-                    let _ = open::that_detached(url);
+                    crate::os::open_url(url);
                 }
             }
             Message::ToggleSetting(key) => {
@@ -2914,7 +2915,7 @@ impl App {
             Message::Paste => {
                 return Task::perform(
                     async {
-                        tokio::task::spawn_blocking(composer::read_clipboard)
+                        crate::os::blocking(composer::read_clipboard)
                             .await
                             .unwrap_or(composer::Clip::Unavailable)
                     },
@@ -2955,7 +2956,7 @@ impl App {
                 }
                 return Task::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || composer::load_file(&path))
+                        crate::os::blocking(move || composer::load_file(&path))
                             .await
                             .map_err(|e| e.to_string())?
                     },

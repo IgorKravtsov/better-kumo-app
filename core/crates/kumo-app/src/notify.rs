@@ -1,5 +1,6 @@
 //! System notifications. Shown from a short-lived thread: on some systems showing one blocks.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn show(title: &str, body: &str) {
     let (title, body) = (title.to_string(), body.to_string());
     std::thread::spawn(move || {
@@ -23,4 +24,10 @@ fn as_this_app() {
             let _ = notify_rust::set_application("com.igorkravtsov.kumo");
         }
     });
+}
+
+/// In the browser: the Web Notifications API (asked for on the first one).
+#[cfg(target_arch = "wasm32")]
+pub fn show(title: &str, body: &str) {
+    crate::web::notify(title, body);
 }
