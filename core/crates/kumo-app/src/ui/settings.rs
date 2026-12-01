@@ -557,14 +557,6 @@ fn bundled_section(app: &App) -> Element<'_, Message> {
             "Notifications per status, ntfy, AI agents (MCP), webhooks, meetings: the Better Kumo settings page.",
             link("Open", ""),
         ),
-        setting_row(
-            "Start at login",
-            "Open Kumo when you sign in to this computer.",
-            toggler(app.start_at_login)
-                .size(18)
-                .style(theme::toggle)
-                .on_toggle(|_| Message::ToggleStartAtLogin),
-        ),
     ];
     if crate::bundled::better_kumo_running() && status.is_none() {
         rows.push(setting_row(
@@ -585,6 +577,40 @@ fn bundled_section(app: &App) -> Element<'_, Message> {
         "Better Kumo is built in: no tray app needed.",
         rows,
     )
+}
+
+/// Settings → This computer: start at login, the tray, idle, updates.
+fn desktop_section(app: &App) -> Element<'_, Message> {
+    let s = &app.settings;
+    let switch = |title: &'static str, hint: &'static str, on: bool, msg: Message| {
+        setting_row(
+            title,
+            hint,
+            toggler(on)
+                .size(18)
+                .style(theme::toggle)
+                .on_toggle(move |_| msg.clone()),
+        )
+    };
+    let rows = vec![
+        switch(
+            "Start at login",
+            "Open Kumo when you sign in to this computer.",
+            app.start_at_login,
+            Message::ToggleStartAtLogin,
+        ),
+        switch(
+            if cfg!(target_os = "macos") {
+                "Keep running in the menu bar"
+            } else {
+                "Keep running in the tray"
+            },
+            "Closing the window hides Kumo; the tray icon brings it back. Off: closing quits.",
+            s.close_to_tray,
+            Message::ToggleSetting(SettingKey::CloseToTray),
+        ),
+    ];
+    section("This computer", "", rows)
 }
 
 /// Settings → Avatars and names: everything about how people look on the map.
@@ -880,6 +906,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         appearance_section(app),
         avatar_section(app),
         bundled_section(app),
+        desktop_section(app),
         section(
             "Notifications",
             "System notifications while Kumo is in the background, toasts while you use it.",

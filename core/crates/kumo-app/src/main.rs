@@ -27,6 +27,7 @@ mod settings;
 mod sound;
 mod theme;
 mod themes;
+mod tray;
 mod ui;
 
 #[global_allocator]

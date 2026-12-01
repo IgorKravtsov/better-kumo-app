@@ -60,8 +60,8 @@ pub struct App {
     pub speaking: Vec<String>,
     /// Kumo's window, once open: the tray and links show it.
     window: Option<window::Id>,
-    /// Apple Event handlers that must wait for the running app are in (macOS).
-    launched: bool,
+    /// Made once the window is open (macOS wants the event loop running).
+    tray: Option<crate::tray::Tray>,
 }
 
 /// The four colours of a theme under edit, as typed (hex).
@@ -614,6 +614,7 @@ pub enum SettingKey {
     Names,
     RoomNames,
     Calls,
+    CloseToTray,
     DoubleClickWalk,
     Shortcuts,
     MiniMap,
@@ -648,7 +649,7 @@ impl App {
             audio_devices: Default::default(),
             speaking: Vec::new(),
             window: None,
-            launched: false,
+            tray: None,
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
@@ -961,17 +962,46 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        self.sync_tray();
+        task
+    }
+
+    /// The tray follows the unread count and your status.
+    fn sync_tray(&mut self) {
+        let Some(tray) = &mut self.tray else { return };
+        let state = match &self.screen {
+            Screen::Main(m) => crate::tray::TrayState {
+                unread: m.unread_total(),
+                availability: m.office.me().and_then(|p| {
+                    Availability::ALL
+                        .into_iter()
+                        .find(|a| a.as_str() == p.availability)
+                }),
+            },
+            _ => Default::default(),
+        };
+        tray.set(&state);
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Backend(event) => return self.on_backend(event),
             Message::Desktop(event) => return self.on_desktop(event),
             Message::WindowOpened(id) => {
                 self.window.get_or_insert(id);
-                #[cfg(target_os = "macos")]
-                if !std::mem::replace(&mut self.launched, true) {
-                    crate::macos::after_launch();
+                if self.tray.is_none() {
+                    self.tray = crate::tray::Tray::new();
                 }
+                #[cfg(target_os = "macos")]
+                crate::macos::after_launch();
             }
-            Message::CloseRequested(_) => return iced::exit(),
+            Message::CloseRequested(id) => {
+                if self.settings.close_to_tray && crate::tray::available() {
+                    return window::set_mode(id, window::Mode::Hidden);
+                }
+                return iced::exit();
+            }
             Message::ImageLoaded(key, result) => {
                 let sprite = matches!(key.shape, Shape::Fit { .. });
                 self.images.finish(key, result);
@@ -1284,6 +1314,7 @@ impl App {
                     SettingKey::Names => &mut s.show_names,
                     SettingKey::RoomNames => &mut s.show_rooms,
                     SettingKey::Calls => &mut s.join_calls,
+                    SettingKey::CloseToTray => &mut s.close_to_tray,
                     SettingKey::DoubleClickWalk => &mut s.double_click_to_walk,
                     SettingKey::Shortcuts => &mut s.keyboard_shortcuts,
                     SettingKey::MiniMap => &mut s.show_minimap,

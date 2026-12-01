@@ -66,6 +66,8 @@ pub struct Settings {
     /// Microphone and speakers by name (ids change between runs); none: the system's.
     pub mic_device: Option<String>,
     pub speaker_device: Option<String>,
+    /// Closing the window keeps Kumo running in the tray (menu bar); off, it quits.
+    pub close_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -94,6 +96,7 @@ impl Default for Settings {
             join_calls: false,
             mic_device: None,
             speaker_device: None,
+            close_to_tray: true,
             avatar: crate::look::AvatarLook::official(),
         }
     }
@@ -151,6 +154,7 @@ mod tests {
         assert!(loaded.double_click_to_walk && loaded.keyboard_shortcuts);
         assert!(!loaded.show_minimap);
         assert!(loaded.sounds && loaded.sound_knocks);
+        assert!(loaded.close_to_tray);
         let _ = fs::remove_dir_all(dir);
     }
 }

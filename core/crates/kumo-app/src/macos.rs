@@ -85,8 +85,13 @@ pub fn before_launch() {
     install(sel!(getUrl:withReply:), GET_URL, GET_URL);
 }
 
-/// Once the app runs (AppKit has installed its own handlers by then).
+/// Once the app runs (AppKit has installed its own handlers by then); later calls do nothing.
 pub fn after_launch() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(after_launch_once);
+}
+
+fn after_launch_once() {
     install(sel!(reopen:withReply:), CORE_EVENT_CLASS, REOPEN);
     // Again, in case AppKit replaced it while launching; the launch link was delivered by now.
     install(sel!(getUrl:withReply:), GET_URL, GET_URL);
