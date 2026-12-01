@@ -101,6 +101,44 @@ jobs:
             KUMO_DATA_DIR=/tmp/kumo xvfb-run -a -s "-screen 0 1600x1000x24" bash -c "kumo & sleep 8; kill -0 \$!" \
               || { echo "Kumo did not keep running"; exit 1; }'
 
+  web:
+    # Kumo in the browser (wasm32): the same kumo-app, so it cannot rot unnoticed.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          # llvm-ar: SQLite (C) is compiled to wasm, and its archive needs a wasm symbol index.
+          components: clippy, llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: wasm32
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: wasm-bindgen as locked
+        run: |
+          version="$(grep -A1 '^name = "wasm-bindgen"$' core/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
+          echo "WASM_BINDGEN=$version" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-ar" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - run: cargo clippy -p kumo-core -p kumo-app --no-default-features --target wasm32-unknown-unknown -- -D warnings
+        working-directory: core
+      - name: kumo-core's browser platform (in Node)
+        run: cargo test -p kumo-core --target wasm32-unknown-unknown --test web
+        working-directory: core
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      - run: scripts/build-kumo-web.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kumo-web
+          path: dist/kumo-web
+
   watcher:
     runs-on: ubuntu-24.04
     steps:

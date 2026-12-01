@@ -1545,6 +1545,9 @@ impl App {
                 }
             }
             Message::KeepBetterKumo => self.better_kumo_conflict = false,
+            Message::ToggleMic | Message::ToggleCamera if !crate::calls::AVAILABLE => {
+                self.toast("Calls", crate::calls::UNAVAILABLE);
+            }
             Message::ToggleMic => self.backend.calls.set_mic(!self.call.mic_on),
             Message::VideoTick => {
                 self.update_videos();

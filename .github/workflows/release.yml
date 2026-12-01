@@ -621,3 +621,44 @@ jobs:
       - name: Remove deploy key
         if: always()
         run: rm -f ~/.ssh/tap
+
+  kumo-web:
+    # Kumo in the browser on GitHub Pages under /kumo/. Off until the repository variable
+    # KUMO_WEB_PAGES is "true" and Pages is set to "GitHub Actions" (Settings → Pages); a
+    # release never waits for it. docs/install.md has the details.
+    name: Kumo for the browser (GitHub Pages)
+    if: startsWith(github.ref, 'refs/tags/v') && vars.KUMO_WEB_PAGES == 'true'
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}kumo/
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: wasm32
+      - name: wasm-bindgen as locked
+        run: |
+          version="$(grep -A1 '^name = "wasm-bindgen"$' core/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
+          echo "WASM_BINDGEN=$version" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-ar" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - run: scripts/build-kumo-web.sh
+      - name: The site, with Kumo under /kumo/
+        run: mkdir -p site && cp -R dist/kumo-web site/kumo
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

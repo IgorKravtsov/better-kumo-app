@@ -22,6 +22,14 @@ use crate::backend::{Backend, Event};
 /// Is Kumo built with calls (the `calls` feature)?
 pub const AVAILABLE: bool = cfg!(feature = "calls");
 
+/// What the mic and camera buttons say in a build without calls.
+#[cfg_attr(feature = "calls", allow(dead_code))]
+pub const UNAVAILABLE: &str = if cfg!(target_arch = "wasm32") {
+    "Calls are not in the browser version yet: use Kumo for macOS, Windows or Linux to talk and see people."
+} else {
+    "This Kumo is built without calls."
+};
+
 #[derive(Default)]
 pub struct Calls {
     session: Mutex<Option<CallSession>>,
