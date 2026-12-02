@@ -73,6 +73,8 @@ pub struct App {
     pub audio_devices: (Vec<String>, Vec<String>),
     /// Census keys of the people speaking in the call.
     pub speaking: Vec<String>,
+    /// Census keys of the people in the call with their microphone off (yours included).
+    pub mic_off: Vec<String>,
     /// The connection quality last told to the office (`setNetworkThreshold`).
     network_sent: Option<kumo_core::call::NetworkQuality>,
     /// Kumo's window, once open: the tray and links show it.
@@ -774,6 +776,23 @@ pub enum SettingKey {
     Broadcasts,
 }
 
+/// The call's speakers and the people in it with their microphone off, by census key. Only
+/// people actually in Kumo's call: Daily's presence is the only place Kumo learns whether a
+/// microphone is on, so people outside the call get no mic badge at all.
+fn call_marks(call: &kumo_core::call::CallView) -> (Vec<String>, Vec<String>) {
+    if call.phase != kumo_core::call::CallPhase::Joined {
+        return Default::default();
+    }
+    let keys = |keep: fn(&kumo_core::call::CallTile) -> bool| {
+        call.tiles
+            .iter()
+            .filter(|t| keep(t))
+            .map(|t| t.key.clone())
+            .collect()
+    };
+    (keys(|t| t.speaking), keys(|t| t.in_call && !t.mic_on))
+}
+
 fn office_image_keys(m: &Main) -> Vec<ImageKey> {
     let mut keys = ui::map::wanted_images(&m.office.map);
     keys.extend(m.build.wanted_images());
@@ -808,6 +827,7 @@ impl App {
             call: Default::default(),
             audio_devices: Default::default(),
             speaking: Vec::new(),
+            mic_off: Vec::new(),
             network_sent: None,
             window: None,
             pip: None,
@@ -1059,6 +1079,7 @@ impl App {
                     tiles,
                     ..CallView::idle()
                 };
+                self.mark_call_tiles();
                 self.settings.join_calls = true;
                 main.gallery = true;
             }
@@ -2254,6 +2275,13 @@ impl App {
         }
     }
 
+    /// Who is speaking and whose microphone is off, for the map.
+    fn mark_call_tiles(&mut self) {
+        let (speaking, mic_off) = call_marks(&self.call);
+        self.speaking = speaking;
+        self.mic_off = mic_off;
+    }
+
     fn wants_video(&self) -> bool {
         if matches!(&self.screen, Screen::Main(m) if m.broadcast.shown().is_some_and(|s| s.video_peer.is_some()))
         {
@@ -2465,13 +2493,7 @@ impl App {
                         self.chime(Sound::RangeLeave, self.settings.sound_range);
                     }
                 }
-                self.speaking = self
-                    .call
-                    .tiles
-                    .iter()
-                    .filter(|t| t.speaking)
-                    .map(|t| t.key.clone())
-                    .collect();
+                self.mark_call_tiles();
                 self.update_videos();
             }
             Event::CallProblem(problem) => {
@@ -3722,6 +3744,40 @@ fn search_gifs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mic_badges_only_for_people_in_the_call() {
+        use kumo_core::call::{CallPhase, CallTile, CallView};
+        let tile = |key: &str, in_call: bool, mic_on: bool, speaking: bool| CallTile {
+            key: key.into(),
+            participant_id: None,
+            name: key.into(),
+            avatar: String::new(),
+            presence: kumo_core::desktop::Presence::Offline,
+            is_local: key == "me",
+            in_call,
+            mic_on,
+            has_camera: false,
+            has_screen: false,
+            speaking,
+        };
+        let mut call = CallView {
+            phase: CallPhase::Joined,
+            tiles: vec![
+                tile("me", true, false, false),
+                tile("amy", true, true, true),
+                tile("bob", true, false, false),
+                // A room mate not in the call yet: unknown, so no badge.
+                tile("cat", false, false, false),
+            ],
+            ..CallView::idle()
+        };
+        let (speaking, mic_off) = call_marks(&call);
+        assert_eq!(speaking, vec!["amy".to_string()]);
+        assert_eq!(mic_off, vec!["me".to_string(), "bob".to_string()]);
+        call.phase = CallPhase::Joining;
+        assert_eq!(call_marks(&call), (vec![], vec![]));
+    }
 
     #[test]
     fn shortcuts_match_the_official_keys() {
