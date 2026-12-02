@@ -4,16 +4,16 @@
 //! Each can play the official app's own sound (the default: Kumospace's files, fetched from
 //! kumospace.com as the web client loads them and kept in the data folder, never shipped with
 //! Kumo), Kumo's own tone (synthesized here, nothing to license), or a file the user picks.
-//! When a file is missing or unreadable, Kumo's tone plays instead. A sound is decoded when it
-//! plays, the audio device is opened for it and closed right after: nothing is held while Kumo
-//! is quiet. One sound plays at a time; alerts that arrive while one is playing are skipped.
+//! When a file is missing or unreadable, Kumo's tone plays instead. The audio device is opened
+//! for each sound and closed right after. One sound plays at a time: a knock or nudge cuts the
+//! one playing short, other alerts that arrive meanwhile are skipped.
 
 use std::f32::consts::TAU;
 #[cfg(not(target_arch = "wasm32"))]
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
@@ -149,6 +149,10 @@ pub fn cached(dir: &Path, o: Official) -> PathBuf {
     dir.join(format!("{}.mp3", o.name))
 }
 
+/// The web app's scripts are read for missing sounds at most once in this long.
+#[cfg(not(target_arch = "wasm32"))]
+const LOOK_AGAIN: Duration = Duration::from_secs(24 * 3600);
+
 /// Fetches the official sounds not kept yet: from where they were last known, else from where
 /// the web app's scripts say they are now. Sounds that cannot be fetched play Kumo's tone.
 #[cfg(not(target_arch = "wasm32"))]
@@ -165,9 +169,16 @@ pub async fn fetch_official(http: kumo_core::http::HttpClient, dir: PathBuf) {
             missed.push(*o);
         }
     }
-    if missed.is_empty() {
+    // Only hashed `/assets/` files can be found in the scripts.
+    missed.retain(|o| o.url.contains("/assets/"));
+    let looked = dir.join("looked-for-sounds");
+    let recent = std::fs::metadata(&looked)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|e| e < LOOK_AGAIN));
+    if missed.is_empty() || recent {
         return;
     }
+    let _ = tokio::fs::write(&looked, b"").await;
     let names: Vec<&str> = missed.iter().map(|o| o.name).collect();
     let found = kumo_core::web_app::find_assets(&http, &names, "mp3").await;
     for o in missed {
@@ -182,14 +193,18 @@ async fn download(http: &kumo_core::http::HttpClient, url: &str, to: &Path) -> b
     let Ok(res) = http.get(url).send().await else {
         return false;
     };
-    if !res.status().is_success() {
+    if !res.status().is_success() || !kumo_core::web_app::on_kumospace(res.url()) {
         return false;
     }
     let Ok(Some(bytes)) = kumo_core::http::body_up_to(res, 2 << 20).await else {
         return false;
     };
     // Only something that decodes is kept: an error page saved as a sound would stay forever.
-    if decode(bytes.clone()).is_none() {
+    let check = bytes.clone();
+    if !crate::os::blocking(move || decode(check).is_some())
+        .await
+        .unwrap_or(false)
+    {
         return false;
     }
     let tmp = to.with_extension("part");
@@ -249,35 +264,71 @@ fn prepared(sound: Sound, choice: &SoundChoice, dir: &Path, volume: f32) -> Deco
 
 #[cfg(not(target_arch = "wasm32"))]
 static PLAYING: AtomicBool = AtomicBool::new(false);
+/// The newest sound let play; an older one still playing stops.
+#[cfg(not(target_arch = "wasm32"))]
+static TURN: AtomicU64 = AtomicU64::new(0);
+
+/// A sound's right to play. Dropped (also by a panic), it frees the speaker unless a newer
+/// sound took it.
+#[cfg(not(target_arch = "wasm32"))]
+struct Turn(u64);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Turn {
+    /// A turn when nothing plays; a knock or nudge (`urgent`) gets one anyway.
+    fn take(urgent: bool) -> Option<Turn> {
+        if PLAYING.swap(true, Ordering::SeqCst) && !urgent {
+            return None;
+        }
+        Some(Turn(TURN.fetch_add(1, Ordering::SeqCst) + 1))
+    }
+
+    fn current(&self) -> bool {
+        TURN.load(Ordering::SeqCst) == self.0
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if self.current() {
+            PLAYING.store(false, Ordering::SeqCst);
+        }
+    }
+}
 
 /// Plays a sound on the default output in the background. `volume` is 0–1; the official app's
 /// is [`DEFAULT_VOLUME`]. `dir` keeps the official sounds.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn play(sound: Sound, choice: &SoundChoice, volume: f32, dir: &Path) {
-    if volume <= 0.0 || PLAYING.swap(true, Ordering::SeqCst) {
+    if volume <= 0.0 {
         return;
     }
+    let Some(turn) = Turn::take(matches!(sound, Sound::Knock | Sound::Nudge)) else {
+        return;
+    };
     let (choice, dir) = (choice.clone(), dir.to_path_buf());
-    let spawned = std::thread::Builder::new()
+    let _ = std::thread::Builder::new()
         .name("kumo-sound".into())
         .spawn(move || {
             let d = prepared(sound, &choice, &dir, volume);
             let frames = d.samples.len() / usize::from(d.channels.max(1));
             let length = Duration::from_secs_f32(frames as f32 / d.rate.max(1) as f32);
             if let (Some(channels), Some(rate)) = (NonZero::new(d.channels), NonZero::new(d.rate))
+                && turn.current()
                 && let Ok(mut sink) = rodio::DeviceSinkBuilder::open_default_sink()
             {
                 sink.log_on_drop(false);
                 sink.mixer()
                     .add(rodio::buffer::SamplesBuffer::new(channels, rate, d.samples));
-                // Let the device drain before it is closed.
-                std::thread::sleep(length + Duration::from_millis(150));
+                // Let the device drain before it is closed, unless a newer sound took over.
+                let end = std::time::Instant::now() + length + Duration::from_millis(150);
+                while turn.current() && std::time::Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
-            PLAYING.store(false, Ordering::SeqCst);
+            drop(turn);
         });
-    if spawned.is_err() {
-        PLAYING.store(false, Ordering::SeqCst);
-    }
 }
 
 /// Plays a sound in the browser: the official file straight from Kumospace (an `<audio>` needs
@@ -287,11 +338,15 @@ pub fn play(sound: Sound, choice: &SoundChoice, volume: f32, _dir: &Path) {
     if volume <= 0.0 {
         return;
     }
-    if matches!(choice, SoundChoice::Kumospace)
-        && crate::web::play_url(sound.official().url, volume)
-    {
-        return;
+    if matches!(choice, SoundChoice::Kumospace) {
+        crate::web::play_url(sound.official().url, volume, move || tone(sound, volume));
+    } else {
+        tone(sound, volume);
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn tone(sound: Sound, volume: f32) {
     let gain = volume / DEFAULT_VOLUME;
     let tone: Vec<f32> = samples(sound).into_iter().map(|s| s * gain).collect();
     crate::web::play(&tone, RATE as f32);
@@ -432,6 +487,24 @@ mod tests {
         assert_eq!(json, r#"["kumospace","kumo",{"file":"/tmp/ding.wav"}]"#);
         let back: Vec<SoundChoice> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, all);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_knock_cuts_in_and_a_panic_frees_the_speaker() {
+        let first = Turn::take(false).unwrap();
+        assert!(Turn::take(false).is_none(), "one sound at a time");
+        let knock = Turn::take(true).unwrap();
+        assert!(!first.current() && knock.current());
+        drop(first);
+        assert!(Turn::take(false).is_none(), "the knock still plays");
+        drop(knock);
+        let _ = std::thread::spawn(|| {
+            let _turn = Turn::take(false).unwrap();
+            panic!("a decoder panicked");
+        })
+        .join();
+        assert!(Turn::take(false).is_some());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -696,6 +696,7 @@ pub enum Message {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SoundFilePicked(Sound, Result<Option<PathBuf>, String>),
     SoundVolume(u8),
+    SoundVolumeSet(u8),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SoundsFetched,
     Send,
@@ -2032,9 +2033,17 @@ impl App {
             },
             Message::SoundsFetched => {}
             Message::SoundVolume(v) => {
+                // Saved once the slider rests, not at every step of a drag.
                 self.settings.sound_volume = v.min(100);
+                let v = self.settings.sound_volume;
+                return Task::perform(crate::os::sleep(Duration::from_millis(400)), move |_| {
+                    Message::SoundVolumeSet(v)
+                });
+            }
+            Message::SoundVolumeSet(v) if v == self.settings.sound_volume => {
                 self.settings.save(&self.backend.data_dir);
             }
+            Message::SoundVolumeSet(_) => {}
             message => return self.update_main(message),
         }
         Task::none()

@@ -427,13 +427,19 @@ mod mp4 {
     }
 
     fn u16_at(d: &[u8], at: usize) -> Option<u16> {
-        Some(u16::from_be_bytes(d.get(at..at.checked_add(2)?)?.try_into().ok()?))
+        Some(u16::from_be_bytes(
+            d.get(at..at.checked_add(2)?)?.try_into().ok()?,
+        ))
     }
     fn u32_at(d: &[u8], at: usize) -> Option<u32> {
-        Some(u32::from_be_bytes(d.get(at..at.checked_add(4)?)?.try_into().ok()?))
+        Some(u32::from_be_bytes(
+            d.get(at..at.checked_add(4)?)?.try_into().ok()?,
+        ))
     }
     fn u64_at(d: &[u8], at: usize) -> Option<u64> {
-        Some(u64::from_be_bytes(d.get(at..at.checked_add(8)?)?.try_into().ok()?))
+        Some(u64::from_be_bytes(
+            d.get(at..at.checked_add(8)?)?.try_into().ok()?,
+        ))
     }
 
     /// A full box's table: its entry count and entries of `width` bytes each, all present.
@@ -618,7 +624,10 @@ mod tests {
     }
 
     fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-        let mut v = u32::try_from(body.len() + 8).unwrap().to_be_bytes().to_vec();
+        let mut v = u32::try_from(body.len() + 8)
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
         v.extend_from_slice(kind);
         v.extend_from_slice(body);
         v
@@ -693,7 +702,10 @@ mod tests {
             stco: vec![100, 500],
         };
         assert_eq!(sample(&sized), Some((530, 40)));
-        let every = Tables { stss: None, ..sized };
+        let every = Tables {
+            stss: None,
+            ..sized
+        };
         assert_eq!(sample(&every), Some((100, 10)), "no stss: sample 1");
     }
 

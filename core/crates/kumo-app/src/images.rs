@@ -447,7 +447,10 @@ impl Loader {
         if !response.status().is_success() {
             return Err(format!("HTTP {}", response.status()));
         }
-        if response.content_length().is_some_and(|n| n > MAX_IMAGE_BYTES as u64) {
+        if response
+            .content_length()
+            .is_some_and(|n| n > MAX_IMAGE_BYTES as u64)
+        {
             return Err("too big".into());
         }
         let bytes = kumo_core::http::body_up_to(response, MAX_IMAGE_BYTES)
@@ -466,7 +469,10 @@ fn prepared_name(url: &str, shape: Shape) -> String {
         Shape::Animated { w, h } => Shape::Fit { w, h },
         s => s,
     };
-    format!("p{:016x}", fnv1a(&format!("{}|{:?}", cache_key(url), shape)))
+    format!(
+        "p{:016x}",
+        fnv1a(&format!("{}|{:?}", cache_key(url), shape))
+    )
 }
 
 /// An image file read at most.
@@ -1114,7 +1120,11 @@ mod tests {
     fn picker_previews_keep_fewer_frames() {
         let preview = prepare(&gif(200, 200, 40, 4), Shape::Animated { w: 200, h: 200 }).unwrap();
         let a = preview.anim.unwrap();
-        assert!(a.frames.len() <= PREVIEW_FRAMES, "{} frames", a.frames.len());
+        assert!(
+            a.frames.len() <= PREVIEW_FRAMES,
+            "{} frames",
+            a.frames.len()
+        );
         assert_eq!(a.total_ms, 40 * 40);
     }
 
@@ -1149,7 +1159,11 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["f5", "f6", "f7"], "down to three quarters, newest kept");
+        assert_eq!(
+            left,
+            ["f5", "f6", "f7"],
+            "down to three quarters, newest kept"
+        );
     }
 
     #[test]
