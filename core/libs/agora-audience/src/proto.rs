@@ -24,7 +24,7 @@ pub mod types {
 }
 
 /// A remote user's id as the gateway sends it: a number, or the string uid the user joined
-/// with (Kumospace joins with census ids). Sent back as it came (`stream_id`).
+/// with. Sent back as it came (`stream_id`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Uid(pub String, pub bool);
 
@@ -392,13 +392,13 @@ mod tests {
             app_id: "APP",
             token: "TOKEN",
             channel: "chan",
-            string_uid: Some("census-1"),
+            string_uid: Some("user-1"),
             ap_response: json!({"ticket": "CERT"}),
             transport: json!({"iceParameters": {"iceUfrag": "u", "icePwd": "p"},
                               "dtlsParameters": {"fingerprints": []}}),
             rtp_capabilities: json!({"send": {}, "recv": {}, "sendrecv": {}}),
             process_id: "process-1",
-            browser: "Kumo",
+            browser: "Example",
             join_ts: 5,
         };
         let m = join_message(&p);
@@ -408,8 +408,8 @@ mod tests {
         assert_eq!(m["channel_key"], "TOKEN");
         assert_eq!(m["sdk_version"], "4.19.2");
         assert_eq!(m["p2p_id"], 1);
-        assert_eq!(m["string_uid"], "census-1");
-        assert_eq!(m["details"], json!({"6": "census-1"}));
+        assert_eq!(m["string_uid"], "user-1");
+        assert_eq!(m["details"], json!({"6": "user-1"}));
         assert_eq!(m["ortc"]["version"], "2");
         assert_eq!(m["ortc"]["iceParameters"]["iceUfrag"], "u");
         assert_eq!(
@@ -461,11 +461,11 @@ mod tests {
 
     #[test]
     fn subscriptions_send_the_uid_back_as_it_came() {
-        let s = Uid::from_value(&json!("census-1")).unwrap();
+        let s = Uid::from_value(&json!("user-1")).unwrap();
         let n = Uid::from_value(&json!(42)).unwrap();
         assert_eq!(
             subscribe_message(&s, Kind::Video, 777),
-            json!({"stream_id": "census-1", "stream_type": "video", "mode": "live", "codec": "vp8",
+            json!({"stream_id": "user-1", "stream_type": "video", "mode": "live", "codec": "vp8",
                    "p2p_id": 1, "twcc": false, "rtx": false, "extend": "", "ssrcId": 777})
         );
         assert_eq!(subscribe_message(&n, Kind::Audio, 1)["stream_id"], 42);
@@ -480,11 +480,11 @@ mod tests {
         assert_eq!(
             parse_event(
                 "on_add_video_stream",
-                &json!({"uid": "census-1", "uint_id": 99, "ssrcId": 1234, "cname": "x", "rtxSsrcId": 1235})
+                &json!({"uid": "user-1", "uint_id": 99, "ssrcId": 1234, "cname": "x", "rtxSsrcId": 1235})
             ),
             Event::AddStream {
                 kind: Kind::Video,
-                uid: Uid("census-1".into(), true),
+                uid: Uid("user-1".into(), true),
                 uint_id: Some(99),
                 ssrc: Some(1234),
                 rtx: Some(1235),
@@ -510,13 +510,13 @@ mod tests {
         assert_eq!(
             parse_event(
                 "on_published_user_list",
-                &json!({"users": [{"stream_id": 99, "string_id": "census-1", "stream_type": 5,
+                &json!({"users": [{"stream_id": 99, "string_id": "user-1", "stream_type": 5,
                                    "audio_ssrc": 11, "video_ssrc": 22, "video_rtx": 23},
                                   {"stream_id": 100, "stream_type": 1, "audio_ssrc": 33}]})
             ),
             Event::PublishedUsers(vec![
                 PublishedUser {
-                    uid: Uid("census-1".into(), true),
+                    uid: Uid("user-1".into(), true),
                     uint_id: Some(99),
                     audio: Some(11),
                     video: Some(22),

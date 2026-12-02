@@ -4,8 +4,8 @@
 //! connects: the gateway's candidate is a local port nobody listens on.
 #![cfg(feature = "media")]
 
-use kumo_agora::caps::audience_capabilities;
-use kumo_agora::sdp::{
+use agora_audience::caps::audience_capabilities;
+use agora_audience::sdp::{
     Kind, RemoteSdp, RemoteTransport, SsrcSpec, local_opus_stereo, local_transport,
 };
 use kumo_daily::media::{WebRtcEngine, track_kind};

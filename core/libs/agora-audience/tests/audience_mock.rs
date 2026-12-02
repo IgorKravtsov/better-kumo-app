@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agora_audience::client::{AudienceEvent, AudienceOptions, Gateways};
+use agora_audience::{Audience, Kind};
 use futures_util::{SinkExt, StreamExt};
-use kumo_agora::client::{AudienceEvent, AudienceOptions, Gateways};
-use kumo_agora::{Audience, Kind};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -270,7 +270,7 @@ async fn gateway_with(log: Arc<Log>, how: Behaviour) -> (u16, mpsc::UnboundedSen
                                 let m = &v["_message"];
                                 assert_eq!(m["role"], "audience");
                                 assert_eq!(m["channel_key"], "TOKEN");
-                                assert_eq!(m["string_uid"], "census-me");
+                                assert_eq!(m["string_uid"], "user-me");
                                 assert_eq!(m["ap_response"]["ticket"], "CERT");
                                 assert_eq!(m["ortc"]["version"], "2");
                                 assert_eq!(m["ortc"]["iceParameters"]["iceUfrag"], "localufrag");
@@ -370,17 +370,14 @@ async fn watch_a_broadcast_against_a_fake_gateway() {
     let ap_port = access_points(gw_port, ap_log.clone()).await;
     let engine = Arc::new(FakeEngine::default());
 
-    let mut options = AudienceOptions::new("APPID", "chan", "TOKEN", "census-me", "agora:camera:");
+    let mut options = AudienceOptions::new("APPID", "chan", "TOKEN", "user-me", "agora:camera:");
     options.access_points.choose_server = vec![format!("http://127.0.0.1:{ap_port}")];
     options.access_points.accounts = vec![format!("http://127.0.0.1:{ap_port}")];
     options.gateways = Gateways::PlainLocal;
     let (audience, mut events) = Audience::join(engine.clone(), options);
 
     until(&mut events, |e| *e == AudienceEvent::Connected).await;
-    assert_eq!(
-        ap_log.lines(),
-        ["stringuid \"census-me\"", "choose \"chan\""]
-    );
+    assert_eq!(ap_log.lines(), ["stringuid \"user-me\"", "choose \"chan\""]);
     let elog = engine.log.lines();
     assert_eq!(
         &elog[..5],
@@ -402,7 +399,7 @@ async fn watch_a_broadcast_against_a_fake_gateway() {
     script
         .send(Script::Event(
             "on_add_video_stream",
-            json!({"uid": "census-me", "ssrcId": 5}),
+            json!({"uid": "user-me", "ssrcId": 5}),
         ))
         .unwrap();
     script
@@ -518,7 +515,7 @@ async fn watch_a_broadcast_against_a_fake_gateway() {
 }
 
 fn local_options(ap_port: u16) -> AudienceOptions {
-    let mut options = AudienceOptions::new("APPID", "chan", "TOKEN", "census-me", "agora:camera:");
+    let mut options = AudienceOptions::new("APPID", "chan", "TOKEN", "user-me", "agora:camera:");
     options.access_points.choose_server = vec![format!("http://127.0.0.1:{ap_port}")];
     options.access_points.accounts = vec![format!("http://127.0.0.1:{ap_port}")];
     options.gateways = Gateways::PlainLocal;
@@ -709,7 +706,7 @@ async fn an_expired_token_ends_the_session() {
     let (gw_port, script) = gateway(gw_log.clone()).await;
     let ap_port = access_points(gw_port, ap_log).await;
     let engine = Arc::new(FakeEngine::default());
-    let mut options = AudienceOptions::new("APPID", "chan", "TOKEN", "census-me", "agora:screen:");
+    let mut options = AudienceOptions::new("APPID", "chan", "TOKEN", "user-me", "agora:screen:");
     options.access_points.choose_server = vec![format!("http://127.0.0.1:{ap_port}")];
     options.access_points.accounts = vec![format!("http://127.0.0.1:{ap_port}")];
     options.gateways = Gateways::PlainLocal;

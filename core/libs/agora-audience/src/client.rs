@@ -1,9 +1,9 @@
-//! An audience member of one Agora channel, as Kumospace's web client is one for a Broadcast:
+//! An audience member of one Agora channel, as AgoraRTC Web SDK 4.19.2 is one:
 //! `createClient({mode: "live", codec: "vp8"})`, `setClientRole("audience")`,
-//! `join(appId, channel, token, <census id>)`, `subscribe` on every `user-published` except
+//! `join(appId, channel, token, <uid>)`, `subscribe` on every `user-published` except
 //! its own uid, `leave`.
 //!
-//! The media goes through a [`MediaEngine`] (kumo-daily's libwebrtc engine in the app): the
+//! The media goes through a [`MediaEngine`] (e.g. `webrtc-engine-libwebrtc`): the
 //! tracks are handed over with [`MediaEngine::remote_track_added`] under the peer id
 //! `<peer_prefix><uid>` and the tags `cam-audio` / `cam-video`: frames and playout through the
 //! one audio device module work as for Daily's tracks.
@@ -52,7 +52,7 @@ pub struct AudienceOptions {
     pub channel: String,
     /// The channel token from `broadcastStarted`. Never logged.
     pub token: String,
-    /// The uid to join with. Kumospace passes the census id, a string uid.
+    /// The uid to join with (a string uid).
     pub uid: String,
     /// Prefix of the engine peer ids, e.g. `agora:camera:`.
     pub peer_prefix: String,
@@ -89,10 +89,11 @@ impl AudienceOptions {
     }
 }
 
-/// An honest user agent: what Kumo is, on which system.
+/// An honest user agent: this client, on which system. Applications pass their own name in
+/// [`AudienceOptions::browser`].
 pub fn default_browser() -> String {
     format!(
-        "Kumo/{} ({}; libwebrtc) AgoraWebSDK-compatible/{}",
+        "agora-audience/{} ({}; libwebrtc) AgoraWebSDK-compatible/{}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         crate::ap::SDK_VERSION
@@ -102,7 +103,7 @@ pub fn default_browser() -> String {
 /// A remote track the engine has, as the UI wants it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteTrack {
-    /// The publisher's uid (a census id in Kumospace).
+    /// The publisher's uid.
     pub user: String,
     pub kind: Kind,
     /// The engine's peer id (`<peer_prefix><user>`).
@@ -948,7 +949,7 @@ mod tests {
 
     #[test]
     fn options_never_show_the_channel_or_token() {
-        let o = AudienceOptions::new("APPID", "CHAN", "SECRET", "census", "agora:camera:");
+        let o = AudienceOptions::new("APPID", "CHAN", "SECRET", "user", "agora:camera:");
         let shown = format!("{o:?}");
         assert!(!shown.contains("SECRET") && !shown.contains("CHAN") && !shown.contains("APPID"));
     }

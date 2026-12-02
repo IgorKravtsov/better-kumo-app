@@ -25,6 +25,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agora-audience"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+ "webrtc-engine",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3946,25 +3961,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "kumo-agora"
-version = "0.2.30"
-dependencies = [
- "futures-util",
- "kumo-daily",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "uuid",
- "webrtc-engine",
-]
-
-[[package]]
 name = "kumo-app"
 version = "0.2.30"
 dependencies = [
+ "agora-audience",
  "anyhow",
  "arboard",
  "auto-launch",
@@ -3981,7 +3981,6 @@ dependencies = [
  "jpeg-decoder",
  "js-sys",
  "ksni",
- "kumo-agora",
  "kumo-core",
  "kumo-daily",
  "kumo-meetings",
@@ -4059,6 +4058,7 @@ dependencies = [
 name = "kumo-daily"
 version = "0.2.30"
 dependencies = [
+ "agora-audience",
  "cpal",
  "futures-util",
  "libwebrtc",

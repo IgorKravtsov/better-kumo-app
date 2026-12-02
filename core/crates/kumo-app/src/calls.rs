@@ -48,7 +48,7 @@ pub struct Calls {
     /// Broadcasts watched as Agora audience, by `crate::broadcast::Wanted::key`, with their
     /// client's generation; dropping one leaves its channel.
     #[cfg(feature = "calls")]
-    broadcasts: Mutex<std::collections::HashMap<String, (u64, kumo_agora::Audience)>>,
+    broadcasts: Mutex<std::collections::HashMap<String, (u64, agora_audience::Audience)>>,
     screen: std::sync::atomic::AtomicBool,
     /// A phone took the call over (the Relay's handoff); Kumo stays out until it gives it back.
     handed_off: std::sync::atomic::AtomicBool,
@@ -496,7 +496,7 @@ impl Calls {
                 if open.contains_key(&w.key) {
                     continue;
                 }
-                let mut options = kumo_agora::AudienceOptions::new(
+                let mut options = agora_audience::AudienceOptions::new(
                     &w.channel.app_id,
                     &w.channel.channel,
                     &w.channel.token,
@@ -504,9 +504,10 @@ impl Calls {
                     &crate::broadcast::peer_prefix(w.kind, generation),
                 );
                 options.access_points.http = backend.http.clone();
+                options.browser = agora_user_agent();
                 let engine = self.engine(backend);
                 let _rt = backend.handle().enter();
-                let (audience, mut events) = kumo_agora::Audience::join(engine, options);
+                let (audience, mut events) = agora_audience::Audience::join(engine, options);
                 let weak = Arc::downgrade(backend);
                 let key = w.key.clone();
                 backend.handle().spawn(async move {
@@ -578,7 +579,7 @@ impl Calls {
         #[cfg(feature = "calls")]
         {
             let engine = self.engine.lock().ok().and_then(|e| e.clone())?;
-            let frame = engine.latest_frame(peer, kumo_agora::client::VIDEO_TAG)?;
+            let frame = engine.latest_frame(peer, agora_audience::client::VIDEO_TAG)?;
             if let Ok(mut seen) = self.seen.lock()
                 && seen.insert(format!("broadcast:{peer}"), frame.seq) == Some(frame.seq)
             {
@@ -603,11 +604,22 @@ impl Calls {
     }
 }
 
-/// kumo-agora's news as the Broadcast window takes it.
+/// What Kumo tells Agora's gateway it is (`browser`): an honest user agent, Kumo on which system.
 #[cfg(feature = "calls")]
-fn viewer_event(e: kumo_agora::AudienceEvent) -> Option<crate::broadcast::ViewerEvent> {
+fn agora_user_agent() -> String {
+    format!(
+        "Kumo/{} ({}; libwebrtc) AgoraWebSDK-compatible/{}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        agora_audience::ap::SDK_VERSION
+    )
+}
+
+/// The Agora audience client's news as the Broadcast window takes it.
+#[cfg(feature = "calls")]
+fn viewer_event(e: agora_audience::AudienceEvent) -> Option<crate::broadcast::ViewerEvent> {
     use crate::broadcast::{TrackView, ViewerEvent};
-    use kumo_agora::AudienceEvent as A;
+    use agora_audience::AudienceEvent as A;
     Some(match e {
         A::Connecting => ViewerEvent::Connecting,
         A::Connected => ViewerEvent::Connected,
@@ -617,7 +629,7 @@ fn viewer_event(e: kumo_agora::AudienceEvent) -> Option<crate::broadcast::Viewer
                 .into_iter()
                 .map(|t| TrackView {
                     user: t.user,
-                    video: t.kind == kumo_agora::Kind::Video,
+                    video: t.kind == agora_audience::Kind::Video,
                     peer_id: t.peer_id,
                     muted: t.muted,
                 })

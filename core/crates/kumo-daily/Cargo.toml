@@ -19,6 +19,7 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "sync", "time"], optio
 webrtc-engine = { path = "../../libs/webrtc-engine" }
 
 [dev-dependencies]
+agora-audience = { path = "../../libs/agora-audience" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 mediasoup-client-port = { path = "../../libs/mediasoup-client-port" }
 serde_json.workspace = true

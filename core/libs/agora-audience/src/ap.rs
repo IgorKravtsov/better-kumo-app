@@ -5,7 +5,7 @@
 
 use serde_json::{Map, Value, json};
 
-/// The SDK version Kumospace's web client embeds; sent as `sdk_version`.
+/// The AgoraRTC Web SDK version this client speaks as; sent as `sdk_version`.
 pub const SDK_VERSION: &str = "4.19.2";
 /// `WEBCS_DOMAIN`: the choose-server access points, asked in parallel.
 pub const AP_DOMAINS: [&str; 2] = ["webrtc2-ap-web-1.agora.io", "webrtc2-2.ap.sd-rtn.com"];
@@ -19,7 +19,7 @@ pub const ACCOUNT_DOMAINS: [&str; 3] = [
 ];
 /// `GATEWAY_DOMAINS`: an edge's address is its IPv4 with dashes under one of these.
 pub const GATEWAY_DOMAINS: [&str; 2] = ["edge.agora.io", "edge.sd-rtn.com"];
-/// `AREAS` defaults to `["CHINA", "GLOBAL"]` and Kumospace never calls `setArea`, so the area
+/// `AREAS` defaults to `["CHINA", "GLOBAL"]` and without `setArea`, so the area
 /// code is theirs joined (`uR`).
 pub const AREA_CODE: &str = "CN,GLOBAL";
 /// `GT.CHOOSE_SERVER` and `GT.CLOUD_PROXY_FALLBACK`: the services a join asks for by default
@@ -136,7 +136,7 @@ pub fn choose_server_url(base: &str) -> String {
 
 /// A browser's `FormData` with one text field `request`: `(content type, body)`.
 pub fn multipart(request: &str) -> (String, Vec<u8>) {
-    let boundary = format!("----KumoFormBoundary{}", random_hex(16));
+    let boundary = format!("----FormBoundary{}", random_hex(16));
     let body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{request}\r\n--{boundary}--\r\n"
     );
@@ -396,7 +396,7 @@ mod tests {
             channel: "chan",
             token: "TOKEN",
             uid: 1234,
-            string_uid: Some("census-1"),
+            string_uid: Some("user-1"),
             opid: 77,
             client_ts: 1_700_000_000_000,
         };
@@ -406,7 +406,7 @@ mod tests {
                 "appid": "APP", "client_ts": 1_700_000_000_000u64, "opid": 77, "sid": "SID",
                 "request_bodies": [{"uri": 22, "buffer": {
                     "cname": "chan",
-                    "detail": {"6": "census-1", "11": "CN,GLOBAL", "22": "CN,GLOBAL"},
+                    "detail": {"6": "user-1", "11": "CN,GLOBAL", "22": "CN,GLOBAL"},
                     "key": "TOKEN", "service_ids": [11, 26], "uid": 1234
                 }}]
             })
