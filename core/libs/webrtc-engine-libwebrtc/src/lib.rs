@@ -774,7 +774,7 @@ pub struct WebRtcPc {
     pc: RtcPeerConnection,
     senders: Mutex<Vec<RtpTransceiver>>,
     /// The last description we set: this binding only exposes the *current* local
-    /// description, which is empty while an offer is pending.
+    /// description, which is empty or stale while an offer is pending.
     local: Mutex<Option<String>>,
     /// Keeps the connection in the engine's list ([`MediaEngine::audio_levels`]).
     _alive: Arc<()>,
@@ -895,10 +895,14 @@ impl PeerConnection for WebRtcPc {
     }
 
     fn local_description(&self) -> Option<String> {
-        self.pc
-            .current_local_description()
-            .map(|d| d.to_string())
-            .or_else(|| self.local.lock().expect("local").clone())
+        // The last one set, as the browser's `localDescription` (pending before current): while
+        // a second sender's offer waits for its answer, the current description is the previous
+        // negotiation's and lacks the new m-section.
+        self.local
+            .lock()
+            .expect("local")
+            .clone()
+            .or_else(|| self.pc.current_local_description().map(|d| d.to_string()))
     }
 
     fn transceiver_mid(&self, index: usize) -> Option<String> {

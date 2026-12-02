@@ -195,3 +195,68 @@ async fn closing_an_old_calls_tracks_leaves_the_new_calls_open() {
     engine.close_source(&new_id);
     assert!(!engine.push_camera_frame(4, 4, &[128u8; 64]));
 }
+
+/// The microphone and then the camera on one send transport, as a call sends them: the second
+/// offer is read while it still waits for its answer, so it must be the pending description.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_sender_on_one_transport_is_produced() {
+    let input = data("mediasoup-inputs.json");
+    let engine = WebRtcEngine::new(tokio::runtime::Handle::current());
+    let (recv_offer, send_offer) = engine.capability_offers().await.unwrap();
+    let router: RtpCapabilities =
+        serde_json::from_value(input["routerRtpCapabilities"].clone()).unwrap();
+    let mut device = Device::load(
+        &router,
+        local_rtp_capabilities(&sdp::parse(&recv_offer), &[]).unwrap(),
+        local_rtp_capabilities(&sdp::parse(&send_offer), &[]).unwrap(),
+    )
+    .unwrap();
+    let mut options: TransportOptions = serde_json::from_value(input["transport"].clone()).unwrap();
+    options.dtls_parameters.fingerprints.truncate(1);
+    let ice = IceConfig {
+        ice_servers: vec![],
+        ice_transport_policy: None,
+        exp: None,
+    };
+    let connects = Connects::default();
+    let mut send = SendTransport::new(
+        options,
+        engine.create_peer_connection(&ice).unwrap(),
+        "stream-0",
+    );
+    let mic = engine.open_source(LocalSource::Microphone).unwrap();
+    let camera = engine.open_source(LocalSource::Camera).unwrap();
+    let mut produced = Vec::new();
+    for (track, kind, encodings) in [
+        (&mic, MediaKind::Audio, None),
+        (&camera, MediaKind::Video, Some(common::simulcast_layers())),
+    ] {
+        let p = send
+            .produce(
+                &mut device,
+                ProduceOptions {
+                    track,
+                    track_id: &engine.track_id(track),
+                    kind,
+                    encodings,
+                    codec_options: None,
+                    codec: None,
+                },
+                &connects,
+            )
+            .await
+            .unwrap();
+        produced.push((p.local_id, p.rtp_parameters.codecs[0].mime_type.clone()));
+    }
+    assert_eq!(
+        produced,
+        [
+            ("0".to_string(), "audio/opus".to_string()),
+            ("1".to_string(), "video/VP8".to_string())
+        ]
+    );
+    assert!(!send.is_broken());
+    engine.close_source(&engine.track_id(&mic));
+    engine.close_source(&engine.track_id(&camera));
+    send.close();
+}

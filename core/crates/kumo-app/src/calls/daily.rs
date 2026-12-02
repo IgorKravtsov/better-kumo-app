@@ -268,7 +268,12 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
                             sink.network(quality);
                         }
                     }
-                    CallEvent::Error(message) => sink.error(message),
+                    CallEvent::Error(message) => {
+                        // The call machine acts only on token problems; a track that cannot be
+                        // sent or received would otherwise leave no trace at all.
+                        eprintln!("kumo: call: {message}");
+                        sink.error(message);
+                    }
                     CallEvent::Recording(news) => {
                         let listener = recordings.lock().expect("recordings").clone();
                         if let Some(listener) = listener {
