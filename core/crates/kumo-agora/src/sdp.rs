@@ -51,6 +51,12 @@ pub struct RemoteTransport {
     pub capabilities: Merged,
 }
 
+/// Whether a string from the gateway can go into the SDP as one field: printable ASCII without
+/// spaces (a space splits a field, a CR or LF adds a line).
+pub fn sdp_token(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
 fn text(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
@@ -76,7 +82,7 @@ impl RemoteTransport {
             port: port.to_string(),
             kind: "host".into(),
         };
-        let candidates = match edge {
+        let mut candidates = match edge {
             Some((ip, port, ip6)) => {
                 let mut c = vec![host(ip, port)];
                 if let Some(ip6) = ip6 {
@@ -105,6 +111,11 @@ impl RemoteTransport {
                 })
                 .collect(),
         };
+        candidates.retain(|c| {
+            [&c.foundation, &c.transport, &c.priority, &c.ip, &c.port, &c.kind]
+                .into_iter()
+                .all(|f| sdp_token(f))
+        });
         let setup = match dtls.get("role").and_then(Value::as_str) {
             Some("server") => "passive",
             Some("client") => "active",
@@ -113,9 +124,18 @@ impl RemoteTransport {
         let caps: RtpCapabilities =
             serde_json::from_value(ortc.get("rtpCapabilities").cloned().unwrap_or(Value::Null))
                 .map_err(|e| format!("rtpCapabilities: {e}"))?;
+        let merged = caps.merged()?;
         Ok(RemoteTransport {
-            ice_ufrag: ice.get("iceUfrag").and_then(text).ok_or("no iceUfrag")?,
-            ice_pwd: ice.get("icePwd").and_then(text).ok_or("no icePwd")?,
+            ice_ufrag: ice
+                .get("iceUfrag")
+                .and_then(text)
+                .filter(|s| sdp_token(s))
+                .ok_or("no iceUfrag")?,
+            ice_pwd: ice
+                .get("icePwd")
+                .and_then(text)
+                .filter(|s| sdp_token(s))
+                .ok_or("no icePwd")?,
             fingerprints: dtls
                 .get("fingerprints")
                 .and_then(Value::as_array)
@@ -127,11 +147,15 @@ impl RemoteTransport {
                         f.get("fingerprint").and_then(text)?,
                     ))
                 })
+                .filter(|(a, f)| sdp_token(a) && sdp_token(f))
                 .collect(),
             candidates,
             setup: setup.into(),
-            cname: ortc.get("cname").and_then(text),
-            capabilities: caps.merged()?,
+            cname: ortc.get("cname").and_then(text).filter(|s| sdp_token(s)),
+            capabilities: Merged {
+                send: merged.send.sanitized(),
+                recv: merged.recv.sanitized(),
+            },
         })
     }
 }
@@ -666,6 +690,43 @@ mod tests {
         assert_eq!(with_edge.candidates.len(), 2);
         assert_eq!(with_edge.candidates[0].ip, "5.6.7.8");
         assert_eq!(with_edge.candidates[0].priority, "2103266323");
+    }
+
+    #[test]
+    fn gateway_strings_that_would_break_the_sdp_are_left_out() {
+        let mut ortc = join_ortc();
+        ortc["cname"] = json!("gw cname");
+        ortc["iceParameters"]["candidates"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"foundation": "x\r\na=bad", "protocol": "udp", "priority": 1, "ip": "1.2.3.4", "port": 1, "type": "host"}));
+        let caps = &mut ortc["rtpCapabilities"]["sendrecv"];
+        caps["videoCodecs"].as_array_mut().unwrap().push(
+            json!({"payloadType": 97, "rtpMap": {"encodingName": "VP9\r\na=x", "clockRate": 90000}, "rtcpFeedbacks": []}),
+        );
+        caps["videoCodecs"][0]["rtcpFeedbacks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "ccm", "parameter": "fir x"}));
+        caps["audioCodecs"][0]["fmtp"]["parameters"]["bad"] = json!("a\nb");
+        caps["audioExtensions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"entry": 2, "extensionName": "urn:x y"}));
+        let t = RemoteTransport::from_ortc(&ortc, None).unwrap();
+        assert_eq!(t.cname, None);
+        assert_eq!(t.candidates.len(), 1);
+        let send = &t.capabilities.send;
+        assert_eq!(send.video_codecs.len(), 1);
+        assert_eq!(send.video_codecs[0].rtcp_feedbacks.len(), 2);
+        assert_eq!(send.audio_extensions.len(), 1);
+        let sdp = RemoteSdp::new(t, &Merged::default()).to_sdp();
+        assert!(sdp.lines().all(|l| !l.contains('\r') && !l.contains("a=bad")));
+        assert!(!sdp.contains("a=x") && !sdp.contains("bad="));
+
+        let mut ortc = join_ortc();
+        ortc["iceParameters"]["iceUfrag"] = json!("uf rag");
+        assert!(RemoteTransport::from_ortc(&ortc, None).is_err());
     }
 
     #[test]

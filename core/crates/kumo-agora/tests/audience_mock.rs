@@ -40,6 +40,7 @@ impl Log {
 struct FakePc {
     log: Arc<Log>,
     remote: Arc<Mutex<Vec<(SdpType, String)>>>,
+    refuse_offers: bool,
 }
 
 impl PeerConnection for FakePc {
@@ -74,6 +75,9 @@ impl PeerConnection for FakePc {
     }
     async fn set_remote_description(&self, kind: SdpType, sdp: String) -> TResult<()> {
         self.log.push(format!("remote {kind:?}"));
+        if self.refuse_offers && kind == SdpType::Offer {
+            return Err(TransportError::Engine("refused".into()));
+        }
         self.remote.lock().unwrap().push((kind, sdp));
         Ok(())
     }
@@ -104,6 +108,7 @@ impl PeerConnection for FakePc {
 struct FakeEngine {
     log: Arc<Log>,
     remote: Arc<Mutex<Vec<(SdpType, String)>>>,
+    refuse_offers: bool,
 }
 
 impl MediaEngine for FakeEngine {
@@ -117,6 +122,7 @@ impl MediaEngine for FakeEngine {
         Ok(FakePc {
             log: self.log.clone(),
             remote: self.remote.clone(),
+            refuse_offers: self.refuse_offers,
         })
     }
     fn open_source(&self, _: LocalSource) -> Result<(), TransportError> {
@@ -210,8 +216,24 @@ enum Script {
     Drop,
 }
 
+/// How the fake gateway misbehaves.
+#[derive(Clone, Default)]
+struct Behaviour {
+    /// Closes the socket right after answering each join.
+    drop_after_join: bool,
+    /// Events pushed after each join.
+    after_join: Vec<(&'static str, Value)>,
+    /// Request kinds refused, and kinds never answered.
+    refuse: Vec<&'static str>,
+    ignore: Vec<&'static str>,
+}
+
 /// The gateway: answers every request (and records it), pushes scripted events.
 async fn gateway(log: Arc<Log>) -> (u16, mpsc::UnboundedSender<Script>) {
+    gateway_with(log, Behaviour::default()).await
+}
+
+async fn gateway_with(log: Arc<Log>, how: Behaviour) -> (u16, mpsc::UnboundedSender<Script>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tx, rx) = mpsc::unbounded_channel::<Script>();
@@ -222,6 +244,7 @@ async fn gateway(log: Arc<Log>) -> (u16, mpsc::UnboundedSender<Script>) {
             let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
             let rx = rx.clone();
             let log = log.clone();
+            let how = how.clone();
             let mut rx = rx.lock().await;
             loop {
                 tokio::select! {
@@ -262,9 +285,22 @@ async fn gateway(log: Arc<Log>) -> (u16, mpsc::UnboundedSender<Script>) {
                                 json!({})
                             }
                         };
-                        let reply = json!({"_id": v["_id"], "_result": "success", "_message": answer});
+                        if how.ignore.contains(&kind.as_str()) {
+                            continue;
+                        }
+                        let result = if how.refuse.contains(&kind.as_str()) { "failed" } else { "success" };
+                        let reply = json!({"_id": v["_id"], "_result": result, "_message": answer});
                         if ws.send(Message::Text(reply.to_string().into())).await.is_err() {
                             break;
+                        }
+                        if kind == "join_v3" {
+                            if how.drop_after_join {
+                                break;
+                            }
+                            for (k, m) in &how.after_join {
+                                let frame = json!({"_type": k, "_message": m});
+                                ws.send(Message::Text(frame.to_string().into())).await.unwrap();
+                            }
                         }
                         if kind == "leave" {
                             let _ = ws.close(None).await;
@@ -467,6 +503,165 @@ async fn watch_a_broadcast_against_a_fake_gateway() {
         engine.log.lines().iter().filter(|l| *l == "close").count(),
         2
     );
+}
+
+fn local_options(ap_port: u16) -> AudienceOptions {
+    let mut options = AudienceOptions::new("APPID", "chan", "TOKEN", "census-me", "agora:camera:");
+    options.access_points.choose_server = vec![format!("http://127.0.0.1:{ap_port}")];
+    options.access_points.accounts = vec![format!("http://127.0.0.1:{ap_port}")];
+    options.gateways = Gateways::PlainLocal;
+    options
+}
+
+/// A gateway that drops us right after every join is not joined again every second: the
+/// pauses grow and the client gives up.
+#[tokio::test(flavor = "multi_thread")]
+async fn joins_lost_at_once_back_off_and_give_up() {
+    let gw_log = Arc::new(Log::default());
+    let how = Behaviour {
+        drop_after_join: true,
+        ..Behaviour::default()
+    };
+    let (gw_port, _script) = gateway_with(gw_log.clone(), how).await;
+    let ap_port = access_points(gw_port, Arc::new(Log::default())).await;
+    let engine = Arc::new(FakeEngine::default());
+    let mut options = local_options(ap_port);
+    options.max_attempts = 3;
+    let started = std::time::Instant::now();
+    let (_audience, mut events) = Audience::join(engine.clone(), options);
+    let mut attempts = Vec::new();
+    let end = loop {
+        match until(&mut events, |_| true).await {
+            AudienceEvent::Reconnecting { attempt, .. } => attempts.push(attempt),
+            AudienceEvent::Ended { reason } => break reason,
+            _ => {}
+        }
+    };
+    assert_eq!(attempts, [1, 2]);
+    assert!(end.starts_with("gave up"), "{end}");
+    // Pauses of 1 s and 2 s between the three joins.
+    assert!(started.elapsed() >= Duration::from_secs(3));
+    assert_eq!(gw_log.lines().iter().filter(|l| *l == "join").count(), 3);
+    assert_eq!(engine.log.lines().iter().filter(|l| *l == "close").count(), 3);
+}
+
+/// libwebrtc refusing the gateway's description twice in a row ends it, rather than joining
+/// again for as long as the Broadcast lasts.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_descriptions_end_it_after_the_second_session() {
+    let gw_log = Arc::new(Log::default());
+    let how = Behaviour {
+        after_join: vec![(
+            "on_add_video_stream",
+            json!({"uid": "presenter", "uint_id": 99, "ssrcId": 1001}),
+        )],
+        ..Behaviour::default()
+    };
+    let (gw_port, _script) = gateway_with(gw_log.clone(), how).await;
+    let ap_port = access_points(gw_port, Arc::new(Log::default())).await;
+    let engine = Arc::new(FakeEngine {
+        refuse_offers: true,
+        ..FakeEngine::default()
+    });
+    let (_audience, mut events) = Audience::join(engine.clone(), local_options(ap_port));
+    until(&mut events, |e| {
+        matches!(e, AudienceEvent::Reconnecting { attempt: 1, .. })
+    })
+    .await;
+    let end = until(&mut events, |e| matches!(e, AudienceEvent::Ended { .. })).await;
+    let AudienceEvent::Ended { reason } = end else {
+        unreachable!()
+    };
+    assert!(reason.starts_with("gave up: webrtc"), "{reason}");
+    assert_eq!(gw_log.lines().iter().filter(|l| *l == "join").count(), 2);
+}
+
+/// A refused subscription is asked again a few times with pauses, not on every event; a
+/// publisher whose uid cannot go into the SDP is skipped and the others are watched.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_subscriptions_are_bounded_and_bad_uids_skipped() {
+    let gw_log = Arc::new(Log::default());
+    let how = Behaviour {
+        refuse: vec!["subscribe"],
+        ..Behaviour::default()
+    };
+    let (gw_port, script) = gateway_with(gw_log.clone(), how).await;
+    let ap_port = access_points(gw_port, Arc::new(Log::default())).await;
+    let engine = Arc::new(FakeEngine::default());
+    let (_audience, mut events) = Audience::join(engine.clone(), local_options(ap_port));
+    until(&mut events, |e| *e == AudienceEvent::Connected).await;
+    script
+        .send(Script::Event(
+            "on_add_video_stream",
+            json!({"uid": "bad uid\r\n", "ssrcId": 7}),
+        ))
+        .unwrap();
+    script
+        .send(Script::Event(
+            "on_add_video_stream",
+            json!({"uid": "presenter", "uint_id": 99, "ssrcId": 1001}),
+        ))
+        .unwrap();
+    until_log(&gw_log, "subscribe").await;
+    // Events of any kind do not ask again before the pause.
+    for _ in 0..5 {
+        script
+            .send(Script::Event("mute_audio", json!({"uid": "someone"})))
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let subs = || {
+        gw_log
+            .lines()
+            .into_iter()
+            .filter(|l| l.starts_with("subscribe"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(subs().len(), 1, "{:?}", subs());
+    assert!(subs()[0].contains("presenter"));
+    // Asked again after 5 s.
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while subs().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a second try");
+    assert!(engine.remote.lock().unwrap().iter().all(|(_, d)| !d.contains("bad uid")));
+}
+
+/// Leaving while a subscription waits for an answer that never comes is immediate: the
+/// tracks go and the PeerConnection closes before the gateway's `leave`.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_does_not_wait_behind_a_subscription() {
+    let gw_log = Arc::new(Log::default());
+    let how = Behaviour {
+        ignore: vec!["subscribe"],
+        ..Behaviour::default()
+    };
+    let (gw_port, script) = gateway_with(gw_log.clone(), how).await;
+    let ap_port = access_points(gw_port, Arc::new(Log::default())).await;
+    let engine = Arc::new(FakeEngine::default());
+    let (audience, mut events) = Audience::join(engine.clone(), local_options(ap_port));
+    until(&mut events, |e| *e == AudienceEvent::Connected).await;
+    script
+        .send(Script::Event(
+            "on_add_audio_stream",
+            json!({"uid": "presenter", "uint_id": 99, "ssrcId": 2001}),
+        ))
+        .unwrap();
+    until_log(&gw_log, "subscribe").await;
+    let asked = std::time::Instant::now();
+    audience.leave();
+    until(
+        &mut events,
+        |e| matches!(e, AudienceEvent::Ended { reason } if reason == "left"),
+    )
+    .await;
+    assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    let elog = engine.log.lines();
+    assert_eq!(elog.last().map(String::as_str), Some("close"));
+    until_log(&gw_log, "leave").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -8,7 +8,6 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -23,6 +22,7 @@ const PING_LIMIT: u32 = 10;
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
 /// The time a connection may take to open (`forceCloseTimeout`).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum SignalError {
@@ -56,13 +56,14 @@ enum Cmd {
 /// A connected gateway socket.
 pub struct Signal {
     tx: mpsc::UnboundedSender<Cmd>,
-    task: JoinHandle<()>,
     pub url: String,
 }
 
 impl Drop for Signal {
+    /// Closes the socket (a close frame, at most [`CLOSE_TIMEOUT`]), whichever way the
+    /// session ended.
     fn drop(&mut self) {
-        self.task.abort();
+        let _ = self.tx.send(Cmd::Close);
     }
 }
 
@@ -76,11 +77,10 @@ impl Signal {
             .map_err(|e| SignalError::Connect(e.to_string()))?;
         let (tx, rx) = mpsc::unbounded_channel();
         let (events, events_rx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run(ws, rx, events));
+        tokio::spawn(run(ws, rx, events));
         Ok((
             Signal {
                 tx,
-                task,
                 url: url.to_string(),
             },
             events_rx,
@@ -119,8 +119,18 @@ type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 enum Pending {
-    Reply(String, oneshot::Sender<Result<Value, SignalError>>),
+    Reply(String, oneshot::Sender<Result<Value, SignalError>>, Instant),
     Ping(Instant),
+}
+
+/// Drops the requests whose callers stopped waiting and the pings that will not be answered.
+fn sweep(pending: &mut HashMap<String, Pending>, now: Instant) {
+    pending.retain(|_, p| match p {
+        Pending::Reply(_, reply, sent) => {
+            !reply.is_closed() && now.duration_since(*sent) <= REQUEST_TIMEOUT
+        }
+        Pending::Ping(sent) => now.duration_since(*sent) <= PING_INTERVAL * PING_LIMIT,
+    });
 }
 
 async fn run(
@@ -150,7 +160,7 @@ async fn run(
                 last_message = Instant::now();
                 match proto::parse_incoming(&text) {
                     Some(Incoming::Response { id, ok, message }) => match pending.remove(&id) {
-                        Some(Pending::Reply(kind, reply)) => {
+                        Some(Pending::Reply(kind, reply, _)) => {
                             let _ = reply.send(if ok {
                                 Ok(message)
                             } else {
@@ -181,15 +191,19 @@ async fn run(
                         let _ = reply.send(Err(SignalError::Closed));
                         break "send failed".into();
                     }
-                    pending.insert(id, Pending::Reply(kind, reply));
+                    pending.insert(id, Pending::Reply(kind, reply, Instant::now()));
                 }
                 Some(Cmd::StartPings) => pinging = true,
                 Some(Cmd::Close) | None => {
-                    let _ = sink.send(Message::Close(None)).await;
+                    let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.send(Message::Close(None))).await;
                     break "left".into();
                 }
             },
-            _ = ticker.tick(), if pinging => {
+            _ = ticker.tick() => {
+                sweep(&mut pending, Instant::now());
+                if !pinging {
+                    continue;
+                }
                 unanswered += 1;
                 if unanswered >= PING_LIMIT && last_message.elapsed() > SILENCE_LIMIT {
                     break "ping timeout".into();
@@ -204,9 +218,38 @@ async fn run(
         }
     };
     for (_, p) in pending.drain() {
-        if let Pending::Reply(_, reply) = p {
+        if let Pending::Reply(_, reply, _) = p {
             let _ = reply.send(Err(SignalError::Closed));
         }
     }
     let _ = events.send(SignalEvent::Closed(reason));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn stale_requests_and_pings_are_swept() {
+        let mut pending = HashMap::new();
+        let (waiting, _rx) = oneshot::channel();
+        let (gone, rx) = oneshot::channel();
+        drop(rx);
+        let (late, _late_rx) = oneshot::channel();
+        let start = Instant::now();
+        pending.insert("a".into(), Pending::Reply("subscribe".into(), waiting, start));
+        pending.insert("b".into(), Pending::Reply("subscribe".into(), gone, start));
+        pending.insert("p".into(), Pending::Ping(start));
+        sweep(&mut pending, start);
+        assert!(pending.contains_key("a") && !pending.contains_key("b"));
+        tokio::time::advance(REQUEST_TIMEOUT + Duration::from_secs(1)).await;
+        pending.insert("c".into(), Pending::Reply("leave".into(), late, Instant::now()));
+        sweep(&mut pending, Instant::now());
+        let mut keys: Vec<&String> = pending.keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["c", "p"]);
+        tokio::time::advance(PING_INTERVAL * PING_LIMIT).await;
+        sweep(&mut pending, Instant::now());
+        assert!(!pending.contains_key("p"));
+    }
 }

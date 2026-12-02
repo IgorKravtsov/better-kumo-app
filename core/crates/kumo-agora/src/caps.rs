@@ -142,6 +142,39 @@ impl RtpCapabilities {
     }
 }
 
+impl Capabilities {
+    /// Without what cannot go into an SDP line as it is ([`crate::sdp::sdp_token`]).
+    pub fn sanitized(mut self) -> Self {
+        use crate::sdp::sdp_token;
+        for codecs in [&mut self.audio_codecs, &mut self.video_codecs] {
+            codecs.retain(|c| {
+                c.rtp_map
+                    .as_ref()
+                    .is_none_or(|r| sdp_token(&r.encoding_name))
+            });
+            for c in codecs.iter_mut() {
+                c.rtcp_feedbacks.retain(|f| {
+                    sdp_token(&f.kind)
+                        && [&f.parameter, &f.additional, &f.interval]
+                            .into_iter()
+                            .flatten()
+                            .all(|s| sdp_token(s))
+                });
+                if let Some(f) = &mut c.fmtp {
+                    f.parameters
+                        .retain(|k, v| sdp_token(k) && v.as_str().is_none_or(sdp_token));
+                }
+            }
+        }
+        for exts in [&mut self.audio_extensions, &mut self.video_extensions] {
+            exts.retain(|e| {
+                sdp_token(&e.extension_name) && e.direction.as_deref().is_none_or(sdp_token)
+            });
+        }
+        self
+    }
+}
+
 /// `KP`'s fmtp parameters: `a=b;c` → `{a: "b", c: null}`, trimmed.
 pub fn parse_fmtp(config: &str) -> Map<String, Value> {
     let mut out = Map::new();

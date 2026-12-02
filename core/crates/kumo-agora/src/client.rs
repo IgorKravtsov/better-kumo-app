@@ -5,11 +5,12 @@
 //!
 //! The media goes through a [`MediaEngine`] (kumo-daily's libwebrtc engine in the app): the
 //! tracks are handed over with [`MediaEngine::remote_track_added`] under the peer id
-//! `<peer_prefix><uid>` and the tags `cam-audio` / `cam-video`, so frames, playout through the
-//! one audio device module and the meetings' PCM taps work as for Daily's tracks.
+//! `<peer_prefix><uid>` and the tags `cam-audio` / `cam-video`: frames and playout through the
+//! one audio device module work as for Daily's tracks.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use kumo_daily::call::MediaEngine;
@@ -19,16 +20,24 @@ use kumo_daily::transport::{PeerConnection, SdpType};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::ap::{AccessPoints, ChooseServerRequest, Gateway};
 use crate::caps::audience_capabilities;
 use crate::proto::{self, Event, Uid, types};
-use crate::sdp::{Kind, RemoteSdp, RemoteTransport, SendAttributes, SsrcSpec};
+use crate::sdp::{Kind, RemoteSdp, RemoteTransport, SendAttributes, SsrcSpec, sdp_token};
 use crate::signal::{Signal, SignalError, SignalEvent};
 
 /// The media tags tracks are handed to the engine with.
 pub const AUDIO_TAG: &str = "cam-audio";
 pub const VIDEO_TAG: &str = "cam-video";
+
+/// A session up this long worked: the next loss starts the pauses and counts over.
+const STABLE: Duration = Duration::from_secs(30);
+/// A refused or unanswered subscription is asked again after this (times the refusals so far),
+/// at most [`SUBSCRIBE_TRIES`] times for one SSRC.
+const SUBSCRIBE_RETRY: Duration = Duration::from_secs(5);
+const SUBSCRIBE_TRIES: u32 = 3;
 
 /// How gateway sockets are addressed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -61,7 +70,6 @@ pub struct AudienceOptions {
 impl std::fmt::Debug for AudienceOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AudienceOptions")
-            .field("channel", &self.channel)
             .field("uid", &self.uid)
             .field("peer_prefix", &self.peer_prefix)
             .finish_non_exhaustive()
@@ -187,6 +195,8 @@ pub fn fatal_join_code(code: i64) -> bool {
 enum End {
     Left,
     Lost(String),
+    /// libwebrtc refused the gateway's description: likely to happen again.
+    Refused(String),
     Fatal(String),
 }
 
@@ -199,14 +209,18 @@ async fn run<E: MediaEngine>(
     <E::Pc as PeerConnection>::RemoteTrack: Send,
 {
     let mut failures = 0u32;
+    let mut refusals = 0u32;
     loop {
         let _ = events.send(AudienceEvent::Connecting);
-        let mut joined = false;
-        let end = session(&*engine, &options, &mut cmds, &events, &mut joined).await;
-        if joined {
+        let mut joined_at = None;
+        let end = session(&*engine, &options, &mut cmds, &events, &mut joined_at).await;
+        // A join that is lost again at once counts as a failure, or a gateway that drops us
+        // right after each join would be joined again every second.
+        if joined_at.is_some_and(|t: Instant| t.elapsed() >= STABLE) {
             failures = 0;
+            refusals = 0;
         }
-        match end {
+        let reason = match end {
             End::Left => {
                 let _ = events.send(AudienceEvent::Ended {
                     reason: "left".into(),
@@ -217,28 +231,36 @@ async fn run<E: MediaEngine>(
                 let _ = events.send(AudienceEvent::Ended { reason });
                 return;
             }
-            End::Lost(reason) => {
-                failures += 1;
-                if failures >= options.max_attempts {
+            End::Refused(reason) => {
+                refusals += 1;
+                if refusals >= 2 {
                     let _ = events.send(AudienceEvent::Ended {
                         reason: format!("gave up: {reason}"),
                     });
                     return;
                 }
-                let _ = events.send(AudienceEvent::Reconnecting {
-                    attempt: failures,
-                    reason,
-                });
-                let pause =
-                    Duration::from_secs(1 << (failures - 1).min(5)).min(Duration::from_secs(30));
-                tokio::select! {
-                    _ = tokio::time::sleep(pause) => {}
-                    cmd = cmds.recv() => match cmd {
-                        Some(Cmd::Leave) | None => {
-                            let _ = events.send(AudienceEvent::Ended { reason: "left".into() });
-                            return;
-                        }
-                    }
+                reason
+            }
+            End::Lost(reason) => reason,
+        };
+        failures += 1;
+        if failures >= options.max_attempts {
+            let _ = events.send(AudienceEvent::Ended {
+                reason: format!("gave up: {reason}"),
+            });
+            return;
+        }
+        let _ = events.send(AudienceEvent::Reconnecting {
+            attempt: failures,
+            reason,
+        });
+        let pause = Duration::from_secs(1 << (failures - 1).min(5)).min(Duration::from_secs(30));
+        tokio::select! {
+            _ = tokio::time::sleep(pause) => {}
+            cmd = cmds.recv() => match cmd {
+                Some(Cmd::Leave) | None => {
+                    let _ = events.send(AudienceEvent::Ended { reason: "left".into() });
+                    return;
                 }
             }
         }
@@ -263,12 +285,62 @@ struct Stream {
     ortc: Option<Value>,
     /// The mid it is received on, once subscribed (and the SSRC subscribed to).
     mid: Option<(String, u32)>,
+    /// Subscriptions to `ssrc` refused (or unanswered) so far, and when to ask again.
+    refused: u32,
+    retry_at: Option<Instant>,
 }
 
 impl Stream {
     /// `hasAudio` / `hasVideo`.
     fn published(&self) -> bool {
         self.added && !self.muted && !self.disabled
+    }
+
+    /// A new SSRC: earlier refusals were for another.
+    fn set_ssrc(&mut self, ssrc: u32) {
+        if self.ssrc != Some(ssrc) {
+            self.refused = 0;
+            self.retry_at = None;
+        }
+        self.ssrc = Some(ssrc);
+    }
+
+    fn may_subscribe(&self, now: Instant) -> bool {
+        self.refused < SUBSCRIBE_TRIES && self.retry_at.is_none_or(|t| now >= t)
+    }
+}
+
+/// The PeerConnection, closed however the session ends.
+struct Closing<P: PeerConnection> {
+    pc: P,
+    closed: AtomicBool,
+}
+
+impl<P: PeerConnection> Closing<P> {
+    fn new(pc: P) -> Self {
+        Closing {
+            pc,
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.pc.close();
+        }
+    }
+}
+
+impl<P: PeerConnection> std::ops::Deref for Closing<P> {
+    type Target = P;
+    fn deref(&self) -> &P {
+        &self.pc
+    }
+}
+
+impl<P: PeerConnection> Drop for Closing<P> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -302,7 +374,7 @@ impl User {
 struct Live<'a, E: MediaEngine> {
     engine: &'a E,
     options: &'a AudienceOptions,
-    pc: E::Pc,
+    pc: Closing<E::Pc>,
     signal: Signal,
     remote: RemoteSdp,
     users: BTreeMap<String, User>,
@@ -328,7 +400,7 @@ async fn session<E: MediaEngine>(
     options: &AudienceOptions,
     cmds: &mut mpsc::UnboundedReceiver<Cmd>,
     events: &mpsc::UnboundedSender<AudienceEvent>,
-    joined: &mut bool,
+    joined_at: &mut Option<Instant>,
 ) -> End
 where
     <E::Pc as PeerConnection>::RemoteTrack: Send,
@@ -372,7 +444,7 @@ where
         ice_transport_policy: None,
         exp: None,
     }) {
-        Ok(pc) => pc,
+        Ok(pc) => Closing::new(pc),
         Err(e) => return End::Fatal(format!("webrtc: {e}")),
     };
     let offer = async {
@@ -411,7 +483,6 @@ where
         }
     }
     let Some((index, (signal, mut signal_events))) = opened else {
-        pc.close();
         return End::Lost("no gateway answered".into());
     };
     let gateway = &chosen.gateways[index];
@@ -439,13 +510,9 @@ where
     let answer = match step!(signal.request(types::JOIN, Some(join))) {
         Ok(a) => a,
         Err(SignalError::Refused { code: Some(c), .. }) if fatal_join_code(c) => {
-            pc.close();
             return End::Fatal(format!("the gateway refused the join ({c})"));
         }
-        Err(e) => {
-            pc.close();
-            return lost(e);
-        }
+        Err(e) => return lost(e),
     };
     signal.start_pings();
     let edge = gateway
@@ -455,11 +522,7 @@ where
     let remote_transport =
         match RemoteTransport::from_ortc(answer.get("ortc").unwrap_or(&Value::Null), edge) {
             Ok(t) => t,
-            Err(e) => {
-                signal.close();
-                pc.close();
-                return End::Fatal(format!("join answer: {e}"));
-            }
+            Err(e) => return End::Fatal(format!("join answer: {e}")),
         };
     let remote = RemoteSdp::new(remote_transport, &local_merged);
     // `P2PConnection.connect`: our offer (Opus in stereo), the gateway's answer.
@@ -470,11 +533,9 @@ where
             .await
     };
     if let Err(e) = step!(connect) {
-        signal.close();
-        pc.close();
         return End::Fatal(format!("webrtc: {e}"));
     }
-    *joined = true;
+    *joined_at = Some(Instant::now());
     let _ = events.send(AudienceEvent::Connected);
 
     let mut live = Live {
@@ -487,30 +548,41 @@ where
         events,
         last_tracks: Vec::new(),
     };
+    let mut retry = tokio::time::interval(Duration::from_secs(1));
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Leaving is read while an event is handled too: a subscription may wait 10 s for the
+    // gateway.
     let end = loop {
-        tokio::select! {
+        let work = tokio::select! {
             ev = signal_events.recv() => match ev {
-                Some(SignalEvent::Event(e)) => {
-                    if let Some(end) = live.handle(e).await {
-                        break end;
-                    }
-                }
+                Some(SignalEvent::Event(e)) => Some(e),
                 Some(SignalEvent::Closed(reason)) => break End::Lost(format!("gateway: {reason}")),
                 None => break End::Lost("gateway: closed".into()),
             },
-            cmd = cmds.recv() => match cmd {
-                Some(Cmd::Leave) | None => {
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(3),
-                        live.signal.request(types::LEAVE, None),
-                    )
-                    .await;
-                    break End::Left;
-                }
-            },
+            _ = retry.tick() => None,
+            cmd = cmds.recv() => match cmd { Some(Cmd::Leave) | None => break End::Left },
+        };
+        if work.is_none() && !live.retry_due() {
+            continue;
+        }
+        let handled = tokio::select! {
+            r = live.handle(work) => r,
+            cmd = cmds.recv() => match cmd { Some(Cmd::Leave) | None => Some(End::Left) },
+        };
+        if let Some(end) = handled {
+            break end;
         }
     };
+    // Silent at once; the gateway's `leave` (at most 3 s) after.
     live.teardown();
+    if matches!(end, End::Left) {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(3),
+            live.signal.request(types::LEAVE, None),
+        )
+        .await;
+    }
+    live.signal.close();
     end
 }
 
@@ -538,8 +610,22 @@ impl<E: MediaEngine> Live<'_, E> {
             .or_insert_with(|| User::new(uid.clone()))
     }
 
-    /// Applies an event, then subscribes to what is published and drops what is gone.
-    async fn handle(&mut self, e: Event) -> Option<End> {
+    /// Whether a refused subscription may be asked for again now.
+    fn retry_due(&self) -> bool {
+        let now = Instant::now();
+        self.users.values().any(|u| {
+            [&u.audio, &u.video]
+                .into_iter()
+                .any(|s| s.mid.is_none() && s.published() && s.refused > 0 && s.may_subscribe(now))
+        })
+    }
+
+    /// Applies an event (or none, for a retry), then subscribes to what is published and drops
+    /// what is gone.
+    async fn handle(&mut self, e: Option<Event>) -> Option<End> {
+        let Some(e) = e else {
+            return self.sync_all().await;
+        };
         match e {
             Event::UserOnline { uid, uint_id } => {
                 let u = self.user(&uid);
@@ -573,8 +659,8 @@ impl<E: MediaEngine> Live<'_, E> {
                 }
                 let s = u.stream(kind);
                 s.added = true;
-                if ssrc.is_some() {
-                    s.ssrc = ssrc;
+                if let Some(ssrc) = ssrc {
+                    s.set_ssrc(ssrc);
                 }
                 if kind == Kind::Video && rtx.is_some() {
                     s.rtx = rtx;
@@ -602,11 +688,11 @@ impl<E: MediaEngine> Live<'_, E> {
                     }
                     if let Some(ssrc) = p.audio {
                         u.audio.added = true;
-                        u.audio.ssrc = Some(ssrc);
+                        u.audio.set_ssrc(ssrc);
                     }
                     if let Some(ssrc) = p.video {
                         u.video.added = true;
-                        u.video.ssrc = Some(ssrc);
+                        u.video.set_ssrc(ssrc);
                         u.video.rtx = p.video_rtx;
                     }
                 }
@@ -618,6 +704,10 @@ impl<E: MediaEngine> Live<'_, E> {
             Event::Banned { code } => return Some(End::Fatal(format!("banned ({code:?})"))),
             Event::Notification { .. } | Event::Other(_) => {}
         }
+        self.sync_all().await
+    }
+
+    async fn sync_all(&mut self) -> Option<End> {
         let keys: Vec<String> = self.users.keys().cloned().collect();
         for k in keys {
             let Some(mut u) = self.users.remove(&k) else {
@@ -671,9 +761,10 @@ impl<E: MediaEngine> Live<'_, E> {
                 Err(e) => return Err(lost(e)),
             }
         }
+        let now = Instant::now();
         for kind in [Kind::Audio, Kind::Video] {
             let s = u.stream(kind).clone();
-            if s.mid.is_some() || !s.published() {
+            if s.mid.is_some() || !s.published() || !s.may_subscribe(now) {
                 continue;
             }
             let Some(ssrc) = s.ssrc else { continue };
@@ -724,6 +815,11 @@ impl<E: MediaEngine> Live<'_, E> {
             .uint_id
             .map(|n| n.to_string())
             .unwrap_or_else(|| u.uid.as_str().to_string());
+        if !sdp_token(&mslabel) {
+            // It would break the description: this stream is not watched, the others are.
+            u.stream(kind).refused = SUBSCRIBE_TRIES;
+            return Ok(());
+        }
         let mid = self.remote.send(kind, &specs, &mslabel, attrs);
         self.renegotiate(Some((&mid, kind))).await?;
         match self
@@ -736,6 +832,9 @@ impl<E: MediaEngine> Live<'_, E> {
         {
             Ok(_) => {}
             Err(SignalError::Refused { .. }) | Err(SignalError::Timeout(_)) => {
+                let s = u.stream(kind);
+                s.refused += 1;
+                s.retry_at = Some(Instant::now() + SUBSCRIBE_RETRY * s.refused);
                 // `p2pChannel.unsubscribe` after a refused subscribe.
                 self.remote.stop_sending(std::slice::from_ref(&mid));
                 self.renegotiate(None).await?;
@@ -765,7 +864,7 @@ impl<E: MediaEngine> Live<'_, E> {
             self.pc.set_local_description(SdpType::Answer, answer).await
         }
         .await;
-        r.map_err(|e| End::Lost(format!("webrtc: {e}")))
+        r.map_err(|e| End::Refused(format!("webrtc: {e}")))
     }
 
     fn tracks(&self) -> Vec<RemoteTrack> {
@@ -794,6 +893,7 @@ impl<E: MediaEngine> Live<'_, E> {
         }
     }
 
+    /// The tracks go and the PeerConnection closes; the socket stays for a `leave`.
     fn teardown(&mut self) {
         for t in self.tracks() {
             self.engine.remote_track_removed(&t.peer_id, t.media_tag);
@@ -802,7 +902,6 @@ impl<E: MediaEngine> Live<'_, E> {
             self.last_tracks.clear();
             let _ = self.events.send(AudienceEvent::Tracks(Vec::new()));
         }
-        self.signal.close();
         self.pc.close();
     }
 }
