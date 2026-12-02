@@ -36,8 +36,8 @@ pub fn to_newest<T>() -> iced::Task<T> {
 }
 /// Chat pictures; GIFs move.
 pub const PHOTO: Shape = Shape::Animated { w: 480, h: 360 };
-/// The GIF picker's previews (two columns, drawn about 150 wide).
-pub const GIF_PREVIEW: Shape = Shape::Animated { w: 300, h: 300 };
+/// The GIF picker's previews (two columns, drawn 150 wide): Giphy's are 200 wide.
+pub const GIF_PREVIEW: Shape = Shape::Animated { w: 200, h: 200 };
 const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 /// Messages from the same person within this many ms share one header.
 const GROUP_MS: i64 = 5 * 60 * 1000;

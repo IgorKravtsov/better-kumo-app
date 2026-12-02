@@ -57,7 +57,10 @@ struct Animation {
 }
 
 /// Frames an animation may keep; beyond it every other frame goes (each shown twice as long).
+/// A small one gets as many bytes as this many frames at its size, so a picker full of GIFs
+/// stays small.
 const ANIMATION_BYTES: usize = 24 << 20;
+const ANIMATION_FRAMES: usize = 24;
 /// Browsers show GIF frames with no or a tiny delay for this long.
 const DEFAULT_FRAME_MS: u32 = 100;
 
@@ -540,6 +543,7 @@ fn fit(img: image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
 fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
     use image::AnimationDecoder;
     let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let cap = (w as usize * h as usize * 4 * ANIMATION_FRAMES).min(ANIMATION_BYTES);
     let mut frames: Vec<(image::RgbaImage, u32)> = Vec::new();
     let (mut bytes_kept, mut step, mut seen) = (0usize, 1usize, 0usize);
     let mut carried = 0u32;
@@ -561,7 +565,7 @@ fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
         let img = fit(frame.into_buffer(), w, h);
         bytes_kept += img.len();
         frames.push((img, ms + std::mem::take(&mut carried)));
-        if bytes_kept > ANIMATION_BYTES && frames.len() > 1 {
+        if bytes_kept > cap && frames.len() > 1 {
             // Halve: keep every other frame, each showing for the pair's time.
             let mut halved = Vec::with_capacity(frames.len() / 2 + 1);
             let mut it = frames.into_iter();
@@ -738,12 +742,13 @@ mod tests {
 
     #[test]
     fn long_gifs_keep_every_other_frame_within_the_cap() {
-        // 480 × 360 × 4 = 691 KB a frame: 60 frames are 41 MB, over the 24 MB cap.
+        // 480 × 360 × 4 = 691 KB a frame: 60 frames are 41 MB, over 24 frames' worth.
         let moving = prepare(&gif(480, 360, 60, 4), Shape::Animated { w: 480, h: 360 }).unwrap();
         let a = moving.anim.unwrap();
-        assert!(a.bytes <= ANIMATION_BYTES, "{} bytes", a.bytes);
+        let cap = 480 * 360 * 4 * ANIMATION_FRAMES;
+        assert!(a.bytes <= cap, "{} bytes", a.bytes);
         assert!(
-            a.frames.len() < 60 && a.frames.len() >= 30,
+            (12..=ANIMATION_FRAMES).contains(&a.frames.len()),
             "{} frames",
             a.frames.len()
         );
