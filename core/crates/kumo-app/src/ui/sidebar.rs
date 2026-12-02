@@ -257,6 +257,7 @@ pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
             container(
                 text_input("What are you working on?", &m.status_message)
                     .on_input(Message::StatusNote)
+                    .on_submit(Message::StatusMenuSave)
                     .size(theme::TEXT)
                     .padding([7, 10])
                     .style(theme::input)
@@ -291,6 +292,36 @@ pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
     )
     .padding(6)
     .style(theme::popover(t))
+    .into()
+}
+
+/// The status message input a status shortcut opens, with the keyboard in it.
+pub fn status_note_card(n: &crate::status_note::StatusNote) -> Element<'_, Message> {
+    let a = n.availability;
+    container(
+        column![
+            row![
+                dot(theme::availability(a.as_str()), 8.0, Color::TRANSPARENT),
+                text(format!("{} · status message", a.label()))
+                    .size(theme::TEXT_SM)
+                    .font(theme::MEDIUM),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text_input("What are you working on?", &n.draft)
+                .id(crate::status_note::INPUT)
+                .on_input(Message::StatusNoteInput)
+                .on_submit(Message::StatusNoteSave)
+                .size(theme::TEXT)
+                .padding([7, 10])
+                .style(theme::input),
+            subtle("Enter to save · Esc to close"),
+        ]
+        .spacing(6)
+        .width(300),
+    )
+    .padding(10)
+    .style(theme::popover(1.0))
     .into()
 }
 

@@ -219,6 +219,17 @@ fn account_extras(state: &mut SpaceState) {
             });
         }
     }
+    // Status messages, on the map and in the people list.
+    for p in state.people.values_mut() {
+        if !p.status_message.is_empty() {
+            continue;
+        }
+        if p.is_self {
+            p.status_message = "Reviewing the new floor plan".into();
+        } else if Some(&p.uid) == other.as_ref() {
+            p.status_message = "Lunch with the team, back at 2 — ping me on chat".into();
+        }
+    }
     state.people.insert(
         "demo-guest".into(),
         kumo_core::space::Person {

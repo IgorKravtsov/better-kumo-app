@@ -88,7 +88,8 @@ pub struct Settings {
     /// How avatars and name plates look (Settings → Avatars).
     pub avatar: crate::look::AvatarLook,
     /// Be in the Floor's call (hear people in earshot, talk with the mic on), as the official
-    /// app always is. Off until turned on: colleagues see you in the call.
+    /// app always is: on for new installs (colleagues see you in the call); a value already in
+    /// settings.json is kept.
     pub join_calls: bool,
     /// See and hear Broadcasts (Agora audience). On by default, as in the Kumospace app: viewers
     /// are not shown to anyone, unlike being in the call.
@@ -139,7 +140,7 @@ impl Default for Settings {
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
-            join_calls: false,
+            join_calls: true,
             watch_broadcasts: true,
             keep_better_kumo: false,
             mic_device: None,
@@ -241,5 +242,19 @@ mod tests {
         assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);
         assert!(loaded.recent_reactions.is_empty());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn calls_are_on_for_new_installs_and_kept_for_existing_ones() {
+        assert!(
+            Settings::default().join_calls,
+            "the official app is always in the call"
+        );
+        let new: Settings = serde_json::from_str("{}").unwrap();
+        assert!(new.join_calls);
+        let off: Settings = serde_json::from_str(r#"{"join_calls": false}"#).unwrap();
+        assert!(!off.join_calls, "a saved choice stays");
+        let on: Settings = serde_json::from_str(r#"{"join_calls": true}"#).unwrap();
+        assert!(on.join_calls);
     }
 }

@@ -212,6 +212,8 @@ pub struct FloorView<'a> {
     pub videos: &'a HashMap<String, iced::widget::image::Handle>,
     /// People talking right now (census keys): a green ring, as in the official app.
     pub speaking: &'a [String],
+    /// The census's people by key, for their status messages.
+    pub people: &'a HashMap<String, kumo_core::space::Person>,
     pub camera: Camera,
     pub floor_cache: &'a Cache,
     pub overhead_cache: &'a Cache,
@@ -1032,11 +1034,19 @@ impl FloorView<'_> {
             let highlighted = self.selected == Some(a.id.as_str());
             // Your session on another device shows your name under your own "You".
             let your_other = !a.is_self && my_uid.is_some_and(|u| !u.is_empty() && u == a.uid);
+            let mut below = center.y + d / 2.0 + 30.0 * (d / AVATAR_SIZE);
             if (self.show_names && cam.zoom > 0.15 && !your_other) || highlighted || a.is_self {
-                name_plate(frame, display_name(a), center, d, &look);
+                let plate = name_plate(frame, display_name(a), center, d, &look);
+                let message = self
+                    .people
+                    .get(&a.id)
+                    .map_or("", |p| p.status_message.as_str());
+                if let Some(bottom) = status_plate(frame, message, center.x, plate, d, &look) {
+                    below = bottom + 2.0 * (d / AVATAR_SIZE);
+                }
             }
             if let Some(words) = a.network.and_then(|q| q.label()) {
-                network_note(frame, words, center, d);
+                network_note(frame, words, center, d, below);
             }
         }
     }
@@ -1109,7 +1119,14 @@ pub fn draw_avatar(
 /// pill, radius 16, padding 4 around a 24 high line, 14 px text at weight 400 in `#faf9f5`,
 /// at most 150 % of the avatar wide, over the avatar's bottom edge. The official font is
 /// Akkurat (licensed); Inter stands in.
-pub fn name_plate(frame: &mut Frame, name: &str, center: Point, d: f32, look: &crate::look::Look) {
+/// Returns the plate's box.
+pub fn name_plate(
+    frame: &mut Frame,
+    name: &str,
+    center: Point,
+    d: f32,
+    look: &crate::look::Look,
+) -> Rectangle {
     let s = d / AVATAR_SIZE;
     let chars = name.chars().count().max(1) as f32;
     let max_w = d * 1.5;
@@ -1140,16 +1157,72 @@ pub fn name_plate(frame: &mut Frame, name: &str, center: Point, d: f32, look: &c
         align_y: alignment::Vertical::Center,
         ..Text::default()
     });
+    Rectangle::new(Point::new(center.x - w / 2.0, top), Size::new(w, h))
 }
 
-/// "Slow connection" / "Poor connection" under the name plate, as the official app writes a
-/// weak `networkThreshold` on the plate.
-fn network_note(frame: &mut Frame, words: &str, center: Point, d: f32) {
+/// Where the status message goes under a name plate: its text (one line, cut to fit), font
+/// size and box. `None` without a message, or when the avatar is too small to read it.
+pub fn status_plate_layout(
+    message: &str,
+    center_x: f32,
+    plate: Rectangle,
+    d: f32,
+) -> Option<(String, f32, Rectangle)> {
+    let s = d / AVATAR_SIZE;
+    let font = 11.0 * s;
+    if font < 7.0 {
+        return None;
+    }
+    let pad = 10.0 * s;
+    let max_w = d * 1.5;
+    let fits = ((max_w - 2.0 * pad) / (font * 0.56)).floor().max(0.0) as usize;
+    let line = crate::status_note::short(message, fits)?;
+    let w = line.chars().count() as f32 * font * 0.56 + 2.0 * pad;
+    let h = font + 8.0 * s;
+    let top = plate.y + plate.height + 2.0 * s;
+    Some((
+        line,
+        font,
+        Rectangle::new(Point::new(center_x - w / 2.0, top), Size::new(w, h)),
+    ))
+}
+
+/// The status message under the name plate, smaller and a little lighter than the plate;
+/// returns its bottom edge.
+fn status_plate(
+    frame: &mut Frame,
+    message: &str,
+    center_x: f32,
+    plate: Rectangle,
+    d: f32,
+    look: &crate::look::Look,
+) -> Option<f32> {
+    let (line, font, r) = status_plate_layout(message, center_x, plate, d)?;
+    frame.fill(
+        &Path::rounded_rectangle(r.position(), r.size(), (r.height / 2.0).into()),
+        theme::alpha(look.plate, 0.85),
+    );
+    frame.fill_text(Text {
+        content: line,
+        position: Point::new(center_x, r.y + r.height / 2.0),
+        color: theme::alpha(look.text, 0.9),
+        size: font.into(),
+        font: look.font,
+        max_width: f32::INFINITY,
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
+    Some(r.y + r.height)
+}
+
+/// "Slow connection" / "Poor connection" under the name plate (and the status message, from
+/// `top`), as the official app writes a weak `networkThreshold` on the plate.
+fn network_note(frame: &mut Frame, words: &str, center: Point, d: f32, top: f32) {
     let s = d / AVATAR_SIZE;
     let font = (12.0 * s).max(8.0);
     let h = font + 8.0 * s;
     let w = words.chars().count() as f32 * font * 0.56 + 16.0 * s;
-    let top = center.y + d / 2.0 + 30.0 * s;
     frame.fill(
         &Path::rounded_rectangle(
             Point::new(center.x - w / 2.0, top),
@@ -1491,6 +1564,32 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_message_sits_under_the_name_plate_and_fits() {
+        let d = AVATAR_SIZE;
+        let plate = Rectangle::new(Point::new(-60.0, 74.0), Size::new(120.0, 34.0));
+        let (line, font, r) = status_plate_layout("lunch", 0.0, plate, d).unwrap();
+        assert_eq!(line, "lunch");
+        assert!((font - 11.0).abs() < 1e-3);
+        assert!(
+            (r.x + r.width / 2.0).abs() < 1e-3,
+            "centred under the avatar"
+        );
+        assert!(r.y >= plate.y + plate.height, "below the plate");
+        let long = "a very long status message that would run far past the avatar's sides";
+        let (line, _, r) = status_plate_layout(long, 0.0, plate, d).unwrap();
+        assert!(line.ends_with('…'));
+        assert!(
+            r.width <= d * 1.5 + 0.5,
+            "never wider than the name plate may be"
+        );
+        assert!(status_plate_layout("   ", 0.0, plate, d).is_none());
+        assert!(
+            status_plate_layout("lunch", 0.0, plate, d * 0.3).is_none(),
+            "too small to read when zoomed out"
+        );
+    }
 
     #[test]
     fn camera_round_trips_and_zooms_around_the_cursor() {

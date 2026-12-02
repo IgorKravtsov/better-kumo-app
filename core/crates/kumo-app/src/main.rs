@@ -39,6 +39,7 @@ mod pick;
 mod present;
 mod settings;
 mod sound;
+mod status_note;
 mod theme;
 mod themes;
 mod tray;

@@ -12,7 +12,7 @@ use kumo_core::space::pointer::{PointerStyle, Pointers};
 
 use crate::app::{App, Main, Message};
 use crate::icons::{Icon, icon};
-use crate::present::{COLORS, EMOJI, Msg};
+use crate::present::{COLORS, DockMenu, EMOJI, Msg};
 use crate::theme::{self, t};
 use crate::ui::widgets::{muted, subtle, tip};
 
@@ -315,34 +315,268 @@ fn pointer(frame: &mut Frame, at: Point, name: &str, emoji: Option<&str>, color:
     }
 }
 
-/// The dock's Record: starts or stops a recording of the call, with its running time.
-pub fn record_item<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message> {
-    let hint = crate::ui::office::call_hint(app);
-    let since = m.present.recording.as_ref().map(|r| r.since);
-    let label: &'a str = if since.is_some() { "Stop" } else { "Record" };
+/// The dock's Record: opens the choice of Kumospace's cloud recording or Better Kumo's local
+/// one; red while either records.
+pub fn record_item<'a>(_app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message> {
+    let p = &m.present;
+    let on = p.recording.is_some() || p.local.as_ref().is_some_and(|l| l.recording());
     crate::ui::office::dock_item(
-        if since.is_some() {
-            Icon::Square
-        } else {
-            Icon::CircleDot
-        },
-        label,
-        if since.is_some() {
-            t().destructive
-        } else if hint.is_none() {
-            t().foreground
-        } else {
-            t().subtle
-        },
-        (hint.is_none() || since.is_some()).then_some(Msg::ToggleRecord.into()),
-        since.is_some(),
-        hint.or(Some(if since.is_some() {
-            "Stop recording"
-        } else {
-            "Record the call: you and the people you hear, saved 30 days"
-        })),
+        if on { Icon::Square } else { Icon::CircleDot },
+        if on { "Recording" } else { "Record" },
+        if on { t().destructive } else { t().foreground },
+        Some(Msg::ToggleRecordMenu.into()),
+        on || p.menu == Some(DockMenu::Record),
+        Some("Record the call: in Kumospace, or locally with Better Kumo"),
         compact,
     )
+}
+
+/// Whether Present and Record can use the call now, or offer to join it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallReady {
+    Joined,
+    /// Calls are off: one click joins.
+    Off,
+    /// Joining, failed, or no calls in this build: the reason.
+    Waiting(&'static str),
+}
+
+pub fn call_ready(app: &App) -> CallReady {
+    if crate::calls::AVAILABLE && !app.settings.join_calls {
+        return CallReady::Off;
+    }
+    match crate::ui::office::call_hint(app) {
+        None => CallReady::Joined,
+        Some(why) => CallReady::Waiting(why),
+    }
+}
+
+/// The line under the join offer.
+pub const JOIN_NOTE: &str = "Colleagues will see you in the call";
+
+fn join_button<'a>() -> Element<'a, Message> {
+    button(
+        text("Join the call")
+            .size(theme::TEXT_SM)
+            .font(theme::MEDIUM),
+    )
+    .padding([5, 12])
+    .style(theme::primary)
+    .on_press(Msg::JoinCall.into())
+    .into()
+}
+
+fn menu_header<'a>(title: &'a str) -> Element<'a, Message> {
+    row![
+        text(title)
+            .size(theme::TEXT)
+            .font(theme::SEMIBOLD)
+            .width(Length::Fill),
+        button(icon(Icon::X, 14.0, t().muted))
+            .padding(4)
+            .style(theme::floating_button(false))
+            .on_press(Msg::CloseMenu.into()),
+    ]
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// One choice: an icon, its title and state, and its action on the right.
+fn option<'a>(
+    glyph: Icon,
+    color: Color,
+    title: &'a str,
+    lines: Vec<Element<'a, Message>>,
+    action: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut body = column![text(title).size(theme::TEXT).font(theme::MEDIUM)].spacing(2);
+    for l in lines {
+        body = body.push(l);
+    }
+    let mut line = row![
+        container(icon(glyph, 15.0, color)).padding([2, 0]),
+        body.width(Length::Fill)
+    ]
+    .spacing(10)
+    .align_y(Alignment::Start);
+    if let Some(a) = action {
+        line = line.push(a);
+    }
+    container(line).padding([7, 8]).into()
+}
+
+fn action<'a>(label: &'a str, msg: Option<Message>, danger: bool) -> Element<'a, Message> {
+    button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+        .padding([5, 12])
+        .style(if danger {
+            theme::ghost_danger
+        } else {
+            theme::outline
+        })
+        .on_press_maybe(msg)
+        .into()
+}
+
+/// What Present or Record has open above the dock: the offer to join the call, or Record's
+/// choice of recording.
+pub fn dock_menu<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
+    let body: Element<_> = match m.present.menu? {
+        DockMenu::JoinToPresent => column![
+            menu_header("Present your screen"),
+            muted("You are not in the call. Join it to present."),
+            subtle(JOIN_NOTE),
+            Space::new().height(4),
+            row![
+                join_button(),
+                action("Not now", Some(Msg::CloseMenu.into()), false)
+            ]
+            .spacing(8),
+        ]
+        .spacing(4)
+        .width(300)
+        .into(),
+        DockMenu::Record => record_menu(app, m),
+    };
+    Some(opaque(
+        container(body).padding(10).style(theme::popover(1.0)),
+    ))
+}
+
+fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    let p = &m.present;
+    let ready = call_ready(app);
+    let mut list = column![menu_header("Record")].spacing(2).width(340);
+    if ready == CallReady::Off {
+        list = list.push(
+            container(
+                row![
+                    column![
+                        text("You are not in the call")
+                            .size(theme::TEXT_SM)
+                            .font(theme::MEDIUM),
+                        subtle(JOIN_NOTE),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    join_button(),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([6, 8]),
+        );
+    }
+
+    // Kumospace's cloud recording.
+    let (lines, act): (Vec<Element<_>>, Option<Element<_>>) = match (&p.recording, ready) {
+        (Some(r), _) => (
+            vec![
+                text(format!("Recording {}", crate::present::elapsed(r.since)))
+                    .size(theme::TEXT_SM)
+                    .color(t().destructive)
+                    .into(),
+            ],
+            Some(action("Stop", Some(Msg::ToggleRecord.into()), true)),
+        ),
+        (None, CallReady::Joined) => (
+            vec![subtle("You and the people you hear, saved 30 days").into()],
+            Some(action("Start", Some(Msg::ToggleRecord.into()), false)),
+        ),
+        (None, CallReady::Off) => (
+            vec![subtle("Join the call to record").into()],
+            Some(action("Start", None, false)),
+        ),
+        (None, CallReady::Waiting(why)) => {
+            (vec![subtle(why).into()], Some(action("Start", None, false)))
+        }
+    };
+    list = list.push(option(
+        Icon::CircleDot,
+        if p.recording.is_some() {
+            t().destructive
+        } else {
+            t().muted
+        },
+        "Kumospace recording",
+        lines,
+        act,
+    ));
+    list = list.push(crate::ui::widgets::hline());
+
+    // Better Kumo's local recording (the bundled Relay's meetings service).
+    let now_ms = kumo_core::http::now_ms() as i64;
+    let meetings_page = || Some(Message::OpenRelayPage("#meetings"));
+    let (lines, act): (Vec<Element<_>>, Option<Element<_>>) = match &p.local {
+        None => (vec![subtle(local_unavailable(app)).into()], None),
+        Some(l) if !l.installed() => (
+            vec![
+                subtle(l.line(now_ms)).into(),
+                subtle("Install it on the Relay's Meetings page").into(),
+            ],
+            Some(action("Open Meetings", meetings_page(), false)),
+        ),
+        Some(l) => {
+            let mut lines: Vec<Element<_>> = vec![
+                text(l.line(now_ms))
+                    .size(theme::TEXT_SM)
+                    .color(if l.recording() {
+                        t().destructive
+                    } else {
+                        t().muted
+                    })
+                    .into(),
+            ];
+            if l.auto_start {
+                lines.push(subtle("Automatic recording is on").into());
+            }
+            if let Some(problem) = &l.problem {
+                lines.push(
+                    text(problem.clone())
+                        .size(theme::TEXT_XS)
+                        .color(t().destructive)
+                        .into(),
+                );
+            }
+            let busy = p.local_busy;
+            let act = if l.recording() {
+                action("Stop", (!busy).then_some(Msg::StopLocal.into()), true)
+            } else {
+                action("Start", (!busy).then_some(Msg::StartLocal.into()), false)
+            };
+            (lines, Some(act))
+        }
+    };
+    list = list.push(option(
+        Icon::Mic,
+        if p.local.as_ref().is_some_and(|l| l.recording()) {
+            t().destructive
+        } else {
+            t().muted
+        },
+        "Local recording (Better Kumo)",
+        lines,
+        act,
+    ));
+    if p.local.as_ref().is_some_and(|l| l.installed()) {
+        list = list.push(
+            container(
+                button(text("Meetings settings").size(theme::TEXT_XS))
+                    .padding(0)
+                    .style(theme::link)
+                    .on_press(Message::OpenRelayPage("#meetings")),
+            )
+            .padding([0, 8]),
+        );
+    }
+    list.into()
+}
+
+/// Why there is no local recorder to show.
+fn local_unavailable(app: &App) -> String {
+    match app.backend.bundled.error() {
+        Some(e) => e,
+        None => "Waiting for phones and agents (the bundled Relay) to start".into(),
+    }
 }
 
 /// Who records the call now: you (with the time) or someone else.
@@ -350,7 +584,12 @@ pub fn recording_chip<'a>(m: &'a Main) -> Option<Element<'a, Message>> {
     let line = match (&m.present.recording, m.present.others_recording.first()) {
         (Some(r), _) => format!("Recording {}", crate::present::elapsed(r.since)),
         (None, Some((_, who))) => format!("{who} is recording"),
-        (None, None) => return None,
+        (None, None) => match &m.present.local {
+            Some(l) if l.recording() => {
+                format!("Local · {}", l.line(kumo_core::http::now_ms() as i64))
+            }
+            _ => return None,
+        },
     };
     Some(
         container(

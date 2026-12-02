@@ -407,6 +407,20 @@ fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
 }
 
 fn present_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+    use crate::ui::present::CallReady;
+    let ready = crate::ui::present::call_ready(app);
+    if ready == CallReady::Off {
+        // Calls are off: Present offers to join the call.
+        return dock_item(
+            Icon::Presentation,
+            "Present",
+            t().foreground,
+            Some(crate::present::Msg::OfferJoin.into()),
+            false,
+            Some("Join the call to present"),
+            compact,
+        );
+    }
     let hint = call_hint(app);
     let on = hint.is_none() && app.backend.calls.sharing_screen();
     dock_item(
@@ -508,6 +522,7 @@ fn map_view<'a>(
             images: &app.images,
             videos: &m.videos,
             speaking: &app.speaking,
+            people: &m.office.people,
             camera: m.camera,
             floor_cache: &m.floor_cache,
             overhead_cache: &m.overhead_cache,
@@ -941,6 +956,12 @@ fn map_view<'a>(
     if let Some(sources) = &m.share_picker {
         layers.push(above_dock(share_picker(sources)));
     }
+    if let Some(menu) = crate::ui::present::dock_menu(app, m) {
+        layers.push(above_dock(menu));
+    }
+    if let Some(n) = &m.status_note {
+        layers.push(above_dock(opaque(crate::ui::sidebar::status_note_card(n))));
+    }
     if reactions_open {
         let emotes = row(EMOTES.iter().map(|e| {
             button(container(text(*e).size(20)).center_x(40).center_y(40))
@@ -1148,6 +1169,14 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 ));
             }
             let mut info = column![line];
+            if let Some(note) = crate::status_note::short(&p.status_message, 40) {
+                info = info.push(
+                    text(note)
+                        .size(theme::TEXT_SM)
+                        .color(theme::t().muted)
+                        .wrapping(text::Wrapping::None),
+                );
+            }
             if let Some(room) = room {
                 info = info.push(subtle(room));
             }
@@ -1197,6 +1226,24 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     ]
     .spacing(8)
     .into()
+}
+
+/// Someone's status and place in their card, then their status message when they have one.
+fn status_lines<'a>(m: &Main, p: &Person) -> Element<'a, Message> {
+    let mut lines = column![muted(format!(
+        "{} · {}",
+        theme::availability_label(&p.availability),
+        place_name(m, p)
+    ))]
+    .spacing(4);
+    if let Some(note) = crate::status_note::short(&p.status_message, 200) {
+        lines = lines.push(
+            text(format!("“{note}”"))
+                .size(theme::TEXT)
+                .color(theme::t().foreground),
+        );
+    }
+    lines.into()
 }
 
 fn group_title<'a>(title: impl text::IntoFragment<'a>, count: usize) -> Element<'a, Message> {
@@ -1419,11 +1466,7 @@ fn person_card<'a>(
     container(
         column![
             head,
-            muted(format!(
-                "{} · {}",
-                theme::availability_label(&p.availability),
-                place_name(m, p)
-            )),
+            status_lines(m, p),
             row![
                 act(
                     Icon::MessageCircle,

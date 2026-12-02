@@ -65,7 +65,20 @@ pub enum Msg {
     PointerUp,
     /// Sends a waiting pointer position and drops finished stamps.
     PointerTick,
+    /// Present while calls are off: offers to join the call.
+    OfferJoin,
+    /// Joins the call from the offer (turns on Settings → Calls).
+    JoinCall,
+    /// Record's dropdown: Kumospace's cloud recording or Better Kumo's local one.
+    ToggleRecordMenu,
+    CloseMenu,
     ToggleRecord,
+    /// The bundled Relay's meetings recorder, now (as its Settings page's Start and Stop).
+    StartLocal,
+    StopLocal,
+    LocalDone(Result<(), String>),
+    /// Reads the local recorder's status again.
+    LocalTick,
     Registered(Result<(), String>),
     ToggleRecordings,
     RecordingsLoaded(Result<Vec<Recording>, String>),
@@ -100,6 +113,115 @@ pub struct MyRecording {
     pub since: Instant,
 }
 
+/// What the dock's Present or Record has open above the dock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockMenu {
+    /// Calls are off: one click joins the call to present.
+    JoinToPresent,
+    /// Record's choice of recording.
+    Record,
+}
+
+impl DockMenu {
+    /// Opens `menu`, or closes it when it is the one open.
+    pub fn toggle(open: Option<DockMenu>, menu: DockMenu) -> Option<DockMenu> {
+        (open != Some(menu)).then_some(menu)
+    }
+}
+
+/// Where the bundled Relay's meetings recorder is (Better Kumo's local recording).
+#[derive(Debug, Clone, PartialEq, Eq)]
+// The browser build has no Relay: only the desktop app reads these from it.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub enum LocalPhase {
+    /// The meetings module is not installed; `Some` while it installs (percent).
+    NoModule {
+        installing: Option<u8>,
+    },
+    /// Ready; recordings start by hand.
+    Off,
+    /// Automatic recording waits for Kumo's call.
+    Unavailable,
+    /// Automatic recording waits for people nearby.
+    NotInCall,
+    /// Automatic recording listens for a conversation to start.
+    Listening,
+    /// A conversation started: recording begins in `seconds_left`.
+    Waiting {
+        seconds_left: u64,
+    },
+    Recording {
+        since_ms: i64,
+    },
+}
+
+/// The local recorder's state, as Better Kumo shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalRecording {
+    pub phase: LocalPhase,
+    /// Automatic recording (Relay Settings → Meetings) is on.
+    pub auto_start: bool,
+    /// Meetings being transcribed now.
+    pub transcribing: usize,
+    /// The speech model downloading (percent).
+    pub model_download: Option<u8>,
+    pub problem: Option<String>,
+}
+
+impl LocalRecording {
+    pub fn recording(&self) -> bool {
+        matches!(self.phase, LocalPhase::Recording { .. })
+    }
+
+    pub fn installed(&self) -> bool {
+        !matches!(self.phase, LocalPhase::NoModule { .. })
+    }
+
+    /// Recording, about to start or transcribing: worth watching closely.
+    pub fn busy(&self) -> bool {
+        self.transcribing > 0
+            || self.model_download.is_some()
+            || matches!(
+                self.phase,
+                LocalPhase::Recording { .. }
+                    | LocalPhase::Waiting { .. }
+                    | LocalPhase::NoModule {
+                        installing: Some(_)
+                    }
+            )
+    }
+
+    /// One line: the phase with its time, then transcriptions and the speech model.
+    pub fn line(&self, now_ms: i64) -> String {
+        let mut line = match &self.phase {
+            LocalPhase::NoModule { installing: None } => {
+                "The meetings module is not installed".into()
+            }
+            LocalPhase::NoModule {
+                installing: Some(p),
+            } => format!("Installing the meetings module… {p}%"),
+            LocalPhase::Off => "Not recording".into(),
+            LocalPhase::Unavailable => "Waiting for the call".into(),
+            LocalPhase::NotInCall => "Waiting for people nearby".into(),
+            LocalPhase::Listening => "Listening for a conversation".into(),
+            LocalPhase::Waiting { seconds_left } => format!("Starting in {seconds_left} s"),
+            LocalPhase::Recording { since_ms } => {
+                format!(
+                    "Recording {}",
+                    clock(((now_ms - since_ms).max(0) / 1000) as u64)
+                )
+            }
+        };
+        if let Some(p) = self.model_download {
+            line.push_str(&format!(" · speech model {p}%"));
+        }
+        if self.transcribing > 0 {
+            line.push_str(&format!(" · transcribing {}…", self.transcribing));
+        }
+        line
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Present {
     /// Pinned people (census keys), in the order they were pinned.
@@ -113,6 +235,11 @@ pub struct Present {
     pub others_recording: Vec<(String, String)>,
     pub recordings_open: bool,
     pub recordings: Option<Result<Vec<Recording>, String>>,
+    pub menu: Option<DockMenu>,
+    /// The local recorder, as last read; `None` without the bundled Relay.
+    pub local: Option<LocalRecording>,
+    /// A Start or Stop of the local recorder is on its way.
+    pub local_busy: bool,
 }
 
 impl Present {
@@ -143,6 +270,11 @@ impl Present {
     pub fn ticking(&self) -> bool {
         self.throttle.waiting() || self.viewing.is_some() && self.pointers.busy()
     }
+
+    /// The local recorder is read every second while Record's menu is open or it is busy.
+    pub fn watching_local(&self) -> bool {
+        self.menu == Some(DockMenu::Record) || self.local.as_ref().is_some_and(|l| l.busy())
+    }
 }
 
 fn now_ms() -> u64 {
@@ -156,6 +288,9 @@ impl App {
     pub fn update_present(&mut self, msg: Msg) -> Task<Message> {
         let backend = self.backend.clone();
         let call = self.call.clone();
+        if let Msg::JoinCall = msg {
+            return self.join_call_from_offer();
+        }
         let Screen::Main(m) = &mut self.screen else {
             return Task::none();
         };
@@ -274,7 +409,38 @@ impl App {
                 }
                 p.pointers.prune(now);
             }
+            Msg::JoinCall => {}
+            Msg::OfferJoin => p.menu = DockMenu::toggle(p.menu, DockMenu::JoinToPresent),
+            Msg::ToggleRecordMenu => {
+                p.menu = DockMenu::toggle(p.menu, DockMenu::Record);
+                p.local = backend.bundled.local_recording();
+            }
+            Msg::CloseMenu => p.menu = None,
+            Msg::LocalTick => p.local = backend.bundled.local_recording(),
+            Msg::StartLocal | Msg::StopLocal => {
+                let start = matches!(msg, Msg::StartLocal);
+                let bundled = backend.bundled.clone();
+                p.local_busy = true;
+                task = Task::perform(
+                    crate::os::blocking(move || {
+                        if start {
+                            bundled.start_local_recording()
+                        } else {
+                            bundled.stop_local_recording()
+                        }
+                    }),
+                    |r| Msg::LocalDone(r.and_then(|r| r)).into(),
+                );
+            }
+            Msg::LocalDone(r) => {
+                p.local_busy = false;
+                p.local = backend.bundled.local_recording();
+                if let Err(e) = r {
+                    toast = Some(("Local recording".into(), e));
+                }
+            }
             Msg::ToggleRecord => {
+                p.menu = None;
                 if let Some(r) = &p.recording {
                     backend.calls.stop_recording(&r.instance_id);
                 } else if call.phase != kumo_core::call::CallPhase::Joined {
@@ -436,6 +602,19 @@ impl App {
         task
     }
 
+    /// Joins the call from Present's or Record's offer: Settings → Calls turned on.
+    fn join_call_from_offer(&mut self) -> Task<Message> {
+        if let Screen::Main(m) = &mut self.screen
+            && m.present.menu == Some(DockMenu::JoinToPresent)
+        {
+            m.present.menu = None;
+        }
+        if self.settings.join_calls {
+            return Task::none();
+        }
+        self.update(Message::ToggleSetting(crate::app::SettingKey::Calls))
+    }
+
     /// The presentation's newest frame, while one is watched.
     pub fn update_presentation_frame(&mut self) {
         let Screen::Main(m) = &mut self.screen else {
@@ -492,7 +671,11 @@ fn leave_presentation(
 
 /// How long a recording has run, `m:ss` or `h:mm:ss`.
 pub fn elapsed(since: Instant) -> String {
-    let s = since.elapsed().as_secs();
+    clock(since.elapsed().as_secs())
+}
+
+/// Seconds as `m:ss` or `h:mm:ss`.
+pub fn clock(s: u64) -> String {
     let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
     if h > 0 {
         format!("{h}:{m:02}:{s:02}")
@@ -518,6 +701,87 @@ mod tests {
         let order: Vec<&&str> = p.order(tiles.iter(), |t| t);
         assert_eq!(order, [&"c", &"a", &"b", &"d"]);
         assert!(p.is_pinned("a") && !p.is_pinned("b"));
+    }
+
+    #[test]
+    fn present_and_record_menus_open_one_at_a_time() {
+        use DockMenu::*;
+        assert_eq!(DockMenu::toggle(None, Record), Some(Record));
+        assert_eq!(
+            DockMenu::toggle(Some(Record), Record),
+            None,
+            "a second click closes"
+        );
+        assert_eq!(
+            DockMenu::toggle(Some(Record), JoinToPresent),
+            Some(JoinToPresent)
+        );
+        let mut p = Present::default();
+        assert!(!p.watching_local());
+        p.menu = Some(Record);
+        assert!(
+            p.watching_local(),
+            "read every second while Record's menu is open"
+        );
+        p.menu = Some(JoinToPresent);
+        assert!(!p.watching_local());
+        p.local = Some(local(LocalPhase::Waiting { seconds_left: 5 }));
+        assert!(p.watching_local(), "and while it is about to record");
+    }
+
+    fn local(phase: LocalPhase) -> LocalRecording {
+        LocalRecording {
+            phase,
+            auto_start: false,
+            transcribing: 0,
+            model_download: None,
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn writes_the_local_recorders_state() {
+        let now = 1_000_000;
+        let rec = local(LocalPhase::Recording {
+            since_ms: now - 95_000,
+        });
+        assert_eq!(rec.line(now), "Recording 1:35");
+        assert!(rec.recording() && rec.busy());
+        let long = local(LocalPhase::Recording {
+            since_ms: now - 3_725_000,
+        });
+        assert_eq!(long.line(now), "Recording 1:02:05");
+        assert_eq!(
+            local(LocalPhase::Waiting { seconds_left: 12 }).line(now),
+            "Starting in 12 s"
+        );
+        assert_eq!(
+            local(LocalPhase::Listening).line(now),
+            "Listening for a conversation"
+        );
+        assert_eq!(local(LocalPhase::Off).line(now), "Not recording");
+        let missing = local(LocalPhase::NoModule { installing: None });
+        assert!(!missing.installed() && !missing.busy());
+        assert_eq!(missing.line(now), "The meetings module is not installed");
+        assert_eq!(
+            local(LocalPhase::NoModule {
+                installing: Some(40)
+            })
+            .line(now),
+            "Installing the meetings module… 40%"
+        );
+        let transcribing = LocalRecording {
+            transcribing: 2,
+            model_download: Some(30),
+            ..local(LocalPhase::Off)
+        };
+        assert_eq!(
+            transcribing.line(now),
+            "Not recording · speech model 30% · transcribing 2…"
+        );
+        assert!(transcribing.busy() && !transcribing.recording());
+        let clock_skew = local(LocalPhase::Recording { since_ms: now + 5 });
+        assert_eq!(clock_skew.line(now), "Recording 0:00");
     }
 
     #[test]
