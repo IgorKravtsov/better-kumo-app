@@ -247,15 +247,6 @@ impl FloorMap {
         self.self_id.as_ref().and_then(|id| self.avatars.get(id))
     }
 
-    /// "Raise hand" / "Lower hand": flips your hand at once (the server's echo confirms it)
-    /// and returns the `setHandRaised` value to send; `None` before you are on a Floor.
-    pub fn toggle_my_hand(&mut self) -> Option<bool> {
-        let id = self.self_id.as_ref()?;
-        let me = self.avatars.get_mut(id)?;
-        me.hand_raised = !me.hand_raised;
-        Some(me.hand_raised)
-    }
-
     pub fn current_floor_id(&self) -> Option<&str> {
         self.me().and_then(|a| a.floor_id.as_deref())
     }
@@ -860,25 +851,6 @@ mod tests {
         map.apply_entities(&entities(json!([{"id": "me", "handRaisedTimestamp": 1.0}])));
         map.apply_entities(&entities(json!([{"id": "me", "handRaisedTimestamp": 0}])));
         assert!(!map.me().unwrap().hand_raised, "0 lowers it too");
-    }
-
-    #[test]
-    fn toggling_the_hand_raises_then_lowers() {
-        let mut map = FloorMap::default();
-        assert_eq!(map.toggle_my_hand(), None);
-        map.apply_entities(&entities(json!([
-            {"id": "me", "type": "user", "self": true, "roomName": "f1", "name": "Me"}
-        ])));
-        assert_eq!(map.toggle_my_hand(), Some(true));
-        assert!(map.me().unwrap().hand_raised);
-        // The server's echo of the raise, then "Lower hand".
-        map.apply_entities(&entities(json!([{"id": "me", "handRaisedTimestamp": 5.0}])));
-        assert_eq!(map.toggle_my_hand(), Some(false));
-        map.apply_entities(&entities(
-            json!([{"id": "me", "handRaisedTimestamp": null}]),
-        ));
-        assert!(!map.me().unwrap().hand_raised);
-        assert_eq!(map.toggle_my_hand(), Some(true));
     }
 
     #[test]

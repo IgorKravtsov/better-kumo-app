@@ -210,6 +210,36 @@ pub fn fit_panels(chat: f32, thread: f32, room: f32) -> (f32, f32) {
     (narrow(chat), narrow(thread))
 }
 
+/// What a panel leaves the map, at least.
+pub const MAP_ROOM: f32 = 160.0;
+
+/// The widths drawn for the conversation and the thread panel (0 when not shown) from the saved
+/// ones and the window's width: the one rule for drawing and for dragging their edges.
+pub fn drawn_widths(
+    chat: f32,
+    thread: f32,
+    conversation_open: bool,
+    thread_panel: bool,
+    window: Option<f32>,
+) -> (f32, f32) {
+    let room = window.map_or(f32::INFINITY, |w| {
+        w - crate::theme::SIDEBAR_WIDTH - 1.0 - MAP_ROOM
+    });
+    fit_panels(
+        if conversation_open {
+            clamp_width(chat)
+        } else {
+            0.0
+        },
+        if thread_panel {
+            clamp_width(thread)
+        } else {
+            0.0
+        },
+        room,
+    )
+}
+
 /// The narrowest a panel is drawn when the window leaves no room for two at [`MIN_WIDTH`].
 pub const NARROWEST: f32 = 120.0;
 

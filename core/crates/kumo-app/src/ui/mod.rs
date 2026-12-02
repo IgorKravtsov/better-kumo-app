@@ -21,12 +21,9 @@ use iced::{Alignment, Element, Length, Padding, Vector, alignment};
 
 use crate::anim;
 use crate::app::{Anchor, App, Main, Message, Screen};
-use crate::chat_state::{HANDLE, Pane, ThreadMode, clamp_width};
+use crate::chat_state::{HANDLE, Pane, ThreadMode};
 use crate::theme::{self, t};
 use widgets::{hline, muted, subtle, title, vline};
-
-/// What a panel leaves the map, at least.
-const MAP_ROOM: f32 = 160.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let content: Element<_> = match &app.screen {
@@ -78,25 +75,14 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         screen = screen.push(d);
     }
     // Never so wide that the map (and the other panel's handle) leaves the window.
-    let room = app
-        .window_width
-        .map_or(f32::INFINITY, |w| w - theme::SIDEBAR_WIDTH - 1.0 - MAP_ROOM);
-    let thread_shown = m
-        .thread
-        .as_ref()
-        .is_some_and(|t| t.mode == ThreadMode::Panel);
-    let (chat_width, thread_width) = crate::chat_state::fit_panels(
-        if m.open.is_some() {
-            clamp_width(app.settings.chat_width)
-        } else {
-            0.0
-        },
-        if thread_shown {
-            clamp_width(app.settings.thread_width)
-        } else {
-            0.0
-        },
-        room,
+    let (chat_width, thread_width) = crate::chat_state::drawn_widths(
+        app.settings.chat_width,
+        app.settings.thread_width,
+        m.open.is_some(),
+        m.thread
+            .as_ref()
+            .is_some_and(|t| t.mode == ThreadMode::Panel),
+        app.window_width,
     );
     if m.open.is_some()
         && let Some(d) = drawer(

@@ -1601,7 +1601,12 @@ impl App {
                     let sender_near = chat != SessionChat::Nearby
                         || m.office.map.in_earshot().iter().any(|a| a.id == sender);
                     if !same_place || !sender_near {
-                        m.session_draft = text;
+                        // Kept under anything already typed there, not over it.
+                        if m.session_draft.trim().is_empty() {
+                            m.session_draft = text;
+                        } else {
+                            m.session_draft = format!("{}\n{text}", m.session_draft.trim_end());
+                        }
                         m.session_public = chat == SessionChat::Public;
                         m.side = SideTab::Talk;
                         self.toast(
@@ -4174,9 +4179,19 @@ impl App {
                         self.settings.chat_width = crate::chat_state::width_at(p.x, conversation);
                     }
                     Some(Pane::Thread) => {
+                        let (drawn, _) = crate::chat_state::drawn_widths(
+                            self.settings.chat_width,
+                            self.settings.thread_width,
+                            m.open.is_some(),
+                            true,
+                            self.window_width,
+                        );
                         let left = conversation
-                            + crate::chat_state::clamp_width(self.settings.chat_width)
-                            + crate::chat_state::HANDLE;
+                            + if drawn > 0.0 {
+                                drawn + crate::chat_state::HANDLE
+                            } else {
+                                0.0
+                            };
                         self.settings.thread_width = crate::chat_state::width_at(p.x, left);
                     }
                     None => {}
