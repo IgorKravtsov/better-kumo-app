@@ -10,6 +10,8 @@ use std::process::Command;
 enum Kind {
     Image,
     Csv,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Audio,
 }
 
 /// Blocks until the user picks an image or cancels; run it off the UI thread.
@@ -22,12 +24,18 @@ pub fn csv() -> Result<Option<PathBuf>, String> {
     pick(Kind::Csv)
 }
 
+/// Blocks until the user picks a sound file or cancels (Settings → Sounds).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn audio() -> Result<Option<PathBuf>, String> {
+    pick(Kind::Audio)
+}
+
 fn pick(kind: Kind) -> Result<Option<PathBuf>, String> {
     let out = command(kind).output().map_err(|e| match kind {
         Kind::Image => {
             format!("No file dialog is available ({e}). Drop the photo on the window instead.")
         }
-        Kind::Csv => format!("No file dialog is available ({e})."),
+        Kind::Csv | Kind::Audio => format!("No file dialog is available ({e})."),
     })?;
     if !out.status.success() {
         // Cancelled (osascript exits 1, zenity 1, kdialog 1).
@@ -49,6 +57,9 @@ fn command(kind: Kind) -> Command {
             Kind::Csv => {
                 r#"POSIX path of (choose file with prompt "Choose a .csv file" of type {"public.comma-separated-values-text", "csv"})"#
             }
+            Kind::Audio => {
+                r#"POSIX path of (choose file with prompt "Choose a sound" of type {"public.audio"})"#
+            }
         },
     ]);
     c
@@ -59,6 +70,7 @@ fn command(kind: Kind) -> Command {
     let filter = match kind {
         Kind::Image => "Images|*.png;*.jpg;*.jpeg;*.webp;*.gif",
         Kind::Csv => "CSV files|*.csv",
+        Kind::Audio => "Sounds|*.mp3;*.wav;*.ogg;*.flac",
     };
     let mut c = Command::new("powershell");
     c.args([
@@ -89,6 +101,11 @@ fn command(kind: Kind) -> Command {
             "--title=Choose a .csv file",
             "--file-filter=CSV files | *.csv",
             "text/csv",
+        ),
+        Kind::Audio => (
+            "--title=Choose a sound",
+            "--file-filter=Sounds | *.mp3 *.wav *.ogg *.flac",
+            "audio/mpeg audio/wav audio/ogg audio/flac",
         ),
     };
     if zenity {

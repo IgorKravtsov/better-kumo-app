@@ -2,15 +2,15 @@
 //! of rows separated by hairlines, with a label, a hint and a control on the right.
 
 use iced::widget::{
-    Canvas, Space, button, canvas, column, container, row, scrollable, slider, text, text_input,
-    toggler, tooltip,
+    Canvas, Space, button, canvas, column, container, pick_list, row, scrollable, slider, text,
+    text_input, toggler, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Length, color};
 
 use crate::app::{App, Main, Message, SettingKey, ThemeDraft};
 use crate::icons::{Icon, icon};
 use crate::look::{Edit, NameFont, NameWeight, Preset};
-use crate::sound::Sound;
+use crate::sound::{Sound, SoundChoice};
 use crate::theme::{self, DARK, LIGHT, Tokens, t};
 use crate::themes;
 use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle, tip};
@@ -891,7 +891,42 @@ pub fn dialog<'a>(app: &'a App, m: &'a Main, a: f32) -> Element<'a, Message> {
     .into()
 }
 
-/// The official app's Settings → Alerts sounds, plus one for mentions.
+/// Where a sound comes from, as the Sounds section offers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundSource {
+    Kumospace,
+    Kumo,
+    File,
+}
+
+impl SoundSource {
+    #[cfg(not(target_arch = "wasm32"))]
+    const ALL: [SoundSource; 3] = [SoundSource::Kumospace, SoundSource::Kumo, SoundSource::File];
+    /// The browser cannot keep a file from this computer.
+    #[cfg(target_arch = "wasm32")]
+    const ALL: [SoundSource; 2] = [SoundSource::Kumospace, SoundSource::Kumo];
+
+    fn of(choice: &SoundChoice) -> Self {
+        match choice {
+            SoundChoice::Kumospace => SoundSource::Kumospace,
+            SoundChoice::Kumo => SoundSource::Kumo,
+            SoundChoice::File(_) => SoundSource::File,
+        }
+    }
+}
+
+impl std::fmt::Display for SoundSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SoundSource::Kumospace => "Kumospace",
+            SoundSource::Kumo => "Kumo tone",
+            SoundSource::File => "My file…",
+        })
+    }
+}
+
+/// The official app's Settings → Alerts sounds and the other sounds it plays, plus one for
+/// mentions. Each plays the official sound by default, Kumo's tone or a file of your own.
 fn sounds_section(app: &App) -> Element<'_, Message> {
     let s = &app.settings;
     let switch = |on: bool, key: SettingKey| {
@@ -906,7 +941,19 @@ fn sounds_section(app: &App) -> Element<'_, Message> {
         switch(s.sounds, SettingKey::Sounds),
     )];
     if s.sounds {
-        let kinds: [(&str, &str, bool, SettingKey, Sound); 6] = [
+        rows.push(setting_row(
+            "Volume",
+            "The Kumospace app plays its sounds at 20 %",
+            row![
+                slider(0..=100u8, s.sound_volume, Message::SoundVolume).width(160),
+                text(format!("{} %", s.sound_volume))
+                    .size(theme::TEXT_SM)
+                    .width(44),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ));
+        let kinds: [(&str, &str, bool, SettingKey, Sound); 10] = [
             (
                 "Direct messages",
                 "A new DM or group DM",
@@ -943,31 +990,91 @@ fn sounds_section(app: &App) -> Element<'_, Message> {
                 Sound::Knock,
             ),
             (
+                "A Door opens",
+                "Your Room's",
+                s.sound_doors,
+                SettingKey::SoundDoors,
+                Sound::DoorOpen,
+            ),
+            (
+                "A Door closes",
+                "Your Room's",
+                s.sound_doors,
+                SettingKey::SoundDoors,
+                Sound::DoorClose,
+            ),
+            (
                 "Someone enters",
                 "Only while fewer than 30 people are on the Floor",
                 s.sound_enter,
                 SettingKey::SoundEnter,
                 Sound::Enter,
             ),
+            (
+                "Someone enters or leaves earshot",
+                "In a call, while Kumo is in the background",
+                s.sound_range,
+                SettingKey::SoundRange,
+                Sound::RangeEnter,
+            ),
+            (
+                "A recording starts",
+                "Of a call you are in",
+                s.sound_recording,
+                SettingKey::SoundRecording,
+                Sound::Recording,
+            ),
         ];
+        // Direct messages and floor messages share the message sound; the second row only
+        // switches its kind.
+        let mut shown_choice: Vec<Sound> = Vec::new();
         for (title, hint, on, key, sound) in kinds {
-            rows.push(setting_row(
-                title,
-                hint,
-                row![
-                    icon_button(Icon::Play, Some(Message::PreviewSound(sound)), "Play"),
-                    switch(on, key),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            ));
+            let mut controls = row![].spacing(10).align_y(Alignment::Center);
+            if !shown_choice.contains(&sound) {
+                shown_choice.push(sound);
+                controls = controls.push(sound_source(app, sound));
+                if sound == Sound::RangeEnter {
+                    // Entering and leaving earshot are two sounds under one switch.
+                    controls = controls.push(sound_source(app, Sound::RangeLeave));
+                }
+            }
+            controls = controls
+                .push(icon_button(
+                    Icon::Play,
+                    Some(Message::PreviewSound(sound)),
+                    "Play",
+                ))
+                .push(switch(on, key));
+            rows.push(setting_row(title, hint, controls));
         }
     }
     section(
         "Sounds",
-        "Short alert sounds, as in the Kumospace app.",
+        "As in the Kumospace app, or your own: Kumo's tones or sound files (MP3, WAV, Ogg, FLAC).",
         rows,
     )
+}
+
+/// Where one sound comes from: a list, and the file's name (as a hint) when it is one.
+fn sound_source(app: &App, sound: Sound) -> Element<'_, Message> {
+    let chosen = app.settings.sound_choices.get(sound.id());
+    let source = chosen.map_or(SoundSource::Kumospace, SoundSource::of);
+    let list = pick_list(SoundSource::ALL, Some(source), move |src| {
+        Message::ChooseSound(sound, src)
+    })
+    .text_size(theme::TEXT_SM)
+    .padding([4, 8])
+    .width(120);
+    match chosen {
+        Some(SoundChoice::File(path)) => tip(
+            list,
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("A file"),
+            iced::widget::tooltip::Position::Top,
+        ),
+        _ => list.into(),
+    }
 }
 
 fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {

@@ -328,6 +328,12 @@ impl App {
 
     /// A cloud recording's news from the call.
     pub fn on_recording(&mut self, news: RecordingNews) -> Task<Message> {
+        if matches!(news, RecordingNews::Started { .. }) {
+            self.chime(
+                crate::sound::Sound::Recording,
+                self.settings.sound_recording,
+            );
+        }
         let backend = self.backend.clone();
         let names: Vec<(String, String)> = self
             .call

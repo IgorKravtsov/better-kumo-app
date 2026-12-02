@@ -50,6 +50,15 @@ pub fn notify(title: &str, body: &str) {
     }
 }
 
+/// Plays a sound file from `url` at `volume` (0–1); false if the page could not start it.
+pub fn play_url(url: &str, volume: f32) -> bool {
+    let Ok(audio) = web_sys::HtmlAudioElement::new_with_src(url) else {
+        return false;
+    };
+    audio.set_volume(f64::from(volume.clamp(0.0, 1.0)));
+    audio.play().is_ok()
+}
+
 /// Plays mono samples at `rate` Hz.
 pub fn play(samples: &[f32], rate: f32) {
     let played = || -> Result<(), JsValue> {

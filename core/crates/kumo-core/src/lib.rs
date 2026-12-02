@@ -23,6 +23,7 @@ pub mod sendbird;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session_file;
 pub mod space;
+pub mod web_app;
 pub mod ws;
 
 pub use api::{

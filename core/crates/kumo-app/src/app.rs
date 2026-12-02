@@ -674,6 +674,13 @@ pub enum Message {
     FileLoaded(Result<Attachment, String>),
     RemoveFile(usize),
     PreviewSound(Sound),
+    /// Settings → Sounds: what a sound plays.
+    ChooseSound(Sound, crate::ui::settings::SoundSource),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    SoundFilePicked(Sound, Result<Option<PathBuf>, String>),
+    SoundVolume(u8),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    SoundsFetched,
     Send,
     ChatDone(Result<(), String>),
     LoadOlder,
@@ -709,6 +716,9 @@ pub enum SettingKey {
     SoundNudges,
     SoundKnocks,
     SoundEnter,
+    SoundDoors,
+    SoundRange,
+    SoundRecording,
 }
 
 fn office_image_keys(m: &Main) -> Vec<ImageKey> {
@@ -759,6 +769,7 @@ impl App {
         let first_check = Task::perform(crate::os::sleep(crate::updater::FIRST_CHECK), |_| {
             Message::UpdateCheck(false)
         });
+        let sounds = app.fetch_sounds();
         (
             app,
             Task::batch([
@@ -766,6 +777,7 @@ impl App {
                 task,
                 iced::system::theme().map(Message::SystemTheme),
                 first_check,
+                sounds,
             ]),
         )
     }
@@ -1136,11 +1148,70 @@ impl App {
     }
 
     /// Plays an alert sound if sounds are on and this kind is wanted.
-    fn chime(&self, sound: Sound, wanted: bool) {
+    pub(crate) fn chime(&self, sound: Sound, wanted: bool) {
         // As the web client: no sounds while your sound is off.
         if self.settings.sounds && wanted && !self.deafened() {
-            sound::play(sound);
+            self.play_sound(sound);
         }
+    }
+
+    /// Plays `sound` as Settings → Sounds says.
+    fn play_sound(&self, sound: Sound) {
+        sound::play(
+            sound,
+            &self.settings.sound_choice(sound),
+            f32::from(self.settings.sound_volume) / 100.0,
+            &self.sounds_dir(),
+        );
+    }
+
+    /// Who else you hear in the call, among those available (the official app rings only for
+    /// them).
+    fn others_in_call(&self) -> HashSet<String> {
+        self.call
+            .tiles
+            .iter()
+            .filter(|t| {
+                !t.is_local && t.in_call && t.presence == kumo_core::desktop::Presence::Available
+            })
+            .map(|t| t.key.clone())
+            .collect()
+    }
+
+    /// Fetches the official app's sounds that are not kept yet (once; then they are on disk).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fetch_sounds(&self) -> Task<Message> {
+        let fetch = sound::fetch_official(self.backend.http.clone(), self.sounds_dir());
+        Task::perform(
+            self.backend.run(async move {
+                fetch.await;
+                Ok(())
+            }),
+            |_: Result<(), String>| Message::SoundsFetched,
+        )
+    }
+
+    /// The browser plays them straight from Kumospace.
+    #[cfg(target_arch = "wasm32")]
+    fn fetch_sounds(&self) -> Task<Message> {
+        Task::none()
+    }
+
+    /// Where the official sounds are kept once fetched.
+    fn sounds_dir(&self) -> PathBuf {
+        self.backend.data_dir.join("sounds")
+    }
+
+    fn set_sound_choice(&mut self, sound: Sound, choice: sound::SoundChoice) {
+        if choice == sound::SoundChoice::default() {
+            self.settings.sound_choices.remove(sound.id());
+        } else {
+            self.settings
+                .sound_choices
+                .insert(sound.id().to_string(), choice);
+        }
+        self.settings.save(&self.backend.data_dir);
+        self.play_sound(sound);
     }
 
     fn deafened(&self) -> bool {
@@ -1821,6 +1892,9 @@ impl App {
                     SettingKey::SoundNudges => &mut s.sound_nudges,
                     SettingKey::SoundKnocks => &mut s.sound_knocks,
                     SettingKey::SoundEnter => &mut s.sound_enter,
+                    SettingKey::SoundDoors => &mut s.sound_doors,
+                    SettingKey::SoundRange => &mut s.sound_range,
+                    SettingKey::SoundRecording => &mut s.sound_recording,
                 };
                 *flag = !*flag;
                 s.save(&self.backend.data_dir);
@@ -1833,7 +1907,38 @@ impl App {
                     }
                 }
             }
-            Message::PreviewSound(s) => sound::play(s),
+            Message::PreviewSound(s) => self.play_sound(s),
+            Message::ChooseSound(sound, source) => {
+                use crate::ui::settings::SoundSource;
+                let choice = match source {
+                    SoundSource::Kumospace => sound::SoundChoice::Kumospace,
+                    SoundSource::Kumo => sound::SoundChoice::Kumo,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    SoundSource::File => {
+                        return Task::perform(
+                            async {
+                                crate::os::blocking(crate::pick::audio)
+                                    .await
+                                    .and_then(|r| r)
+                            },
+                            move |r| Message::SoundFilePicked(sound, r),
+                        );
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    SoundSource::File => return Task::none(),
+                };
+                self.set_sound_choice(sound, choice);
+            }
+            Message::SoundFilePicked(sound, picked) => match picked {
+                Ok(Some(path)) => self.set_sound_choice(sound, sound::SoundChoice::File(path)),
+                Ok(None) => {}
+                Err(e) => self.toast("Could not choose a sound", e),
+            },
+            Message::SoundsFetched => {}
+            Message::SoundVolume(v) => {
+                self.settings.sound_volume = v.min(100);
+                self.settings.save(&self.backend.data_dir);
+            }
             message => return self.update_main(message),
         }
         Task::none()
@@ -2098,7 +2203,18 @@ impl App {
                 return images;
             }
             Event::CallChanged => {
+                let before: HashSet<String> = self.others_in_call();
                 self.call = self.backend.calls.view();
+                // As the official app: someone entering or leaving your earshot rings while
+                // Kumo is in the background.
+                if !self.focused && self.call.phase == kumo_core::call::CallPhase::Joined {
+                    let now = self.others_in_call();
+                    if now.difference(&before).next().is_some() {
+                        self.chime(Sound::RangeEnter, self.settings.sound_range);
+                    } else if before.difference(&now).next().is_some() {
+                        self.chime(Sound::RangeLeave, self.settings.sound_range);
+                    }
+                }
                 self.speaking = self
                     .call
                     .tiles
@@ -2139,6 +2255,8 @@ impl App {
                 match data["notificationType"].as_str() {
                     Some("nudge") => self.chime(Sound::Nudge, self.settings.sound_nudges),
                     Some("doorKnock") => self.chime(Sound::Knock, self.settings.sound_knocks),
+                    Some("doorOpen") => self.chime(Sound::DoorOpen, self.settings.sound_doors),
+                    Some("doorClose") => self.chime(Sound::DoorClose, self.settings.sound_doors),
                     _ => {}
                 }
                 match data["notificationType"].as_str() {

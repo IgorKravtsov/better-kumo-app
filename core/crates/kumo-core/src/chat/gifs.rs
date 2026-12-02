@@ -11,10 +11,10 @@ use url::Url;
 
 use crate::error::{CoreError, Result};
 use crate::http::HttpClient;
+use crate::web_app::{KUMOSPACE_APP_URL, get_text, script_urls};
 
 /// Only used when Kumospace's web app can't be fetched or parsed (copy read 2026-11-24).
 const FALLBACK_GIPHY_KEY: &str = "ZtsAdUbDe9TR0ZJm2GmG6Iz2lgNsfU5f";
-const KUMOSPACE_APP_URL: &str = "https://www.kumospace.com/app";
 const KEY_NAME: &str = "REACT_APP_GIPHY_KEY";
 const GIPHY_BASE_URL: &str = "https://api.giphy.com/v1/gifs";
 pub const GIF_PAGE_SIZE: u32 = 24;
@@ -153,7 +153,6 @@ const MAX_EMPTY_PAGES: usize = 3;
 const REFRESH_COOLDOWN: Duration = Duration::from_secs(60);
 const RESOLVE_DEADLINE: Duration = Duration::from_secs(6);
 const MAX_CHUNKS: usize = 12;
-const MAX_BODY_BYTES: usize = 3 * 1024 * 1024;
 
 async fn fetch_page(
     http: &HttpClient,
@@ -208,62 +207,6 @@ async fn web_app_key(http: &HttpClient) -> Option<String> {
         }
     }
     None
-}
-
-async fn get_text(http: &HttpClient, url: &Url) -> Option<String> {
-    let res = http
-        .get(url.as_str())
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?;
-    let body = crate::http::body_up_to(res, MAX_BODY_BYTES).await.ok()??;
-    String::from_utf8(body).ok()
-}
-
-fn script_urls(page: &Url, html: &str) -> Vec<Url> {
-    let mut found: Vec<Url> = Vec::new();
-    for (at, _) in html.match_indices('<') {
-        let rest = &html[at + 1..];
-        let Some(tag) = rest.find('>').map(|end| &rest[..end]) else {
-            continue;
-        };
-        let value = match tag.split_ascii_whitespace().next() {
-            Some("script") => attribute(tag, "src"),
-            Some("link") if attribute(tag, "rel").is_some_and(|rel| rel.contains("preload")) => {
-                attribute(tag, "href")
-            }
-            _ => None,
-        };
-        let Some(url) = value.and_then(|v| page.join(v).ok()) else {
-            continue;
-        };
-        // Only Kumospace's own scripts can hold its key; anything else is a wasted download.
-        let same_site = url.scheme() == "https"
-            && url
-                .host_str()
-                .is_some_and(|h| h == "kumospace.com" || h.ends_with(".kumospace.com"));
-        if same_site && url.path().ends_with(".js") && !found.contains(&url) {
-            found.push(url);
-        }
-    }
-    found
-}
-
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    tag.match_indices(name).find_map(|(at, _)| {
-        if !tag[..at].ends_with(|c: char| c.is_ascii_whitespace()) {
-            return None;
-        }
-        let rest = tag[at + name.len()..]
-            .trim_start()
-            .strip_prefix('=')?
-            .trim_start();
-        let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-        let body = &rest[1..];
-        Some(&body[..body.find(quote)?])
-    })
 }
 
 fn find_key(js: &str) -> Option<String> {

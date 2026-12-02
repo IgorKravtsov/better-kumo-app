@@ -59,6 +59,18 @@ pub struct Settings {
     pub sound_knocks: bool,
     /// Someone enters the Floor; like the official app, only while it has fewer than 30 people.
     pub sound_enter: bool,
+    /// A Door of your Room opens or closes.
+    pub sound_doors: bool,
+    /// Someone enters or leaves your earshot in a call, while Kumo is in the background (as in
+    /// the official app).
+    pub sound_range: bool,
+    /// A recording of your call starts.
+    pub sound_recording: bool,
+    /// What each sound plays, by [`crate::sound::Sound::id`]; missing ones play the official
+    /// app's.
+    pub sound_choices: std::collections::BTreeMap<String, crate::sound::SoundChoice>,
+    /// Alert volume in percent; the official app's is 20.
+    pub sound_volume: u8,
     pub show_names: bool,
     /// Room names over the map. Off by default: the official app has none, and they cover
     /// the name plates at the doors.
@@ -102,6 +114,11 @@ impl Default for Settings {
             sound_nudges: true,
             sound_knocks: true,
             sound_enter: true,
+            sound_doors: true,
+            sound_range: true,
+            sound_recording: true,
+            sound_choices: Default::default(),
+            sound_volume: 20,
             show_names: true,
             show_rooms: false,
             double_click_to_walk: true,
@@ -125,6 +142,14 @@ impl Default for Settings {
 const STORAGE_KEY: &str = "kumo.settings";
 
 impl Settings {
+    /// What plays for `sound`.
+    pub fn sound_choice(&self, sound: crate::sound::Sound) -> crate::sound::SoundChoice {
+        self.sound_choices
+            .get(sound.id())
+            .cloned()
+            .unwrap_or_default()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn path(dir: &Path) -> std::path::PathBuf {
         dir.join("settings.json")

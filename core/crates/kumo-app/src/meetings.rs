@@ -76,7 +76,8 @@ pub struct Reading {
 }
 
 /// Kumo's call, as meetings reach it: [`LiveCall`] in the app, a fake in tests.
-pub trait MeetingCall: Send + Sync {
+/// Send and Sync natively, where the Relay reads it from its own tasks.
+pub trait MeetingCall: kumo_core::platform::MaybeSend + kumo_core::platform::MaybeSync {
     /// Reads the call; `capture` keeps the audio taps running, `false` stops them. Fails when
     /// Kumo is closing or has another space or account open than the Relay was started for.
     fn read(&self, capture: bool) -> anyhow::Result<Reading>;
