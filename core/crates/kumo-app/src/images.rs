@@ -147,8 +147,12 @@ impl Images {
             loader: Loader {
                 http,
                 dir,
-                permits: Arc::new(Semaphore::new(8)),
-                decoders: Arc::new(Semaphore::new(2)),
+                // A Floor is a couple of hundred sprites: on a first visit they are all fetched
+                // and decoded before it shows (see `App::check_floor_ready`).
+                permits: Arc::new(Semaphore::new(16)),
+                decoders: Arc::new(Semaphore::new(
+                    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 6)),
+                )),
             },
             mem_log: std::env::var_os("KUMO_MEM_LOG").is_some(),
         }
@@ -169,6 +173,14 @@ impl Images {
             }
             _ => None,
         }
+    }
+
+    /// Loaded or given up on: nothing more will come for it.
+    pub fn settled(&self, key: &Key) -> bool {
+        matches!(
+            self.entries.get(key),
+            Some(Entry::Ready(..) | Entry::Failed(_))
+        )
     }
 
     /// Whether an animation was on screen lately, so frames should keep coming.

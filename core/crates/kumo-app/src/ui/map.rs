@@ -219,7 +219,8 @@ pub struct FloorView<'a> {
     pub selected: Option<&'a str>,
     pub show_names: bool,
     pub show_rooms: bool,
-    pub walk_target: Option<Point>,
+    /// Where you are walking, and how long ago you clicked (for the ripple).
+    pub walk_target: Option<(Point, f32)>,
     /// Off: one click walks (the official app's "double-click to move" setting).
     pub double_click_to_walk: bool,
     pub layer: Layer,
@@ -924,7 +925,7 @@ impl FloorView<'_> {
         let d = avatar_side(cam.zoom);
         let people = self.draw_order();
 
-        if let Some(target) = self.walk_target {
+        if let Some((target, age)) = self.walk_target {
             let p = cam.to_screen(size, target);
             frame.stroke(
                 &Path::circle(p, 8.0),
@@ -932,6 +933,19 @@ impl FloorView<'_> {
                     .with_width(2.0)
                     .with_color(theme::t().primary),
             );
+            // The official app's answer to a click, before the server moves you: a ring growing
+            // from 16 to 64 px and fading out over 0.4 s (cubic ease-out).
+            let t = age / crate::app::RIPPLE.as_secs_f32();
+            if t < 1.0 {
+                let eased = 1.0 - (1.0 - t).powi(3);
+                frame.stroke(
+                    &Path::circle(p, 16.0 * (1.0 + 3.0 * eased) * cam.zoom),
+                    Stroke::default().with_width(2.0).with_color(Color {
+                        a: 1.0 - eased,
+                        ..theme::t().primary
+                    }),
+                );
+            }
         }
         if let Some(me) = self.map.me() {
             // Earshot outside rooms.

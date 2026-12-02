@@ -33,9 +33,11 @@ use crate::ui;
 use crate::ui::map::{Camera, MapEvent};
 
 const MESSAGE_PAGE: u32 = 120;
+/// The ring drawn where you click to walk.
+pub const RIPPLE: Duration = Duration::from_millis(400);
+/// The longest a Floor waits for its pictures before it shows anyway.
+const FLOOR_WAIT: Duration = Duration::from_secs(4);
 const TOAST_TTL: Duration = Duration::from_secs(6);
-/// How fast displayed avatars catch up with the server's positions (per second).
-const SMOOTHING: f32 = 14.0;
 /// How fast the camera glides to a goal (per second).
 const CAMERA_EASE: f32 = 12.0;
 
@@ -270,6 +272,15 @@ pub struct Main {
     /// Its newest picture and the engine peer it came from.
     pub broadcast_frame: Option<(iced::widget::image::Handle, String)>,
     pub positions: HashMap<String, Point>,
+    /// How each avatar gets from one server position to the next (see `glide`).
+    glides: crate::glide::Glides,
+    /// The Floor is drawn once its pictures are in (or after [`FLOOR_WAIT`]), never as bare
+    /// floor with the walls and furniture popping in.
+    pub floor_ready: bool,
+    floor_since: Instant,
+    /// `KUMO_WALK_LOG`: when the last walk was sent, and from where (to time the server).
+    pub walk_log: Option<(Instant, (f64, f64))>,
+    pub walk_moved: Option<Instant>,
     last_frame: Option<Instant>,
     pub selected_person: Option<String>,
     pub walk_target: Option<(Point, Instant)>,
@@ -350,6 +361,11 @@ impl Main {
             broadcast: Default::default(),
             broadcast_frame: None,
             positions: HashMap::new(),
+            glides: Default::default(),
+            floor_ready: false,
+            floor_since: Instant::now(),
+            walk_log: None,
+            walk_moved: None,
             last_frame: None,
             selected_person: None,
             walk_target: None,
@@ -474,6 +490,10 @@ impl Main {
 
     fn animating(&self, now: Instant) -> bool {
         self.avatars_moving()
+            || self
+                .walk_target
+                .is_some_and(|(_, at)| at.elapsed() < RIPPLE)
+            || !self.floor_ready
             || self.camera_goal.is_some()
             || self.status_menu.is_animating(now)
             || self.chat_panel.is_animating(now)
@@ -571,6 +591,8 @@ pub enum Message {
     /// Every few seconds: has the Better Kumo tray app started or quit?
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     BetterKumoCheck,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    BetterKumoSeen(bool),
     BetterKumoGone,
     ToggleStartAtLogin,
     ToggleMic,
@@ -1129,6 +1151,7 @@ impl App {
             self.better_kumo_conflict = !self.settings.keep_better_kumo;
             self.relay_yielded = true;
         } else {
+            self.relay_yielded = false;
             self.start_bundled();
         }
         self.want_chat_images()
@@ -1139,10 +1162,18 @@ impl App {
     /// Relay by itself, so it takes over within seconds when it starts after Kumo.
     #[cfg(not(target_arch = "wasm32"))]
     fn check_better_kumo(&mut self) -> Task<Message> {
+        // A process list read: off the UI thread.
+        Task::perform(
+            crate::os::blocking(crate::bundled::better_kumo_running),
+            |running| Message::BetterKumoSeen(running.unwrap_or(false)),
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn better_kumo_seen(&mut self, running: bool) {
         if !matches!(&self.screen, Screen::Main(m) if m.space.guest.is_none()) {
-            return Task::none();
+            return;
         }
-        let running = crate::bundled::better_kumo_running();
         if running && !self.relay_yielded {
             self.relay_yielded = true;
             self.backend.stop_relay();
@@ -1159,7 +1190,6 @@ impl App {
                 "Phones and AI agents go through Kumo again.",
             );
         }
-        Task::none()
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -1248,6 +1278,23 @@ impl App {
     #[cfg(target_arch = "wasm32")]
     fn fetch_sounds(&self) -> Task<Message> {
         Task::none()
+    }
+
+    /// Shows the Floor once every picture it draws is in (or failed), or after [`FLOOR_WAIT`].
+    fn check_floor_ready(&mut self) {
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        if m.floor_ready || m.office.map.current_floor().is_none() {
+            return;
+        }
+        let loaded = ui::map::wanted_images(&m.office.map)
+            .iter()
+            .all(|k| k.url.is_empty() || self.images.settled(k));
+        if loaded || m.floor_since.elapsed() >= FLOOR_WAIT {
+            m.floor_ready = true;
+            m.redraw_map();
+        }
     }
 
     /// Where the official sounds are kept once fetched.
@@ -1583,6 +1630,7 @@ impl App {
             Message::ImageLoaded(key, result) => {
                 let sprite = matches!(key.shape, Shape::Fit { .. });
                 self.images.finish(key, result);
+                self.check_floor_ready();
                 if let Screen::Main(m) = &self.screen
                     && sprite
                 {
@@ -1696,11 +1744,12 @@ impl App {
                     Message::BetterKumoGone
                 });
             }
-            Message::BetterKumoGone => {
+            // Unless the 5 s check saw it quit first and took over already.
+            Message::BetterKumoGone if self.relay_yielded => {
                 if crate::bundled::better_kumo_running() {
                     self.toast(
                         "Better Kumo is still running",
-                        "Quit it from its menu, then reopen Kumo.",
+                        "Quit it from its menu; Kumo takes the phones over once it is gone.",
                     );
                 } else {
                     self.relay_yielded = false;
@@ -1711,12 +1760,17 @@ impl App {
                     );
                 }
             }
+            Message::BetterKumoGone => {}
             Message::KeepBetterKumo => {
                 self.better_kumo_conflict = false;
                 self.settings.keep_better_kumo = true;
                 self.settings.save(&self.backend.data_dir);
             }
             Message::BetterKumoCheck => return self.check_better_kumo(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::BetterKumoSeen(running) => self.better_kumo_seen(running),
+            #[cfg(target_arch = "wasm32")]
+            Message::BetterKumoSeen(_) => {}
             Message::ToggleMic | Message::ToggleCamera if !crate::calls::AVAILABLE => {
                 self.toast("Calls", crate::calls::UNAVAILABLE);
             }
@@ -1934,7 +1988,10 @@ impl App {
             Message::Focused(_) => self.focused = true,
             Message::TogglePip => return self.toggle_pip(),
             Message::ShowWindow => return self.show_window(),
-            Message::Frame(now) => self.on_frame(now),
+            Message::Frame(now) => {
+                self.check_floor_ready();
+                self.on_frame(now);
+            }
             Message::Tick => {
                 let now = Instant::now();
                 for t in &mut self.toasts {
@@ -2246,6 +2303,20 @@ impl App {
                     || !std::sync::Arc::ptr_eq(&m.office.map.furniture, &snapshot.map.furniture)
                     || !std::sync::Arc::ptr_eq(&m.office.map.floors, &snapshot.map.floors);
                 let was_ready = m.office.connected && m.office.me().is_some();
+                if std::env::var_os("KUMO_WALK_LOG").is_some()
+                    && let (Some(before), Some(me)) = (m.office.map.me(), snapshot.map.me())
+                    && (me.x, me.y) != (before.x, before.y)
+                {
+                    let since_walk = m.walk_log.map(|(sent, _)| sent.elapsed());
+                    eprintln!(
+                        "walk: server moved me {:.0} px, {:?} after the last move, {:?} after the click",
+                        ((me.x - before.x).powi(2) + (me.y - before.y).powi(2)).sqrt(),
+                        m.walk_moved.map(|t| t.elapsed()),
+                        since_walk,
+                    );
+                    m.walk_moved = Some(Instant::now());
+                    m.walk_log = None;
+                }
                 m.office = snapshot;
                 let ready = m.office.connected && m.office.me().is_some();
                 if !m.office.connected {
@@ -2285,6 +2356,7 @@ impl App {
                 let here: HashSet<&str> =
                     m.office.map.avatars_here().map(|a| a.id.as_str()).collect();
                 m.positions.retain(|id, _| here.contains(id.as_str()));
+                m.glides.retain(|id| here.contains(id));
                 for a in m.office.map.avatars_here() {
                     m.positions
                         .entry(a.id.clone())
@@ -2292,6 +2364,9 @@ impl App {
                 }
                 if floor_changed {
                     m.positions.clear();
+                    m.glides.clear();
+                    m.floor_ready = false;
+                    m.floor_since = Instant::now();
                     m.walk_target = None;
                     m.follow_me = true;
                 }
@@ -2644,6 +2719,7 @@ impl App {
                 }
                 if key == Key::Named(Named::Escape) {
                     m.selected_person = None;
+                    m.shown = None;
                     m.shortcuts_open = false;
                     let now = Instant::now();
                     if m.status_open() {
@@ -2692,15 +2768,10 @@ impl App {
             .last_frame
             .map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.1));
         m.last_frame = Some(now);
-        let k = 1.0 - (-SMOOTHING * dt).exp();
         for a in m.office.map.avatars_here() {
             let target = Point::new(a.x as f32, a.y as f32);
-            let p = m.positions.entry(a.id.clone()).or_insert(target);
-            if p.distance(target) > 600.0 || p.distance(target) < 0.5 {
-                *p = target;
-            } else {
-                *p = Point::new(p.x + (target.x - p.x) * k, p.y + (target.y - p.y) * k);
-            }
+            let shown = m.glides.at(&a.id, target, now);
+            m.positions.insert(a.id.clone(), shown);
         }
         if let Some(goal) = m.camera_goal {
             // Ease toward the goal; a fresh goal (another click) just retargets.
@@ -2760,7 +2831,11 @@ impl App {
             // Better Kumo starting or quitting moves the phones and agents (see
             // `check_better_kumo`); a process list read every few seconds costs ~1 ms.
             #[cfg(not(target_arch = "wasm32"))]
-            subs.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::BetterKumoCheck));
+            if m.space.guest.is_none() {
+                subs.push(
+                    iced::time::every(Duration::from_secs(5)).map(|_| Message::BetterKumoCheck),
+                );
+            }
             if self.images.animating(now) {
                 // 25 frames a second, GIF's usual pace; nothing ticks once no GIF is on screen.
                 subs.push(iced::time::every(Duration::from_millis(40)).map(|_| Message::GifTick));
@@ -2823,6 +2898,12 @@ impl App {
                 MapEvent::Walk(p) => {
                     if let Ok(pos) = Position::new(f64::from(p.x).round(), f64::from(p.y).round()) {
                         backend.send(ClientOp::Command(Command::Destination(pos)));
+                        if std::env::var_os("KUMO_WALK_LOG").is_some()
+                            && let Some(me) = m.office.map.me()
+                        {
+                            eprintln!("walk: destination sent");
+                            m.walk_log = Some((Instant::now(), (me.x, me.y)));
+                        }
                         m.walk_target = Some((p, Instant::now()));
                         m.follow_me = true;
                     }

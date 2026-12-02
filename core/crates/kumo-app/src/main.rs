@@ -21,6 +21,7 @@ mod camera;
 mod composer;
 mod demo;
 mod desktop;
+mod glide;
 mod icons;
 mod idle;
 mod images;

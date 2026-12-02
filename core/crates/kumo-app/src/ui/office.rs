@@ -483,7 +483,7 @@ fn map_view<'a>(
     view_size: iced::Size,
 ) -> Element<'a, Message> {
     let map = &m.office.map;
-    if map.current_floor().is_none() {
+    if map.current_floor().is_none() || !m.floor_ready {
         let msg = if m.office.connected {
             "Loading the floor…"
         } else {
@@ -513,7 +513,7 @@ fn map_view<'a>(
             selected: m.selected_person.as_deref(),
             show_names: app.settings.show_names,
             show_rooms: app.settings.show_rooms,
-            walk_target: m.walk_target.map(|(p, _)| p),
+            walk_target: m.walk_target.map(|(p, at)| (p, at.elapsed().as_secs_f32())),
             double_click_to_walk: app.settings.double_click_to_walk,
             layer,
             host,
@@ -827,7 +827,7 @@ fn map_view<'a>(
             container(card(mini))
                 .width(Length::Fill)
                 .height(Length::Fill)
-                // Above the dock, which spans the bottom when the map is narrow.
+                // Above the dock, which it would cover on all but very wide maps.
                 .padding(Padding {
                     bottom: 14.0 + dock_height(compact) + 8.0,
                     ..Padding::new(14.0)
