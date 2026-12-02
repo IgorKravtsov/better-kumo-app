@@ -596,6 +596,20 @@ impl App {
                     "Kumo does not have it yet.",
                 );
             }
+            Interaction::Drink { allowed } => {
+                let holding = m.office.map.me().and_then(|a| a.drink.as_ref());
+                let pick = |n: usize| (uuid::Uuid::new_v4().as_u128() % n as u128) as usize;
+                if let Some(drink_type) =
+                    furniture::pick_drink(&allowed, holding.map(|d| d.kind.as_str()), pick)
+                {
+                    let sound = furniture::drink_sound(&drink_type);
+                    backend.send(ClientOp::FillDrink { drink_type });
+                    // The web client pours it itself, once per tray at a time.
+                    if let Some(url) = sound {
+                        return self.sound_effect(url.to_string(), Some(id), false);
+                    }
+                }
+            }
             Interaction::Server | Interaction::Nothing => {}
         }
         Task::none()

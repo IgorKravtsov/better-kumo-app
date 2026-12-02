@@ -66,6 +66,13 @@ pub struct Settings {
     pub sound_range: bool,
     /// A recording of your call starts.
     pub sound_recording: bool,
+    /// Furniture sounds the server plays to the people near it (a cat, a car, a gong), a drink
+    /// poured, emoji sounds. The official app has no switch for them: only sound off silences
+    /// them.
+    pub sound_effects: bool,
+    /// Music furniture near you, looping (a campfire, a stereo). The official app has no
+    /// switch for it either; a loop you cannot stop can be too much.
+    pub ambient_sounds: bool,
     /// What each sound plays, by [`crate::sound::Sound::id`]; missing ones play the official
     /// app's.
     pub sound_choices: std::collections::BTreeMap<String, crate::sound::SoundChoice>,
@@ -137,6 +144,8 @@ impl Default for Settings {
             sound_doors: true,
             sound_range: true,
             sound_recording: true,
+            sound_effects: true,
+            ambient_sounds: true,
             sound_choices: Default::default(),
             sound_volume: 20,
             show_names: true,
@@ -279,6 +288,10 @@ mod tests {
         assert!(!loaded.show_minimap);
         assert!(!loaded.show_place, "the place card is hidden by default");
         assert!(loaded.sounds && loaded.sound_knocks);
+        assert!(
+            loaded.sound_effects && loaded.ambient_sounds,
+            "furniture sounds are on, as in the official app"
+        );
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.away_when_idle_minutes, 10);
         assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);

@@ -47,6 +47,9 @@ pub enum Message {
     /// Build mode and interactive furniture.
     Build(crate::build::Msg),
     ImageLoaded(ImageKey, Result<Loaded, String>),
+    /// A furniture sound's file is kept (its link, then the file). The browser fetches none.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    AudioFetched(String, Result<PathBuf, String>),
     // Sign-in
     Email(String),
     Password(String),
@@ -276,5 +279,7 @@ pub enum SettingKey {
     SoundDoors,
     SoundRange,
     SoundRecording,
+    SoundEffects,
+    AmbientSounds,
     Broadcasts,
 }

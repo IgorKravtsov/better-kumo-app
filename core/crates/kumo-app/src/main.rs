@@ -7,6 +7,7 @@
 #![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 
 mod account;
+mod ambience;
 mod anim;
 mod app;
 mod backend;

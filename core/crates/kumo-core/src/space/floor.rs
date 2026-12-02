@@ -157,8 +157,9 @@ impl Furniture {
         depth(self.elevation, self.y, self.height, floor_height)
     }
 
+    /// Music plays by itself to whoever is near it: in the web client it takes no clicks.
     pub fn interactive(&self) -> bool {
-        !matches!(self.behavior.as_str(), "" | "none")
+        !matches!(self.behavior.as_str(), "" | "none" | "staticMusic")
     }
 
     /// Kiosks (onboarding stands) are shown to hosts only, as in the web client.
@@ -220,6 +221,28 @@ pub struct Avatar {
     pub deafened: bool,
     /// Their connection when it is weak (`networkThreshold`); `None` when fine or unknown.
     pub network: Option<crate::call::NetworkQuality>,
+    /// The drink or food in their hand.
+    pub drink: Option<Drink>,
+}
+
+/// A drink or food in someone's hand (the entity's `drink`), as the web client draws it beside
+/// the avatar (`SharedSettingsModal`, 2026-12-02): a glass that empties, or food in six
+/// stages of eaten.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drink {
+    /// `beer`, `coffee`, `pepperoniPizza`, … (the tray's `allowedDrinks`).
+    pub kind: String,
+    /// What is left, 1 (full) to 0.
+    pub remaining: f32,
+}
+
+impl Drink {
+    /// `{type, remaining}`; without a `remaining` it is full. Anything else is no drink.
+    pub fn parse(v: &Value) -> Option<Drink> {
+        let kind = v["type"].as_str().filter(|k| !k.is_empty())?.to_string();
+        let remaining = v["remaining"].as_f64().map_or(1.0, |r| r.clamp(0.0, 1.0)) as f32;
+        Some(Drink { kind, remaining })
+    }
 }
 
 /// Everything needed to draw the current Floor. Big collections sit behind `Arc` so a snapshot
@@ -497,6 +520,9 @@ impl FloorMap {
             }
             if let Some(f) = &e.following_user_id {
                 a.following = f.clone().filter(|s| !s.is_empty());
+            }
+            if let Some(d) = &e.drink {
+                a.drink = d.as_ref().and_then(Drink::parse);
             }
             changed |= *a != before;
         }
@@ -851,6 +877,41 @@ mod tests {
         map.apply_entities(&entities(json!([{"id": "me", "handRaisedTimestamp": 1.0}])));
         map.apply_entities(&entities(json!([{"id": "me", "handRaisedTimestamp": 0}])));
         assert!(!map.me().unwrap().hand_raised, "0 lowers it too");
+    }
+
+    #[test]
+    fn drinks_fill_empty_and_go() {
+        let mut map = FloorMap::default();
+        map.apply_entities(&entities(json!([
+            {"id": "me", "type": "user", "self": true, "drink": {"type": "coffee", "remaining": 1}}
+        ])));
+        let drink = |m: &FloorMap| m.me().unwrap().drink.clone();
+        assert_eq!(
+            drink(&map),
+            Some(Drink {
+                kind: "coffee".into(),
+                remaining: 1.0
+            })
+        );
+        map.apply_entities(&entities(json!([{"id": "me", "x": 5, "y": 5}])));
+        assert!(drink(&map).is_some(), "a frame without the field keeps it");
+        map.apply_entities(&entities(json!([
+            {"id": "me", "drink": {"type": "coffee", "remaining": 0.4}}
+        ])));
+        assert_eq!(drink(&map).unwrap().remaining, 0.4);
+        map.apply_entities(&entities(json!([{"id": "me", "drink": null}])));
+        assert_eq!(drink(&map), None);
+        for odd in [json!("beer"), json!({"remaining": 1}), json!({"type": ""})] {
+            assert_eq!(Drink::parse(&odd), None, "{odd}");
+        }
+        assert_eq!(
+            Drink::parse(&json!({"type": "pepperoniPizza", "remaining": 7})),
+            Some(Drink {
+                kind: "pepperoniPizza".into(),
+                remaining: 1.0
+            }),
+            "out of range is clamped, and no remaining is full"
+        );
     }
 
     #[test]

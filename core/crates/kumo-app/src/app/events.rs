@@ -53,6 +53,17 @@ impl App {
                     m.walk_moved = Some(Instant::now());
                     m.walk_sent = None;
                 }
+                let now = Instant::now();
+                for a in snapshot.map.avatars_here() {
+                    if let (Some(drink), Some(before)) = (&a.drink, m.office.map.avatars.get(&a.id))
+                        && crate::ui::map::sipped(before.drink.as_ref(), drink)
+                    {
+                        m.sips.insert(a.id.clone(), now);
+                    }
+                }
+                m.sips.retain(|id, at| {
+                    now - *at < crate::ui::map::SIP && snapshot.map.avatars.contains_key(id)
+                });
                 m.office = snapshot;
                 let ready = m.office.connected && m.office.me().is_some();
                 if !m.office.connected {
@@ -146,7 +157,7 @@ impl App {
                     m.redraw_map();
                 }
                 self.join_call_when_ready();
-                let images = self.want_office_images();
+                let images = Task::batch([self.want_office_images(), self.sync_ambience()]);
                 if calendar_now {
                     return Task::batch([
                         images,
@@ -198,7 +209,23 @@ impl App {
                     m.broadcast.on_event(&key, generation, event);
                 }
             }
-            Event::Space(update) => self.on_space(update),
+            Event::Space(update) => {
+                let effect = match &update {
+                    SpaceUpdate::Sound { data, .. } => match crate::sound::server_sound(data) {
+                        crate::sound::ServerSound::Effect {
+                            url,
+                            id,
+                            override_mute,
+                        } => Some((url, id, override_mute)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                self.on_space(update);
+                if let Some((url, id, override_mute)) = effect {
+                    return self.sound_effect(url, id, override_mute);
+                }
+            }
             Event::Chat(event) => return self.on_chat(event),
         }
         Task::none()

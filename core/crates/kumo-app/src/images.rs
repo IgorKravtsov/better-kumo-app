@@ -543,8 +543,34 @@ impl Loader {
         }
     }
 
+    /// A furniture sound (a sound effect, music): links come from the server and the Floor's
+    /// editors, so they are fetched as pictures are (https to a public host, see [`fetchable`])
+    /// and kept beside them by link. Returns the kept file.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn audio(self, url: String) -> Result<PathBuf, String> {
+        if !fetchable(&url) {
+            return Err("not an https link to a public host".into());
+        }
+        prune_once(&self.dir);
+        let path = self.raw_path(&url);
+        if tokio::fs::metadata(&path).await.is_ok_and(|m| m.len() > 0) {
+            return Ok(path);
+        }
+        let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
+        self.bytes(&url).await?;
+        if tokio::fs::metadata(&path).await.is_ok() {
+            Ok(path)
+        } else {
+            Err("could not keep the file".into())
+        }
+    }
+
+    fn raw_path(&self, url: &str) -> PathBuf {
+        self.dir.join(format!("{:016x}", fnv1a(&cache_key(url))))
+    }
+
     async fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
-        let path = self.dir.join(format!("{:016x}", fnv1a(&cache_key(url))));
+        let path = self.raw_path(url);
         if let Some(bytes) = cache_read(&path).await {
             return Ok(bytes);
         }
@@ -582,7 +608,7 @@ const MAX_IMAGE_BYTES: usize = 32 << 20;
 /// Whether `url` may be fetched: any member can put an image link in a message, and it is
 /// fetched as soon as the message shows, so only https to a named or public host (a name that
 /// resolves to a private address is not caught here).
-fn fetchable(url: &str) -> bool {
+pub(crate) fn fetchable(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| fetchable_url(&u))
 }
 

@@ -45,6 +45,7 @@ impl App {
                 MapEvent::Door { zone, wall } => {
                     return self.update_main(Message::ToggleDoor(zone, wall));
                 }
+                MapEvent::Drink => backend.send(ClientOp::ConsumeItem),
                 MapEvent::Furniture(id) => {
                     return self.update(Message::Build(crate::build::Msg::Interact(id)));
                 }

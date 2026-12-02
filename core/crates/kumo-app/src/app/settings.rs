@@ -158,6 +158,8 @@ impl App {
                     SettingKey::SoundDoors => &mut s.sound_doors,
                     SettingKey::SoundRange => &mut s.sound_range,
                     SettingKey::SoundRecording => &mut s.sound_recording,
+                    SettingKey::SoundEffects => &mut s.sound_effects,
+                    SettingKey::AmbientSounds => &mut s.ambient_sounds,
                     SettingKey::Broadcasts => &mut s.watch_broadcasts,
                 };
                 *flag = !*flag;
@@ -174,6 +176,9 @@ impl App {
                     }
                     self.sync_broadcasts();
                     self.sync_call();
+                }
+                if matches!(key, SettingKey::Sounds | SettingKey::AmbientSounds) {
+                    return self.sync_ambience();
                 }
             }
             _ => {}
