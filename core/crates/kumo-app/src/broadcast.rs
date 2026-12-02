@@ -212,11 +212,34 @@ struct Drawn {
 pub const WIDTH: f32 = 340.0;
 pub const MIN_WIDTH: f32 = 240.0;
 pub const MAX_WIDTH: f32 = 1280.0;
-/// The narrowest it gets on a map too small for [`MIN_WIDTH`].
-const SMALLEST: f32 = 120.0;
 const STEP: f32 = 1.25;
+/// The bar it becomes on a map too small for the window: as wide as it can be up to
+/// [`COMPACT_WIDTH`], and not at all below [`COMPACT_MIN_WIDTH`].
+pub const COMPACT_HEIGHT: f32 = 40.0;
+const COMPACT_WIDTH: f32 = 240.0;
+const COMPACT_MIN_WIDTH: f32 = 120.0;
 /// Around the picture: the padding, the header and the controls row.
 pub const CHROME: f32 = 92.0;
+
+/// Where it is drawn: the whole window, or the compact bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub compact: bool,
+    pub width: f32,
+    pub height: f32,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// What it keeps clear of on the map: `margin` around, the map's buttons above (`top`) and on
+/// the right (`right`), the dock below (`bottom`, where it starts).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Edges {
+    pub margin: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub right: f32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drag {
@@ -261,8 +284,7 @@ impl Overlay {
         self.sync(&wanted).then_some(wanted)
     }
 
-    /// Keeps a viewer per wanted Broadcast: new ones start connecting, the others go. False
-    /// when nothing changed.
+    /// A viewer per wanted Broadcast; false when nothing changed.
     pub fn sync(&mut self, wanted: &[Wanted]) -> bool {
         if self.wanted == wanted {
             return false;
@@ -369,11 +391,11 @@ impl Overlay {
             .collect()
     }
 
-    /// The widest it can be drawn on a map of `map` size.
+    /// The widest it can be drawn on a map of `map` size (below [`MIN_WIDTH`]: not at all).
     pub fn fit(map: (f32, f32)) -> f32 {
         (map.0 - 32.0)
             .min((map.1 - 80.0 - CHROME) * 16.0 / 9.0 + 20.0)
-            .clamp(SMALLEST, MAX_WIDTH)
+            .min(MAX_WIDTH)
     }
 
     /// The width it is drawn at on a map of `map` size: as chosen, but inside the map.
@@ -447,27 +469,61 @@ impl Overlay {
         }
     }
 
-    /// Its `(left, top)` for a window of `size` on a map of `map` size: bottom right, `bottom`
-    /// above the map's bottom (the dock), moved by the drag, inside the map with `margin` around,
-    /// below `top` and left of `right` (the map's buttons).
-    pub fn place(
-        &self,
-        map: (f32, f32),
-        size: (f32, f32),
-        margin: f32,
-        (top, bottom, right): (f32, f32, f32),
-    ) -> (f32, f32) {
-        let max_x = (map.0 - size.0 - right).max(margin);
-        let max_y = (map.1 - size.1 - margin).max(top);
-        let base_y = map.1 - size.1 - bottom;
+    /// The window on a map of `map` size, or the compact bar when the window does not fit, or
+    /// nothing when neither does.
+    pub fn frame(&self, map: (f32, f32), edges: Edges) -> Option<Frame> {
+        let width = self.drawn_width(map);
+        let full = (width >= MIN_WIDTH).then(|| (width, (width - 20.0) * 9.0 / 16.0 + CHROME));
+        let compact = (map.0 - 2.0 * edges.margin).min(COMPACT_WIDTH);
+        let compact = (compact >= COMPACT_MIN_WIDTH).then_some((compact, COMPACT_HEIGHT));
+        [full.map(|s| (false, s)), compact.map(|s| (true, s))]
+            .into_iter()
+            .flatten()
+            .find_map(|(compact, size)| {
+                let (x, y) = self.place(map, size, edges);
+                let inside = x >= 0.0 && y >= 0.0 && x + size.0 <= map.0 && y + size.1 <= map.1;
+                inside.then_some(Frame {
+                    compact,
+                    width: size.0,
+                    height: size.1,
+                    x,
+                    y,
+                })
+            })
+    }
+
+    /// Its `(left, top)` for `size`: bottom right moved by the drag, inside `edges` where it
+    /// fits; over the map's buttons, then without the margin, where it does not.
+    pub fn place(&self, map: (f32, f32), size: (f32, f32), edges: Edges) -> (f32, f32) {
+        let range = |lo: f32, hi: f32, plain_hi: f32| {
+            let hi = if hi >= lo { hi } else { plain_hi };
+            if hi >= lo {
+                (lo, hi)
+            } else {
+                (hi.max(0.0), hi.max(0.0))
+            }
+        };
+        let x = range(
+            edges.margin,
+            map.0 - size.0 - edges.right,
+            map.0 - size.0 - edges.margin,
+        );
+        let y = range(
+            edges.top,
+            map.1 - size.1 - edges.margin,
+            map.1 - size.1 - edges.margin,
+        );
+        let base_x = x.1;
+        let base_y = map.1 - size.1 - edges.bottom;
         self.drawn.set(Some(Drawn {
             width: size.0,
-            x: (margin - max_x, 0.0),
-            y: (top - base_y, max_y - base_y),
+            x: (x.0 - base_x, 0.0),
+            y: (y.0 - base_y, y.1 - base_y),
         }));
-        let x = (max_x + self.offset.0).clamp(margin, max_x);
-        let y = (base_y + self.offset.1).clamp(top, max_y);
-        (x, y)
+        (
+            (base_x + self.offset.0).clamp(x.0, x.1),
+            (base_y + self.offset.1).clamp(y.0, y.1),
+        )
     }
 }
 
@@ -734,22 +790,70 @@ mod tests {
         o.width = MAX_WIDTH;
         let w = o.drawn_width((700.0, 900.0));
         assert_eq!(w, 668.0);
-        o.place((700.0, 900.0), (w, 400.0), 16.0, (56.0, 90.0, 58.0));
+        o.place((700.0, 900.0), (w, 400.0), EDGES);
         o.zoom(false);
         assert_eq!(o.width, 668.0 / 1.25);
-        // A map smaller than the smallest width: inside it all the same.
-        o.width = WIDTH;
-        assert_eq!(o.drawn_width((200.0, 900.0)), 168.0);
-        assert_eq!(o.drawn_width((80.0, 900.0)), 120.0);
+    }
+
+    const EDGES: Edges = Edges {
+        margin: 16.0,
+        top: 56.0,
+        bottom: 90.0,
+        right: 58.0,
+    };
+
+    fn inside(f: Frame, map: (f32, f32)) -> bool {
+        f.x >= 0.0 && f.y >= 0.0 && f.x + f.width <= map.0 && f.y + f.height <= map.1
+    }
+
+    #[test]
+    fn on_a_small_map_it_is_a_bar_inside_the_map_or_nothing() {
+        let mut o = Overlay::default();
+        let full = o.frame((1000.0, 800.0), EDGES).unwrap();
+        assert!(!full.compact && full.width == WIDTH && inside(full, (1000.0, 800.0)));
+        // The smallest window (220×160) and maps smaller than it, wherever it was dragged.
+        for map in [
+            (220.0, 160.0),
+            (300.0, 200.0),
+            (220.0, 100.0),
+            (152.0, 40.0),
+        ] {
+            for offset in [(0.0, 0.0), (-5000.0, -5000.0), (5000.0, 5000.0)] {
+                o.offset = offset;
+                let f = o.frame(map, EDGES).unwrap();
+                assert!(f.compact, "{map:?}");
+                assert!(inside(f, map), "{map:?} {offset:?}: {f:?}");
+            }
+        }
+        o.offset = (0.0, 0.0);
+        assert_eq!(
+            o.frame((220.0, 160.0), EDGES).unwrap(),
+            Frame {
+                compact: true,
+                width: 188.0,
+                height: COMPACT_HEIGHT,
+                x: 16.0,
+                y: 56.0
+            }
+        );
+        // Too small even for the bar.
+        assert_eq!(o.frame((140.0, 300.0), EDGES), None);
+        assert_eq!(o.frame((400.0, 30.0), EDGES), None);
+        // Tall enough but narrow: the window at its smallest, still inside.
+        let f = o.frame((272.0, 900.0), EDGES).unwrap();
+        assert!(
+            !f.compact && f.width == MIN_WIDTH && inside(f, (272.0, 900.0)),
+            "{f:?}"
+        );
     }
 
     #[test]
     fn dragging_moves_it_and_it_stays_inside_the_map() {
         let mut o = Overlay::default();
-        let edges = (56.0, 90.0, 58.0);
+        let edges = EDGES;
         // Before any drag: bottom right, above the dock and left of the map's buttons.
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            o.place((1000.0, 800.0), (320.0, 260.0), edges),
             (622.0, 450.0)
         );
         o.drag_to((5.0, 5.0));
@@ -767,18 +871,18 @@ mod tests {
         o.drag_end();
         assert!(!o.dragging());
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            o.place((1000.0, 800.0), (320.0, 260.0), edges),
             (512.0, 510.0)
         );
         // Dragged far away: kept inside, and off the map's buttons.
         o.offset = (-5000.0, 5000.0);
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            o.place((1000.0, 800.0), (320.0, 260.0), edges),
             (16.0, 524.0)
         );
         o.offset = (5000.0, -5000.0);
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            o.place((1000.0, 800.0), (320.0, 260.0), edges),
             (622.0, 56.0)
         );
         // Released there: kept where it is drawn, so the next drag moves it at once.
@@ -786,7 +890,7 @@ mod tests {
         o.drag_end();
         assert_eq!(o.offset, (0.0, -394.0));
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            o.place((1000.0, 800.0), (320.0, 260.0), edges),
             (622.0, 56.0)
         );
     }
