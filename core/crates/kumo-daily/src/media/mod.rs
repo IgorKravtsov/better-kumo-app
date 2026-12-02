@@ -168,11 +168,22 @@ pub struct WebRtcEngine {
 struct AudioRules {
     deafened: bool,
     silenced: HashSet<String>,
+    /// Peer id prefixes muted as a group (a Broadcast's volume at 0), whatever the call's
+    /// rules say.
+    muted_groups: HashSet<String>,
 }
 
 impl AudioRules {
     fn audible(&self, peer: &str) -> bool {
-        !self.deafened && !self.silenced.contains(peer)
+        !self.deafened
+            && !self.silenced.contains(peer)
+            && !self.muted_groups.iter().any(|g| peer.starts_with(g.as_str()))
+    }
+
+    fn apply(&self, remote: &HashMap<(String, String), RtcAudioTrack>) {
+        for ((peer, _), track) in remote {
+            track.set_enabled(self.audible(peer));
+        }
     }
 }
 
@@ -235,14 +246,33 @@ impl WebRtcEngine {
     /// ids: the camera presenters of a Broadcast, whose voice comes with it). Applies to the
     /// tracks you are subscribed to now and later.
     pub fn set_audio_rules(&self, deafened: bool, silenced: HashSet<String>) {
-        let rules = AudioRules { deafened, silenced };
         let mut current = self.audio_rules.lock().expect("audio rules");
+        let rules = AudioRules {
+            deafened,
+            silenced,
+            muted_groups: current.muted_groups.clone(),
+        };
         if *current == rules {
             return;
         }
-        for ((peer, _), track) in self.remote_audio.lock().expect("remote audio").iter() {
-            track.set_enabled(rules.audible(peer));
+        rules.apply(&self.remote_audio.lock().expect("remote audio"));
+        *current = rules;
+    }
+
+    /// Mutes or unmutes every remote audio track whose peer id starts with `prefix` (another
+    /// client on this engine, e.g. a Broadcast viewer), on top of [`Self::set_audio_rules`].
+    pub fn set_group_muted(&self, prefix: &str, muted: bool) {
+        let mut current = self.audio_rules.lock().expect("audio rules");
+        let mut rules = current.clone();
+        if muted {
+            rules.muted_groups.insert(prefix.to_string());
+        } else {
+            rules.muted_groups.remove(prefix);
         }
+        if *current == rules {
+            return;
+        }
+        rules.apply(&self.remote_audio.lock().expect("remote audio"));
         *current = rules;
     }
 
@@ -738,6 +768,24 @@ impl PeerConnection for WebRtcPc {
         Ok(senders.len() - 1)
     }
 
+    fn add_recv_transceiver(&self, kind: MediaKind) -> Result<()> {
+        let media = match kind {
+            MediaKind::Audio => libwebrtc::MediaType::Audio,
+            MediaKind::Video => libwebrtc::MediaType::Video,
+        };
+        self.pc
+            .add_transceiver_for_media(
+                media,
+                RtpTransceiverInit {
+                    direction: RtpTransceiverDirection::RecvOnly,
+                    stream_ids: vec![],
+                    send_encodings: vec![],
+                },
+            )
+            .map(|_| ())
+            .map_err(engine_err)
+    }
+
     async fn create_offer(&self) -> Result<String> {
         Ok(self
             .pc
@@ -887,5 +935,13 @@ mod tests {
         assert!(!rules.audible("p1") && rules.audible("p2"));
         rules.deafened = true;
         assert!(!rules.audible("p2"));
+    }
+
+    #[test]
+    fn muted_groups_silence_every_peer_with_their_prefix() {
+        let mut rules = AudioRules::default();
+        rules.muted_groups.insert("agora:camera:".into());
+        assert!(!rules.audible("agora:camera:42"));
+        assert!(rules.audible("agora:screen:42") && rules.audible("daily-peer"));
     }
 }

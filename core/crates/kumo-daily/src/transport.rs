@@ -66,6 +66,12 @@ pub trait PeerConnection: Send + Sync {
         stream_id: &str,
         encodings: Option<&[RtpEncodingParameters]>,
     ) -> Result<usize>;
+    /// `addTransceiver(kind, {direction: "recvonly"})`, for clients that offer to receive
+    /// (Agora's gateway); mediasoup's flow never needs it.
+    fn add_recv_transceiver(&self, kind: MediaKind) -> Result<()> {
+        let _ = kind;
+        Err(TransportError::Unsupported)
+    }
     fn create_offer(&self) -> impl Future<Output = Result<String>> + Send;
     fn create_answer(&self) -> impl Future<Output = Result<String>> + Send;
     fn set_local_description(
