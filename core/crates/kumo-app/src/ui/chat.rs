@@ -652,6 +652,15 @@ fn message<'a>(
         if let Some(p) = photo(&app.images, &url) {
             body = body.push(p);
         }
+    } else if let Some(url) = crate::video_preview::video_url(msg) {
+        let url = engine
+            .as_ref()
+            .map_or(url.clone(), |e| e.authorized_file_url(&url));
+        body = body.push(crate::video_preview::view(
+            &app.images,
+            &url,
+            &msg.file_name,
+        ));
     } else if !msg.file_url.is_empty() {
         let url = engine.as_ref().map_or(msg.file_url.clone(), |e| {
             e.authorized_file_url(&msg.file_url)

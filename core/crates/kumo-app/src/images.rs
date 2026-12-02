@@ -21,6 +21,8 @@ pub enum Shape {
     /// A square `size` pixels across with corners rounded by a quarter of the side: the
     /// official app's avatar (160 world px, 40 px radius).
     Avatar { size: u32, corner: u8 },
+    /// A video's first frame, fit within `w × h` (`video_preview`).
+    Video { w: u32, h: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -170,7 +172,7 @@ impl Images {
     pub fn keep_avatars(&mut self, corner: u8) {
         self.entries.retain(|k, _| match k.shape {
             Shape::Avatar { corner: c, .. } => c == corner,
-            Shape::Fit { .. } => true,
+            Shape::Fit { .. } | Shape::Video { .. } => true,
         });
     }
 
@@ -208,7 +210,7 @@ impl Images {
                             avatars += 1;
                             avatar_bytes += b;
                         }
-                        Shape::Fit { .. } => {
+                        Shape::Fit { .. } | Shape::Video { .. } => {
                             fits += 1;
                             fit_bytes += b;
                         }
@@ -234,6 +236,9 @@ impl Loader {
             "p{:016x}",
             fnv1a(&format!("{}|{:?}", cache_key(&key.url), key.shape))
         ));
+        if let Shape::Video { .. } = key.shape {
+            return self.video(key, prepared).await;
+        }
         if let Some(png) = cache_read(&prepared).await
             && let Some(loaded) = from_png(png)
         {
@@ -248,6 +253,73 @@ impl Loader {
         let loaded = crate::os::blocking(move || prepare(&bytes, shape)).await??;
         cache_write(&self.dir, &prepared, &loaded.png).await;
         Ok(loaded)
+    }
+
+    /// A video's first frame. The video itself is not kept: only the frame, its duration
+    /// beside it, or a marker that it has none (so it is not downloaded again).
+    async fn video(self, key: Key, prepared: PathBuf) -> Result<Loaded, String> {
+        let none = prepared.with_extension("none");
+        let meta = prepared.with_extension("meta");
+        let remember = |meta: &[u8]| {
+            if let Some(ms) = std::str::from_utf8(meta).ok().and_then(|s| s.parse().ok()) {
+                crate::video_preview::remember_duration(cache_key(&key.url), ms);
+            }
+        };
+        if !crate::video_preview::SUPPORTED || cache_read(&none).await.is_some() {
+            return Err("no preview".into());
+        }
+        if let Some(png) = cache_read(&prepared).await
+            && let Some(loaded) = from_png(png)
+        {
+            remember(&cache_read(&meta).await.unwrap_or_default());
+            return Ok(loaded);
+        }
+        let bytes = {
+            let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
+            let response = self
+                .http
+                .get(&key.url)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !response.status().is_success() {
+                return Err(format!("HTTP {}", response.status()));
+            }
+            let max = crate::video_preview::MAX_BYTES;
+            let body = match response.content_length() {
+                Some(n) if n > max as u64 => None,
+                _ => kumo_core::http::body_up_to(response, max)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            };
+            match body {
+                Some(b) => b,
+                None => {
+                    cache_write(&self.dir, &none, b"").await;
+                    return Err("too big to preview".into());
+                }
+            }
+        };
+        let _decode = self.decoders.acquire().await.map_err(|e| e.to_string())?;
+        let shape = key.shape;
+        let result = crate::os::blocking(move || {
+            let (frame, ms) = crate::video_preview::first_frame(&bytes)?;
+            Ok::<_, String>((shrink(frame, shape)?, ms))
+        })
+        .await?;
+        match result {
+            Ok((loaded, ms)) => {
+                let ms = ms.map(|m| m.to_string()).unwrap_or_default();
+                remember(ms.as_bytes());
+                cache_write(&self.dir, &meta, ms.as_bytes()).await;
+                cache_write(&self.dir, &prepared, &loaded.png).await;
+                Ok(loaded)
+            }
+            Err(e) => {
+                cache_write(&self.dir, &none, b"").await;
+                Err(e)
+            }
+        }
     }
 
     async fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
@@ -291,7 +363,7 @@ async fn cache_read(_: &std::path::Path) -> Option<Vec<u8>> {
 async fn cache_write(_: &std::path::Path, _: &std::path::Path, _: &[u8]) {}
 
 /// Sendbird file links carry a per-session `auth` key; the file is the same without it.
-fn cache_key(url: &str) -> String {
+pub(crate) fn cache_key(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(mut u) => {
             let kept: Vec<(String, String)> = u
@@ -320,15 +392,19 @@ fn fnv1a(s: &str) -> u64 {
 /// the result; `resize` would allocate a 16-byte-per-pixel float buffer per call (tens of MB
 /// for one large sprite), which the allocator then keeps.
 pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
-    use image::imageops;
     let want = match shape {
-        Shape::Fit { w, h } => (w, h),
+        Shape::Fit { w, h } | Shape::Video { w, h } => (w, h),
         Shape::Avatar { size, .. } => (size, size),
     };
-    let img = decode_scaled(bytes, want)?;
+    shrink(decode_scaled(bytes, want)?, shape)
+}
+
+/// Shrinks (or masks) decoded pixels to `shape` and keeps them as a PNG.
+fn shrink(img: image::RgbaImage, shape: Shape) -> Result<Loaded, String> {
+    use image::imageops;
     let (iw, ih) = img.dimensions();
     let rgba = match shape {
-        Shape::Fit { w, h } => {
+        Shape::Fit { w, h } | Shape::Video { w, h } => {
             let (w, h) = (w.max(1), h.max(1));
             if iw > w || ih > h {
                 let scale = (f64::from(w) / f64::from(iw)).min(f64::from(h) / f64::from(ih));
