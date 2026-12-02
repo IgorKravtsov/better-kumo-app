@@ -204,6 +204,9 @@ pub struct Main {
     pub follow_me: bool,
     pub floor_cache: Cache,
     pub overhead_cache: Cache,
+    /// The zoom's [`gif_divisor`](crate::ui::map::gif_divisor) the Floor's GIFs were last
+    /// asked for at.
+    pub(super) gif_divisor: u32,
     /// Camera pictures in avatars, by census key (see `calls::video_frames`).
     pub videos: HashMap<String, iced::widget::image::Handle>,
     /// The Broadcast window (see `crate::broadcast`).
@@ -305,6 +308,7 @@ impl Main {
             follow_me: true,
             floor_cache: Cache::new(),
             overhead_cache: Cache::new(),
+            gif_divisor: 0,
             videos: HashMap::new(),
             broadcast: Default::default(),
             broadcast_frame: None,

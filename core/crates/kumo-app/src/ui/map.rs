@@ -18,7 +18,7 @@ use kumo_core::space::{Avatar, FloorMap, Fog, Furniture};
 use crate::build::{MapAction, Tab};
 
 use crate::icons::Icon;
-use crate::images::{Images, Key, Shape};
+use crate::images::{Images, Key, Loaded, Shape};
 use crate::theme;
 
 /// Avatars are this many world pixels across, as in the official app (a 160 px square with
@@ -43,6 +43,13 @@ const ROOMS_GONE: f32 = 0.04;
 /// Text on furniture (desk names, signs) fades between these screen sizes.
 const FURNITURE_TEXT_FULL: f32 = 6.0;
 const FURNITURE_TEXT_GONE: f32 = 3.0;
+/// Behaviours whose sprite is a picture someone put up, which may be an animated GIF.
+const PICTURES: [&str; 4] = ["customImage", "pictureFrame", "gif", "giphy"];
+/// A GIF drawn smaller than this many screen pixels across stands still: its motion would not
+/// be seen, and each frame redraws the window.
+const GIF_MIN_SIDE: f32 = 16.0;
+/// The most a Floor GIF's frames are shrunk below the still sprite's texture.
+const GIF_MAX_DIVISOR: u32 = 8;
 
 /// 1 at `full` and above, 0 at `gone` and below, linear between.
 pub fn fade(value: f32, full: f32, gone: f32) -> f32 {
@@ -258,6 +265,101 @@ pub fn wanted_images(map: &FloorMap) -> Vec<Key> {
     keys
 }
 
+/// Links of a furniture's picture that may be an animated GIF, the sprite's own first; none for
+/// furniture from the catalogue. A picture's `behavior.data.imageUrl` (the file that was put up)
+/// is tried too, in case the sprite is a still made from it (inferred: not seen on the wire).
+pub fn gif_sources(f: &Furniture) -> impl Iterator<Item = &str> {
+    let picture = PICTURES.contains(&f.behavior.as_str());
+    let own = (picture || is_gif_link(&f.image_url)).then_some(f.image_url.as_str());
+    let put_up = f.data["imageUrl"]
+        .as_str()
+        .filter(|u| picture && u.starts_with("https://") && *u != f.image_url);
+    own.into_iter().chain(put_up)
+}
+
+fn is_gif_link(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".gif"))
+}
+
+/// How much smaller than the still sprite's texture a Floor GIF's frames are decoded at `zoom`:
+/// halved while they still cover the drawn size, so zooming decodes them again only at a
+/// halving, not at every step.
+pub fn gif_divisor(zoom: f32) -> u32 {
+    let ratio = zoom / TEXTURE_SCALE;
+    let mut d = 1;
+    while d < GIF_MAX_DIVISOR && ratio * (2 * d) as f32 <= 1.0 {
+        d *= 2;
+    }
+    d
+}
+
+fn gif_shape(w: f64, h: f64, divisor: u32) -> Shape {
+    let side = |v: f64| {
+        ((v as f32) * TEXTURE_SCALE / divisor as f32)
+            .ceil()
+            .max(1.0) as u32
+    };
+    Shape::Picture {
+        w: side(w),
+        h: side(h),
+    }
+}
+
+/// The pictures on the Floor that may move, at the size `zoom` draws them. Not part of
+/// [`wanted_images`]: the Floor shows without waiting for them, their stills drawn meanwhile.
+pub fn wanted_gifs(map: &FloorMap, zoom: f32) -> Vec<Key> {
+    let d = gif_divisor(zoom);
+    map.furniture
+        .iter()
+        .flat_map(|f| {
+            gif_sources(f).map(move |url| Key {
+                url: url.to_string(),
+                shape: gif_shape(f.img_width, f.img_height, d),
+            })
+        })
+        .collect()
+}
+
+/// `f`'s animation, decoded for `zoom` or, while that loads, for another zoom. Stills (loaded
+/// to find out they are not GIFs) are `None`.
+fn gif_image<'a>(images: &'a Images, f: &Furniture, zoom: f32) -> Option<&'a Loaded> {
+    let now = gif_divisor(zoom);
+    for url in gif_sources(f) {
+        let at = |d| images.get(url, gif_shape(f.img_width, f.img_height, d));
+        match at(now) {
+            Some(l) if l.was_animated() => return Some(l),
+            Some(_) => continue,
+            None => {}
+        }
+        let mut d = 1;
+        while d <= GIF_MAX_DIVISOR {
+            if d != now
+                && let Some(l) = at(d).filter(|l| l.was_animated())
+            {
+                return Some(l);
+            }
+            d *= 2;
+        }
+    }
+    None
+}
+
+/// Which sprites, back to front with whether each moves, the moving layer draws: the moving
+/// ones, and the still ones in front of a moving one they overlap, so they stay in front.
+fn over_moving(sprites: &[(Rectangle, bool)]) -> Vec<usize> {
+    let mut drawn: Vec<Rectangle> = Vec::new();
+    let mut out = Vec::new();
+    for (i, (r, moving)) in sprites.iter().enumerate() {
+        if *moving {
+            drawn.push(*r);
+            out.push(i);
+        } else if drawn.iter().any(|d| d.intersection(r).is_some()) {
+            out.push(i);
+        }
+    }
+    out
+}
+
 pub fn avatar_key(url: &str) -> Key {
     Key {
         url: url.to_string(),
@@ -291,6 +393,23 @@ fn sprite_image<'a>(
             h: ((h as f32) * TEXTURE_SCALE).ceil().max(1.0) as u32,
         },
     )
+}
+
+/// A sprite of the Floor's cached layers.
+#[derive(Clone, Copy)]
+enum Sprite<'s> {
+    Wall(&'s kumo_core::space::Wall),
+    Item(&'s Furniture),
+}
+
+impl Sprite<'_> {
+    /// Its picture, centre and size in world pixels.
+    fn place(&self) -> (&str, f64, f64, f64, f64) {
+        match self {
+            Sprite::Wall(w) => (&w.texture_url, w.x, w.y, w.width, w.height),
+            Sprite::Item(f) => (&f.image_url, f.x, f.y, f.img_width, f.img_height),
+        }
+    }
 }
 
 pub struct FloorView<'a> {
@@ -353,7 +472,7 @@ pub struct Interaction {
     modifiers: iced::keyboard::Modifiers,
 }
 
-impl FloorView<'_> {
+impl<'a> FloorView<'a> {
     fn position(&self, a: &Avatar) -> Point {
         self.positions
             .get(&a.id)
@@ -878,38 +997,14 @@ impl FloorView<'_> {
             );
         }
 
-        // Walls and furniture, back to front.
-        enum Sprite<'s> {
-            Wall(&'s kumo_core::space::Wall),
-            Item(&'s kumo_core::space::Furniture),
-        }
-        let mut sprites: Vec<(f64, Sprite)> = Vec::new();
-        for z in &zones {
-            for w in &z.walls {
-                let d = kumo_core::space::floor::depth(5.0, w.y, w.height, floor.height)
-                    + f64::from(u8::from(w.corner));
-                sprites.push((d, Sprite::Wall(w)));
-            }
-        }
-        for f in self
-            .map
-            .furniture
-            .iter()
-            .filter(|f| f.elevation < OVERHEAD_ELEVATION && f.visible_to(self.host))
-        {
-            sprites.push((f.depth(floor.height), Sprite::Item(f)));
-        }
-        sprites.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, s) in sprites {
-            let (url, x, y, w, h) = match s {
-                Sprite::Wall(w) => (&w.texture_url, w.x, w.y, w.width, w.height),
-                Sprite::Item(f) => (&f.image_url, f.x, f.y, f.img_width, f.img_height),
-            };
+        for s in self.floor_sprites() {
+            let (url, x, y, w, h) = s.place();
             let r = cam.rect(size, x, y, w, h);
             if r.intersection(&full).is_none() {
                 continue;
             }
-            if let Some(img) = sprite_image(self.images, url, w, h) {
+            let moving = matches!(s, Sprite::Item(f) if self.moving_gif(size, f).is_some());
+            if !moving && let Some(img) = sprite_image(self.images, url, w, h) {
                 frame.draw_image(
                     r,
                     canvas::Image::new(img.handle.clone()).filter_method(FilterMethod::Linear),
@@ -940,6 +1035,110 @@ impl FloorView<'_> {
                 }
             }
         }
+    }
+
+    /// Walls and furniture under people, back to front.
+    fn floor_sprites(&self) -> Vec<Sprite<'a>> {
+        let map: &'a FloorMap = self.map;
+        let Some(floor) = map.current_floor() else {
+            return Vec::new();
+        };
+        let mut zones: Vec<_> = map.zones.values().collect();
+        zones.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut sprites: Vec<(f64, Sprite<'a>)> = Vec::new();
+        for z in zones {
+            for w in &z.walls {
+                let d = kumo_core::space::floor::depth(5.0, w.y, w.height, floor.height)
+                    + f64::from(u8::from(w.corner));
+                sprites.push((d, Sprite::Wall(w)));
+            }
+        }
+        for f in map
+            .furniture
+            .iter()
+            .filter(|f| f.elevation < OVERHEAD_ELEVATION && f.visible_to(self.host))
+        {
+            sprites.push((f.depth(floor.height), Sprite::Item(f)));
+        }
+        sprites.sort_by(|a, b| a.0.total_cmp(&b.0));
+        sprites.into_iter().map(|(_, s)| s).collect()
+    }
+
+    /// Furniture over people, back to front.
+    fn overhead_sprites(&self) -> Vec<Sprite<'a>> {
+        let map: &'a FloorMap = self.map;
+        let mut items: Vec<_> = map
+            .furniture
+            .iter()
+            .filter(|f| f.elevation >= OVERHEAD_ELEVATION && f.visible_to(self.host))
+            .collect();
+        let height = map.current_floor().map_or(0.0, |f| f.height);
+        items.sort_by(|a, b| a.depth(height).total_cmp(&b.depth(height)));
+        items.into_iter().map(Sprite::Item).collect()
+    }
+
+    /// `f`'s animation, when it is on screen large enough to be seen moving. Such furniture is
+    /// left out of the cached layers and drawn by [`FloorView::moving_layer`] on every frame.
+    fn moving_gif(&self, size: Size, f: &Furniture) -> Option<&'a Loaded> {
+        let images: &'a Images = self.images;
+        let r = self.camera.rect(size, f.x, f.y, f.img_width, f.img_height);
+        if r.width.max(r.height) < GIF_MIN_SIDE
+            || r.intersection(&Rectangle::new(Point::ORIGIN, size))
+                .is_none()
+        {
+            return None;
+        }
+        gif_image(images, f, self.camera.zoom)
+    }
+
+    /// The moving GIFs among `sprites` (back to front) at their current frames, with the still
+    /// sprites in front of them drawn again over them. `None`, and no tick asked for, when
+    /// none is on screen: the cached layers alone are drawn then.
+    fn moving_layer(
+        &self,
+        renderer: &Renderer,
+        size: Size,
+        sprites: impl FnOnce() -> Vec<Sprite<'a>>,
+        layer: impl Fn(&Furniture) -> bool,
+    ) -> Option<Geometry> {
+        let any = self
+            .map
+            .furniture
+            .iter()
+            .filter(|f| layer(f) && f.visible_to(self.host))
+            .any(|f| self.moving_gif(size, f).is_some());
+        if !any {
+            return None;
+        }
+        let sprites: Vec<(Sprite, Rectangle, Option<&Loaded>)> = sprites()
+            .into_iter()
+            .map(|s| {
+                let (_, x, y, w, h) = s.place();
+                let gif = match s {
+                    Sprite::Item(f) => self.moving_gif(size, f),
+                    Sprite::Wall(_) => None,
+                };
+                (s, self.camera.rect(size, x, y, w, h), gif)
+            })
+            .collect();
+        let order: Vec<(Rectangle, bool)> =
+            sprites.iter().map(|(_, r, g)| (*r, g.is_some())).collect();
+        let mut frame = Frame::new(renderer, size);
+        for i in over_moving(&order) {
+            let (s, r, gif) = &sprites[i];
+            let handle = match gif {
+                Some(l) => self.images.moving(l),
+                None => {
+                    let (url, _, _, w, h) = s.place();
+                    match sprite_image(self.images, url, w, h) {
+                        Some(img) => &img.handle,
+                        None => continue,
+                    }
+                }
+            };
+            frame.draw_image(*r, canvas::Image::new(handle.clone()));
+        }
+        Some(frame.into_geometry())
     }
 
     /// Room names, above the furniture (meshes draw under images within a layer).
@@ -985,17 +1184,10 @@ impl FloorView<'_> {
 
     fn draw_overhead(&self, frame: &mut Frame, size: Size) {
         let full = Rectangle::new(Point::ORIGIN, size);
-        let mut items: Vec<_> = self
-            .map
-            .furniture
-            .iter()
-            .filter(|f| f.elevation >= OVERHEAD_ELEVATION && f.visible_to(self.host))
-            .collect();
-        let height = self.map.current_floor().map_or(0.0, |f| f.height);
-        items.sort_by(|a, b| a.depth(height).total_cmp(&b.depth(height)));
-        for f in items {
+        for s in self.overhead_sprites() {
+            let Sprite::Item(f) = s else { continue };
             let r = self.camera.rect(size, f.x, f.y, f.img_width, f.img_height);
-            if r.intersection(&full).is_none() {
+            if r.intersection(&full).is_none() || self.moving_gif(size, f).is_some() {
                 continue;
             }
             if let Some(img) = sprite_image(self.images, &f.image_url, f.img_width, f.img_height) {
@@ -1631,19 +1823,37 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
     ) -> Vec<Geometry> {
         let size = bounds.size();
         match self.layer {
-            Layer::Floor => vec![
-                self.floor_cache
-                    .draw(renderer, size, |frame| self.draw_floor(frame, size)),
-            ],
+            Layer::Floor => {
+                let mut layers = vec![
+                    self.floor_cache
+                        .draw(renderer, size, |frame| self.draw_floor(frame, size)),
+                ];
+                layers.extend(self.moving_layer(
+                    renderer,
+                    size,
+                    || self.floor_sprites(),
+                    |f| f.elevation < OVERHEAD_ELEVATION,
+                ));
+                layers
+            }
             Layer::People => {
                 let mut frame = Frame::new(renderer, size);
                 self.draw_avatars(&mut frame, size);
                 vec![frame.into_geometry()]
             }
-            Layer::Overhead => vec![
-                self.overhead_cache
-                    .draw(renderer, size, |frame| self.draw_overhead(frame, size)),
-            ],
+            Layer::Overhead => {
+                let mut layers = vec![
+                    self.overhead_cache
+                        .draw(renderer, size, |frame| self.draw_overhead(frame, size)),
+                ];
+                layers.extend(self.moving_layer(
+                    renderer,
+                    size,
+                    || self.overhead_sprites(),
+                    |f| f.elevation >= OVERHEAD_ELEVATION,
+                ));
+                layers
+            }
             Layer::Labels => {
                 let mut frame = Frame::new(renderer, size);
                 if self.build.is_none() {
@@ -1703,6 +1913,108 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn item(behavior: &str, url: &str, data: serde_json::Value) -> Furniture {
+        Furniture {
+            behavior: behavior.into(),
+            image_url: url.into(),
+            data,
+            img_width: 240.0,
+            img_height: 180.0,
+            ..Furniture::default()
+        }
+    }
+
+    #[test]
+    fn pictures_and_gif_links_may_move_catalogue_furniture_does_not() {
+        let none = serde_json::Value::Null;
+        let sources = |f: &Furniture| gif_sources(f).map(String::from).collect::<Vec<_>>();
+        assert!(sources(&item("none", "https://a/desk/90.png", none.clone())).is_empty());
+        assert!(sources(&item("link", "https://a/sign.png", none.clone())).is_empty());
+        assert_eq!(
+            sources(&item("none", "https://a/Party.GIF?v=2", none.clone())),
+            ["https://a/Party.GIF?v=2"],
+            "a GIF link, whatever the case and query"
+        );
+        for kind in PICTURES {
+            assert_eq!(
+                sources(&item(kind, "https://a/up.png", none.clone())),
+                ["https://a/up.png"],
+                "{kind}: detected by content, the link need not say GIF"
+            );
+        }
+        let put_up = serde_json::json!({"imageUrl": "https://a/up.gif"});
+        assert_eq!(
+            sources(&item("pictureFrame", "https://a/still.png", put_up.clone())),
+            ["https://a/still.png", "https://a/up.gif"],
+            "the sprite first, then the file put up"
+        );
+        assert_eq!(
+            sources(&item("customImage", "https://a/up.gif", put_up.clone())),
+            ["https://a/up.gif"],
+            "once when they are the same"
+        );
+        assert!(
+            sources(&item("none", "https://a/desk.png", put_up)).is_empty(),
+            "only pictures' data is a picture"
+        );
+        let local = serde_json::json!({"imageUrl": "file:///etc/passwd"});
+        assert_eq!(
+            sources(&item("customImage", "https://a/up.png", local)),
+            ["https://a/up.png"]
+        );
+    }
+
+    #[test]
+    fn gif_frames_shrink_only_at_each_halving_of_the_zoom() {
+        assert_eq!(gif_divisor(MAX_ZOOM), 1);
+        assert_eq!(gif_divisor(TEXTURE_SCALE), 1);
+        assert_eq!(gif_divisor(0.3), 1, "never smaller than drawn");
+        assert_eq!(gif_divisor(0.25), 2);
+        assert_eq!(gif_divisor(0.2), 2);
+        assert_eq!(gif_divisor(0.12), 4);
+        assert_eq!(gif_divisor(MIN_ZOOM), 4);
+        assert_eq!(gif_divisor(0.01), GIF_MAX_DIVISOR);
+        // Every zoom decodes at least as large as it draws.
+        let mut z = MIN_ZOOM;
+        while z <= MAX_ZOOM {
+            let Shape::Picture { w, .. } = gif_shape(240.0, 180.0, gif_divisor(z)) else {
+                unreachable!()
+            };
+            assert!(w as f32 >= (240.0 * z).min(240.0 * TEXTURE_SCALE), "{z}");
+            z *= 1.1;
+        }
+        let a = item("customImage", "https://a/up.gif", serde_json::Value::Null);
+        let map = FloorMap {
+            furniture: std::sync::Arc::new(vec![a]),
+            ..FloorMap::default()
+        };
+        assert_eq!(
+            wanted_gifs(&map, 0.5)[0].shape,
+            Shape::Picture { w: 120, h: 90 }
+        );
+        assert_eq!(
+            wanted_gifs(&map, 0.2)[0].shape,
+            Shape::Picture { w: 60, h: 45 }
+        );
+    }
+
+    #[test]
+    fn still_sprites_in_front_of_a_gif_are_drawn_again_over_it() {
+        let r = |x: f32| Rectangle::new(Point::new(x, 0.0), Size::new(10.0, 10.0));
+        // A wall behind the GIF, the GIF, a lamp in front overlapping it, a desk apart.
+        let sprites = [
+            (r(0.0), false),
+            (r(5.0), true),
+            (r(12.0), false),
+            (r(40.0), false),
+        ];
+        assert_eq!(over_moving(&sprites), [1, 2]);
+        assert!(over_moving(&[(r(0.0), false), (r(5.0), false)]).is_empty());
+        // Two GIFs: each drawn in its place among the others.
+        let two = [(r(0.0), true), (r(5.0), false), (r(8.0), true)];
+        assert_eq!(over_moving(&two), [0, 1, 2]);
+    }
 
     #[test]
     fn the_status_message_sits_under_the_name_plate_and_fits() {

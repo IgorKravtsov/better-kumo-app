@@ -8,6 +8,7 @@ use crate::ui;
 
 fn office_image_keys(m: &Main) -> Vec<ImageKey> {
     let mut keys = ui::map::wanted_images(&m.office.map);
+    keys.extend(ui::map::wanted_gifs(&m.office.map, m.camera.zoom));
     keys.extend(m.build.wanted_images());
     keys.extend(
         m.office
@@ -118,7 +119,8 @@ impl App {
     }
 
     pub(super) fn image_loaded(&mut self, key: ImageKey, result: Result<Loaded, String>) {
-        let sprite = matches!(key.shape, Shape::Fit { .. });
+        // A Floor GIF leaves the cached layers once its frames are in.
+        let sprite = matches!(key.shape, Shape::Fit { .. } | Shape::Picture { .. });
         self.images.finish(key, result);
         self.check_floor_ready();
         if let Screen::Main(m) = &self.screen
@@ -128,10 +130,18 @@ impl App {
         }
     }
 
-    /// Redraws (each GIF picks its frame from the clock), and loads the frames of a
-    /// stopped GIF drawn moving again.
+    /// Redraws (each GIF picks its frame from the clock), loads the frames of a stopped GIF
+    /// drawn moving again, and the Floor's GIFs at another size once the zoom has settled
+    /// across a halving (they move at the old size meanwhile).
     pub(super) fn gif_tick(&mut self) -> Task<Message> {
-        if self.images.take_reload() {
+        let mut want = self.images.take_reload();
+        if let Screen::Main(m) = &mut self.screen
+            && m.camera_goal.is_none()
+        {
+            let divisor = ui::map::gif_divisor(m.camera.zoom);
+            want |= std::mem::replace(&mut m.gif_divisor, divisor) != divisor;
+        }
+        if want {
             return self.want_chat_images();
         }
         Task::none()

@@ -21,6 +21,9 @@ pub enum Shape {
     Fit { w: u32, h: u32 },
     /// As `Fit`, and an animated GIF keeps all its frames (chat; the Floor's sprites stay still).
     Animated { w: u32, h: u32 },
+    /// As `Animated`, for a picture hung on the Floor: small ones keep as many frames as large
+    /// ones, since a Floor shows a few of them, not a picker page of dozens.
+    Picture { w: u32, h: u32 },
     /// A square `size` pixels across with corners rounded by a quarter of the side: the
     /// official app's avatar (160 world px, 40 px radius).
     Avatar { size: u32, corner: u8 },
@@ -97,6 +100,13 @@ impl Loaded {
 
     pub fn is_animated(&self) -> bool {
         self.anim.is_some()
+    }
+
+    /// An animation, moving or stopped for the budget (it then keeps its first frame): only
+    /// animations are held without a PNG. Unlike [`Loaded::is_animated`] it stays the same
+    /// while the frames are dropped and loaded again, so the Floor's cache need not follow.
+    pub fn was_animated(&self) -> bool {
+        self.png.is_empty()
     }
 
     /// What to draw now: the current frame of an animation, the picture otherwise.
@@ -377,7 +387,10 @@ impl Images {
     pub fn keep_avatars(&mut self, corner: u8) {
         self.entries.retain(|k, _| match k.shape {
             Shape::Avatar { corner: c, .. } => c == corner,
-            Shape::Fit { .. } | Shape::Animated { .. } | Shape::Video { .. } => true,
+            Shape::Fit { .. }
+            | Shape::Animated { .. }
+            | Shape::Picture { .. }
+            | Shape::Video { .. } => true,
         });
     }
 
@@ -428,7 +441,10 @@ impl Images {
                             avatars += 1;
                             avatar_bytes += b;
                         }
-                        Shape::Fit { .. } | Shape::Animated { .. } | Shape::Video { .. } => {
+                        Shape::Fit { .. }
+                        | Shape::Animated { .. }
+                        | Shape::Picture { .. }
+                        | Shape::Video { .. } => {
                             fits += 1;
                             fit_bytes += b;
                         }
@@ -544,6 +560,9 @@ impl Loader {
     }
 
     async fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        if let Some(bytes) = crate::demo::picture(url) {
+            return Ok(bytes);
+        }
         let path = self.dir.join(format!("{:016x}", fnv1a(&cache_key(url))));
         if let Some(bytes) = cache_read(&path).await {
             return Ok(bytes);
@@ -844,12 +863,20 @@ fn fnv1a(s: &str) -> u64 {
 /// for one large sprite), which the allocator then keeps.
 pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
     let want = match shape {
-        Shape::Fit { w, h } | Shape::Animated { w, h } | Shape::Video { w, h } => (w, h),
+        Shape::Fit { w, h }
+        | Shape::Animated { w, h }
+        | Shape::Picture { w, h }
+        | Shape::Video { w, h } => (w, h),
         Shape::Avatar { size, .. } => (size, size),
     };
-    if let Shape::Animated { w, h } = shape
+    let keep = match shape {
+        Shape::Animated { w, h } if w.max(h) <= PREVIEW_SIDE => Some(PREVIEW_FRAMES),
+        Shape::Animated { .. } | Shape::Picture { .. } => Some(ANIMATION_FRAMES),
+        Shape::Fit { .. } | Shape::Avatar { .. } | Shape::Video { .. } => None,
+    };
+    if let Some(keep) = keep
         && image::guess_format(bytes).ok() == Some(image::ImageFormat::Gif)
-        && let Some(loaded) = animation(bytes, w, h)
+        && let Some(loaded) = animation(bytes, want.0, want.1, keep)
     {
         return Ok(loaded);
     }
@@ -860,7 +887,10 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
 fn shrink(img: image::RgbaImage, shape: Shape) -> Result<Loaded, String> {
     use image::imageops;
     let rgba = match shape {
-        Shape::Fit { w, h } | Shape::Animated { w, h } | Shape::Video { w, h } => fit(img, w, h),
+        Shape::Fit { w, h }
+        | Shape::Animated { w, h }
+        | Shape::Picture { w, h }
+        | Shape::Video { w, h } => fit(img, w, h),
         Shape::Avatar { size, corner } => {
             let (iw, ih) = img.dimensions();
             let size = size.max(2);
@@ -913,8 +943,9 @@ fn fit(img: image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
 }
 
 /// An animated GIF's frames, each shrunk as soon as it is decoded so the full-size frames never
-/// pile up. `None` for a single frame (drawn as a plain picture) or a broken file.
-fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
+/// pile up, at most `keep` frames' worth. `None` for a single frame (drawn as a plain picture)
+/// or a broken file.
+fn animation(bytes: &[u8], w: u32, h: u32, keep: usize) -> Option<Loaded> {
     use image::AnimationDecoder;
     use image::ImageDecoder;
     let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
@@ -923,11 +954,6 @@ fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
     if canvas > MAX_GIF_CANVAS {
         return None;
     }
-    let keep = if w.max(h) <= PREVIEW_SIDE {
-        PREVIEW_FRAMES
-    } else {
-        ANIMATION_FRAMES
-    };
     let cap = (w as usize * h as usize * 4 * keep).min(ANIMATION_BYTES);
     let mut frames: Vec<(image::RgbaImage, u32)> = Vec::new();
     let (mut bytes_kept, mut step, mut seen) = (0usize, 1usize, 0usize);
@@ -1573,13 +1599,22 @@ mod tests {
     }
 
     #[test]
+    fn floor_pictures_keep_every_frame_at_a_small_size() {
+        let picture = prepare(&gif(200, 200, 20, 4), Shape::Picture { w: 100, h: 100 }).unwrap();
+        assert!(picture.was_animated());
+        assert_eq!(picture.anim.unwrap().frames.len(), 20);
+        let still = prepare(&png(40, 40), Shape::Picture { w: 100, h: 100 }).unwrap();
+        assert!(!still.was_animated(), "a still picture is a plain picture");
+    }
+
+    #[test]
     fn huge_gif_canvases_are_not_composited() {
         // A header for a 5000 × 5000 canvas, no colour table, then the trailer.
         let mut bytes = b"GIF89a".to_vec();
         bytes.extend_from_slice(&5000u16.to_le_bytes());
         bytes.extend_from_slice(&5000u16.to_le_bytes());
         bytes.extend_from_slice(&[0, 0, 0, 0x3b]);
-        assert!(animation(&bytes, 480, 360).is_none());
+        assert!(animation(&bytes, 480, 360, ANIMATION_FRAMES).is_none());
     }
 
     fn file_at(dir: &std::path::Path, name: &str, len: usize, secs: u64) {

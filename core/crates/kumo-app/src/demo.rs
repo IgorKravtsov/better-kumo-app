@@ -39,7 +39,53 @@ fn read(dir: &Path, name: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The built-in Floor: four rooms around an open area, and a few colleagues.
+/// The built-in Floor's picture: an animated GIF made by Kumo itself ([`picture`]), so the
+/// demo shows a moving picture on the Floor without fetching one.
+pub const PICTURE_GIF: &str = "https://pictures.demo.invalid/wave.gif";
+
+/// The bytes of a picture the demo makes itself instead of fetching it.
+pub fn picture(url: &str) -> Option<Vec<u8>> {
+    (url == PICTURE_GIF && dir().is_some()).then(wave_gif)
+}
+
+/// A ball crossing a framed card and back, 16 frames of 80 ms.
+fn wave_gif() -> Vec<u8> {
+    use crate::theme;
+    const W: u32 = 160;
+    const H: u32 = 120;
+    const FRAMES: u32 = 16;
+    let rgba = |c: iced::Color| image::Rgba(c.into_rgba8());
+    let mut out = Vec::new();
+    {
+        let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+        let _ = enc.set_repeat(image::codecs::gif::Repeat::Infinite);
+        for i in 0..FRAMES {
+            let phase = i as f32 / FRAMES as f32 * std::f32::consts::TAU;
+            let (cx, cy) = (
+                W as f32 / 2.0 + phase.sin() * 48.0,
+                H as f32 / 2.0 - phase.cos().abs() * 24.0 + 12.0,
+            );
+            let img = image::RgbaImage::from_fn(W, H, |x, y| {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                if x < 6 || y < 6 || x >= W - 6 || y >= H - 6 {
+                    rgba(theme::INK)
+                } else if (fx - cx).hypot(fy - cy) <= 18.0 {
+                    rgba(theme::DARK.primary)
+                } else if y >= H - 22 && x < 6 + (W - 12) * (i + 1) / FRAMES {
+                    rgba(theme::DARK.mention)
+                } else {
+                    rgba(theme::ZONE_FILL)
+                }
+            });
+            let delay = image::Delay::from_numer_denom_ms(80, 1);
+            let _ = enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay));
+        }
+    }
+    out
+}
+
+/// The built-in Floor: four rooms around an open area, a few colleagues, and a GIF hung as a
+/// picture beside you.
 fn builtin(name: &str) -> Value {
     let room = |id: &str, name: &str, x: i32, y: i32, w: i32, h: i32, open: bool| {
         json!({"id": id, "x": x, "y": y, "width": w, "height": h, "displayName": name,
@@ -95,6 +141,12 @@ fn builtin(name: &str) -> Value {
                     .collect(),
             )
         }
+        "furniture.json" => json!({"gif-picture": {
+            "id": "gif-picture", "title": "Picture", "x": 1380, "y": 700, "width": 240,
+            "height": 30, "imgWidth": 240, "imgHeight": 180, "elevation": 0,
+            "imageUrl": PICTURE_GIF,
+            "behavior": {"type": "customImage", "data": {"imageUrl": PICTURE_GIF}}
+        }}),
         _ => Value::Null,
     }
 }
@@ -812,6 +864,19 @@ mod tests {
         assert_eq!(state.map.zones.len(), 4);
         assert_eq!(state.map.avatars.len(), 7);
         assert!(state.map.avatars.contains_key(SELF_ID));
+        let picture = &state.map.furniture[0];
+        assert_eq!(
+            crate::ui::map::gif_sources(picture).collect::<Vec<_>>(),
+            [PICTURE_GIF]
+        );
+    }
+
+    #[test]
+    fn the_builtin_picture_is_an_animated_gif() {
+        let shape = crate::images::Shape::Picture { w: 120, h: 90 };
+        let l = crate::images::prepare(&wave_gif(), shape).unwrap();
+        assert!(l.is_animated());
+        assert_eq!(l.size(), (120, 90));
     }
 
     #[test]
