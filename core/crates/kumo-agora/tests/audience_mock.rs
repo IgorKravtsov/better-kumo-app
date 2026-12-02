@@ -542,7 +542,10 @@ async fn joins_lost_at_once_back_off_and_give_up() {
     // Pauses of 1 s and 2 s between the three joins.
     assert!(started.elapsed() >= Duration::from_secs(3));
     assert_eq!(gw_log.lines().iter().filter(|l| *l == "join").count(), 3);
-    assert_eq!(engine.log.lines().iter().filter(|l| *l == "close").count(), 3);
+    assert_eq!(
+        engine.log.lines().iter().filter(|l| *l == "close").count(),
+        3
+    );
 }
 
 /// libwebrtc refusing the gateway's description twice in a row ends it, rather than joining
@@ -627,7 +630,14 @@ async fn refused_subscriptions_are_bounded_and_bad_uids_skipped() {
     })
     .await
     .expect("a second try");
-    assert!(engine.remote.lock().unwrap().iter().all(|(_, d)| !d.contains("bad uid")));
+    assert!(
+        engine
+            .remote
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, d)| !d.contains("bad uid"))
+    );
 }
 
 /// Leaving while a subscription waits for an answer that never comes is immediate: the
@@ -658,7 +668,11 @@ async fn leaving_does_not_wait_behind_a_subscription() {
         |e| matches!(e, AudienceEvent::Ended { reason } if reason == "left"),
     )
     .await;
-    assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
     let elog = engine.log.lines();
     assert_eq!(elog.last().map(String::as_str), Some("close"));
     until_log(&gw_log, "leave").await;

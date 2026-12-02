@@ -137,7 +137,10 @@ fn tick(r: Reading, known: &mut HashMap<String, (String, String)>) -> Value {
                             .get(key)
                             .map(String::as_str)
                             .or_else(|| {
-                                view.tiles.iter().find(|t| t.key == key).map(|t| t.name.as_str())
+                                view.tiles
+                                    .iter()
+                                    .find(|t| t.key == key)
+                                    .map(|t| t.name.as_str())
                             })
                             .unwrap_or("Someone"),
                         false,
@@ -169,7 +172,9 @@ fn tick(r: Reading, known: &mut HashMap<String, (String, String)>) -> Value {
 /// The census key of a Broadcast track's peer id (`agora:camera:<key>`, `agora:screen:<key>`).
 fn broadcast_key(peer: &str) -> Option<&str> {
     let rest = peer.strip_prefix(crate::broadcast::PEER_PREFIX)?;
-    rest.split_once(':').map(|(_, key)| key).filter(|k| !k.is_empty())
+    rest.split_once(':')
+        .map(|(_, key)| key)
+        .filter(|k| !k.is_empty())
 }
 
 /// Kumo's own call, for the Relay it was started for.

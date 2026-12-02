@@ -254,11 +254,13 @@ fn broadcast_banner<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message
                 text(format!("{what}: {name}"))
                     .size(theme::TEXT_SM)
                     .font(theme::MEDIUM),
-                subtle(if crate::calls::AVAILABLE && !app.settings.watch_broadcasts {
-                    "turn on Watch Broadcasts in Settings to see it"
-                } else {
-                    "watch it in the Kumospace app"
-                }),
+                subtle(
+                    if crate::calls::AVAILABLE && !app.settings.watch_broadcasts {
+                        "turn on Watch Broadcasts in Settings to see it"
+                    } else {
+                        "watch it in the Kumospace app"
+                    }
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center),

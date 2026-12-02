@@ -237,13 +237,19 @@ mod tests {
         drop(rx);
         let (late, _late_rx) = oneshot::channel();
         let start = Instant::now();
-        pending.insert("a".into(), Pending::Reply("subscribe".into(), waiting, start));
+        pending.insert(
+            "a".into(),
+            Pending::Reply("subscribe".into(), waiting, start),
+        );
         pending.insert("b".into(), Pending::Reply("subscribe".into(), gone, start));
         pending.insert("p".into(), Pending::Ping(start));
         sweep(&mut pending, start);
         assert!(pending.contains_key("a") && !pending.contains_key("b"));
         tokio::time::advance(REQUEST_TIMEOUT + Duration::from_secs(1)).await;
-        pending.insert("c".into(), Pending::Reply("leave".into(), late, Instant::now()));
+        pending.insert(
+            "c".into(),
+            Pending::Reply("leave".into(), late, Instant::now()),
+        );
         sweep(&mut pending, Instant::now());
         let mut keys: Vec<&String> = pending.keys().collect();
         keys.sort();

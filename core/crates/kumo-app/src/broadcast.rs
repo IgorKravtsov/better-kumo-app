@@ -639,7 +639,11 @@ mod tests {
             ViewerEvent::Tracks(vec![audio("c-zoe"), track("c-zoe", true, false)]),
         );
         assert_eq!(o.voiced_presenters(), ["c-amy"], "camera Broadcasts only");
-        o.on_event("b1", 1, ViewerEvent::Tracks(vec![track("c-amy", true, false)]));
+        o.on_event(
+            "b1",
+            1,
+            ViewerEvent::Tracks(vec![track("c-amy", true, false)]),
+        );
         assert!(o.voiced_presenters().is_empty(), "no audio track for them");
         o.on_event("b1", 1, ViewerEvent::Tracks(vec![audio("c-amy")]));
         o.on_event("b1", 1, ViewerEvent::Ended("gave up".into()));
@@ -677,15 +681,24 @@ mod tests {
         // The office goes away, then comes back empty before resending its state.
         let mut down = s.clone();
         down.connected = false;
-        assert_eq!(keys(hold.next(&down, true, t0 + Duration::from_secs(5))), ["b1"]);
+        assert_eq!(
+            keys(hold.next(&down, true, t0 + Duration::from_secs(5))),
+            ["b1"]
+        );
         let fresh = on_floor("f1");
         let mut empty = fresh.clone();
         empty.map.avatars.clear();
         let back = t0 + Duration::from_secs(8);
         assert_eq!(keys(hold.next(&empty, true, back)), ["b1"]);
-        assert_eq!(keys(hold.next(&s, true, back + Duration::from_secs(1))), ["b1"]);
+        assert_eq!(
+            keys(hold.next(&s, true, back + Duration::from_secs(1))),
+            ["b1"]
+        );
         // Settled: an ended Broadcast goes.
-        assert!(hold.next(&fresh, true, back + GRACE + Duration::from_secs(1)).is_empty());
+        assert!(
+            hold.next(&fresh, true, back + GRACE + Duration::from_secs(1))
+                .is_empty()
+        );
         // Away too long, or the setting turned off: nothing.
         hold.next(&s, true, back + GRACE * 2);
         assert_eq!(keys(hold.next(&down, true, back + GRACE * 3)), ["b1"]);

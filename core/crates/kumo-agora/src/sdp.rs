@@ -112,9 +112,16 @@ impl RemoteTransport {
                 .collect(),
         };
         candidates.retain(|c| {
-            [&c.foundation, &c.transport, &c.priority, &c.ip, &c.port, &c.kind]
-                .into_iter()
-                .all(|f| sdp_token(f))
+            [
+                &c.foundation,
+                &c.transport,
+                &c.priority,
+                &c.ip,
+                &c.port,
+                &c.kind,
+            ]
+            .into_iter()
+            .all(|f| sdp_token(f))
         });
         let setup = match dtls.get("role").and_then(Value::as_str) {
             Some("server") => "passive",
@@ -721,7 +728,10 @@ mod tests {
         assert_eq!(send.video_codecs[0].rtcp_feedbacks.len(), 2);
         assert_eq!(send.audio_extensions.len(), 1);
         let sdp = RemoteSdp::new(t, &Merged::default()).to_sdp();
-        assert!(sdp.lines().all(|l| !l.contains('\r') && !l.contains("a=bad")));
+        assert!(
+            sdp.lines()
+                .all(|l| !l.contains('\r') && !l.contains("a=bad"))
+        );
         assert!(!sdp.contains("a=x") && !sdp.contains("bad="));
 
         let mut ortc = join_ortc();
