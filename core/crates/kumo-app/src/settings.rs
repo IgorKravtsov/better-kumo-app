@@ -103,6 +103,12 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Away after this many minutes without input on the computer (`idle`); 0 is off.
     pub away_when_idle_minutes: u32,
+    /// The conversation's and the thread panel's widths (dragged on their right edge).
+    pub chat_width: f32,
+    pub thread_width: f32,
+    /// The newest reactions first (see `kumo_core::chat::emoji::remember`): the reaction
+    /// picker's "Recently used".
+    pub recent_reactions: Vec<String>,
 }
 
 impl Default for Settings {
@@ -140,6 +146,9 @@ impl Default for Settings {
             speaker_device: None,
             close_to_tray: true,
             away_when_idle_minutes: 10,
+            chat_width: crate::chat_state::DEFAULT_WIDTH,
+            thread_width: crate::chat_state::DEFAULT_WIDTH,
+            recent_reactions: Vec::new(),
             avatar: crate::look::AvatarLook::official(),
         }
     }
@@ -214,6 +223,8 @@ mod tests {
                 guest: None,
             }),
             zoom: 0.8,
+            chat_width: 612.0,
+            recent_reactions: vec!["🦀".into()],
             ..Settings::default()
         };
         s.save(&dir);
@@ -227,6 +238,8 @@ mod tests {
         assert!(loaded.sounds && loaded.sound_knocks);
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.away_when_idle_minutes, 10);
+        assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);
+        assert!(loaded.recent_reactions.is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 }

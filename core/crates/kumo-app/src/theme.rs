@@ -265,7 +265,6 @@ pub const RADIUS: f32 = 8.0;
 pub const RADIUS_LG: f32 = 12.0;
 pub const RADIUS_XL: f32 = 16.0;
 pub const SIDEBAR_WIDTH: f32 = 264.0;
-pub const CHAT_WIDTH: f32 = 440.0;
 pub const PANEL_WIDTH: f32 = 288.0;
 pub const TOPBAR_HEIGHT: f32 = 52.0;
 

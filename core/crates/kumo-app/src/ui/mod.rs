@@ -19,6 +19,7 @@ use iced::{Alignment, Element, Length, Padding, Vector, alignment};
 
 use crate::anim;
 use crate::app::{Anchor, App, Main, Message, Screen};
+use crate::chat_state::{HANDLE, Pane, ThreadMode, clamp_width};
 use crate::theme::{self, t};
 use widgets::{hline, muted, subtle, title, vline};
 
@@ -71,31 +72,33 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     ) {
         screen = screen.push(d);
     }
+    let chat_width = clamp_width(app.settings.chat_width);
     if m.open.is_some()
         && let Some(d) = drawer(
             row![
-                container(chat::view(app, m))
+                container(chat::view(app, m, chat_width))
                     .height(Length::Fill)
                     .style(theme::panel),
-                vline()
+                resize_handle(Pane::Conversation)
             ]
             .into(),
-            theme::CHAT_WIDTH + 1.0,
+            chat_width + HANDLE,
             conversation_t,
         )
     {
         screen = screen.push(d);
     }
-    if let Some(thread) = &m.thread
+    let thread_width = clamp_width(app.settings.thread_width);
+    if let Some(thread) = m.thread.as_ref().filter(|t| t.mode == ThreadMode::Panel)
         && let Some(d) = drawer(
             row![
-                container(chat::thread_panel(app, m, thread))
+                container(chat::thread_panel(app, m, thread, thread_width))
                     .height(Length::Fill)
                     .style(theme::panel),
-                vline()
+                resize_handle(Pane::Thread)
             ]
             .into(),
-            theme::CHAT_WIDTH + 1.0,
+            thread_width + HANDLE,
             thread_t,
         )
     {
@@ -182,7 +185,30 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             .into(),
         ));
     }
+    // While a panel's edge is dragged, the whole window follows the pointer.
+    if m.resizing.is_some() {
+        layers.push(
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                .on_move(Message::ResizeMove)
+                .on_release(Message::ResizeEnd)
+                .interaction(iced::mouse::Interaction::ResizingHorizontally)
+                .into(),
+        );
+    }
     stack(layers).into()
+}
+
+/// A panel's right edge: its hairline with a few pixels of the panel to grab, dragged to
+/// resize the panel.
+fn resize_handle<'a>(pane: Pane) -> Element<'a, Message> {
+    mouse_area(
+        container(row![Space::new().width(HANDLE - 1.0), vline()])
+            .height(Length::Fill)
+            .style(theme::panel),
+    )
+    .on_press(Message::ResizeStart(pane))
+    .interaction(iced::mouse::Interaction::ResizingHorizontally)
+    .into()
 }
 
 /// Shown while the Better Kumo tray app runs next to Kumo.
