@@ -30,6 +30,20 @@ impl NameFont {
             NameFont::Mono => "Mono",
         }
     }
+
+    pub fn font(self) -> Font {
+        match self {
+            NameFont::Inter => theme::FONT,
+            NameFont::System => Font::with_name(if cfg!(target_os = "macos") {
+                "Helvetica Neue"
+            } else if cfg!(windows) {
+                "Segoe UI"
+            } else {
+                "Noto Sans"
+            }),
+            NameFont::Mono => Font::MONOSPACE,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -61,6 +75,9 @@ pub struct AvatarLook {
     pub corner: f32,
     pub scale: f32,
     pub font: NameFont,
+    /// A font family installed on this computer, in place of `font`; one that is not
+    /// installed (any more) draws as `font`.
+    pub font_family: Option<String>,
     pub weight: NameWeight,
     pub size: f32,
     pub text: String,
@@ -134,6 +151,7 @@ impl AvatarLook {
             corner: 0.25,
             scale: 1.0,
             font: NameFont::Inter,
+            font_family: None,
             weight: NameWeight::Regular,
             size: 14.0,
             text: "#faf9f5".into(),
@@ -151,17 +169,11 @@ impl AvatarLook {
             NameWeight::Medium => font::Weight::Medium,
             NameWeight::Bold => font::Weight::Bold,
         };
-        let family = match self.font {
-            NameFont::Inter => theme::FONT,
-            NameFont::System => Font::with_name(if cfg!(target_os = "macos") {
-                "Helvetica Neue"
-            } else if cfg!(windows) {
-                "Segoe UI"
-            } else {
-                "Noto Sans"
-            }),
-            NameFont::Mono => Font::MONOSPACE,
-        };
+        let family = self
+            .font_family
+            .as_deref()
+            .and_then(crate::fonts::installed)
+            .map_or_else(|| self.font.font(), Font::with_name);
         let plate = parse_hex(&self.plate).unwrap_or(Color::BLACK);
         Look {
             corner: self.corner.clamp(0.0, 0.5),
@@ -222,6 +234,9 @@ pub enum Edit {
     Corner(f32),
     Scale(f32),
     Font(NameFont),
+    /// An installed font family (see `crate::fonts`; the browser has none).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Family(String),
     Weight(NameWeight),
     Size(f32),
     Text(String),
@@ -254,7 +269,14 @@ impl AvatarLook {
             Edit::Preset(p) => *self = p.look(),
             Edit::Corner(v) => self.corner = v,
             Edit::Scale(v) => self.scale = v,
-            Edit::Font(f) => self.font = f,
+            Edit::Font(f) => {
+                self.font = f;
+                self.font_family = None;
+            }
+            Edit::Family(name) => {
+                self.font = NameFont::Inter;
+                self.font_family = Some(name);
+            }
             Edit::Weight(w) => self.weight = w,
             Edit::Size(v) => self.size = v,
             Edit::Text(s) => self.text = s,
@@ -295,6 +317,28 @@ mod tests {
         assert!(!Edit::Preset(Preset::Round).is_continuous());
         assert!(!Edit::Font(NameFont::Mono).is_continuous());
         assert!(!Edit::Badges(false).is_continuous());
+    }
+
+    #[test]
+    fn a_family_replaces_the_built_in_font_and_a_missing_one_falls_back() {
+        let mut l = AvatarLook {
+            font: NameFont::Mono,
+            ..AvatarLook::default()
+        };
+        l.apply(Edit::Family("No Such Family 7f3a".into()));
+        assert_eq!(l.font, NameFont::Inter);
+        assert_eq!(l.font_family.as_deref(), Some("No Such Family 7f3a"));
+        assert_eq!(
+            l.resolve().font.family,
+            theme::FONT.family,
+            "not installed: Inter"
+        );
+        l.apply(Edit::Font(NameFont::Mono));
+        assert_eq!(l.font_family, None);
+        let saved: AvatarLook = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        assert_eq!(saved, l);
+        let old: AvatarLook = serde_json::from_str(r#"{"font": "system"}"#).unwrap();
+        assert_eq!((old.font, old.font_family), (NameFont::System, None));
     }
 
     #[test]

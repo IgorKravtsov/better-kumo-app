@@ -4038,6 +4038,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tray-icon",
+ "ttf-parser",
  "url",
  "uuid",
  "wasm-bindgen",

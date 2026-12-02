@@ -23,6 +23,7 @@ mod chat_state;
 mod composer;
 mod demo;
 mod desktop;
+mod fonts;
 mod glide;
 mod icons;
 mod idle;

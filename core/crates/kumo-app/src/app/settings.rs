@@ -5,6 +5,7 @@ use iced::Task;
 use std::time::Duration;
 
 use super::{App, Message, Screen, SettingKey, ThemeDraft};
+use crate::look::Edit;
 
 /// A drag or typing that pauses this long has settled, even before the slider is let go.
 const LOOK_SETTLES: Duration = Duration::from_millis(300);
@@ -47,6 +48,9 @@ impl App {
         match message {
             Message::Look(change) => {
                 let continuous = change.is_continuous();
+                if matches!(change, Edit::Font(_) | Edit::Family(_)) {
+                    self.font_picker = None;
+                }
                 self.settings.avatar.apply(change);
                 // The map's people and labels are drawn every frame from the live look.
                 crate::look::set(&self.settings.avatar);
@@ -59,6 +63,14 @@ impl App {
                     });
                 }
                 return self.settle_look();
+            }
+            Message::FontPicker(open) => {
+                self.font_picker = open.then(String::new);
+            }
+            Message::FontQuery(query) => {
+                if let Some(q) = &mut self.font_picker {
+                    *q = query;
+                }
             }
             Message::LookSettled(n) => {
                 if n.is_none_or(|n| n == self.look_edits) {

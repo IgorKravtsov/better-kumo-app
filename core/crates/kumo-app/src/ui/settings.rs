@@ -709,6 +709,130 @@ fn update_row(app: &App) -> Element<'_, Message> {
     setting_row("Updates", hint, control)
 }
 
+/// The browser cannot list its fonts: the built-in ones only.
+#[cfg(target_arch = "wasm32")]
+fn name_font_row(app: &App) -> Element<'_, Message> {
+    choice_row(
+        "Name font",
+        &NameFont::ALL,
+        app.settings.avatar.font,
+        NameFont::label,
+        Edit::Font,
+    )
+}
+
+/// The most families the list shows at once: each is drawn in its own font, and the first
+/// look at a font reads its file. Searching narrows it.
+#[cfg(not(target_arch = "wasm32"))]
+const FONTS_SHOWN: usize = 80;
+
+/// The name font: a button showing it in itself, opening a searchable list of the built-in
+/// fonts and every family installed, each drawn in its own font.
+#[cfg(not(target_arch = "wasm32"))]
+fn name_font_row(app: &App) -> Element<'_, Message> {
+    let l = &app.settings.avatar;
+    let family = l.font_family.as_deref().and_then(crate::fonts::installed);
+    let (current, current_font) = match family {
+        Some(f) if crate::fonts::shows_own_name(f) => (f, iced::Font::with_name(f)),
+        Some(f) => (f, theme::FONT),
+        None => (l.font.label(), l.font.font()),
+    };
+    let open = app.font_picker.is_some();
+    let toggle = button(
+        row![
+            text(current)
+                .size(theme::TEXT)
+                .font(current_font)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::None),
+            icon(Icon::ChevronDown, 14.0, t().muted),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 10])
+    .width(220)
+    .style(theme::outline)
+    .on_press(Message::FontPicker(!open));
+    let head = row![
+        text("Name font")
+            .size(theme::TEXT)
+            .font(theme::MEDIUM)
+            .width(130),
+        toggle,
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    // Built only while open: drawing the families loads their fonts.
+    let list: Element<_> = match &app.font_picker {
+        Some(query) => {
+            let item = |label: &'static str, font: iced::Font, on: bool, edit: Edit| {
+                button(text(label).size(theme::TEXT).font(font))
+                    .padding([5, 10])
+                    .width(Length::Fill)
+                    .style(theme::row(on))
+                    .on_press(Message::Look(edit))
+                    .into()
+            };
+            let mut items: Vec<Element<_>> = NameFont::ALL
+                .iter()
+                .filter(|f| !crate::fonts::matching(&[f.label()], query).is_empty())
+                .map(|f| {
+                    item(
+                        f.label(),
+                        f.font(),
+                        family.is_none() && *f == l.font,
+                        Edit::Font(*f),
+                    )
+                })
+                .collect();
+            let found = crate::fonts::matching(crate::fonts::families(), query);
+            let more = found.len().saturating_sub(FONTS_SHOWN);
+            items.extend(found.into_iter().take(FONTS_SHOWN).map(|f| {
+                item(
+                    f,
+                    if crate::fonts::shows_own_name(f) {
+                        iced::Font::with_name(f)
+                    } else {
+                        theme::FONT
+                    },
+                    family == Some(f),
+                    Edit::Family(f.to_string()),
+                )
+            }));
+            let mut list = column(items).spacing(1);
+            if more > 0 {
+                list = list.push(
+                    container(muted(format!("{more} more: type to narrow the list")))
+                        .padding([6, 10]),
+                );
+            }
+            column![
+                text_input("Search fonts", query)
+                    .on_input(Message::FontQuery)
+                    .size(theme::TEXT)
+                    .padding([6, 10])
+                    .style(theme::input),
+                container(
+                    scrollable(container(list).padding([2, 8]))
+                        .height(240)
+                        .style(theme::scrollbar)
+                )
+                .style(theme::track),
+            ]
+            .spacing(8)
+            .padding(iced::Padding {
+                top: 10.0,
+                left: 142.0,
+                ..iced::Padding::ZERO
+            })
+            .into()
+        }
+        None => Space::new().into(),
+    };
+    column![head, reveal(open, list)].into()
+}
+
 /// Settings → Avatars and names: everything about how people look on the map.
 fn avatar_section(app: &App) -> Element<'_, Message> {
     let l = &app.settings.avatar;
@@ -770,13 +894,7 @@ fn avatar_section(app: &App) -> Element<'_, Message> {
             format!("{}%", (l.scale * 100.0).round()),
             Edit::Scale
         ),
-        choice_row(
-            "Name font",
-            &NameFont::ALL,
-            l.font,
-            NameFont::label,
-            Edit::Font
-        ),
+        name_font_row(app),
         choice_row(
             "Name weight",
             &NameWeight::ALL,

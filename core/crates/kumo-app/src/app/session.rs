@@ -46,6 +46,9 @@ impl App {
             if show.contains("settings") {
                 main.settings_dialog.go_mut(true, now);
             }
+            if show.contains("fonts") {
+                self.font_picker = Some(crate::os::env("KUMO_DEMO_FONTS").unwrap_or_default());
+            }
             if show.contains("status") {
                 main.status_menu.go_mut(true, now);
             }
