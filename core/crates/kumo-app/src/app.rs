@@ -1209,7 +1209,6 @@ impl App {
         }
     }
 
-    /// Plays `sound` as Settings → Sounds says.
     fn play_sound(&self, sound: Sound) {
         sound::play(
             sound,
@@ -1251,7 +1250,6 @@ impl App {
         Task::none()
     }
 
-    /// Where the official sounds are kept once fetched.
     fn sounds_dir(&self) -> PathBuf {
         self.backend.data_dir.join("sounds")
     }

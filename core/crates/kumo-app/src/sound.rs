@@ -1,12 +1,7 @@
-//! Alert sounds: a message, a mention, a nudge, a knock, a Door opening or closing, someone
-//! entering the Floor or your earshot, a recording starting.
-//!
-//! Each can play the official app's own sound (the default: Kumospace's files, fetched from
-//! kumospace.com as the web client loads them and kept in the data folder, never shipped with
-//! Kumo), Kumo's own tone (synthesized here, nothing to license), or a file the user picks.
-//! When a file is missing or unreadable, Kumo's tone plays instead. The audio device is opened
-//! for each sound and closed right after. One sound plays at a time: a knock or nudge cuts the
-//! one playing short, other alerts that arrive meanwhile are skipped.
+//! Alert sounds. Each plays the official app's file (fetched from kumospace.com as its web
+//! client loads it, never shipped with Kumo), Kumo's own synthesized tone, or a file the user
+//! picks; a missing or unreadable file plays the tone. The audio device is opened per sound
+//! and closed after it. One sound at a time: a knock or nudge cuts in, others are skipped.
 
 use std::f32::consts::TAU;
 #[cfg(not(target_arch = "wasm32"))]
@@ -357,30 +352,22 @@ type Note = (f32, f32, f32, f32, f32);
 
 fn notes(sound: Sound) -> &'static [Note] {
     match sound {
-        // Two soft bell notes, a fifth apart.
         Sound::Message => &[(0.0, 880.0, 0.35, 9.0, 0.8), (0.09, 1318.5, 0.45, 8.0, 0.7)],
-        // Three rising notes: brighter, so a mention stands out from a plain message.
         Sound::Mention => &[
             (0.0, 1046.5, 0.3, 10.0, 0.7),
             (0.08, 1318.5, 0.3, 10.0, 0.7),
             (0.16, 1568.0, 0.5, 7.0, 0.8),
         ],
-        // A low double buzz, like a phone on a desk.
         Sound::Nudge => &[(0.0, 196.0, 0.16, 6.0, 1.0), (0.2, 196.0, 0.16, 6.0, 1.0)],
-        // Two knocks on wood: short, low and fast-decaying.
         Sound::Knock => &[
             (0.0, 150.0, 0.12, 38.0, 1.0),
             (0.17, 150.0, 0.12, 38.0, 1.0),
         ],
-        // An upward chime.
         Sound::Enter => &[(0.0, 659.3, 0.3, 9.0, 0.6), (0.1, 987.8, 0.45, 7.0, 0.7)],
-        // A door: up as it opens, down as it closes.
         Sound::DoorOpen => &[(0.0, 392.0, 0.25, 10.0, 0.7), (0.1, 523.3, 0.35, 9.0, 0.7)],
         Sound::DoorClose => &[(0.0, 523.3, 0.25, 10.0, 0.7), (0.1, 392.0, 0.35, 9.0, 0.7)],
-        // Someone in earshot: one soft note up, or down as they leave.
         Sound::RangeEnter => &[(0.0, 587.3, 0.2, 12.0, 0.5), (0.07, 784.0, 0.3, 10.0, 0.5)],
         Sound::RangeLeave => &[(0.0, 784.0, 0.2, 12.0, 0.5), (0.07, 587.3, 0.3, 10.0, 0.5)],
-        // Recording: three short even beeps.
         Sound::Recording => &[
             (0.0, 880.0, 0.12, 14.0, 0.7),
             (0.18, 880.0, 0.12, 14.0, 0.7),
@@ -399,23 +386,20 @@ pub fn samples(sound: Sound) -> Vec<f32> {
         let count = (length * RATE as f32) as usize;
         for i in 0..count {
             let t = i as f32 / RATE as f32;
-            // 4 ms attack against clicks, exponential decay, and a fade over the last 20 ms.
+            // A 4 ms attack and a 20 ms release: no clicks at either end.
             let attack = (t / 0.004).min(1.0);
             let release = ((length - t) / 0.02).clamp(0.0, 1.0);
             let envelope = attack * release * (-decay * t).exp() * loudness;
             let tone = match sound {
-                // A buzz: a square-ish wave with vibrato.
                 Sound::Nudge => {
                     let wobble = 1.0 + 0.03 * (TAU * 28.0 * t).sin();
                     let x = (TAU * freq * wobble * t).sin();
                     (x * 3.0).tanh() * 0.5
                 }
-                // A knock: the pitch falls fast, with a little of the octave above.
                 Sound::Knock => {
                     let f = freq * (1.0 + 1.5 * (-60.0 * t).exp());
                     (TAU * f * t).sin() + 0.3 * (TAU * 2.0 * f * t).sin()
                 }
-                // A bell: the fundamental and two quieter partials.
                 _ => {
                     (TAU * freq * t).sin()
                         + 0.25 * (TAU * 2.0 * freq * t).sin()

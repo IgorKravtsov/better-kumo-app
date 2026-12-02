@@ -20,7 +20,6 @@ use crate::theme;
 pub const FRAME: Shape = Shape::Video { w: 480, h: 360 };
 pub const SUPPORTED: bool = cfg!(not(target_arch = "wasm32"));
 
-/// The file a message shows as a video, if it is one.
 pub fn video_url(m: &MessageRow) -> Option<String> {
     (!m.file_url.is_empty() && m.file_type.starts_with("video/")).then(|| m.file_url.clone())
 }
@@ -66,7 +65,6 @@ pub fn view<'a>(images: &'a Images, url: &str, name: &'a str) -> Element<'a, Mes
     let content: Element<'a, Message> = match images.get(url, FRAME) {
         Some(img) => {
             let (w, h) = img.size();
-            // As photos: tall frames are limited by height, wide ones by width.
             let w = (w as f32)
                 .min(360.0)
                 .min(w as f32 * 280.0 / h.max(1) as f32);
@@ -475,7 +473,6 @@ mod mp4 {
             return None;
         }
         let stbl = child(child(mdia, b"minf")?, b"stbl")?;
-        // The first sample entry must be H.264 with its avcC.
         let stsd = child(stbl, b"stsd")?;
         let (kind, entry) = boxes(stsd.get(8..)?).next()?;
         if &kind != b"avc1" && &kind != b"avc3" {
@@ -484,7 +481,6 @@ mod mp4 {
         // A visual sample entry's fixed fields are 78 bytes; its boxes follow.
         let avcc = child(entry.get(78..)?, b"avcC")?;
         let nal_len = usize::from(avcc.get(4)? & 3) + 1;
-        // Counts of sequence then picture parameter sets, each set length-prefixed.
         let sets = |at: &mut usize, mask: u8| -> Option<Vec<Vec<u8>>> {
             let count = usize::from(avcc.get(*at)? & mask);
             *at += 1;
@@ -554,7 +550,6 @@ mod mp4 {
         };
 
         let (runs, stsc) = table(child(stbl, b"stsc")?, 12)?;
-        // The chunk holding sample `first`, and the first sample in that chunk.
         let mut sample = 1u64;
         let mut found = None;
         for r in 0..runs {
@@ -577,7 +572,6 @@ mod mp4 {
             sample = next;
         }
         let (chunk, n) = found?;
-        // Fixed sizes are multiplied; a table is summed, at most `count` entries it has.
         let before = if fixed != 0 {
             (first - n).checked_mul(fixed)?
         } else {
