@@ -318,3 +318,21 @@ milestone is usable on its own.
 - [ ] Try the Office socket from a non-kumospace.com origin with a test account (the `Origin` question).
 - [ ] Persistent chat cache (SQLite on OPFS through sqlite-wasm-rs' VFS) instead of memory.
 - [ ] Smaller download: wasm-opt in CI, fonts and furniture catalogs loaded on demand.
+
+## D6. Make Kumo your own (later; the user's direction, 2026-12-02)
+
+The aim is a constructor: every colour and every visual setting in Kumo can be overridden, and in the end the
+layout too. Not started; keep new UI code ready for it.
+
+- [x] Themes: 23 colour tokens (`theme::Tokens`), built-in and custom themes with an editor; the avatar and name
+      plate look (`look.rs`: corners, size, font, plate colours, badges).
+- [ ] Every colour a token: what is still fixed in code goes into the theme (the speaking ring, status badges,
+      mic-off badge, the earshot circle and its opacity, the weak-connection note, room labels, ripple, GIF and
+      video placeholders, the Broadcast window, message cards).
+- [ ] A settings constructor over all of it: search, grouped by part of the app, live preview, reset per value,
+      export and import as a file, shareable themes.
+- [ ] Sizes and spacing as settings (dock, panels, plates, fonts), not only colours.
+- [ ] Layout: move and hide parts of the window (dock position, side panels, the place card, the map's buttons).
+
+When adding UI: take colours from `theme::t()` / `look::get()` rather than literals, so D6 only has to expose them.
+
