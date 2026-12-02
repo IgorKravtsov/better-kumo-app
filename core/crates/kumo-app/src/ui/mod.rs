@@ -6,6 +6,7 @@ pub mod cards;
 pub mod chat;
 pub mod map;
 pub mod minimap;
+pub mod motion;
 pub mod office;
 pub mod present;
 pub mod reactions;

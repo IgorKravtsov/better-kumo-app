@@ -131,3 +131,12 @@ fn after_launch_once() {
     // Again, in case AppKit replaced it while launching; the launch link was delivered by now.
     install(sel!(getUrl:withReply:), GET_URL, GET_URL);
 }
+
+/// System Settings → Accessibility → Display → Reduce motion.
+pub fn reduce_motion() -> bool {
+    // SAFETY: `NSWorkspace` is AppKit's (loaded with the app); both are plain getters.
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        !workspace.is_null() && msg_send![workspace, accessibilityDisplayShouldReduceMotion]
+    }
+}

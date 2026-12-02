@@ -6,15 +6,15 @@ use super::{App, FLOOR_WAIT, Main, Message, Screen};
 use crate::images::{Key as ImageKey, Loaded, Shape};
 use crate::ui;
 
-fn office_image_keys(m: &Main) -> Vec<ImageKey> {
-    let mut keys = ui::map::wanted_images(&m.office.map);
+fn office_image_keys(m: &Main, images: &crate::images::Images) -> Vec<ImageKey> {
+    let mut keys = ui::map::wanted_images(&m.office.map, images);
     keys.extend(ui::map::wanted_gifs(&m.office.map, m.camera.zoom));
     keys.extend(m.build.wanted_images());
     keys.extend(
         m.office
             .people
             .values()
-            .map(|p| ui::map::avatar_key(&p.avatar_url)),
+            .map(|p| ui::map::avatar_key(images, &p.avatar_url)),
     );
     keys
 }
@@ -28,7 +28,7 @@ impl App {
         if m.floor_ready || m.office.map.current_floor().is_none() {
             return;
         }
-        let loaded = ui::map::wanted_images(&m.office.map)
+        let loaded = ui::map::wanted_images(&m.office.map, &self.images)
             .iter()
             .all(|k| k.url.is_empty() || self.images.settled(k));
         if loaded || m.floor_since.elapsed() >= FLOOR_WAIT {
@@ -52,7 +52,7 @@ impl App {
         let Screen::Main(m) = &self.screen else {
             return Task::none();
         };
-        let keys = office_image_keys(m);
+        let keys = office_image_keys(m, &self.images);
         self.load_images(keys)
     }
 
@@ -62,13 +62,13 @@ impl App {
         };
         // The office's too: the Floor is drawn from a cache that does not mark its sprites as
         // used, so a chat-only request could evict sprites that are on screen.
-        let mut keys: Vec<ImageKey> = office_image_keys(m);
+        let mut keys: Vec<ImageKey> = office_image_keys(m, &self.images);
         for card in &self.cards.list {
-            keys.push(ui::map::avatar_key(&card.note.avatar_url));
+            keys.push(ui::map::avatar_key(&self.images, &card.note.avatar_url));
         }
         for c in &m.channels {
             for member in c.members.iter().filter(|x| x.user_id != m.self_id).take(1) {
-                keys.push(ui::map::avatar_key(&member.profile_url));
+                keys.push(ui::map::avatar_key(&self.images, &member.profile_url));
             }
         }
         if !m.composer.gifs.open {
@@ -85,7 +85,7 @@ impl App {
             .iter()
             .chain(m.thread.iter().flat_map(|t| t.messages.iter()));
         for msg in rows {
-            keys.push(ui::map::avatar_key(&msg.sender_avatar));
+            keys.push(ui::map::avatar_key(&self.images, &msg.sender_avatar));
             if let Some(url) = ui::chat::image_url(msg) {
                 keys.push(ImageKey {
                     url: self

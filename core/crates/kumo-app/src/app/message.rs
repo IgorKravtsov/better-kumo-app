@@ -94,6 +94,14 @@ pub enum Message {
     /// Opens one of the Relay's pages (Settings, pairing) in the browser.
     OpenRelayPage(&'static str),
     Look(crate::look::Edit),
+    /// The avatar look stopped changing: a slider was let go (`None`), or the edit numbered
+    /// so was the last for a moment.
+    LookSettled(Option<u64>),
+    /// Opens or closes the name font list (Settings → Avatars).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    FontPicker(bool),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    FontQuery(String),
     NewTheme,
     EditTheme(String),
     DeleteTheme(String),

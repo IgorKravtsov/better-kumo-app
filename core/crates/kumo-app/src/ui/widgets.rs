@@ -5,20 +5,23 @@ use iced::widget::{Space, button, container, image, row, stack, text, tooltip};
 use iced::{Alignment, Border, Color, Element, Length, alignment};
 
 use crate::icons::{Icon, icon};
-use crate::images::{Images, Shape};
+use crate::images::Images;
 use crate::theme;
 use crate::ui::map::initials;
 
 /// A round photo, or initials on a colour when there is none (yet).
 pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -> Element<'a, M> {
-    match images.get(
-        url,
-        Shape::Avatar {
-            size: crate::ui::map::AVATAR_TEXTURE,
-            corner: crate::look::get().corner_pct(),
-        },
-    ) {
-        Some(img) => image(img.handle.clone()).width(size).height(size).into(),
+    match images.avatar(url, crate::ui::map::AVATAR_TEXTURE) {
+        Some((img, corner)) => {
+            let look = crate::look::get();
+            let picture = image(img.handle.clone()).width(size).height(size);
+            // Masked with a smaller corner while the look's corner changes: clipped to it.
+            if corner < look.corner_pct() {
+                picture.border_radius(size * look.corner).into()
+            } else {
+                picture.into()
+            }
+        }
         None => {
             let bg = theme::initials_bg(name);
             container(

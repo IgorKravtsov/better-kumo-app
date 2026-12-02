@@ -234,7 +234,7 @@ enum Drag {
 const HANDLE: f32 = 14.0;
 
 /// Image keys the Floor needs, at the sizes it draws them.
-pub fn wanted_images(map: &FloorMap) -> Vec<Key> {
+pub fn wanted_images(map: &FloorMap, images: &Images) -> Vec<Key> {
     let sprite = |url: &str, w: f64, h: f64| Key {
         url: url.to_string(),
         shape: Shape::Fit {
@@ -260,7 +260,7 @@ pub fn wanted_images(map: &FloorMap) -> Vec<Key> {
         keys.push(sprite(&f.image_url, f.img_width, f.img_height));
     }
     for a in map.avatars_here() {
-        keys.push(avatar_key(&a.avatar_url));
+        keys.push(avatar_key(images, &a.avatar_url));
     }
     keys
 }
@@ -360,19 +360,21 @@ fn over_moving(sprites: &[(Rectangle, bool)]) -> Vec<usize> {
     out
 }
 
-pub fn avatar_key(url: &str) -> Key {
-    Key {
-        url: url.to_string(),
-        shape: avatar_shape(),
-    }
+/// Avatar textures are pre-masked with the look's corner (see [`Images::set_avatar_corner`]).
+pub fn avatar_key(images: &Images, url: &str) -> Key {
+    images.avatar_key(url, AVATAR_TEXTURE)
 }
 
-/// Avatar textures are pre-masked with the current look's corner.
-pub fn avatar_shape() -> Shape {
-    Shape::Avatar {
-        size: AVATAR_TEXTURE,
-        corner: crate::look::get().corner_pct(),
+/// An avatar's texture as an image `d` across, clipped to the look's live corner when the
+/// texture is masked with a smaller one (while a corner is being changed).
+pub fn avatar_image(images: &Images, url: &str, d: f32) -> Option<canvas::Image> {
+    let (img, corner) = images.avatar(url, AVATAR_TEXTURE)?;
+    let mut image = canvas::Image::new(img.handle.clone());
+    let look = crate::look::get();
+    if corner < look.corner_pct() {
+        image.border_radius = (d * look.corner).into();
     }
+    Some(image)
 }
 
 /// An avatar's side on screen at `zoom`.
@@ -1374,11 +1376,8 @@ pub fn draw_avatar(
     d: f32,
 ) {
     let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
-    match images.get(url, avatar_shape()) {
-        Some(img) => frame.draw_image(
-            Rectangle::new(top_left, Size::new(d, d)),
-            canvas::Image::new(img.handle.clone()),
-        ),
+    match avatar_image(images, url, d) {
+        Some(image) => frame.draw_image(Rectangle::new(top_left, Size::new(d, d)), image),
         None => {
             frame.fill(
                 &Path::rounded_rectangle(

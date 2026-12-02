@@ -9,6 +9,10 @@ use iced::animation::{Animation, Easing};
 
 pub const QUICK: Duration = Duration::from_millis(180);
 pub const PANEL: Duration = Duration::from_millis(240);
+/// A switch's knob and colour.
+pub const SWITCH: Duration = Duration::from_millis(150);
+/// Hover colours fading in and out.
+pub const HOVER: Duration = Duration::from_millis(120);
 
 /// CSS `cubic-bezier(0.32, 0.72, 0, 1)`.
 pub fn drawer(t: f32) -> f32 {
@@ -48,6 +52,40 @@ pub fn toggle(initial: bool, duration: Duration) -> Animation<bool> {
 /// 0 → 1 progress of an on/off animation.
 pub fn progress(a: &Animation<bool>, now: Instant) -> f32 {
     a.interpolate(0.0, 1.0, now)
+}
+
+/// As [`progress`], but at its end at once when the system asks for less motion.
+pub fn gentle(a: &Animation<bool>, now: Instant) -> f32 {
+    if reduced() {
+        f32::from(u8::from(a.value()))
+    } else {
+        progress(a, now)
+    }
+}
+
+/// Whether the system asks for less motion (macOS: Reduce motion; GNOME: animations off),
+/// read once: Settings' transitions ([`gentle`]) then jump to their end.
+pub fn reduced() -> bool {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REDUCED.get_or_init(system_reduces_motion)
+}
+
+#[cfg(target_os = "macos")]
+fn system_reduces_motion() -> bool {
+    crate::macos::reduce_motion()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_reduces_motion() -> bool {
+    std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "false")
+}
+
+#[cfg(not(unix))]
+fn system_reduces_motion() -> bool {
+    false
 }
 
 #[cfg(test)]

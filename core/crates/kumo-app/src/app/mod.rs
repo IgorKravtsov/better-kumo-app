@@ -76,6 +76,12 @@ pub struct App {
     system_dark: bool,
     /// A theme being made or edited; the app shows it live while it is open.
     pub theme_editor: Option<ThemeDraft>,
+    /// Continuous avatar look edits so far, and whether the last one has not settled yet
+    /// (see `settle_look`).
+    look_edits: u64,
+    look_unsettled: bool,
+    /// The name font list is open, with what is typed in its search field.
+    pub font_picker: Option<String>,
     /// Better Kumo is running: Kumo asks before starting its own copy of the Relay.
     pub better_kumo_conflict: bool,
     /// Kumo's Relay stopped (or never started) because Better Kumo runs; it starts once
@@ -124,6 +130,9 @@ impl App {
             focused: true,
             system_dark: true,
             theme_editor: None,
+            look_edits: 0,
+            look_unsettled: false,
+            font_picker: None,
             better_kumo_conflict: false,
             relay_yielded: false,
             start_at_login: crate::bundled::start_at_login(),
@@ -142,6 +151,8 @@ impl App {
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
+        app.images
+            .set_avatar_corner(crate::look::get().corner_pct());
         let task = app.after_sign_in();
         let (_, open) = window::open(crate::window());
         let first_check = Task::perform(crate::os::sleep(crate::updater::FIRST_CHECK), |_| {
@@ -275,6 +286,9 @@ impl App {
             }
             Message::GifTick => self.gif_tick(),
             msg @ (Message::Look(..)
+            | Message::LookSettled(..)
+            | Message::FontPicker(..)
+            | Message::FontQuery(..)
             | Message::SelectTheme(..)
             | Message::NewTheme
             | Message::EditTheme(..)

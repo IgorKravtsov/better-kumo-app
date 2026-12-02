@@ -3,7 +3,7 @@
 
 use iced::widget::{
     Canvas, Space, button, canvas, column, container, pick_list, row, scrollable, slider, text,
-    text_input, toggler, tooltip,
+    text_input, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Length, color};
 
@@ -13,6 +13,7 @@ use crate::look::{Edit, NameFont, NameWeight, Preset};
 use crate::sound::{Sound, SoundChoice};
 use crate::theme::{self, DARK, LIGHT, Tokens, t};
 use crate::themes;
+use crate::ui::motion::{self, reveal};
 use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle, tip};
 
 pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
@@ -34,6 +35,19 @@ pub(crate) fn setting_row<'a>(
     )
     .padding([12, 16])
     .into()
+}
+
+/// A row with more rows under it that grow open while `open` and shrink away when not.
+pub(crate) fn expanding<'a>(
+    head: Element<'a, Message>,
+    open: bool,
+    more: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut list = column![];
+    for r in more {
+        list = list.push(hline()).push(r);
+    }
+    column![head, reveal(open, list)].into()
 }
 
 pub(crate) fn section<'a>(
@@ -421,6 +435,7 @@ fn slider_row<'a>(
     row![
         text(title).size(theme::TEXT).font(theme::MEDIUM).width(130),
         slider(range, value, move |v| Message::Look(on_change(v)))
+            .on_release(Message::LookSettled(None))
             .step(step)
             .width(Length::Fill),
         text(shown)
@@ -586,10 +601,7 @@ fn desktop_section(app: &App) -> Element<'_, Message> {
         setting_row(
             title,
             hint,
-            toggler(on)
-                .size(18)
-                .style(theme::toggle)
-                .on_toggle(move |_| msg.clone()),
+            motion::switch(on).on_toggle(move |_| msg.clone()),
         )
     };
     let rows = vec![
@@ -697,6 +709,130 @@ fn update_row(app: &App) -> Element<'_, Message> {
     setting_row("Updates", hint, control)
 }
 
+/// The browser cannot list its fonts: the built-in ones only.
+#[cfg(target_arch = "wasm32")]
+fn name_font_row(app: &App) -> Element<'_, Message> {
+    choice_row(
+        "Name font",
+        &NameFont::ALL,
+        app.settings.avatar.font,
+        NameFont::label,
+        Edit::Font,
+    )
+}
+
+/// The most families the list shows at once: each is drawn in its own font, and the first
+/// look at a font reads its file. Searching narrows it.
+#[cfg(not(target_arch = "wasm32"))]
+const FONTS_SHOWN: usize = 80;
+
+/// The name font: a button showing it in itself, opening a searchable list of the built-in
+/// fonts and every family installed, each drawn in its own font.
+#[cfg(not(target_arch = "wasm32"))]
+fn name_font_row(app: &App) -> Element<'_, Message> {
+    let l = &app.settings.avatar;
+    let family = l.font_family.as_deref().and_then(crate::fonts::installed);
+    let (current, current_font) = match family {
+        Some(f) if crate::fonts::shows_own_name(f) => (f, iced::Font::with_name(f)),
+        Some(f) => (f, theme::FONT),
+        None => (l.font.label(), l.font.font()),
+    };
+    let open = app.font_picker.is_some();
+    let toggle = button(
+        row![
+            text(current)
+                .size(theme::TEXT)
+                .font(current_font)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::None),
+            icon(Icon::ChevronDown, 14.0, t().muted),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 10])
+    .width(220)
+    .style(theme::outline)
+    .on_press(Message::FontPicker(!open));
+    let head = row![
+        text("Name font")
+            .size(theme::TEXT)
+            .font(theme::MEDIUM)
+            .width(130),
+        toggle,
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    // Built only while open: drawing the families loads their fonts.
+    let list: Element<_> = match &app.font_picker {
+        Some(query) => {
+            let item = |label: &'static str, font: iced::Font, on: bool, edit: Edit| {
+                button(text(label).size(theme::TEXT).font(font))
+                    .padding([5, 10])
+                    .width(Length::Fill)
+                    .style(theme::row(on))
+                    .on_press(Message::Look(edit))
+                    .into()
+            };
+            let mut items: Vec<Element<_>> = NameFont::ALL
+                .iter()
+                .filter(|f| !crate::fonts::matching(&[f.label()], query).is_empty())
+                .map(|f| {
+                    item(
+                        f.label(),
+                        f.font(),
+                        family.is_none() && *f == l.font,
+                        Edit::Font(*f),
+                    )
+                })
+                .collect();
+            let found = crate::fonts::matching(crate::fonts::families(), query);
+            let more = found.len().saturating_sub(FONTS_SHOWN);
+            items.extend(found.into_iter().take(FONTS_SHOWN).map(|f| {
+                item(
+                    f,
+                    if crate::fonts::shows_own_name(f) {
+                        iced::Font::with_name(f)
+                    } else {
+                        theme::FONT
+                    },
+                    family == Some(f),
+                    Edit::Family(f.to_string()),
+                )
+            }));
+            let mut list = column(items).spacing(1);
+            if more > 0 {
+                list = list.push(
+                    container(muted(format!("{more} more: type to narrow the list")))
+                        .padding([6, 10]),
+                );
+            }
+            column![
+                text_input("Search fonts", query)
+                    .on_input(Message::FontQuery)
+                    .size(theme::TEXT)
+                    .padding([6, 10])
+                    .style(theme::input),
+                container(
+                    scrollable(container(list).padding([2, 8]))
+                        .height(240)
+                        .style(theme::scrollbar)
+                )
+                .style(theme::track),
+            ]
+            .spacing(8)
+            .padding(iced::Padding {
+                top: 10.0,
+                left: 142.0,
+                ..iced::Padding::ZERO
+            })
+            .into()
+        }
+        None => Space::new().into(),
+    };
+    column![head, reveal(open, list)].into()
+}
+
 /// Settings → Avatars and names: everything about how people look on the map.
 fn avatar_section(app: &App) -> Element<'_, Message> {
     let l = &app.settings.avatar;
@@ -758,13 +894,7 @@ fn avatar_section(app: &App) -> Element<'_, Message> {
             format!("{}%", (l.scale * 100.0).round()),
             Edit::Scale
         ),
-        choice_row(
-            "Name font",
-            &NameFont::ALL,
-            l.font,
-            NameFont::label,
-            Edit::Font
-        ),
+        name_font_row(app),
         choice_row(
             "Name weight",
             &NameWeight::ALL,
@@ -819,10 +949,7 @@ fn avatar_section(app: &App) -> Element<'_, Message> {
             ]
             .spacing(2)
             .width(Length::Fill),
-            toggler(l.badges)
-                .size(18)
-                .style(theme::toggle)
-                .on_toggle(|on| Message::Look(Edit::Badges(on))),
+            motion::switch(l.badges).on_toggle(|on| Message::Look(Edit::Badges(on))),
         ]
         .align_y(Alignment::Center),
     ]
@@ -930,124 +1057,121 @@ impl std::fmt::Display for SoundSource {
 fn sounds_section(app: &App) -> Element<'_, Message> {
     let s = &app.settings;
     let switch = |on: bool, key: SettingKey| {
-        toggler(on)
-            .size(18)
-            .style(theme::toggle)
-            .on_toggle(move |_| Message::ToggleSetting(key))
+        motion::switch(on).on_toggle(move |_| Message::ToggleSetting(key))
     };
-    let mut rows = vec![setting_row(
+    let play = setting_row(
         "Play sounds",
         "Off silences every sound below",
         switch(s.sounds, SettingKey::Sounds),
-    )];
-    if s.sounds {
-        rows.push(setting_row(
-            "Volume",
-            "The Kumospace app plays its sounds at 20 %",
-            row![
-                slider(0..=100u8, s.sound_volume, Message::SoundVolume).width(160),
-                text(format!("{} %", s.sound_volume))
-                    .size(theme::TEXT_SM)
-                    .width(44),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        ));
-        let kinds: [(&str, &str, bool, SettingKey, Sound); 10] = [
-            (
-                "Direct messages",
-                "A new DM or group DM",
-                s.sound_direct,
-                SettingKey::SoundDirect,
-                Sound::Message,
-            ),
-            (
-                "Mentions",
-                "@you, @here and @channel in channels",
-                s.sound_mentions,
-                SettingKey::SoundMentions,
-                Sound::Mention,
-            ),
-            (
-                "Floor messages",
-                "Nearby and Public Chat",
-                s.sound_floor_chat,
-                SettingKey::SoundFloorChat,
-                Sound::Message,
-            ),
-            (
-                "Someone nudges me",
-                "",
-                s.sound_nudges,
-                SettingKey::SoundNudges,
-                Sound::Nudge,
-            ),
-            (
-                "Someone knocks on a Door",
-                "",
-                s.sound_knocks,
-                SettingKey::SoundKnocks,
-                Sound::Knock,
-            ),
-            (
-                "A Door opens",
-                "Your Room's",
-                s.sound_doors,
-                SettingKey::SoundDoors,
-                Sound::DoorOpen,
-            ),
-            (
-                "A Door closes",
-                "Your Room's",
-                s.sound_doors,
-                SettingKey::SoundDoors,
-                Sound::DoorClose,
-            ),
-            (
-                "Someone enters",
-                "Only while fewer than 30 people are on the Floor",
-                s.sound_enter,
-                SettingKey::SoundEnter,
-                Sound::Enter,
-            ),
-            (
-                "Someone enters or leaves earshot",
-                "In a call, while Kumo is in the background",
-                s.sound_range,
-                SettingKey::SoundRange,
-                Sound::RangeEnter,
-            ),
-            (
-                "A recording starts",
-                "Of a call you are in",
-                s.sound_recording,
-                SettingKey::SoundRecording,
-                Sound::Recording,
-            ),
-        ];
-        // Direct messages and floor messages share the message sound; the second row only
-        // switches its kind.
-        let mut shown_choice: Vec<Sound> = Vec::new();
-        for (title, hint, on, key, sound) in kinds {
-            let mut controls = row![].spacing(10).align_y(Alignment::Center);
-            if !shown_choice.contains(&sound) {
-                shown_choice.push(sound);
-                controls = controls.push(sound_source(app, sound));
-                if sound == Sound::RangeEnter {
-                    // Entering and leaving earshot are two sounds under one switch.
-                    controls = controls.push(sound_source(app, Sound::RangeLeave));
-                }
+    );
+    let mut rows = Vec::new();
+    rows.push(setting_row(
+        "Volume",
+        "The Kumospace app plays its sounds at 20 %",
+        row![
+            slider(0..=100u8, s.sound_volume, Message::SoundVolume).width(160),
+            text(format!("{} %", s.sound_volume))
+                .size(theme::TEXT_SM)
+                .width(44),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    ));
+    let kinds: [(&str, &str, bool, SettingKey, Sound); 10] = [
+        (
+            "Direct messages",
+            "A new DM or group DM",
+            s.sound_direct,
+            SettingKey::SoundDirect,
+            Sound::Message,
+        ),
+        (
+            "Mentions",
+            "@you, @here and @channel in channels",
+            s.sound_mentions,
+            SettingKey::SoundMentions,
+            Sound::Mention,
+        ),
+        (
+            "Floor messages",
+            "Nearby and Public Chat",
+            s.sound_floor_chat,
+            SettingKey::SoundFloorChat,
+            Sound::Message,
+        ),
+        (
+            "Someone nudges me",
+            "",
+            s.sound_nudges,
+            SettingKey::SoundNudges,
+            Sound::Nudge,
+        ),
+        (
+            "Someone knocks on a Door",
+            "",
+            s.sound_knocks,
+            SettingKey::SoundKnocks,
+            Sound::Knock,
+        ),
+        (
+            "A Door opens",
+            "Your Room's",
+            s.sound_doors,
+            SettingKey::SoundDoors,
+            Sound::DoorOpen,
+        ),
+        (
+            "A Door closes",
+            "Your Room's",
+            s.sound_doors,
+            SettingKey::SoundDoors,
+            Sound::DoorClose,
+        ),
+        (
+            "Someone enters",
+            "Only while fewer than 30 people are on the Floor",
+            s.sound_enter,
+            SettingKey::SoundEnter,
+            Sound::Enter,
+        ),
+        (
+            "Someone enters or leaves earshot",
+            "In a call, while Kumo is in the background",
+            s.sound_range,
+            SettingKey::SoundRange,
+            Sound::RangeEnter,
+        ),
+        (
+            "A recording starts",
+            "Of a call you are in",
+            s.sound_recording,
+            SettingKey::SoundRecording,
+            Sound::Recording,
+        ),
+    ];
+    // Direct messages and floor messages share the message sound; the second row only
+    // switches its kind.
+    let mut shown_choice: Vec<Sound> = Vec::new();
+    for (title, hint, on, key, sound) in kinds {
+        let mut controls = row![].spacing(10).align_y(Alignment::Center);
+        if !shown_choice.contains(&sound) {
+            shown_choice.push(sound);
+            controls = controls.push(sound_source(app, sound));
+            if sound == Sound::RangeEnter {
+                // Entering and leaving earshot are two sounds under one switch.
+                controls = controls.push(sound_source(app, Sound::RangeLeave));
             }
-            controls = controls
-                .push(icon_button(
-                    Icon::Play,
-                    Some(Message::PreviewSound(sound)),
-                    "Play",
-                ))
-                .push(switch(on, key));
-            rows.push(setting_row(title, hint, controls));
         }
+        controls = controls
+            .push(icon_button(
+                Icon::Play,
+                Some(Message::PreviewSound(sound)),
+                "Play",
+            ))
+            .push(switch(on, key));
+        rows.push(setting_row(title, hint, controls));
     }
+    let rows = vec![expanding(play, s.sounds, rows)];
     section(
         "Sounds",
         "As in the Kumospace app, or your own: Kumo's tones or sound files (MP3, WAV, Ogg, FLAC).",
@@ -1083,10 +1207,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         setting_row(
             title,
             hint,
-            toggler(on)
-                .size(18)
-                .style(theme::toggle)
-                .on_toggle(move |_| Message::ToggleSetting(key)),
+            motion::switch(on).on_toggle(move |_| Message::ToggleSetting(key)),
         )
     };
     let account = app.backend.session();
@@ -1184,20 +1305,20 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                     "This build of Kumo has no calls."
                 },
                 {
-                    let mut rows = vec![switch(
+                    let join = switch(
                         "Join calls on the Floor",
                         "Hear the people in earshot and talk with the mic, like the Kumospace app. \
                      Colleagues see you in the call while this is on.",
                         s.join_calls,
                         SettingKey::Calls,
-                    )];
-                    rows.push(switch(
+                    );
+                    let broadcasts = switch(
                         "Watch Broadcasts",
                         "See and hear someone's camera or screen Broadcast, as in the Kumospace \
                      app. Nobody sees who watches.",
                         s.watch_broadcasts,
                         SettingKey::Broadcasts,
-                    ));
+                    );
                     let (mics, speakers) = &app.audio_devices;
                     let pick = |list: &'a [String],
                                 chosen: &'a Option<String>,
@@ -1209,21 +1330,22 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                             .style(theme::pick)
                             .menu_style(theme::pick_menu)
                     };
-                    if s.join_calls && !mics.is_empty() {
-                        rows.push(setting_row(
+                    let mut devices = Vec::new();
+                    if !mics.is_empty() {
+                        devices.push(setting_row(
                             "Microphone",
                             "",
                             pick(mics, &s.mic_device, Message::MicDevice),
                         ));
                     }
-                    if s.join_calls && !speakers.is_empty() {
-                        rows.push(setting_row(
+                    if !speakers.is_empty() {
+                        devices.push(setting_row(
                             "Speakers",
                             "",
                             pick(speakers, &s.speaker_device, Message::SpeakerDevice),
                         ));
                     }
-                    rows
+                    vec![join, expanding(broadcasts, s.join_calls, devices)]
                 }
             ),
             section(
