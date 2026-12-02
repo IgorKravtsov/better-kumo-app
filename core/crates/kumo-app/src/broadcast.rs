@@ -30,13 +30,22 @@ pub struct Wanted {
     pub uid: String,
 }
 
-/// The engine peer id prefix of a viewer's tracks.
+/// The engine peer id prefix of one viewer's tracks, `agora:<kind>:<generation>:`: a retiring
+/// viewer's late teardown cannot remove its replacement's tracks.
 #[cfg_attr(not(feature = "calls"), allow(dead_code))]
-pub fn peer_prefix(kind: BroadcastKind) -> &'static str {
-    match kind {
-        BroadcastKind::Camera => "agora:camera:",
-        BroadcastKind::Screen => "agora:screen:",
-    }
+pub fn peer_prefix(kind: BroadcastKind, generation: u64) -> String {
+    let kind = match kind {
+        BroadcastKind::Camera => "camera",
+        BroadcastKind::Screen => "screen",
+    };
+    format!("{PEER_PREFIX}{kind}:{generation}:")
+}
+
+/// A Broadcast to watch with the Agora client `generation` (see [`Overlay::on_event`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watch {
+    pub wanted: Wanted,
+    pub generation: u64,
 }
 
 /// The prefix every Broadcast track shares (to mute them all).
@@ -105,7 +114,7 @@ impl Hold {
         if !state.connected {
             let since = *self.down_since.get_or_insert(now);
             self.up_since = None;
-            if now.duration_since(since) > GRACE {
+            if now.duration_since(since) >= GRACE {
                 self.last.clear();
             }
             return self.last.clone();
@@ -113,9 +122,7 @@ impl Hold {
         if self.down_since.take().is_some() {
             self.up_since = Some(now);
         }
-        let settling = self
-            .up_since
-            .is_some_and(|t| now.duration_since(t) <= GRACE);
+        let settling = self.up_since.is_some_and(|t| now.duration_since(t) < GRACE);
         let mut out = fresh;
         if settling {
             for w in &self.last {
@@ -128,6 +135,12 @@ impl Hold {
         }
         self.last = out.clone();
         out
+    }
+
+    /// When [`Self::next`] would answer otherwise with no news from the office: the end of
+    /// the grace while it is away, or of the settling once it is back.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.down_since.or(self.up_since).map(|t| t + GRACE)
     }
 }
 
@@ -168,7 +181,8 @@ pub struct Viewer {
     pub host_id: String,
     pub status: Status,
     pub tracks: Vec<TrackView>,
-    /// The Agora client whose events it takes; an older one's late events are dropped.
+    /// The Agora client whose events it takes, given when the viewer is made; any other
+    /// client's events are dropped.
     generation: u64,
 }
 
@@ -191,6 +205,9 @@ pub struct Overlay {
     /// What the viewers were made for, to do nothing while it stays the same.
     wanted: Vec<Wanted>,
     hold: Hold,
+    /// The last generation given, and the [`Hold`] deadline a wake-up was asked for.
+    generations: u64,
+    woken_at: Option<Instant>,
     pub muted: bool,
     /// How far it was dragged from its place (bottom right of the map), in pixels.
     pub offset: (f32, f32),
@@ -256,6 +273,8 @@ impl Default for Overlay {
             viewers: Vec::new(),
             wanted: Vec::new(),
             hold: Hold::default(),
+            generations: 0,
+            woken_at: None,
             muted: false,
             offset: (0.0, 0.0),
             width: WIDTH,
@@ -279,9 +298,38 @@ impl Overlay {
         state: &SpaceState,
         allowed: bool,
         now: Instant,
-    ) -> Option<Vec<Wanted>> {
+    ) -> Option<Vec<Watch>> {
         let wanted = self.hold.next(state, allowed, now);
-        self.sync(&wanted).then_some(wanted)
+        self.sync(&wanted).then(|| self.watching())
+    }
+
+    /// The viewers' Broadcasts and the client generation each one takes events from.
+    pub fn watching(&self) -> Vec<Watch> {
+        self.wanted
+            .iter()
+            .filter_map(|w| {
+                let v = self.viewers.iter().find(|v| v.key == w.key)?;
+                Some(Watch {
+                    wanted: w.clone(),
+                    generation: v.generation,
+                })
+            })
+            .collect()
+    }
+
+    /// A [`Hold`] deadline not asked for yet: [`Self::update`] is due again then.
+    pub fn wake_at(&mut self) -> Option<Instant> {
+        let at = self.hold.deadline();
+        if at == self.woken_at {
+            return None;
+        }
+        self.woken_at = at;
+        at
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.generations += 1;
+        self.generations
     }
 
     /// A viewer per wanted Broadcast; false when nothing changed.
@@ -294,13 +342,14 @@ impl Overlay {
             .retain(|v| wanted.iter().any(|w| w.key == v.key));
         for w in wanted {
             if !self.viewers.iter().any(|v| v.key == w.key) {
+                let generation = self.next_generation();
                 self.viewers.push(Viewer {
                     key: w.key.clone(),
                     kind: w.kind,
                     host_id: w.host_id.clone(),
                     status: Status::Connecting,
                     tracks: Vec::new(),
-                    generation: 0,
+                    generation,
                 });
             }
         }
@@ -310,25 +359,27 @@ impl Overlay {
         true
     }
 
-    /// "Try again" on an ended viewer: connecting again, and the next [`Self::sync`] does
-    /// its work even with the same Broadcasts.
+    /// "Try again" on an ended viewer: a new client, and the next [`Self::sync`] does its work
+    /// even with the same Broadcasts.
     pub fn retry(&mut self, key: &str) {
+        let generation = self.next_generation();
         if let Some(v) = self.viewers.iter_mut().find(|v| v.key == key) {
             v.status = Status::Connecting;
             v.tracks.clear();
+            v.generation = generation;
         }
         self.wanted.clear();
     }
 
-    /// News from the Agora client `generation` (they grow with each client started).
+    /// News from the Agora client `generation`: only the viewer's own client is heard.
     pub fn on_event(&mut self, key: &str, generation: u64, event: ViewerEvent) {
-        let Some(v) = self.viewers.iter_mut().find(|v| v.key == key) else {
+        let Some(v) = self
+            .viewers
+            .iter_mut()
+            .find(|v| v.key == key && v.generation == generation)
+        else {
             return;
         };
-        if generation < v.generation {
-            return;
-        }
-        v.generation = generation;
         match event {
             ViewerEvent::Connecting => {
                 if v.status != Status::Reconnecting {
@@ -706,6 +757,10 @@ mod tests {
         assert!(o.voiced_presenters().is_empty());
     }
 
+    fn generation(o: &Overlay, key: &str) -> u64 {
+        o.viewers.iter().find(|v| v.key == key).unwrap().generation
+    }
+
     #[test]
     fn an_old_clients_late_news_does_not_reach_the_new_one() {
         let mut s = on_floor("f1");
@@ -713,17 +768,62 @@ mod tests {
         let mut o = Overlay::default();
         assert!(o.sync(&wanted(&s, true)));
         assert!(!o.sync(&wanted(&s, true)), "nothing changed");
-        o.on_event("b1", 3, ViewerEvent::Connected);
-        o.on_event("b1", 2, ViewerEvent::Ended("left".into()));
+        let first = generation(&o, "b1");
+        o.on_event("b1", first, ViewerEvent::Connected);
+        o.on_event("b1", first + 7, ViewerEvent::Ended("not ours".into()));
         assert_eq!(o.shown().unwrap().status, Status::Live);
-        o.on_event("b1", 3, ViewerEvent::Ended("gave up".into()));
+        o.on_event("b1", first, ViewerEvent::Ended("gave up".into()));
         assert_eq!(o.shown().unwrap().status, Status::Ended("gave up".into()));
-        // Try again: connecting, and the next sync does its work.
+        // Try again: a new client, connecting, and the next sync does its work.
         o.retry("b1");
+        let second = generation(&o, "b1");
+        assert!(second > first);
         assert_eq!(o.shown().unwrap().status, Status::Connecting);
-        assert!(o.sync(&wanted(&s, true)));
-        o.on_event("b1", 4, ViewerEvent::Connected);
+        assert_eq!(
+            o.update(&s, true, Instant::now()).unwrap()[0].generation,
+            second
+        );
+        o.on_event("b1", first, ViewerEvent::Connected);
+        assert_eq!(
+            o.shown().unwrap().status,
+            Status::Connecting,
+            "the old client"
+        );
+        o.on_event("b1", second, ViewerEvent::Connected);
         assert_eq!(o.shown().unwrap().status, Status::Live);
+
+        // Off and on again: the old client's news that arrives before the new client's first
+        // is not taken.
+        o.sync(&[]);
+        o.sync(&wanted(&s, true));
+        let third = generation(&o, "b1");
+        assert!(third > second);
+        o.on_event("b1", second, ViewerEvent::Connected);
+        o.on_event(
+            "b1",
+            second,
+            ViewerEvent::Tracks(vec![track("c-amy", true, false)]),
+        );
+        assert_eq!(o.shown().unwrap().status, Status::Connecting);
+        assert_eq!(o.shown().unwrap().video_peer, None);
+        o.on_event("b1", third, ViewerEvent::Connected);
+        assert_eq!(o.shown().unwrap().status, Status::Live);
+    }
+
+    #[test]
+    fn engine_peers_differ_between_a_viewer_and_its_replacement() {
+        use std::collections::HashMap;
+        // The engine's tracks by (peer, tag), as `WebRtcEngine` keeps them.
+        let mut engine: HashMap<(String, &str), &str> = HashMap::new();
+        let old = format!("{}c-amy", peer_prefix(BroadcastKind::Camera, 1));
+        let new = format!("{}c-amy", peer_prefix(BroadcastKind::Camera, 2));
+        engine.insert((old.clone(), "cam-audio"), "old track");
+        // The replacement subscribes before the old client's teardown runs.
+        engine.insert((new.clone(), "cam-audio"), "new track");
+        engine.remove(&(old, "cam-audio"));
+        assert_eq!(engine.get(&(new.clone(), "cam-audio")), Some(&"new track"));
+        assert!(new.starts_with(PEER_PREFIX));
+        assert_eq!(peer_prefix(BroadcastKind::Screen, 3), "agora:screen:3:");
     }
 
     #[test]
@@ -761,6 +861,37 @@ mod tests {
         assert!(hold.next(&down, true, back + GRACE * 5).is_empty());
         assert_eq!(keys(hold.next(&s, true, back + GRACE * 6)), ["b1"]);
         assert!(hold.next(&s, false, back + GRACE * 6).is_empty());
+    }
+
+    #[test]
+    fn the_holds_deadlines_wake_it_once_each() {
+        let mut s = on_floor("f1");
+        s.broadcasts = vec![broadcast("b1", BroadcastKind::Camera, "space", true)];
+        let mut o = Overlay::default();
+        let t0 = Instant::now();
+        o.update(&s, true, t0);
+        assert_eq!(o.wake_at(), None, "nothing to wait for");
+        let mut down = s.clone();
+        down.connected = false;
+        o.update(&down, true, t0);
+        assert_eq!(o.wake_at(), Some(t0 + GRACE));
+        assert_eq!(o.wake_at(), None, "asked for once");
+        // Woken at the deadline with no news: the viewers go.
+        o.update(&down, true, t0 + GRACE);
+        assert!(!o.visible());
+        // Back, and the office never resends the Broadcast: settled at the next deadline.
+        let back = t0 + GRACE * 2;
+        o.update(&s, true, back);
+        let mut ended = s.clone();
+        ended.broadcasts.clear();
+        o.update(&down, true, back + Duration::from_secs(1));
+        o.update(&ended, true, back + Duration::from_secs(2));
+        let at = o.wake_at().unwrap();
+        assert_eq!(at, back + Duration::from_secs(2) + GRACE);
+        assert!(o.visible(), "held while settling");
+        o.update(&ended, true, at);
+        assert!(!o.visible());
+        assert_eq!(o.wake_at(), None);
     }
 
     #[test]

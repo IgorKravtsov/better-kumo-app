@@ -120,7 +120,9 @@ phones; `kumo-app` is UI and glue.
     so one `WebRtcEngine` serves both: one libwebrtc factory and **one audio device module** (Broadcast audio is
     mixed and echo-cancelled with the call's), frames by `(peer, tag)` and the meetings' PCM taps (meetings name a
     Broadcast's chunks after the presenter, `meetings.rs`). Broadcast tracks
-    are peers `agora:camera:<census id>` / `agora:screen:<census id>` with the tags `cam-video`/`cam-audio`.
+    are peers `agora:camera:<generation>:<census id>` / `agora:screen:<generation>:<census id>` with the tags
+    `cam-video`/`cam-audio`; the generation is the viewer's client, so a retiring client's teardown cannot remove
+    its replacement's tracks. A viewer takes events only from the client generation it was made with.
     kumo-daily gained a recvonly transceiver (`add_recv_transceiver`), offers that keep recvonly directions
     (LiveKit's `OfferOptions::default()` sets the legacy `offerToReceive*: false`, which made them `inactive`), and
     group muting (`set_group_muted`).

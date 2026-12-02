@@ -2202,7 +2202,11 @@ impl App {
         let allowed = crate::calls::AVAILABLE && self.settings.watch_broadcasts;
         let wanted = match &mut self.screen {
             Screen::Main(m) => {
-                let Some(wanted) = m.broadcast.update(&m.office, allowed, Instant::now()) else {
+                let wanted = m.broadcast.update(&m.office, allowed, Instant::now());
+                if let Some(at) = m.broadcast.wake_at() {
+                    self.backend.calls.wake_broadcasts_at(&self.backend, at);
+                }
+                let Some(wanted) = wanted else {
                     return;
                 };
                 if !m.broadcast.visible() {

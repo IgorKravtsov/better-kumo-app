@@ -42,13 +42,10 @@ pub struct Calls {
     /// The last remote frame shown per tile (and `screen:<peer>`), to skip ones already shown.
     #[cfg(feature = "calls")]
     seen: Mutex<std::collections::HashMap<String, u64>>,
-    /// Broadcasts watched as Agora audience, by `crate::broadcast::Wanted::key`; dropping
-    /// one leaves its channel.
+    /// Broadcasts watched as Agora audience, by `crate::broadcast::Wanted::key`, with their
+    /// client's generation; dropping one leaves its channel.
     #[cfg(feature = "calls")]
-    broadcasts: Mutex<std::collections::HashMap<String, kumo_agora::Audience>>,
-    /// Numbers the Agora clients started, so an old one's late events are told apart.
-    #[cfg(feature = "calls")]
-    broadcast_generation: std::sync::atomic::AtomicU64,
+    broadcasts: Mutex<std::collections::HashMap<String, (u64, kumo_agora::Audience)>>,
     screen: std::sync::atomic::AtomicBool,
     /// A phone took the call over (the Relay's handoff); Kumo stays out until it gives it back.
     handed_off: std::sync::atomic::AtomicBool,
@@ -476,14 +473,23 @@ impl Calls {
 
     /// Watches these Broadcasts (joining their Agora channels as audience on the call's
     /// engine) and leaves any other.
-    pub fn sync_broadcasts(&self, backend: &Arc<Backend>, wanted: &[crate::broadcast::Wanted]) {
+    pub fn sync_broadcasts(&self, backend: &Arc<Backend>, watch: &[crate::broadcast::Watch]) {
         #[cfg(feature = "calls")]
         {
             let Ok(mut open) = self.broadcasts.lock() else {
                 return;
             };
-            open.retain(|key, _| wanted.iter().any(|w| &w.key == key));
-            for w in wanted {
+            open.retain(|key, (generation, _)| {
+                watch
+                    .iter()
+                    .any(|w| &w.wanted.key == key && w.generation == *generation)
+            });
+            for crate::broadcast::Watch {
+                wanted: w,
+                generation,
+            } in watch
+            {
+                let generation = *generation;
                 if open.contains_key(&w.key) {
                     continue;
                 }
@@ -492,13 +498,9 @@ impl Calls {
                     &w.channel.channel,
                     &w.channel.token,
                     &w.uid,
-                    crate::broadcast::peer_prefix(w.kind),
+                    &crate::broadcast::peer_prefix(w.kind, generation),
                 );
                 options.access_points.http = backend.http.clone();
-                let generation = self
-                    .broadcast_generation
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                    + 1;
                 let engine = self.engine(backend);
                 let _rt = backend.handle().enter();
                 let (audience, mut events) = kumo_agora::Audience::join(engine, options);
@@ -516,11 +518,27 @@ impl Calls {
                         }
                     }
                 });
-                open.insert(w.key.clone(), audience);
+                open.insert(w.key.clone(), (generation, audience));
             }
         }
         #[cfg(not(feature = "calls"))]
-        let _ = (backend, wanted);
+        let _ = (backend, watch);
+    }
+
+    /// Takes the office's state again at `at` (a Broadcast hold's deadline), news or not.
+    pub fn wake_broadcasts_at(&self, backend: &Arc<Backend>, at: web_time::Instant) {
+        #[cfg(feature = "calls")]
+        {
+            let weak = Arc::downgrade(backend);
+            backend.handle().spawn(async move {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+                if let Some(backend) = weak.upgrade() {
+                    backend.notify(Event::SpaceChanged);
+                }
+            });
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (backend, at);
     }
 
     /// Leaves one Broadcast, so the next [`Self::sync_broadcasts`] joins it again.

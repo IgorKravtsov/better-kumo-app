@@ -822,3 +822,49 @@ async fn a_lost_media_path_joins_again() {
         "{lost:?}"
     );
 }
+
+/// A viewer replaced by a new one (the app's next generation, its own peer prefix) on the same
+/// engine: the old client's teardown, after the new one's tracks arrived, leaves them alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retiring_clients_teardown_spares_its_replacement() {
+    let engine = Arc::new(FakeEngine::default());
+    let mut clients = Vec::new();
+    for prefix in ["agora:camera:1:", "agora:camera:2:"] {
+        let gw_log = Arc::new(Log::default());
+        let (gw_port, script) = gateway(gw_log.clone()).await;
+        let ap_port = access_points(gw_port, Arc::new(Log::default())).await;
+        let mut options = local_options(ap_port);
+        options.peer_prefix = prefix.into();
+        let (audience, mut events) = Audience::join(engine.clone(), options);
+        until(&mut events, |e| *e == AudienceEvent::Connected).await;
+        script
+            .send(Script::Event(
+                "on_add_audio_stream",
+                json!({"uid": "presenter", "uint_id": 99, "ssrcId": 2001}),
+            ))
+            .unwrap();
+        until_log(&engine.log, &format!("added {prefix}presenter cam-audio")).await;
+        clients.push((audience, events, script));
+    }
+    let (old, mut old_events, _old_script) = clients.remove(0);
+    old.leave();
+    until(
+        &mut old_events,
+        |e| matches!(e, AudienceEvent::Ended { reason } if reason == "left"),
+    )
+    .await;
+    // What the engine holds: added minus removed.
+    let mut live = std::collections::BTreeSet::new();
+    for l in engine.log.lines() {
+        if let Some(rest) = l.strip_prefix("added ") {
+            let mut it = rest.split(' ');
+            live.insert(format!("{} {}", it.next().unwrap(), it.next().unwrap()));
+        } else if let Some(rest) = l.strip_prefix("removed ") {
+            assert!(live.remove(rest), "{rest} was not there");
+        }
+    }
+    assert_eq!(
+        live.into_iter().collect::<Vec<_>>(),
+        ["agora:camera:2:presenter cam-audio"]
+    );
+}
