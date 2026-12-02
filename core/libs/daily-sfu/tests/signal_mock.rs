@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use daily_sfu::room::{RoomClient, RoomUrl};
+use daily_sfu::signal::client::Lookup;
 use daily_sfu::signal::proto::{self, TrackUpdate};
 use daily_sfu::signal::{SignalClient, SignalConfig, SignalError, SignalEvent};
 use futures_util::{SinkExt, StreamExt};
@@ -221,6 +222,7 @@ async fn signalling_joins_requests_keeps_alive_reconnects_and_leaves() {
         session_id: "me".into(),
         sig_authz: "authz-1".into(),
         presence: proto::local_presence("me", Some("Ada"), Some("entity-1"), false, false),
+        lookup: None,
     };
     let (client, mut events) = SignalClient::connect(config).await.unwrap();
     let SignalEvent::Joined(ack) = next_event(&mut events).await else {
@@ -333,6 +335,7 @@ async fn move_meeting_rejoins_the_new_worker_at_once() {
         session_id: "me".into(),
         sig_authz: "authz-1".into(),
         presence: proto::local_presence("me", Some("Ada"), None, false, false),
+        lookup: None,
     };
     let (client, mut events) = SignalClient::connect(config).await.unwrap();
     assert!(matches!(
@@ -370,6 +373,7 @@ async fn what_follows_the_ack_in_a_batch_is_not_lost() {
         session_id: "me".into(),
         sig_authz: "authz-1".into(),
         presence: proto::local_presence("me", Some("Ada"), None, false, false),
+        lookup: None,
     };
     let (client, mut events) = SignalClient::connect(config).await.unwrap();
     assert!(matches!(
@@ -386,4 +390,217 @@ async fn what_follows_the_ack_in_a_batch_is_not_lost() {
     assert!(presence.is_some());
     client.leave().await;
     server.await.unwrap();
+}
+
+fn config(uri: String, lookup: Option<Lookup>) -> SignalConfig {
+    SignalConfig {
+        wss_uri: uri,
+        mtg_str: "acme/Room1".into(),
+        session_id: "me".into(),
+        sig_authz: "authz-1".into(),
+        presence: proto::local_presence("me", Some("Ada"), None, false, false),
+        lookup,
+    }
+}
+
+/// daily-js's heartbeat: the presence, with `joinedAt` (the first ack's `serverTS`), right
+/// after the join and every 5 s after. Without it the server drops the session ~35 s in.
+#[tokio::test]
+async fn presence_heartbeat_carries_joined_at() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("ws://{}/w-1", listener.local_addr().unwrap());
+    let (beat_tx, beat_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener).await;
+        let join = recv_msg(&mut ws, "join-for-sig").await;
+        assert!(join["msgData"]["presence"].get("joinedAt").is_none());
+        send(
+            &mut ws,
+            json!({"msgStr": "sig-ack", "topology": "sfu", "serverTS": 1234,
+            "mtgSession": {"id": "m1"}}),
+        )
+        .await;
+        let first = recv_msg(&mut ws, "sig-presence").await;
+        let at = std::time::Instant::now();
+        assert_eq!(first["msgData"]["joinedAt"], 1234);
+        assert_eq!(first["msgData"]["name"], "Ada");
+        let second = recv_msg(&mut ws, "sig-presence").await;
+        assert_eq!(second["msgData"]["joinedAt"], 1234);
+        let gap = at.elapsed();
+        assert!(
+            gap >= Duration::from_secs(4) && gap <= Duration::from_secs(7),
+            "{gap:?}"
+        );
+        beat_tx.send(()).unwrap();
+        recv_msg(&mut ws, "close-connection").await;
+    });
+    let (client, mut events) = SignalClient::connect(config(uri, None)).await.unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        SignalEvent::Joined(_)
+    ));
+    tokio::time::timeout(Duration::from_secs(10), beat_rx)
+        .await
+        .expect("a second heartbeat")
+        .unwrap();
+    client.leave().await;
+    server.await.unwrap();
+}
+
+/// The server renews `sigAuthz` in a later `sig-ack`; `join-as-new-peer` and rejoins use the
+/// latest.
+#[tokio::test]
+async fn renewed_sig_authz_is_used_for_rejoins() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("ws://{}/w-1", listener.local_addr().unwrap());
+    let (renewed_tx, renewed_rx) = tokio::sync::oneshot::channel();
+    let (drop_tx, drop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener).await;
+        recv_msg(&mut ws, "join-for-sig").await;
+        send(
+            &mut ws,
+            json!({"msgStr": "sig-ack", "mtgSession": {"id": "m1"}, "sigAuthz": "authz-1"}),
+        )
+        .await;
+        send(&mut ws, json!({"msgStr": "sig-ack", "lTs": 1, "mtgSession": {"id": "m1"}, "sigAuthz": "authz-2"})).await;
+        renewed_tx.send(()).unwrap();
+        drop_rx.await.unwrap();
+        drop(ws);
+        let mut ws = accept(&listener).await;
+        let join = recv_msg(&mut ws, "join-for-sig").await;
+        assert_eq!(join["msgData"]["sigAuthz"], "authz-2");
+        assert!(join["msgData"]["presence"]["joinedAt"].is_u64());
+        send(
+            &mut ws,
+            json!({"msgStr": "sig-ack", "mtgSession": {"id": "m1"}}),
+        )
+        .await;
+        recv_msg(&mut ws, "close-connection").await;
+    });
+    let (client, mut events) = SignalClient::connect(config(uri, None)).await.unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        SignalEvent::Joined(_)
+    ));
+    renewed_rx.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while client.sig_authz() != "authz-2" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("renewed sigAuthz");
+    drop_tx.send(()).unwrap();
+    assert_eq!(next_event(&mut events).await, SignalEvent::Reconnecting);
+    assert!(matches!(
+        next_event(&mut events).await,
+        SignalEvent::Reconnected(_)
+    ));
+    client.leave().await;
+    server.await.unwrap();
+}
+
+/// Before a reconnect the room is looked up again (as daily-js's `retryFailedConnection`
+/// does): its worker and `sigAuthz` are used for the rejoin.
+#[tokio::test]
+async fn reconnects_look_the_room_up_again() {
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("ws://{}/w-1", first.local_addr().unwrap());
+    let moved = format!("ws://{}/w-2", second.local_addr().unwrap());
+    let base = format!("http://{}", http.local_addr().unwrap());
+    let answer = json!({"roomName": "Room1", "needToRequest": false, "sigAuthz": "authz-3",
+        "worker": {"workerId": "w-2", "wssUri": moved}});
+    let lookup = tokio::spawn(async move { http_once(&http, &answer.to_string()).await });
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&first).await;
+        recv_msg(&mut ws, "join-for-sig").await;
+        send(
+            &mut ws,
+            json!({"msgStr": "sig-ack", "mtgSession": {"id": "m1"}}),
+        )
+        .await;
+        drop(ws);
+        let mut ws = accept(&second).await;
+        let join = recv_msg(&mut ws, "join-for-sig").await;
+        assert_eq!(join["msgData"]["sigAuthz"], "authz-3");
+        send(
+            &mut ws,
+            json!({"msgStr": "sig-ack", "mtgSession": {"id": "m1"}}),
+        )
+        .await;
+        recv_msg(&mut ws, "close-connection").await;
+    });
+    let lookup_config = Lookup {
+        rooms: RoomClient::with_base(reqwest::Client::new(), base),
+        url: RoomUrl::parse("https://acme.daily.co/Room1").unwrap(),
+        token: "tok.en".into(),
+    };
+    let (client, mut events) = SignalClient::connect(config(uri, Some(lookup_config)))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        SignalEvent::Joined(_)
+    ));
+    assert_eq!(next_event(&mut events).await, SignalEvent::Reconnecting);
+    assert!(matches!(
+        next_event(&mut events).await,
+        SignalEvent::Reconnected(_)
+    ));
+    let request = lookup.await.unwrap();
+    assert!(request.contains("sessionId=me"), "{request}");
+    client.leave().await;
+    server.await.unwrap();
+}
+
+/// A server that acks every rejoin and closes it at once no longer accepts the session id:
+/// after a few such rejoins the client gives up (`Ended`) instead of looping forever.
+#[tokio::test]
+async fn a_refused_session_ends_instead_of_rejoining_forever() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("ws://{}/w-1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener).await;
+        recv_msg(&mut ws, "join-for-sig").await;
+        send(
+            &mut ws,
+            json!({"msgStr": "sig-ack", "mtgSession": {"id": "m1"}}),
+        )
+        .await;
+        drop(ws);
+        let mut rejoins = 0;
+        while let Ok(Ok((sock, _))) =
+            tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
+        {
+            let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+            recv_msg(&mut ws, "join-for-sig").await;
+            send(
+                &mut ws,
+                json!({"msgStr": "sig-ack", "mtgSession": {"id": "m1"}}),
+            )
+            .await;
+            let _ = ws.close(None).await;
+            rejoins += 1;
+        }
+        rejoins
+    });
+    let (_client, mut events) = SignalClient::connect(config(uri, None)).await.unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        SignalEvent::Joined(_)
+    ));
+    let ended = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(SignalEvent::Ended(reason)) = events.recv().await {
+                return reason;
+            }
+        }
+    })
+    .await
+    .expect("ended");
+    assert_eq!(ended, "the server refused the session");
+    assert_eq!(server.await.unwrap(), 3);
 }

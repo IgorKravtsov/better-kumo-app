@@ -27,6 +27,7 @@ use webrtc_engine::{
 
 use crate::room::{RoomClient, RoomError, RoomUrl};
 use crate::roster::{Participant, Roster};
+use crate::signal::client::Lookup;
 use crate::signal::proto::{self, soup, tags};
 use crate::signal::{SignalClient, SignalConfig, SignalError, SignalEvent};
 
@@ -212,6 +213,11 @@ impl DailyCall {
             session_id: session_id.clone(),
             sig_authz: info.sig_authz.clone().unwrap_or_default(),
             presence,
+            lookup: Some(Lookup {
+                rooms: rooms.clone(),
+                url: url.clone(),
+                token: options.token.clone(),
+            }),
         })
         .await
         .map_err(|e| JoinError::new("connection", e.to_string()))?;
@@ -237,7 +243,6 @@ impl DailyCall {
             screen: false,
             wanted: BTreeSet::new(),
             ice,
-            sig_authz: info.sig_authz.clone().unwrap_or_default(),
             sfu: None,
             events,
             transports: 0,
@@ -362,7 +367,6 @@ struct CallTask<E: MediaEngine> {
     screen: bool,
     wanted: BTreeSet<String>,
     ice: IceConfig,
-    sig_authz: String,
     sfu: Option<Sfu<E::Pc>>,
     events: mpsc::UnboundedSender<CallEvent>,
     /// Sets of transports made so far (see [`CallEvent::Stats`]).
@@ -476,10 +480,7 @@ impl<E: MediaEngine> CallTask<E> {
                     }
                 },
                 ev = signal_events.recv() => match ev {
-                    Some(SignalEvent::Joined(ack)) => {
-                        if let Some(authz) = ack.sig_authz {
-                            self.sig_authz = authz;
-                        }
+                    Some(SignalEvent::Joined(_)) => {
                         let _ = self.events.send(CallEvent::Joined { local_id: self.roster.local().id.clone() });
                         self.emit_participants();
                         if let Some(reason) = self.try_join_sfu(&mut sfu_retry).await {
@@ -523,9 +524,6 @@ impl<E: MediaEngine> CallTask<E> {
                         self.close_sfu();
                     }
                     Some(SignalEvent::Reconnected(ack)) => {
-                        if let Some(authz) = ack.sig_authz {
-                            self.sig_authz = authz;
-                        }
                         let _ = self.events.send(CallEvent::Reconnected);
                         // Also here: not every reconnect is announced by `Reconnecting` first.
                         sfu_retry = SfuRetry::default();
@@ -665,7 +663,7 @@ impl<E: MediaEngine> CallTask<E> {
             .signal
             .request(
                 soup::JOIN_AS_NEW_PEER,
-                json!({ "sigAuthz": self.sig_authz }),
+                json!({ "sigAuthz": self.signal.sig_authz() }),
             )
             .await?;
         let Some(engine) = self.engine.clone() else {

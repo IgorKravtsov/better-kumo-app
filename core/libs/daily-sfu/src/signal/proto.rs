@@ -199,6 +199,8 @@ pub struct Ack {
     pub sig_authz: Option<String>,
     pub presences: Vec<(String, Presence)>,
     pub l_ts: Option<u64>,
+    /// `serverTS`: the server clock (ms) when it sent the ack.
+    pub server_ts: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -318,6 +320,7 @@ fn classify(v: Value) -> Vec<Incoming> {
                     .map(str::to_string),
                 presences,
                 l_ts: v.get("lTs").and_then(Value::as_u64),
+                server_ts: v.get("serverTS").and_then(Value::as_u64),
             })]
         }
         SIG_PRESENCE => {

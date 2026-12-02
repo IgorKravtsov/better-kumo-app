@@ -704,6 +704,27 @@ bundle on 2026-12-01 while writing it; module names are the call machine's).
    `fullParticipantsCount`, `passiveCount`, `serverTS`, `clientSupportState`). **Keep-alive**: every 2 s, if nothing
    arrived for 1.9 s, the client sends `sig-ack {lTs: <ms>}` (the server echoes `lTs`); after 10 s of silence with an
    ack outstanding it drops the socket and rejoins after 500 ms; after 5 min with no traffic either way it leaves.
+   **Presence heartbeat (required; verified live 2026-12-02).** On the first `sig-ack` daily-js sets the local
+   `joinedAt` to the ack's `serverTS` (`setJoinedAt(getServerTS)` in `sigChannelConnect`), then
+   `sigChannelConnected` runs `_heartbeat` at once and every **5 s** (`mtgsEvtsHeartbeatInterval`): each beat sends
+   `sig-presence` with the full minimal presence (`maybeSendPresence({forceSend: true})`, so `joinedAt` included),
+   plus telemetry (`sig-logs`, and every ~15 s `sig-ks-row {table: "mtgs_evts", …}`; the telemetry is not needed). The
+   server forgets a participant whose last presence is older than ~30 s: about **35 s** after the last `sig-presence`
+   it closes the socket (a bare WebSocket Close, no code, no message before it) and from then on closes every rejoin
+   with that session id right after acking its `join-for-sig` (the socket lives ~0.2 s). A new session id is accepted
+   again (for another 35 s without heartbeats). Observed with a client that sent no presence after `join-for-sig`:
+   the close came 35–37 s after the join on every run, with or without `join-as-new-peer` and transports, alone on the
+   Floor and not. Remote daily-js also ignores a participant without `joinedAt` (no `participant-joined`). The official
+   app (captured 2026-12-02 over CDP, mic and camera off) sends per 2 s `sig-ack {lTs}`, per 5 s `sig-presence`
+   (`{id, rtcType, name (encodeURI'd, "Ihor%20Kravtsov"), user_id, joinedAt, browser, networkQualityState,
+   networkThreshold}`), per ~15 s `sig-ks-row`.
+   **`sigAuthz` renewal.** About every 30 s the server answers a keep-alive with a `sig-ack` that also carries a new
+   `sigAuthz` (JWT claims `s` session id, `m` meeting string, `o`, `ud`, `p` permissions, `iat`, `exp` = `iat` + 300 s);
+   daily-js stores every `sigAuthz` it gets (`updateSigAuthz`) and uses the latest for rejoins and `join-as-new-peer`.
+   **Reconnect** (`retryFailedConnection`): unless a `moveMeeting` named the worker, daily-js looks the room up again
+   first (same `sessionId` and token; the answer gives the worker and a fresh `sigAuthz`), then sends `join-for-sig`
+   with the last sent presence, the latest `sigAuthz`, the acked `mtgSession.id` and `topology`. After 10 min alone
+   in the meeting it sends `sig-reset-session {mtgSession: {id: <new uuid>}}`.
    (The earlier note about `PING{json}` / `PONG{json}` here was Sendbird's socket on the same page: Daily's bundles
    contain no PING/PONG.) Other server frames: `sig-batch {msgs: [...]}`, `sig-presence` (`from` = the peer,
    msgData = their presence, `"sig-disconnect"` or null when they left, `leftReason`), `sig-msg` (app messages),
