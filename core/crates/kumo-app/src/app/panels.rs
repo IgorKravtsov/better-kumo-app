@@ -1,0 +1,174 @@
+//! The side panels, the status menu, reactions and the Floor chat.
+
+use web_time::Instant;
+
+use iced::Task;
+use kumo_core::ClientOp;
+use kumo_core::space::SessionChat;
+use kumo_core::ws::SessionChatData;
+
+use super::{App, MapMenu, Message, Screen, SessionLine};
+
+impl App {
+    pub(super) fn update_panels(&mut self, message: Message) -> Task<Message> {
+        let backend = self.backend.clone();
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        match message {
+            Message::TogglePeople => {
+                let open = !m.people_panel.value();
+                m.people_panel.go_mut(open, Instant::now());
+            }
+            Message::ToggleSection(section) if !m.collapsed.remove(&section) => {
+                m.collapsed.insert(section);
+            }
+            Message::ToggleStatus(anchor) => {
+                let open = !m.status_open() || m.status_anchor != anchor;
+                if open && !m.status_open() {
+                    // The message to edit starts as the one set now.
+                    m.status_message = m
+                        .office
+                        .me()
+                        .map(|p| p.status_message.clone())
+                        .unwrap_or_default();
+                }
+                m.status_anchor = anchor;
+                m.map_menu = None;
+                m.status_menu.go_mut(open, Instant::now());
+            }
+            Message::ToggleChat => {
+                let open = !m.chat_panel.value();
+                m.chat_panel.go_mut(open, Instant::now());
+            }
+            Message::CloseConversation => {
+                m.conversation.go_mut(false, Instant::now());
+                m.thread_panel.go_mut(false, Instant::now());
+            }
+            Message::OpenSettings => {
+                if self.settings.join_calls && crate::calls::AVAILABLE {
+                    self.audio_devices = self.backend.calls.devices(&self.backend);
+                }
+                m.status_menu.go_mut(false, Instant::now());
+                m.settings_dialog.go_mut(true, Instant::now());
+                let name = backend.session().and_then(|s| s.display_name);
+                m.account.open(&m.office, name.as_deref());
+            }
+            Message::CloseSettings => {
+                m.settings_dialog.go_mut(false, Instant::now());
+                // Closing the dialog drops an unsaved theme and puts the chosen one back.
+                if self.theme_editor.take().is_some() {
+                    crate::theme::set_tokens(crate::themes::resolve(
+                        &self.settings.theme,
+                        &self.settings.custom_themes,
+                        self.system_dark,
+                    ));
+                    m.redraw_map();
+                }
+            }
+            Message::ToggleMapMenu(menu) => {
+                m.map_menu = if m.map_menu == Some(menu) {
+                    None
+                } else {
+                    Some(menu)
+                };
+                if m.map_menu == Some(MapMenu::Reactions) {
+                    m.emote_query.clear();
+                }
+            }
+            Message::StatusNote(s) => m.status_message = s,
+            Message::SetStatus(availability) => {
+                backend.send(ClientOp::SetUserStatus(crate::status_note::user_change(
+                    availability,
+                    &m.status_message,
+                )));
+                m.status_menu.go_mut(false, Instant::now());
+            }
+            Message::StatusMenuSave => {
+                let current = m.office.me().map(|p| p.availability.clone());
+                let availability =
+                    crate::status_note::availability(current.as_deref().unwrap_or(""));
+                return self.update_main(Message::SetStatus(availability));
+            }
+            Message::QuickStatus { availability, note } => {
+                let current = m
+                    .office
+                    .me()
+                    .map(|p| p.status_message.clone())
+                    .unwrap_or_default();
+                let (change, open) = crate::status_note::shortcut(availability, &current);
+                backend.send(ClientOp::SetUserStatus(change));
+                if note {
+                    m.status_menu.go_mut(false, Instant::now());
+                    m.status_note = Some(open);
+                    return iced::widget::operation::focus(crate::status_note::INPUT);
+                }
+            }
+            Message::StatusNoteInput(s) => {
+                if let Some(n) = m.status_note.as_mut() {
+                    n.draft = s;
+                }
+            }
+            Message::StatusNoteSave => {
+                if let Some(n) = m.status_note.take() {
+                    backend.send(ClientOp::SetUserStatus(n.change()));
+                }
+            }
+            Message::StatusNoteClose => m.status_note = None,
+            Message::Emote(emoji) => backend.send(ClientOp::Emote { emoji }),
+            Message::EmoteQuery(q) => m.emote_query = q,
+            Message::EmoteGroup(i) => {
+                m.emote_group = i;
+                m.emote_query.clear();
+            }
+            Message::CloseMenus => m.close_menus(Instant::now()),
+            Message::Side(side) => m.side = side,
+            Message::SessionDraft(s) => m.session_draft = s,
+            Message::SessionPublic(public) => m.session_public = public,
+            Message::SessionSend => {
+                let text = m.session_draft.trim().to_string();
+                if text.is_empty() {
+                    return Task::none();
+                }
+                let map = &m.office.map;
+                let mut participants: Vec<String> = map
+                    .in_earshot()
+                    .iter()
+                    .map(|a| crate::bridge::uid_of(&m.office, a))
+                    .filter(|u| !u.is_empty())
+                    .collect();
+                participants.sort();
+                participants.dedup();
+                let (range, zone_id, chat) = if m.session_public {
+                    ("space", None, SessionChat::Public)
+                } else {
+                    (
+                        "nearby",
+                        map.me().and_then(|me| me.zone_id.clone()),
+                        SessionChat::Nearby,
+                    )
+                };
+                backend.send(ClientOp::Chat(SessionChatData {
+                    message: text.clone(),
+                    range: range.into(),
+                    participant_ids: if m.session_public {
+                        Vec::new()
+                    } else {
+                        participants
+                    },
+                    zone_id,
+                }));
+                m.session.push(SessionLine {
+                    chat,
+                    sender: "You".into(),
+                    text,
+                    at: kumo_core::platform::now_ms() as i64,
+                    mine: true,
+                });
+                m.session_draft.clear();
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}

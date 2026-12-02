@@ -1,0 +1,457 @@
+//! Events from the backend: the office, the call and the chat.
+
+use std::collections::HashSet;
+
+use web_time::Instant;
+
+use iced::{Point, Task};
+use kumo_core::ClientOp;
+use kumo_core::chat::ChatEvent;
+use kumo_core::space::{SessionChat, SpaceUpdate};
+use kumo_core::ws::{JoinData, Position};
+
+use super::{App, Message, PasswordPrompt, PromptKind, Screen, SessionLine, walk_log};
+use crate::backend::Event;
+use crate::sound::Sound;
+
+/// `KUMO_START_FLOOR=<Floor name>`: enter that Floor instead of the home spot (for test copies
+/// of Kumo kept away from colleagues).
+fn start_floor() -> Option<String> {
+    std::env::var("KUMO_START_FLOOR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
+impl App {
+    pub(super) fn on_backend(&mut self, event: Event) -> Task<Message> {
+        match event {
+            Event::SpaceChanged => {
+                let Some(snapshot) = self.backend.space_snapshot() else {
+                    return Task::none();
+                };
+                let Screen::Main(m) = &mut self.screen else {
+                    return Task::none();
+                };
+                let floor_changed =
+                    m.office.map.current_floor_id() != snapshot.map.current_floor_id();
+                let layout_changed = floor_changed
+                    || !std::sync::Arc::ptr_eq(&m.office.map.zones, &snapshot.map.zones)
+                    || !std::sync::Arc::ptr_eq(&m.office.map.furniture, &snapshot.map.furniture)
+                    || !std::sync::Arc::ptr_eq(&m.office.map.floors, &snapshot.map.floors);
+                let was_ready = m.office.connected && m.office.me().is_some();
+                if walk_log()
+                    && let (Some(before), Some(me)) = (m.office.map.me(), snapshot.map.me())
+                    && (me.x, me.y) != (before.x, before.y)
+                {
+                    let since_walk = m.walk_sent.map(|sent| sent.elapsed());
+                    eprintln!(
+                        "walk: server moved me {:.0} px, {:?} after the last move, {:?} after the click",
+                        ((me.x - before.x).powi(2) + (me.y - before.y).powi(2)).sqrt(),
+                        m.walk_moved.map(|t| t.elapsed()),
+                        since_walk,
+                    );
+                    m.walk_moved = Some(Instant::now());
+                    m.walk_sent = None;
+                }
+                m.office = snapshot;
+                let ready = m.office.connected && m.office.me().is_some();
+                if !m.office.connected {
+                    m.account.calendar.forget_sent();
+                }
+                let calendar_now = ready && !was_ready;
+                if !m.office.connected {
+                    m.entered = false;
+                } else if let Some(floor) = m.office.map.current_floor_id() {
+                    m.entered = true;
+                    m.last_floor = Some(floor.to_string());
+                    if let Some(zone_id) = m.invite_zone.take() {
+                        self.backend.send(ClientOp::Command(
+                            kumo_core::ws::Command::NavigateToZone { zone_id },
+                        ));
+                    }
+                } else if !m.entered && !m.office.map.floors.is_empty() {
+                    // Enter the office as the web client does: the last Floor after a
+                    // reconnect, else the home spot, else the first Floor.
+                    let uid = m.office.self_uid.clone().unwrap_or_default();
+                    let start = start_floor().and_then(|name| {
+                        m.office
+                            .map
+                            .floors
+                            .iter()
+                            .find(|f| f.name.eq_ignore_ascii_case(&name))
+                            .map(|f| f.id.clone())
+                    });
+                    // Only for the first entry: a reconnect keeps the Floor you walked to.
+                    let target = match (&m.last_floor, start) {
+                        (None, Some(f)) => Some((f, None)),
+                        (Some(f), _) if m.office.map.floors.iter().any(|x| &x.id == f) => {
+                            Some((f.clone(), None))
+                        }
+                        _ => m.office.map.entry_point(&uid),
+                    };
+                    if let Some((floor, spot)) = target {
+                        m.entered = true;
+                        self.backend.send(ClientOp::Join(JoinData {
+                            room_name: Some(floor),
+                            destination: spot.and_then(|(x, y)| Position::new(x, y).ok()),
+                            ..JoinData::default()
+                        }));
+                    }
+                }
+                // New people appear where they are; known ones glide (see `on_frame`).
+                let here: HashSet<&str> =
+                    m.office.map.avatars_here().map(|a| a.id.as_str()).collect();
+                m.positions.retain(|id, _| here.contains(id.as_str()));
+                m.glides.retain(|id| here.contains(id));
+                for a in m.office.map.avatars_here() {
+                    m.positions
+                        .entry(a.id.clone())
+                        .or_insert(Point::new(a.x as f32, a.y as f32));
+                }
+                if floor_changed {
+                    m.positions.clear();
+                    m.glides.clear();
+                    m.floor_ready = false;
+                    m.floor_since = Instant::now();
+                    m.walk_target = None;
+                    m.follow_me = true;
+                }
+                if let Some(pending) = &m.pending_join
+                    && m.office.map.current_floor_id() == Some(pending.floor.as_str())
+                {
+                    // Arrived: now walk (Go to someone on another Floor).
+                    if let Some(op) = m.pending_join.take().and_then(|p| p.then) {
+                        self.backend.send(op);
+                    }
+                    if m.password
+                        .as_ref()
+                        .is_some_and(|p| m.office.map.current_floor_id() == Some(p.floor.as_str()))
+                    {
+                        m.password = None;
+                    }
+                }
+                if let Some(me) = m.office.map.me()
+                    && let Some((target, _)) = m.walk_target
+                    && Point::new(me.x as f32, me.y as f32).distance(target) < 60.0
+                {
+                    m.walk_target = None;
+                }
+                if m.follow_me
+                    && let Some(me) = m.office.map.me()
+                    && floor_changed
+                {
+                    m.camera.center = Point::new(me.x as f32, me.y as f32);
+                }
+                if layout_changed {
+                    m.redraw_map();
+                }
+                self.join_call_when_ready();
+                let images = self.want_office_images();
+                if calendar_now {
+                    return Task::batch([
+                        images,
+                        Task::done(Message::Account(crate::account::Msg::CalendarTick)),
+                    ]);
+                }
+                return images;
+            }
+            Event::CallChanged => {
+                let before: HashSet<String> = self.others_in_call();
+                self.call = self.backend.calls.view();
+                // As the official app: someone entering or leaving your earshot rings while
+                // Kumo is in the background.
+                if !self.focused && self.call.phase == kumo_core::call::CallPhase::Joined {
+                    let now = self.others_in_call();
+                    if now.difference(&before).next().is_some() {
+                        self.chime(Sound::RangeEnter, self.settings.sound_range);
+                    } else if before.difference(&now).next().is_some() {
+                        self.chime(Sound::RangeLeave, self.settings.sound_range);
+                    }
+                }
+                self.mark_call_tiles();
+                self.update_videos();
+            }
+            Event::CallProblem(problem) => {
+                self.notify("Camera".into(), problem, false);
+                self.call = self.backend.calls.view();
+            }
+            Event::Space(SpaceUpdate::OpenApp { furniture_id }) => {
+                return self.app_pushed(furniture_id);
+            }
+            Event::Space(SpaceUpdate::Cursors(updates)) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.present.pointers.apply(updates, Instant::now());
+                }
+            }
+            Event::Space(SpaceUpdate::Stamp(stamp)) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.present.pointers.stamp(stamp, Instant::now());
+                }
+            }
+            Event::Recording(news) => return self.on_recording(news),
+            Event::Broadcast {
+                key,
+                generation,
+                event,
+            } => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.broadcast.on_event(&key, generation, event);
+                }
+            }
+            Event::Space(update) => self.on_space(update),
+            Event::Chat(event) => return self.on_chat(event),
+        }
+        Task::none()
+    }
+
+    fn on_space(&mut self, update: SpaceUpdate) {
+        match update {
+            SpaceUpdate::Sound { data, sender_name } => {
+                let who = sender_name.unwrap_or_else(|| "Someone".into());
+                match data["notificationType"].as_str() {
+                    Some("nudge") => self.chime(Sound::Nudge, self.settings.sound_nudges),
+                    Some("doorKnock") => self.chime(Sound::Knock, self.settings.sound_knocks),
+                    Some("doorOpen") => self.chime(Sound::DoorOpen, self.settings.sound_doors),
+                    Some("doorClose") => self.chime(Sound::DoorClose, self.settings.sound_doors),
+                    _ => {}
+                }
+                match data["notificationType"].as_str() {
+                    Some("nudge") if self.settings.notify_nudges => {
+                        self.notify(format!("{who} nudged you"), String::new(), true);
+                        if self.focused {
+                            crate::notify::show(&format!("{who} nudged you"), "");
+                        }
+                    }
+                    Some("doorKnock") => {
+                        if let Screen::Main(m) = &mut self.screen {
+                            let person = kumo_core::space::session::sender_ids(&data)
+                                .next()
+                                .unwrap_or_default()
+                                .to_string();
+                            let text = |k: &str| data[k].as_str().map(String::from);
+                            let kind = PromptKind::Knock {
+                                zone: text("zoneId"),
+                                wall: text("wallSegmentId"),
+                            };
+                            m.push_prompt(kind, person, who.clone());
+                        }
+                        if self.settings.notify_nudges {
+                            self.notify(format!("{who} knocked on the Door"), String::new(), false);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            SpaceUpdate::FollowRequest {
+                requester_id,
+                sender_name,
+            } => {
+                let who = sender_name.unwrap_or_else(|| "Someone".into());
+                if let Screen::Main(m) = &mut self.screen {
+                    m.push_prompt(PromptKind::Follow, requester_id, who.clone());
+                }
+                self.notify(
+                    format!("{who} requested you to follow"),
+                    String::new(),
+                    false,
+                );
+            }
+            SpaceUpdate::SessionMessage {
+                chat,
+                sender_id,
+                sender_name,
+                text,
+            } => {
+                let sender = sender_name.unwrap_or_else(|| "Someone".into());
+                self.chime(Sound::Message, self.settings.sound_floor_chat);
+                if let Screen::Main(m) = &mut self.screen {
+                    m.session.push(SessionLine {
+                        chat,
+                        sender: sender.clone(),
+                        text: text.clone(),
+                        at: kumo_core::platform::now_ms() as i64,
+                        mine: false,
+                    });
+                    if m.session.len() > 500 {
+                        m.session.drain(..100);
+                    }
+                }
+                let title = match chat {
+                    SessionChat::Public => format!("{sender} in Public Chat"),
+                    SessionChat::Nearby => format!("{sender} nearby"),
+                    SessionChat::Private => format!("{sender} (private)"),
+                };
+                if self.focused || self.backend.is_demo() {
+                    let (avatar_url, space, floor) = match &self.screen {
+                        Screen::Main(m) => (
+                            m.office
+                                .person(&sender_id)
+                                .map(|p| p.avatar_url.clone())
+                                .unwrap_or_default(),
+                            m.space.name.clone(),
+                            m.office.map.current_floor_id().map(str::to_owned),
+                        ),
+                        _ => Default::default(),
+                    };
+                    let place = match chat {
+                        SessionChat::Public => "Public Chat",
+                        SessionChat::Nearby => "Nearby",
+                        SessionChat::Private => "Private",
+                    };
+                    // Office avatars are loaded already.
+                    let note = crate::cards::Note {
+                        target: crate::cards::Target::Floor {
+                            chat,
+                            space,
+                            floor,
+                            sender: sender_id.clone(),
+                        },
+                        sender_id,
+                        sender_name: sender,
+                        avatar_url,
+                        place: Some(place.into()),
+                        preview: crate::cards::preview(&text, None, |_| None),
+                    };
+                    self.cards.push(note, Instant::now());
+                } else {
+                    crate::notify::show(&title, &text);
+                }
+            }
+            SpaceUpdate::FloorEntry { message } => {
+                // As in the official app: no chime on a busy Floor.
+                let few = matches!(&self.screen, Screen::Main(m) if m.office.map.avatars_here().count() < 30);
+                self.chime(Sound::Enter, self.settings.sound_enter && few);
+                if self.settings.notify_floor_entries {
+                    self.notify(message, String::new(), true);
+                }
+            }
+            SpaceUpdate::Broadcast {
+                kind, sender_name, ..
+            } => {
+                let who = sender_name.unwrap_or_else(|| "Someone".into());
+                let what = match kind {
+                    kumo_core::space::BroadcastKind::Screen => "is presenting",
+                    kumo_core::space::BroadcastKind::Camera => "is broadcasting",
+                };
+                let body = if !crate::calls::AVAILABLE {
+                    "Watch it in the Kumospace app."
+                } else if self.settings.watch_broadcasts {
+                    "Kumo shows it over the map."
+                } else {
+                    "Turn on Watch Broadcasts in Settings to see it here."
+                };
+                self.notify(format!("{who} {what}"), body.into(), true);
+            }
+            SpaceUpdate::AccessRequest { name, .. } => {
+                let admin = matches!(&self.screen, Screen::Main(m) if kumo_core::admin::is_admin(m.office.my_role()));
+                if admin {
+                    self.chime(Sound::Knock, self.settings.sound_knocks);
+                    self.notify(
+                        format!("{name} is asking to join"),
+                        "Let them in from People.".into(),
+                        true,
+                    );
+                }
+            }
+            SpaceUpdate::Notice(text) => self.toast(text, ""),
+            SpaceUpdate::HostMuted => {
+                // The web client turns the microphone off without a word; Kumo says why.
+                self.backend.calls.set_mic(false);
+                let room = match &self.screen {
+                    Screen::Main(m) => m.office.map.me().and_then(|me| {
+                        let zone = m.office.map.zones.get(me.zone_id.as_ref()?)?;
+                        zone.mute_on_enter.then(|| zone.name.clone())
+                    }),
+                    _ => None,
+                };
+                match room {
+                    Some(name) => self.toast(
+                        "You were muted",
+                        format!("{name} mutes people as they enter. Turn your mic on when you want to talk."),
+                    ),
+                    None => self.toast("You were muted", "A host turned your microphone off."),
+                }
+            }
+            SpaceUpdate::Error { code, message } => {
+                let password = matches!(
+                    code.as_str(),
+                    "ROOM_PASSWORD_REQUIRED" | "ROOM_PASSWORD_INCORRECT"
+                );
+                if password
+                    && let Screen::Main(m) = &mut self.screen
+                    && let Some(floor) = m.pending_join.as_ref().map(|p| p.floor.clone())
+                {
+                    m.password = Some(PasswordPrompt {
+                        floor,
+                        draft: String::new(),
+                        wrong: code == "ROOM_PASSWORD_INCORRECT",
+                    });
+                    return;
+                }
+                let body = if message.is_empty() { code } else { message };
+                self.toast("Kumospace", body);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_chat(&mut self, event: ChatEvent) -> Task<Message> {
+        match event {
+            ChatEvent::ChannelsChanged => {
+                let channels = self.backend.with_chat(|c| c.channels().unwrap_or_default());
+                if let (Screen::Main(m), Some(channels)) = (&mut self.screen, channels) {
+                    m.channels = channels;
+                    if m.self_id.is_empty()
+                        && let Some(id) = self.backend.with_chat(|c| c.self_id())
+                    {
+                        m.self_id = id;
+                    }
+                }
+                return self.want_chat_images();
+            }
+            ChatEvent::MessagesChanged { channel_url } => {
+                let is_open = matches!(&self.screen, Screen::Main(m) if m.open.as_deref() == Some(channel_url.as_str()));
+                if is_open {
+                    self.reload_messages();
+                    return self.want_chat_images();
+                }
+            }
+            ChatEvent::Typing {
+                channel_url,
+                user_names,
+            } => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.typing.insert(channel_url, user_names);
+                }
+            }
+            ChatEvent::Connection(state) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.connection = state;
+                }
+            }
+            ChatEvent::Incoming(msg) => {
+                let watching = self.focused
+                    && matches!(&self.screen, Screen::Main(m) if m.chat_panel.value() && m.conversation.value() && m.open.as_deref() == Some(msg.channel_url.as_str()));
+                let direct = matches!(
+                    msg.category,
+                    kumo_core::chat::ChannelCategory::Direct
+                        | kumo_core::chat::ChannelCategory::Group
+                );
+                let wanted = (direct && self.settings.notify_messages)
+                    || (msg.mentions_me && self.settings.notify_mentions);
+                if !watching {
+                    if msg.mentions_me {
+                        self.chime(Sound::Mention, self.settings.sound_mentions);
+                    } else {
+                        self.chime(Sound::Message, direct && self.settings.sound_direct);
+                    }
+                }
+                if wanted && !watching {
+                    return self.message_card(&msg);
+                }
+            }
+            ChatEvent::Error(_) => {}
+        }
+        Task::none()
+    }
+}

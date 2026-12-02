@@ -1,0 +1,265 @@
+//! The map: the camera, walking, Floors, Doors and the people on them.
+
+use web_time::Instant;
+
+use iced::{Point, Size, Task};
+use kumo_core::ClientOp;
+use kumo_core::ws::{Command, JoinData, Position};
+
+use super::{App, Main, Message, PromptChoice, PromptKind, Screen, SideTab, walk_log};
+use crate::ui::map::MapEvent;
+
+impl App {
+    pub(super) fn update_map(&mut self, message: Message) -> Task<Message> {
+        let backend = self.backend.clone();
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        match message {
+            Message::Map(event) => match event {
+                MapEvent::Zoom {
+                    factor,
+                    anchor,
+                    size,
+                } => {
+                    m.camera.zoom_at(size, anchor, factor);
+                    self.settings.zoom = m.camera.zoom;
+                    m.redraw_map();
+                }
+                MapEvent::Pan(delta) => {
+                    m.follow_me = false;
+                    m.camera.center -= delta * (1.0 / m.camera.zoom);
+                    m.redraw_map();
+                }
+                MapEvent::Walk(p) => {
+                    if let Ok(pos) = Position::new(f64::from(p.x).round(), f64::from(p.y).round()) {
+                        backend.send(ClientOp::Command(Command::Destination(pos)));
+                        if walk_log() {
+                            eprintln!("walk: destination sent");
+                            m.walk_sent = Some(Instant::now());
+                        }
+                        m.walk_target = Some((p, Instant::now()));
+                        m.follow_me = true;
+                    }
+                }
+                MapEvent::Door { zone, wall } => {
+                    return self.update_main(Message::ToggleDoor(zone, wall));
+                }
+                MapEvent::Furniture(id) => {
+                    return self.update(Message::Build(crate::build::Msg::Interact(id)));
+                }
+                MapEvent::Build(action) => {
+                    return self.update(Message::Build(crate::build::Msg::Map(action)));
+                }
+                MapEvent::Person(id) => {
+                    m.selected_person = Some(id);
+                    m.side = SideTab::People;
+                    if !m.people_panel.value() {
+                        m.people_panel.go_mut(true, Instant::now());
+                    }
+                }
+            },
+            Message::ZoomBy(factor) => {
+                let mut goal = m.camera_goal.unwrap_or(m.camera);
+                goal.zoom_at(Size::new(1.0, 1.0), Point::new(0.5, 0.5), factor);
+                m.camera_goal = Some(goal);
+                self.settings.zoom = goal.zoom;
+                self.settings.save(&backend.data_dir);
+            }
+            Message::CenterOnMe => {
+                m.follow_me = true;
+                if let Some(me) = m.office.map.me() {
+                    let mut goal = m.camera_goal.unwrap_or(m.camera);
+                    goal.center = Point::new(me.x as f32, me.y as f32);
+                    m.camera_goal = Some(goal);
+                }
+            }
+            Message::ChangeFloor(floor_id) => {
+                m.map_menu = None;
+                m.join_floor(&backend, floor_id, None, None);
+            }
+            Message::SelectPerson(id) => m.selected_person = id,
+            Message::PeopleQuery(q) => m.people_query = q,
+            Message::GoTo(id) => {
+                let my_floor = m.office.map.current_floor_id().map(str::to_owned);
+                if let Some(mut ops) = m.office.join_person_op(&id, my_floor.as_deref()) {
+                    m.follow_me = true;
+                    let walk = ops.pop();
+                    match ops.pop() {
+                        // Another Floor: enter it, then walk once there.
+                        Some(ClientOp::Join(JoinData {
+                            room_name: Some(floor),
+                            ..
+                        })) => m.join_floor(&backend, floor, None, walk),
+                        _ => walk.into_iter().for_each(|op| backend.send(op)),
+                    }
+                }
+            }
+            Message::Follow(id) => {
+                backend.send(ClientOp::Command(Command::FollowUser { user_id: id }));
+                m.follow_me = true;
+            }
+            Message::RequestFollow(id) => {
+                let name = m.office.person(&id).map(|p| p.name.clone());
+                backend.send(ClientOp::RequestFollow { user_id: id });
+                self.toast(
+                    format!("Asked {} to follow you", name.unwrap_or_default()),
+                    "",
+                );
+            }
+            Message::StopFollowing(id) => {
+                backend.send(ClientOp::Command(Command::StopFollowing { user_id: id }));
+            }
+            Message::RemoveFollower(id) => {
+                backend.send(ClientOp::Command(Command::RemoveFollower { user_id: id }));
+            }
+            Message::ToggleDoor(zone, wall) => {
+                if let Some((op, knock)) = m.door_op(&zone, &wall) {
+                    backend.send(op);
+                    if knock {
+                        self.toast("You knocked on the Door", "");
+                    }
+                }
+            }
+            Message::ToggleMyDoor => {
+                let door = m
+                    .office
+                    .map
+                    .my_door()
+                    .map(|(z, w)| (z.id.clone(), w.id.clone()));
+                if let Some((zone, wall)) = door {
+                    return self.update_main(Message::ToggleDoor(zone, wall));
+                }
+            }
+            // The hand shows as the server echoes it: a flip in this copy of the office would be
+            // replaced by the next snapshot from the backend and flicker back until then.
+            Message::ToggleHand => {
+                if let Some(me) = m.office.map.me() {
+                    backend.send(ClientOp::SetHandRaised {
+                        is_hand_raised: !me.hand_raised,
+                    });
+                }
+            }
+            Message::Prompt(id, choice) => {
+                let Some(i) = m.prompts.iter().position(|p| p.id == id) else {
+                    return Task::none();
+                };
+                let prompt = m.prompts.remove(i);
+                match (choice, &prompt.kind) {
+                    (PromptChoice::Accept, PromptKind::Follow) => {
+                        backend.send(ClientOp::Command(Command::FollowUser {
+                            user_id: prompt.person,
+                        }));
+                        m.follow_me = true;
+                    }
+                    (PromptChoice::Accept, PromptKind::Knock { zone, wall }) => {
+                        if let Some((op, _)) = knocked_door(m, zone.as_deref(), wall.as_deref())
+                            .and_then(|(z, w)| m.door_op(&z, &w))
+                            .filter(|(op, _)| matches!(op, ClientOp::OpenDoor(_)))
+                        {
+                            backend.send(op);
+                        }
+                    }
+                    (PromptChoice::Accept, PromptKind::Meeting { target, .. }) => {
+                        if let Some(target) = target.clone() {
+                            self.go_to_meeting(target);
+                        }
+                    }
+                    (PromptChoice::Message, _) if !prompt.uid.is_empty() => {
+                        return self.update_main(Message::OpenDirect(prompt.uid));
+                    }
+                    _ => {}
+                }
+            }
+            Message::PasswordDraft(s) => {
+                if let Some(p) = &mut m.password {
+                    p.draft = s;
+                }
+            }
+            Message::SubmitPassword => {
+                let Some(p) = m.password.as_mut() else {
+                    return Task::none();
+                };
+                if p.draft.is_empty() || p.floor.is_empty() {
+                    return Task::none();
+                }
+                p.wrong = false;
+                let pending = m.pending_join.clone();
+                backend.send(ClientOp::Join(JoinData {
+                    room_name: Some(p.floor.clone()),
+                    destination: pending.as_ref().and_then(|j| j.destination),
+                    password: Some(std::mem::take(&mut p.draft)),
+                    ..JoinData::default()
+                }));
+            }
+            Message::CancelPassword => {
+                m.password = None;
+                m.pending_join = None;
+            }
+            Message::GoHome => {
+                let uid = m.office.self_uid.clone().unwrap_or_default();
+                let home = m.office.map.spawn_homes.get(&uid).cloned();
+                match home {
+                    Some(h) => {
+                        let spot = Position::new(h.x, h.y).ok();
+                        m.follow_me = true;
+                        if m.office.map.current_floor_id() == Some(h.floor_id.as_str()) {
+                            if let Some(p) = spot {
+                                backend.send(ClientOp::Command(Command::Destination(p)));
+                            }
+                        } else {
+                            m.join_floor(&backend, h.floor_id, spot, None);
+                        }
+                    }
+                    None => self.toast("No Home set", "Set one in the Kumospace app."),
+                }
+            }
+            Message::FindPeople => {
+                m.side = SideTab::People;
+                if !m.people_panel.value() {
+                    m.people_panel.go_mut(true, Instant::now());
+                }
+            }
+            Message::ToggleMiniMap => {
+                self.settings.show_minimap = !self.settings.show_minimap;
+                self.settings.save(&backend.data_dir);
+            }
+            Message::MiniMapJump(world) => {
+                m.follow_me = false;
+                let mut goal = m.camera_goal.unwrap_or(m.camera);
+                goal.center = world;
+                m.camera_goal = Some(goal);
+            }
+            Message::ToggleShortcuts => m.shortcuts_open = !m.shortcuts_open,
+            Message::Nudge(id) => {
+                backend.send(ClientOp::Nudge {
+                    user_id: id.clone(),
+                });
+                let name = m
+                    .office
+                    .person(&id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                self.toast(format!("You nudged {name}"), "");
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}
+
+/// The Door a knock was on: the frame's, else the room I am in (a knock prompt offers
+/// "Open Door" only for my own room, as the web client does).
+fn knocked_door(m: &Main, zone: Option<&str>, wall: Option<&str>) -> Option<(String, String)> {
+    let map = &m.office.map;
+    let mine = map.me()?.zone_id.clone()?;
+    if zone.is_some_and(|z| z != mine) {
+        return None;
+    }
+    let room = map.zones.get(&mine)?;
+    let wall = wall
+        .filter(|w| room.walls.iter().any(|x| x.door && x.id == *w))
+        .map(String::from)
+        .or_else(|| room.door().map(|w| w.id.clone()))?;
+    Some((mine, wall))
+}

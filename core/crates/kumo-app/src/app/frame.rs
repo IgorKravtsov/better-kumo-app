@@ -1,0 +1,89 @@
+//! The animation frame and the slower tick.
+
+use std::time::Duration;
+
+use web_time::Instant;
+
+use iced::Point;
+
+use super::{App, Screen};
+use crate::chat_state::ThreadMode;
+use crate::ui::map::Camera;
+
+const TOAST_TTL: Duration = Duration::from_secs(6);
+/// How fast the camera glides to a goal (per second).
+const CAMERA_EASE: f32 = 12.0;
+
+impl App {
+    pub(super) fn on_frame(&mut self, now: Instant) {
+        self.toasts
+            .retain(|t| t.anim.value() || t.anim.is_animating(now));
+        self.cards.sweep(now);
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        if !m.thread_panel.value()
+            && !m.thread_panel.is_animating(now)
+            && m.thread
+                .as_ref()
+                .is_some_and(|t| t.mode == ThreadMode::Panel)
+        {
+            m.thread = None;
+        }
+        if !m.conversation.value()
+            && !m.conversation.is_animating(now)
+            && let Some(url) = m.open.take()
+        {
+            self.backend.with_chat(|c| c.close(&url));
+        }
+        let dt = m
+            .last_frame
+            .map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.1));
+        m.last_frame = Some(now);
+        for a in m.office.map.avatars_here() {
+            let target = Point::new(a.x as f32, a.y as f32);
+            let shown = m.glides.at(&a.id, target, now);
+            m.positions.insert(a.id.clone(), shown);
+        }
+        if let Some(goal) = m.camera_goal {
+            // Ease toward the goal; a fresh goal (another click) just retargets.
+            let k = 1.0 - (-CAMERA_EASE * dt).exp();
+            let zoom = m.camera.zoom + (goal.zoom - m.camera.zoom) * k;
+            let center = m.camera.center + (goal.center - m.camera.center) * k;
+            let done = (zoom - goal.zoom).abs() < 0.0005 && center.distance(goal.center) < 0.5;
+            m.camera = if done { goal } else { Camera { center, zoom } };
+            if done {
+                m.camera_goal = None;
+            }
+            m.redraw_map();
+        }
+        if m.follow_me
+            && let Some(me) = m.office.map.me()
+            && let Some(p) = m.positions.get(&me.id).copied()
+            && p != m.camera.center
+        {
+            match &mut m.camera_goal {
+                Some(goal) => goal.center = p,
+                None => m.camera.center = p,
+            }
+            m.redraw_map();
+        }
+    }
+
+    pub(super) fn tick(&mut self) {
+        let now = Instant::now();
+        for t in &mut self.toasts {
+            if t.anim.value() && now - t.at >= TOAST_TTL {
+                t.anim.go_mut(false, now);
+            }
+        }
+        self.cards.tick(now);
+        self.cards.sweep(now);
+        if let Screen::Main(m) = &mut self.screen
+            && m.walk_target
+                .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(15))
+        {
+            m.walk_target = None;
+        }
+    }
+}

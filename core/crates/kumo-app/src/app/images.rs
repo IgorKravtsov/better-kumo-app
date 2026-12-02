@@ -1,0 +1,139 @@
+//! Pictures to load: the office's sprites and avatars, the chat's photos and GIFs.
+
+use iced::Task;
+
+use super::{App, FLOOR_WAIT, Main, Message, Screen};
+use crate::images::{Key as ImageKey, Loaded, Shape};
+use crate::ui;
+
+fn office_image_keys(m: &Main) -> Vec<ImageKey> {
+    let mut keys = ui::map::wanted_images(&m.office.map);
+    keys.extend(m.build.wanted_images());
+    keys.extend(
+        m.office
+            .people
+            .values()
+            .map(|p| ui::map::avatar_key(&p.avatar_url)),
+    );
+    keys
+}
+
+impl App {
+    /// Shows the Floor once every picture it draws is in (or failed), or after [`FLOOR_WAIT`].
+    pub(super) fn check_floor_ready(&mut self) {
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        if m.floor_ready || m.office.map.current_floor().is_none() {
+            return;
+        }
+        let loaded = ui::map::wanted_images(&m.office.map)
+            .iter()
+            .all(|k| k.url.is_empty() || self.images.settled(k));
+        if loaded || m.floor_since.elapsed() >= FLOOR_WAIT {
+            m.floor_ready = true;
+            m.redraw_map();
+        }
+    }
+
+    pub(crate) fn load_images(&mut self, keys: Vec<ImageKey>) -> Task<Message> {
+        let missing = self.images.missing(keys);
+        Task::batch(missing.into_iter().map(|key| {
+            let loader = self.images.loader();
+            let k = key.clone();
+            Task::perform(loader.load(key), move |r| {
+                Message::ImageLoaded(k.clone(), r)
+            })
+        }))
+    }
+
+    pub(super) fn want_office_images(&mut self) -> Task<Message> {
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let keys = office_image_keys(m);
+        self.load_images(keys)
+    }
+
+    pub(super) fn want_chat_images(&mut self) -> Task<Message> {
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        // The office's too: the Floor is drawn from a cache that does not mark its sprites as
+        // used, so a chat-only request could evict sprites that are on screen.
+        let mut keys: Vec<ImageKey> = office_image_keys(m);
+        for card in &self.cards.list {
+            keys.push(ui::map::avatar_key(&card.note.avatar_url));
+        }
+        for c in &m.channels {
+            for member in c.members.iter().filter(|x| x.user_id != m.self_id).take(1) {
+                keys.push(ui::map::avatar_key(&member.profile_url));
+            }
+        }
+        if !m.composer.gifs.open {
+            self.images.drop_shape(ui::chat::GIF_PREVIEW);
+        }
+        if m.composer.gifs.open {
+            keys.extend(m.composer.gifs.found.iter().map(|g| ImageKey {
+                url: g.preview_url.clone(),
+                shape: ui::chat::GIF_PREVIEW,
+            }));
+        }
+        let rows = m
+            .messages
+            .iter()
+            .chain(m.thread.iter().flat_map(|t| t.messages.iter()));
+        for msg in rows {
+            keys.push(ui::map::avatar_key(&msg.sender_avatar));
+            if let Some(url) = ui::chat::image_url(msg) {
+                keys.push(ImageKey {
+                    url: self
+                        .backend
+                        .chat()
+                        .map(|c| c.authorized_file_url(&url))
+                        .unwrap_or(url),
+                    shape: ui::chat::PHOTO,
+                });
+            }
+            if crate::video_preview::SUPPORTED
+                && let Some(url) = crate::video_preview::video_url(msg)
+            {
+                keys.push(ImageKey {
+                    url: self
+                        .backend
+                        .chat()
+                        .map(|c| c.authorized_file_url(&url))
+                        .unwrap_or(url),
+                    shape: crate::video_preview::FRAME,
+                });
+            }
+            for url in kumo_core::chat::markdown::parse(&msg.text).images {
+                keys.push(ImageKey {
+                    url,
+                    shape: ui::chat::PHOTO,
+                });
+            }
+        }
+        self.load_images(keys)
+    }
+
+    pub(super) fn image_loaded(&mut self, key: ImageKey, result: Result<Loaded, String>) {
+        let sprite = matches!(key.shape, Shape::Fit { .. });
+        self.images.finish(key, result);
+        self.check_floor_ready();
+        if let Screen::Main(m) = &self.screen
+            && sprite
+        {
+            m.redraw_map();
+        }
+    }
+
+    /// Redraws (each GIF picks its frame from the clock), and loads the frames of a
+    /// stopped GIF drawn moving again.
+    pub(super) fn gif_tick(&mut self) -> Task<Message> {
+        if self.images.take_reload() {
+            return self.want_chat_images();
+        }
+        Task::none()
+    }
+}

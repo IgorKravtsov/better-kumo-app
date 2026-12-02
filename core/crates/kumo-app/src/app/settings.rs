@@ -1,0 +1,183 @@
+//! Themes, the avatar look and Settings' switches.
+
+use iced::Task;
+
+use super::{App, Message, Screen, SettingKey, ThemeDraft};
+
+impl App {
+    pub(super) fn apply_theme(&self) {
+        let tokens = match self.theme_editor.as_ref().and_then(ThemeDraft::base) {
+            Some(base) => crate::theme::Tokens::derive(base),
+            None => crate::themes::resolve(
+                &self.settings.theme,
+                &self.settings.custom_themes,
+                self.system_dark,
+            ),
+        };
+        crate::theme::set_tokens(tokens);
+        if let Screen::Main(m) = &self.screen {
+            // Labels on the map are drawn in theme colours.
+            m.redraw_map();
+        }
+    }
+
+    pub(super) fn on_settings_msg(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Look(change) => {
+                let before = crate::look::get().corner_pct();
+                self.settings.avatar.apply(change);
+                crate::look::set(&self.settings.avatar);
+                self.settings.save(&self.backend.data_dir);
+                let corner = crate::look::get().corner_pct();
+                if let Screen::Main(m) = &self.screen {
+                    m.redraw_map();
+                }
+                if corner != before {
+                    // Avatar textures are pre-masked: drop the old corner, load the new one
+                    // (from the disk cache).
+                    self.images.keep_avatars(corner);
+                    return Task::batch([self.want_office_images(), self.want_chat_images()]);
+                }
+            }
+            Message::SelectTheme(id) => {
+                self.settings.theme = id;
+                self.settings.save(&self.backend.data_dir);
+                self.apply_theme();
+            }
+            Message::NewTheme => {
+                let n = self.settings.custom_themes.len() + 1;
+                self.theme_editor = Some(ThemeDraft::from_tokens(
+                    None,
+                    format!("My theme {n}"),
+                    &crate::theme::t(),
+                ));
+                self.apply_theme();
+            }
+            Message::EditTheme(id) => {
+                if let Some(c) = self.settings.custom_themes.iter().find(|c| c.id == id) {
+                    self.theme_editor = Some(ThemeDraft {
+                        id: Some(c.id.clone()),
+                        name: c.name.clone(),
+                        dark: c.dark,
+                        colors: [
+                            c.background.clone(),
+                            c.surface.clone(),
+                            c.text.clone(),
+                            c.accent.clone(),
+                        ],
+                    });
+                    self.apply_theme();
+                }
+            }
+            Message::DeleteTheme(id) => {
+                self.settings.custom_themes.retain(|c| c.id != id);
+                if self.settings.theme == id {
+                    self.settings.theme = crate::themes::SYSTEM.into();
+                }
+                self.settings.save(&self.backend.data_dir);
+                self.apply_theme();
+            }
+            Message::DraftName(name) => {
+                if let Some(d) = &mut self.theme_editor {
+                    d.name = name;
+                }
+            }
+            Message::DraftDark(dark) => {
+                if let Some(d) = &mut self.theme_editor {
+                    // Switching light/dark starts from that side's defaults, keeping the accent.
+                    let accent = d.colors[3].clone();
+                    let base = if dark {
+                        crate::theme::DARK
+                    } else {
+                        crate::theme::LIGHT
+                    };
+                    *d = ThemeDraft::from_tokens(d.id.clone(), d.name.clone(), &base);
+                    d.colors[3] = accent;
+                }
+                self.apply_theme();
+            }
+            Message::DraftColor(slot, value) => {
+                if let Some(d) = &mut self.theme_editor
+                    && slot < 4
+                {
+                    d.colors[slot] = value;
+                }
+                self.apply_theme();
+            }
+            Message::SaveTheme => {
+                if let Some(d) = self.theme_editor.take()
+                    && let Some(base) = d.base()
+                {
+                    let id =
+                        d.id.unwrap_or_else(|| crate::themes::new_id(&self.settings.custom_themes));
+                    let name = if d.name.trim().is_empty() {
+                        "My theme".to_string()
+                    } else {
+                        d.name.trim().to_string()
+                    };
+                    let theme = crate::themes::CustomTheme::from_base(id.clone(), name, base);
+                    match self.settings.custom_themes.iter_mut().find(|c| c.id == id) {
+                        Some(existing) => *existing = theme,
+                        None => self.settings.custom_themes.push(theme),
+                    }
+                    self.settings.theme = id;
+                    self.settings.save(&self.backend.data_dir);
+                }
+                self.apply_theme();
+            }
+            Message::CancelTheme => {
+                self.theme_editor = None;
+                self.apply_theme();
+            }
+            Message::SystemTheme(mode) => {
+                self.system_dark = !matches!(mode, iced::theme::Mode::Light);
+                self.apply_theme();
+            }
+            Message::ToggleSetting(key) => {
+                let s = &mut self.settings;
+                let flag = match key {
+                    SettingKey::Messages => &mut s.notify_messages,
+                    SettingKey::Mentions => &mut s.notify_mentions,
+                    SettingKey::Nudges => &mut s.notify_nudges,
+                    SettingKey::FloorEntries => &mut s.notify_floor_entries,
+                    SettingKey::Names => &mut s.show_names,
+                    SettingKey::RoomNames => &mut s.show_rooms,
+                    SettingKey::Calls => &mut s.join_calls,
+                    SettingKey::CloseToTray => &mut s.close_to_tray,
+                    SettingKey::DoubleClickWalk => &mut s.double_click_to_walk,
+                    SettingKey::Shortcuts => &mut s.keyboard_shortcuts,
+                    SettingKey::MiniMap => &mut s.show_minimap,
+                    SettingKey::PlaceCard => &mut s.show_place,
+                    SettingKey::Sounds => &mut s.sounds,
+                    SettingKey::SoundDirect => &mut s.sound_direct,
+                    SettingKey::SoundMentions => &mut s.sound_mentions,
+                    SettingKey::SoundFloorChat => &mut s.sound_floor_chat,
+                    SettingKey::SoundNudges => &mut s.sound_nudges,
+                    SettingKey::SoundKnocks => &mut s.sound_knocks,
+                    SettingKey::SoundEnter => &mut s.sound_enter,
+                    SettingKey::SoundDoors => &mut s.sound_doors,
+                    SettingKey::SoundRange => &mut s.sound_range,
+                    SettingKey::SoundRecording => &mut s.sound_recording,
+                    SettingKey::Broadcasts => &mut s.watch_broadcasts,
+                };
+                *flag = !*flag;
+                s.save(&self.backend.data_dir);
+                if key == SettingKey::Broadcasts {
+                    self.sync_broadcasts();
+                }
+                if key == SettingKey::Calls {
+                    if self.settings.join_calls {
+                        self.join_call_when_ready();
+                    } else {
+                        self.backend.calls.leave();
+                        self.call = Default::default();
+                    }
+                    self.sync_broadcasts();
+                    self.sync_call();
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}

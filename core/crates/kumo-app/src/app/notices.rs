@@ -1,0 +1,247 @@
+//! Toasts, message cards and system notifications.
+
+use web_time::Instant;
+
+use iced::Task;
+use kumo_core::chat::OutgoingMessage;
+use kumo_core::space::SessionChat;
+
+use super::{App, Message, Screen, SideTab, Toast};
+use crate::anim;
+use crate::ui;
+
+impl App {
+    pub(crate) fn toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        self.next_toast += 1;
+        let now = Instant::now();
+        self.toasts.push(Toast {
+            id: self.next_toast,
+            title: title.into(),
+            body: body.into(),
+            at: now,
+            anim: anim::toggle(false, anim::QUICK).go(true, now),
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub(crate) fn notify(&mut self, title: String, body: String, toast: bool) {
+        if !self.focused {
+            crate::notify::show(&title, &body);
+        } else if toast {
+            self.toast(title, body);
+        }
+    }
+
+    /// Someone wrote to you: a card at the top right while Kumo is in front, a system
+    /// notification (a click opens the conversation) while it is not.
+    pub(super) fn message_card(&mut self, msg: &kumo_core::chat::IncomingMessage) -> Task<Message> {
+        use kumo_core::chat::ChannelCategory;
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let row = self
+            .backend
+            .with_chat(|c| c.store().message(&msg.channel_url, msg.message_id).ok())
+            .flatten()
+            .flatten();
+        let channel = m.channels.iter().find(|c| c.url == msg.channel_url);
+        let member = |id: &str| {
+            channel
+                .and_then(|c| c.members.iter().find(|x| x.user_id == id))
+                .filter(|x| !x.nickname.trim().is_empty())
+        };
+        let name_of = |id: &str| {
+            member(id)
+                .map(|x| x.nickname.clone())
+                .or_else(|| m.office.person(id).map(|p| p.name.clone()))
+        };
+        let text = row.as_ref().map_or(msg.text.as_str(), |r| r.text.as_str());
+        let file = row.as_ref().filter(|r| r.kind == "FILE");
+        let preview = crate::cards::preview(text, file, name_of);
+        let direct = msg.category == ChannelCategory::Direct;
+        if !self.focused && !self.backend.is_demo() {
+            let title = if direct {
+                msg.sender_name.clone()
+            } else {
+                format!("{} in {}", msg.sender_name, msg.channel_title)
+            };
+            crate::notify::show_conversation(&title, &preview, &msg.channel_url);
+            return Task::none();
+        }
+        let avatar_url = [
+            row.as_ref().map(|r| r.sender_avatar.clone()),
+            member(&msg.sender_id).map(|x| x.profile_url.clone()),
+            m.office
+                .person(&msg.sender_id)
+                .map(|p| p.avatar_url.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|u| !u.is_empty())
+        .unwrap_or_default();
+        let sender_name = if msg.sender_name.trim().is_empty() {
+            name_of(&msg.sender_id).unwrap_or_else(|| "Someone".into())
+        } else {
+            msg.sender_name.clone()
+        };
+        let place = (!direct).then(|| match msg.category {
+            ChannelCategory::Channel => format!("#{}", msg.channel_title),
+            _ => msg.channel_title.clone(),
+        });
+        self.show_card(crate::cards::Note {
+            target: crate::cards::Target::Chat {
+                channel_url: msg.channel_url.clone(),
+                parent_id: msg.parent_id,
+            },
+            sender_id: msg.sender_id.clone(),
+            sender_name,
+            avatar_url,
+            place,
+            preview,
+        })
+    }
+
+    fn show_card(&mut self, note: crate::cards::Note) -> Task<Message> {
+        self.cards.push(note, Instant::now());
+        self.want_chat_images()
+    }
+
+    pub(super) fn on_card(&mut self, msg: crate::cards::Msg) -> Task<Message> {
+        use crate::cards::{Msg, Reply, Target};
+        let now = Instant::now();
+        match msg {
+            Msg::Dismiss(id) | Msg::Cancel(id) => self.cards.dismiss(id, now),
+            Msg::Hover(id, on) => self.cards.hover(id, on, now),
+            Msg::Edit(id, action) => self.cards.edit_reply(id, action),
+            Msg::Reply(id) => {
+                if self.cards.start_reply(id) {
+                    return iced::widget::operation::focus(ui::cards::reply_id(id));
+                }
+            }
+            Msg::Open(id) => {
+                let Some(target) = self.cards.get(id).map(|c| c.note.target.clone()) else {
+                    return Task::none();
+                };
+                self.cards.dismiss(id, now);
+                match target {
+                    Target::Chat {
+                        channel_url,
+                        parent_id,
+                    } => {
+                        let open = self.update_main(Message::OpenChannel(channel_url));
+                        return match parent_id {
+                            Some(p) => {
+                                // In the side panel: its parent may be older than the loaded page,
+                                // where an inline thread would have no row to sit under.
+                                Task::batch([open, self.update_main(Message::OpenThreadPanel(p))])
+                            }
+                            None => open,
+                        };
+                    }
+                    Target::Floor { chat, .. } => {
+                        if let Screen::Main(m) = &mut self.screen {
+                            m.side = SideTab::Talk;
+                            if !m.people_panel.value() {
+                                m.people_panel.go_mut(true, now);
+                            }
+                            if chat != SessionChat::Private {
+                                m.session_public = chat == SessionChat::Public;
+                            }
+                        }
+                    }
+                }
+            }
+            Msg::GoTo(id) => {
+                let Some(sender) = self.cards.get(id).map(|c| c.note.sender_id.clone()) else {
+                    return Task::none();
+                };
+                self.cards.dismiss(id, now);
+                return self.update_main(Message::GoTo(sender));
+            }
+            Msg::Send(id) => match self.cards.submit(id, now) {
+                Some(Reply {
+                    target:
+                        Target::Chat {
+                            channel_url,
+                            parent_id,
+                        },
+                    text,
+                }) => {
+                    let Some(engine) = self.backend.chat() else {
+                        self.toast("Reply not sent", "Chat is not connected.");
+                        return Task::none();
+                    };
+                    return Task::perform(
+                        self.backend.run(async move {
+                            engine
+                                .send(OutgoingMessage {
+                                    channel_url,
+                                    text,
+                                    files: Vec::new(),
+                                    parent_id,
+                                })
+                                .await
+                                .map_err(|e| e.to_string())
+                        }),
+                        Message::ChatDone,
+                    );
+                }
+                Some(Reply {
+                    target:
+                        Target::Floor {
+                            chat,
+                            space,
+                            floor,
+                            sender,
+                        },
+                    text,
+                }) => {
+                    let Screen::Main(m) = &mut self.screen else {
+                        return Task::none();
+                    };
+                    // See cards::Target::Floor.
+                    let same_place = m.space.name == space
+                        && m.office.map.current_floor_id().map(str::to_owned) == floor;
+                    let sender_near = chat != SessionChat::Nearby
+                        || m.office.map.in_earshot().iter().any(|a| a.id == sender);
+                    if !same_place || !sender_near {
+                        if m.session_draft.trim().is_empty() {
+                            m.session_draft = text;
+                            m.session_public = chat == SessionChat::Public;
+                        } else {
+                            m.session_draft = format!("{}\n{text}", m.session_draft.trim_end());
+                        }
+                        m.side = SideTab::Talk;
+                        self.toast(
+                            "Reply not sent",
+                            "You are not where the message reached you anymore: your reply is in the Floor chat to check before sending.",
+                        );
+                        return Task::none();
+                    }
+                    // The Floor chat's own send, with the reply as its text; the draft and
+                    // Public/Nearby choice you had stay.
+                    let draft = std::mem::replace(&mut m.session_draft, text);
+                    let public =
+                        std::mem::replace(&mut m.session_public, chat == SessionChat::Public);
+                    let task = self.update_main(Message::SessionSend);
+                    if let Screen::Main(m) = &mut self.screen {
+                        m.session_draft = draft;
+                        m.session_public = public;
+                    }
+                    return task;
+                }
+                None => {}
+            },
+        }
+        Task::none()
+    }
+
+    pub(super) fn dismiss_toast(&mut self, id: u64) {
+        let now = Instant::now();
+        if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
+            t.anim.go_mut(false, now);
+        }
+    }
+}
