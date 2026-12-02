@@ -100,6 +100,17 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
     assert_eq!(produced.rtp_parameters.codecs[0].mime_type, "video/VP8");
     assert!(produced.rtp_parameters.encodings[0].ssrc.is_some());
     assert_eq!(connects.0.lock().unwrap().len(), 1);
+    // `create_offer` leaves `offerToReceive*` unset: the send transport's offer still only sends.
+    let directions = |d: &str| -> Vec<String> {
+        d.lines()
+            .filter(|l| {
+                ["a=sendonly", "a=recvonly", "a=sendrecv", "a=inactive"].contains(&l.trim())
+            })
+            .map(|l| l.trim().to_string())
+            .collect()
+    };
+    let sent = kumo_daily::transport::PeerConnection::local_description(send.pc()).unwrap();
+    assert_eq!(directions(&sent), ["a=sendonly"], "{sent}");
 
     // Receive audio and video (plus the probator).
     let mut recv = RecvTransport::new(
@@ -112,6 +123,11 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
     let v = recv.consume(&device, &video, &connects).await.unwrap();
     assert!(matches!(a.track, Some(MediaStreamTrack::Audio(_))));
     assert!(matches!(v.track, Some(MediaStreamTrack::Video(_))));
+    let received = kumo_daily::transport::PeerConnection::local_description(recv.pc()).unwrap();
+    assert!(
+        directions(&received).iter().all(|d| d == "a=recvonly"),
+        "{received}"
+    );
     engine.remote_track_added("peer-a", "cam-video", v.track.unwrap());
     recv.stop(&v.local_id).await.unwrap();
     engine.remote_track_removed("peer-a", "cam-video");

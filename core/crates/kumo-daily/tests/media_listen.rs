@@ -145,6 +145,30 @@ async fn meetings_hear_a_remote_microphone_at_16khz() {
         "in order"
     );
 
+    // Silenced in the call (a Broadcast's camera presenter): the tap still hears them.
+    engine.set_audio_rules(false, ["peer-anna".to_string()].into_iter().collect());
+    let _ = engine.take_heard();
+    let mut silenced = Vec::new();
+    for _ in 0..50 {
+        engine.listen(true);
+        silenced.extend(engine.take_heard());
+        if silenced
+            .iter()
+            .any(|c| c.samples.iter().any(|&s| s.abs() > 1_000))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        silenced
+            .iter()
+            .any(|c| c.samples.iter().any(|&s| s.abs() > 1_000)),
+        "a disabled track still reaches the tap: {} chunks",
+        silenced.len()
+    );
+    engine.set_audio_rules(false, Default::default());
+
     engine.listen(false);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(engine.capturing(), 0);
