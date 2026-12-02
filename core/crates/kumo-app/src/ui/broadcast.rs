@@ -96,9 +96,12 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
             .width(WIDTH)
             .style(theme::popover(1.0)),
     );
-    let (x, y) = m
-        .broadcast
-        .place((map.width, map.height), (WIDTH, HEIGHT), 16.0, 64.0);
+    let (x, y) = m.broadcast.place(
+        (map.width, map.height),
+        (WIDTH, HEIGHT),
+        16.0,
+        (64.0, ABOVE_DOCK, TOOLBAR),
+    );
     Some(
         container(body)
             .width(Length::Fill)
@@ -111,6 +114,11 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
             .into(),
     )
 }
+
+/// The map's view buttons on the right (12 margin, 38 buttons, 8 gap), which stay usable.
+const TOOLBAR: f32 = 58.0;
+/// Clear of the dock at the bottom (14 margin, 62 dock, 14 gap).
+const ABOVE_DOCK: f32 = 90.0;
 
 /// Dragging the window.
 #[derive(Debug, Clone, Copy, PartialEq)]

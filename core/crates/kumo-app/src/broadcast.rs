@@ -270,13 +270,21 @@ impl Overlay {
         self.drag = None;
     }
 
-    /// The window's place in a map of `map` size, for a window of `size`: top right plus the
-    /// offset, kept inside the map with `margin` around. `(left, top)`.
-    pub fn place(&self, map: (f32, f32), size: (f32, f32), margin: f32, top: f32) -> (f32, f32) {
-        let max_x = (map.0 - size.0 - margin).max(margin);
+    /// The window's place in a map of `map` size, for a window of `size`: centred above the
+    /// dock (`bottom` clear of the map's bottom), as the Kumospace app shows it, plus where it
+    /// was dragged; kept inside the map with `margin` around, below `top` and left of `right`
+    /// (the map's buttons). `(left, top)`.
+    pub fn place(
+        &self,
+        map: (f32, f32),
+        size: (f32, f32),
+        margin: f32,
+        (top, bottom, right): (f32, f32, f32),
+    ) -> (f32, f32) {
+        let max_x = (map.0 - size.0 - right).max(margin);
         let max_y = (map.1 - size.1 - margin).max(top);
-        let x = (map.0 - size.0 - margin + self.offset.0).clamp(margin, max_x);
-        let y = (top + self.offset.1).clamp(top, max_y);
+        let x = ((map.0 - size.0) / 2.0 + self.offset.0).clamp(margin, max_x);
+        let y = (map.1 - size.1 - bottom + self.offset.1).clamp(top, max_y);
         (x, y)
     }
 }
@@ -430,10 +438,11 @@ mod tests {
     #[test]
     fn dragging_moves_it_and_it_stays_inside_the_map() {
         let mut o = Overlay::default();
-        // Before any drag: top right.
+        let edges = (56.0, 90.0, 58.0);
+        // Before any drag: centred above the dock.
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, 56.0),
-            (664.0, 56.0)
+            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            (340.0, 450.0)
         );
         o.drag_to((5.0, 5.0));
         assert_eq!(o.offset, (0.0, 0.0));
@@ -450,19 +459,19 @@ mod tests {
         o.drag_end();
         assert!(!o.dragging());
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, 56.0),
-            (554.0, 116.0)
+            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            (230.0, 510.0)
         );
-        // Dragged far away: kept inside.
+        // Dragged far away: kept inside, and off the map's buttons.
         o.offset = (-5000.0, 5000.0);
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, 56.0),
+            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
             (16.0, 524.0)
         );
-        // A map smaller than the window: pinned to the top left margin.
+        o.offset = (5000.0, -5000.0);
         assert_eq!(
-            o.place((200.0, 100.0), (320.0, 260.0), 16.0, 56.0),
-            (16.0, 56.0)
+            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            (622.0, 56.0)
         );
     }
 }
