@@ -604,6 +604,92 @@ pub fn messages(url: &str) -> Vec<MessageRow> {
     ]
 }
 
+/// Messages that arrive a moment after the demo opens (`KUMO_DEMO_SHOW=cards`), for the
+/// message cards: a mention in a channel from someone on the Floor, a GIF in a direct message,
+/// a line in Public Chat and a longer direct message.
+pub fn incoming() -> Vec<crate::backend::Event> {
+    use crate::backend::Event;
+    use kumo_core::chat::{ChatEvent, IncomingMessage};
+    use kumo_core::space::{SessionChat, SpaceUpdate};
+    let channels = channels();
+    let chat = |url: &str, id: i64, sender: &str, name: &str, text: &str, mentions_me: bool| {
+        let channel = channels.iter().find(|c| c.url == url);
+        Event::Chat(ChatEvent::Incoming(IncomingMessage {
+            channel_url: url.into(),
+            channel_title: channel.map(|c| c.title.clone()).unwrap_or_default(),
+            category: channel.map_or(kumo_core::chat::ChannelCategory::Direct, |c| c.category()),
+            message_id: id,
+            parent_id: None,
+            created_at: kumo_core::http::now_ms() as i64,
+            sender_id: sender.into(),
+            sender_name: name.into(),
+            text: text.into(),
+            mentions_me,
+            channel_is_open: false,
+        }))
+    };
+    vec![
+        chat(
+            "demo-launch",
+            900,
+            "amy",
+            "Amy Lee",
+            &format!(
+                "{} can you **review** the [launch notes](https://example.com/notes) before 3?",
+                kumo_core::chat::markdown::mention_markup("user", SELF_ID, "You")
+            ),
+            true,
+        ),
+        chat(
+            "demo-avery",
+            901,
+            "a",
+            "Avery Quinn",
+            "![party](https://media.giphy.com/media/demo/giphy.gif)",
+            false,
+        ),
+        Event::Space(SpaceUpdate::SessionMessage {
+            chat: SessionChat::Public,
+            sender_id: "cleo".into(),
+            sender_name: Some("Cleo Park".into()),
+            text: "Pizza in the Lounge in 10 minutes 🍕".into(),
+        }),
+        chat(
+            "demo-sam",
+            902,
+            "c",
+            "Sam Okafor",
+            "Are you free for a quick call about the `kumo-app` release?\nIt's about the Windows build.",
+            false,
+        ),
+    ]
+}
+
+/// `KUMO_DEMO_SHOT=<file.png>` (with `KUMO_DEMO_SHOT_AFTER=<seconds>`, 6 by default): saves a
+/// picture of the demo's window, drawn by Kumo itself, so it needs no screen recording rights.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn screenshot<M: Send + 'static>(window: iced::window::Id) -> iced::Task<M> {
+    let (Some(path), Some(_)) = (std::env::var_os("KUMO_DEMO_SHOT"), dir()) else {
+        return iced::Task::none();
+    };
+    let after = std::env::var("KUMO_DEMO_SHOT_AFTER")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .unwrap_or(6.0);
+    iced::Task::perform(
+        crate::os::sleep(std::time::Duration::from_secs_f32(after)),
+        |_| (),
+    )
+    .then(move |_| iced::window::screenshot(window))
+    .then(move |shot| {
+        let saved =
+            image::RgbaImage::from_raw(shot.size.width, shot.size.height, shot.rgba.to_vec())
+                .map(|img| img.save(&path));
+        eprintln!("kumo: demo screenshot {:?}: {saved:?}", path);
+        iced::Task::none()
+    })
+}
+
 pub fn replies(url: &str, parent: i64) -> Vec<MessageRow> {
     let mut rows: Vec<MessageRow> = messages(url).into_iter().take(2).collect();
     for (i, r) in rows.iter_mut().enumerate() {

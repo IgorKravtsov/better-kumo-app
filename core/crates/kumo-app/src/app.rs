@@ -57,6 +57,8 @@ pub struct App {
     pub screen: Screen,
     pub toasts: Vec<Toast>,
     next_toast: u64,
+    /// Message cards at the top right (see `cards`).
+    pub cards: crate::cards::Cards,
     focused: bool,
     /// The system's appearance, for the "system" theme.
     system_dark: bool,
@@ -687,6 +689,7 @@ pub enum Message {
     Frame(Instant),
     Tick,
     DismissToast(u64),
+    Card(crate::cards::Msg),
     OpenUrl(String),
     ToggleSetting(SettingKey),
     // Office
@@ -888,6 +891,7 @@ impl App {
             screen: Screen::Loading,
             toasts: Vec::new(),
             next_toast: 0,
+            cards: crate::cards::Cards::default(),
             focused: true,
             system_dark: true,
             theme_editor: None,
@@ -1230,7 +1234,34 @@ impl App {
                 ]);
             }
             self.screen = Screen::Main(Box::new(main));
-            let calendar = Task::done(Message::Account(crate::account::Msg::CalendarTick));
+            let mut calendar = Task::done(Message::Account(crate::account::Msg::CalendarTick));
+            if show.contains("cards") {
+                // Messages arrive one by one; `cards-hold` keeps the cards for screenshots and
+                // `cards-reply` opens Reply on the newest.
+                let events = crate::demo::incoming();
+                let n = events.len() as u64;
+                let mut tasks = vec![calendar];
+                for (i, event) in events.into_iter().enumerate() {
+                    let at = Duration::from_millis(2000 + 700 * i as u64);
+                    tasks.push(Task::perform(crate::os::sleep(at), move |_| {
+                        Message::Backend(event)
+                    }));
+                }
+                let at = Duration::from_millis(2000 + 700 * n);
+                if show.contains("cards-hold") || show.contains("cards-reply") {
+                    for id in 1..=n {
+                        tasks.push(Task::perform(crate::os::sleep(at), move |_| {
+                            Message::Card(crate::cards::Msg::Hover(id, true))
+                        }));
+                    }
+                }
+                if show.contains("cards-reply") {
+                    tasks.push(Task::perform(crate::os::sleep(at), move |_| {
+                        Message::Card(crate::cards::Msg::Reply(n))
+                    }));
+                }
+                calendar = Task::batch(tasks);
+            }
             if let Some(y) = scroll {
                 return Task::batch([
                     calendar,
@@ -1376,6 +1407,183 @@ impl App {
         }
     }
 
+    /// Someone wrote to you: a card at the top right while Kumo is in front, a system
+    /// notification (a click opens the conversation) while it is not.
+    fn message_card(&mut self, msg: &kumo_core::chat::IncomingMessage) -> Task<Message> {
+        use kumo_core::chat::ChannelCategory;
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let row = self
+            .backend
+            .with_chat(|c| c.store().message(&msg.channel_url, msg.message_id).ok())
+            .flatten()
+            .flatten();
+        let channel = m.channels.iter().find(|c| c.url == msg.channel_url);
+        let member = |id: &str| {
+            channel
+                .and_then(|c| c.members.iter().find(|x| x.user_id == id))
+                .filter(|x| !x.nickname.trim().is_empty())
+        };
+        let name_of = |id: &str| {
+            member(id)
+                .map(|x| x.nickname.clone())
+                .or_else(|| m.office.person(id).map(|p| p.name.clone()))
+        };
+        let text = row.as_ref().map_or(msg.text.as_str(), |r| r.text.as_str());
+        let file = row.as_ref().filter(|r| r.kind == "FILE");
+        let preview = crate::cards::preview(text, file, name_of);
+        let direct = msg.category == ChannelCategory::Direct;
+        if !self.focused && !self.backend.is_demo() {
+            let title = if direct {
+                msg.sender_name.clone()
+            } else {
+                format!("{} in {}", msg.sender_name, msg.channel_title)
+            };
+            crate::notify::show_conversation(&title, &preview, &msg.channel_url);
+            return Task::none();
+        }
+        let avatar_url = [
+            row.as_ref().map(|r| r.sender_avatar.clone()),
+            member(&msg.sender_id).map(|x| x.profile_url.clone()),
+            m.office
+                .person(&msg.sender_id)
+                .map(|p| p.avatar_url.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|u| !u.is_empty())
+        .unwrap_or_default();
+        let sender_name = if msg.sender_name.trim().is_empty() {
+            name_of(&msg.sender_id).unwrap_or_else(|| "Someone".into())
+        } else {
+            msg.sender_name.clone()
+        };
+        let place = (!direct).then(|| match msg.category {
+            ChannelCategory::Channel => format!("#{}", msg.channel_title),
+            _ => msg.channel_title.clone(),
+        });
+        self.show_card(crate::cards::Note {
+            target: crate::cards::Target::Chat {
+                channel_url: msg.channel_url.clone(),
+                parent_id: msg.parent_id,
+            },
+            sender_id: msg.sender_id.clone(),
+            sender_name,
+            avatar_url,
+            place,
+            preview,
+        })
+    }
+
+    fn show_card(&mut self, note: crate::cards::Note) -> Task<Message> {
+        self.cards.push(note, Instant::now());
+        self.want_chat_images()
+    }
+
+    fn on_card(&mut self, msg: crate::cards::Msg) -> Task<Message> {
+        use crate::cards::{Msg, Reply, Target};
+        let now = Instant::now();
+        match msg {
+            Msg::Dismiss(id) | Msg::Cancel(id) => self.cards.dismiss(id, now),
+            Msg::Hover(id, on) => self.cards.hover(id, on, now),
+            Msg::Edit(id, action) => self.cards.edit_reply(id, action),
+            Msg::Reply(id) => {
+                if self.cards.start_reply(id) {
+                    return iced::widget::operation::focus(ui::cards::reply_id(id));
+                }
+            }
+            Msg::Open(id) => {
+                let Some(target) = self.cards.get(id).map(|c| c.note.target.clone()) else {
+                    return Task::none();
+                };
+                self.cards.dismiss(id, now);
+                match target {
+                    Target::Chat {
+                        channel_url,
+                        parent_id,
+                    } => {
+                        let open = self.update_main(Message::OpenChannel(channel_url));
+                        return match parent_id {
+                            Some(p) => {
+                                Task::batch([open, self.update_main(Message::OpenThread(p))])
+                            }
+                            None => open,
+                        };
+                    }
+                    Target::Floor(chat) => {
+                        if let Screen::Main(m) = &mut self.screen {
+                            m.side = SideTab::Talk;
+                            if !m.people_panel.value() {
+                                m.people_panel.go_mut(true, now);
+                            }
+                            if chat != SessionChat::Private {
+                                m.session_public = chat == SessionChat::Public;
+                            }
+                        }
+                    }
+                }
+            }
+            Msg::GoTo(id) => {
+                let Some(sender) = self.cards.get(id).map(|c| c.note.sender_id.clone()) else {
+                    return Task::none();
+                };
+                self.cards.dismiss(id, now);
+                return self.update_main(Message::GoTo(sender));
+            }
+            Msg::Send(id) => match self.cards.submit(id, now) {
+                Some(Reply {
+                    target:
+                        Target::Chat {
+                            channel_url,
+                            parent_id,
+                        },
+                    text,
+                }) => {
+                    let Some(engine) = self.backend.chat() else {
+                        self.toast("Reply not sent", "Chat is not connected.");
+                        return Task::none();
+                    };
+                    return Task::perform(
+                        self.backend.run(async move {
+                            engine
+                                .send(OutgoingMessage {
+                                    channel_url,
+                                    text,
+                                    files: Vec::new(),
+                                    parent_id,
+                                })
+                                .await
+                                .map_err(|e| e.to_string())
+                        }),
+                        Message::ChatDone,
+                    );
+                }
+                Some(Reply {
+                    target: Target::Floor(chat),
+                    text,
+                }) => {
+                    let Screen::Main(m) = &mut self.screen else {
+                        return Task::none();
+                    };
+                    // The Floor chat's own send, with the reply as its text; the draft and
+                    // Public/Nearby choice you had stay.
+                    let draft = std::mem::replace(&mut m.session_draft, text);
+                    let public =
+                        std::mem::replace(&mut m.session_public, chat == SessionChat::Public);
+                    let task = self.update_main(Message::SessionSend);
+                    if let Screen::Main(m) = &mut self.screen {
+                        m.session_draft = draft;
+                        m.session_public = public;
+                    }
+                    return task;
+                }
+                None => {}
+            },
+        }
+        Task::none()
+    }
+
     /// Plays an alert sound if sounds are on and this kind is wanted.
     pub(crate) fn chime(&self, sound: Sound, wanted: bool) {
         // As the web client: no sounds while your sound is off.
@@ -1515,6 +1723,9 @@ impl App {
         // The office's too: the Floor is drawn from a cache that does not mark its sprites as
         // used, so a chat-only request could evict sprites that are on screen.
         let mut keys: Vec<ImageKey> = office_image_keys(m);
+        for card in &self.cards.list {
+            keys.push(ui::map::avatar_key(&card.note.avatar_url));
+        }
         for c in &m.channels {
             for member in c.members.iter().filter(|x| x.user_id != m.self_id).take(1) {
                 keys.push(ui::map::avatar_key(&member.profile_url));
@@ -1633,6 +1844,8 @@ impl App {
                 }
                 #[cfg(target_os = "macos")]
                 crate::macos::after_launch();
+                #[cfg(not(target_arch = "wasm32"))]
+                return crate::demo::screenshot(id);
             }
             Message::IdleCheck => {
                 return Task::perform(crate::idle::idle_seconds(), Message::IdleRead);
@@ -1866,6 +2079,7 @@ impl App {
                 return Task::perform(self.backend.sign_out(), |_| Message::SignedOut);
             }
             Message::SignedOut => {
+                self.cards.clear();
                 self.screen = Screen::SignIn(SignIn {
                     can_import: Backend::importable_session().is_some(),
                     ..SignIn::default()
@@ -2162,6 +2376,8 @@ impl App {
                         t.anim.go_mut(false, now);
                     }
                 }
+                self.cards.tick(now);
+                self.cards.sweep(now);
                 if let Screen::Main(m) = &mut self.screen
                     && m.walk_target
                         .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(15))
@@ -2169,6 +2385,7 @@ impl App {
                     m.walk_target = None;
                 }
             }
+            Message::Card(msg) => return self.on_card(msg),
             Message::DismissToast(id) => {
                 let now = Instant::now();
                 if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
@@ -2712,9 +2929,9 @@ impl App {
             }
             SpaceUpdate::SessionMessage {
                 chat,
+                sender_id,
                 sender_name,
                 text,
-                ..
             } => {
                 let sender = sender_name.unwrap_or_else(|| "Someone".into());
                 self.chime(Sound::Message, self.settings.sound_floor_chat);
@@ -2735,7 +2952,33 @@ impl App {
                     SessionChat::Nearby => format!("{sender} nearby"),
                     SessionChat::Private => format!("{sender} (private)"),
                 };
-                self.notify(title, text, true);
+                if self.focused || self.backend.is_demo() {
+                    let avatar_url = match &self.screen {
+                        Screen::Main(m) => m
+                            .office
+                            .person(&sender_id)
+                            .map(|p| p.avatar_url.clone())
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    let place = match chat {
+                        SessionChat::Public => "Public Chat",
+                        SessionChat::Nearby => "Nearby",
+                        SessionChat::Private => "Private",
+                    };
+                    // Office avatars are loaded already.
+                    let note = crate::cards::Note {
+                        target: crate::cards::Target::Floor(chat),
+                        sender_id,
+                        sender_name: sender,
+                        avatar_url,
+                        place: Some(place.into()),
+                        preview: crate::cards::preview(&text, None, |_| None),
+                    };
+                    self.cards.push(note, Instant::now());
+                } else {
+                    crate::notify::show(&title, &text);
+                }
             }
             SpaceUpdate::FloorEntry { message } => {
                 // As in the official app: no chime on a busy Floor.
@@ -2867,13 +3110,7 @@ impl App {
                     }
                 }
                 if wanted && !watching {
-                    let title = if direct {
-                        msg.sender_name.clone()
-                    } else {
-                        format!("{} in {}", msg.sender_name, msg.channel_title)
-                    };
-                    let body = kumo_core::chat::markdown::summarize_images(&msg.text);
-                    self.notify(title, body, true);
+                    return self.message_card(&msg);
                 }
             }
             ChatEvent::Error(_) => {}
@@ -2946,6 +3183,7 @@ impl App {
     fn on_frame(&mut self, now: Instant) {
         self.toasts
             .retain(|t| t.anim.value() || t.anim.is_animating(now));
+        self.cards.sweep(now);
         let Screen::Main(m) = &mut self.screen else {
             return;
         };
@@ -3084,13 +3322,17 @@ impl App {
                         .map(|_| Message::Present(crate::present::Msg::PointerTick)),
                 );
             }
-            if !self.toasts.is_empty() || m.walk_target.is_some() || m.present.recording.is_some() {
+            if !self.toasts.is_empty()
+                || !self.cards.is_empty()
+                || m.walk_target.is_some()
+                || m.present.recording.is_some()
+            {
                 subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
             }
         } else if !self.toasts.is_empty() {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
         }
-        if self.toasts.iter().any(|t| t.anim.is_animating(now)) {
+        if self.toasts.iter().any(|t| t.anim.is_animating(now)) || self.cards.animating(now) {
             subs.push(window::frames().map(Message::Frame));
         }
         Subscription::batch(subs)
@@ -3494,6 +3736,13 @@ impl App {
             }
             Message::ChatQuery(q) => m.chat_query = q,
             Message::OpenChannel(url) => {
+                self.cards.seen(
+                    &crate::cards::Target::Chat {
+                        channel_url: url.clone(),
+                        parent_id: None,
+                    },
+                    Instant::now(),
+                );
                 if let Some(old) = m.open.replace(url.clone()) {
                     backend.with_chat(|c| c.close(&old));
                 }

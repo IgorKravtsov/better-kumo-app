@@ -2,6 +2,7 @@ pub mod account;
 pub mod broadcast;
 pub mod build;
 pub mod call_bar;
+pub mod cards;
 pub mod chat;
 pub mod map;
 pub mod minimap;
@@ -35,7 +36,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::app);
-    if app.toasts.is_empty() {
+    if app.toasts.is_empty() && app.cards.is_empty() {
         return content.into();
     }
     stack![content, toasts(app)].into()
@@ -307,7 +308,9 @@ pub fn topbar<'a>(
 
 fn toasts(app: &App) -> Element<'_, Message> {
     let now = Instant::now();
-    let list = column(app.toasts.iter().map(|toast| {
+    // Message cards first (newest on top), then the other notices.
+    let cards = cards::view(app);
+    let list = column(cards.into_iter().chain(app.toasts.iter().map(|toast| {
         let p = anim::progress(&toast.anim, now);
         let mut body = column![
             text(&toast.title)
@@ -335,7 +338,7 @@ fn toasts(app: &App) -> Element<'_, Message> {
         float(card)
             .translate(move |_, _| Vector::new((1.0 - p) * 16.0, 0.0))
             .into()
-    }))
+    })))
     .spacing(8)
     .align_x(alignment::Horizontal::Right);
     container(list)
@@ -345,7 +348,12 @@ fn toasts(app: &App) -> Element<'_, Message> {
         .align_y(alignment::Vertical::Top)
         .padding(Padding {
             top: 64.0,
-            right: 16.0,
+            // Left of the map's button column (12 margin, 38 buttons, 8 gap) in the office.
+            right: if matches!(app.screen, crate::app::Screen::Main(_)) {
+                74.0
+            } else {
+                16.0
+            },
             ..Padding::ZERO
         })
         .into()
