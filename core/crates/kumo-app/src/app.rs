@@ -3037,9 +3037,9 @@ impl App {
                 }
             }
             Message::ToggleHand => {
-                if let Some(me) = m.office.map.me() {
+                if let Some(raised) = m.office.map.toggle_my_hand() {
                     backend.send(ClientOp::SetHandRaised {
-                        is_hand_raised: !me.hand_raised,
+                        is_hand_raised: raised,
                     });
                 }
             }

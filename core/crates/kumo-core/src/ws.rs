@@ -481,8 +481,13 @@ pub struct Entity {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub avatar_url: Option<String>,
-    pub emoji: Option<String>,
-    pub hand_raised_timestamp: Option<f64>,
+    /// The emoji reaction over the avatar: absent leaves it as it was, `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    pub emoji: Option<Option<String>>,
+    /// When the hand went up: absent leaves it as it was; `null` (or 0) means lowered, which
+    /// is how the server answers `setHandRaised {isHandRaised: false}`.
+    #[serde(default, deserialize_with = "present")]
+    pub hand_raised_timestamp: Option<Option<f64>>,
     /// `false` while the person has turned their sound off (deafened).
     pub sound_enabled: Option<bool>,
     /// `good`, `low` or `very-low`, from their call's packet loss.
@@ -898,6 +903,18 @@ mod tests {
                 furniture_id: "f9".into()
             }
         );
+    }
+
+    #[test]
+    fn entities_tell_absent_from_null_hand_and_emoji() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<Entity>(v).unwrap();
+        let e = parse(serde_json::json!({"id": "a"}));
+        assert_eq!((e.hand_raised_timestamp, e.emoji), (None, None));
+        let e = parse(serde_json::json!({"id": "a", "handRaisedTimestamp": null, "emoji": null}));
+        assert_eq!((e.hand_raised_timestamp, e.emoji), (Some(None), Some(None)));
+        let e = parse(serde_json::json!({"id": "a", "handRaisedTimestamp": 1.7e12, "emoji": "👋"}));
+        assert_eq!(e.hand_raised_timestamp, Some(Some(1.7e12)));
+        assert_eq!(e.emoji, Some(Some("👋".into())));
     }
 
     #[test]
