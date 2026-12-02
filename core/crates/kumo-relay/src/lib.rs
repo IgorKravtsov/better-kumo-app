@@ -25,7 +25,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::Context;
-use kumo_core::auth::MemorySessionStore;
+use kumo_core::MemorySessionStore;
 use kumo_core::chat::alert::{Alert, AlertKind, message_alert};
 use kumo_core::chat::notifications::{MyStatus, NotificationProfile, NotificationsRequest};
 use kumo_core::chat::{

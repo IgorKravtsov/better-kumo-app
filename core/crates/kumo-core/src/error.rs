@@ -34,6 +34,19 @@ impl From<reqwest::Error> for CoreError {
     }
 }
 
+impl From<firebase_auth_client::Error> for CoreError {
+    fn from(e: firebase_auth_client::Error) -> Self {
+        use firebase_auth_client::Error as E;
+        match e {
+            E::Api { code } => CoreError::Auth { code },
+            E::NotSignedIn => CoreError::NotSignedIn,
+            E::Network(m) => CoreError::Network(m),
+            E::Decode(m) => CoreError::Decode(m),
+            E::Storage(m) => CoreError::Storage(m),
+        }
+    }
+}
+
 impl From<serde_json::Error> for CoreError {
     fn from(e: serde_json::Error) -> Self {
         CoreError::Decode(e.to_string())

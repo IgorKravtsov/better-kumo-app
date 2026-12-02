@@ -17,6 +17,7 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+firebase-auth-client.workspace = true
 kumo-core.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

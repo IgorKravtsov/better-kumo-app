@@ -4,7 +4,6 @@
 pub mod admin;
 pub mod api;
 pub mod app_session;
-pub mod auth;
 pub mod calendar;
 pub mod call;
 pub mod channel;
@@ -24,23 +23,24 @@ pub mod sendbird;
 pub mod session_file;
 pub mod space;
 pub mod web_app;
+pub mod web_session;
 pub mod ws;
 
 pub use api::{
     ApiError, ApiErrorReason, Catalog, Endpoint, HttpMethod, Paginated, PaginationMetadata,
 };
-pub use auth::{
-    Auth, AuthSession, FirebaseAuth, MemorySessionStore, PasswordCredentials, SessionStore,
-};
 pub use channel::{ChannelKind, ChannelUrl};
 pub use client::{ChatConfig, ChatConfigChannel, KumoApi};
 pub use config::KumoConfig;
 pub use error::{CoreError, Result};
-#[cfg(target_arch = "wasm32")]
-pub use platform::LocalStorageSessionStore;
+pub use firebase_auth_client::{
+    Auth, AuthSession, FirebaseAuth, MemorySessionStore, PasswordCredentials, SessionStore,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use session_file::FileSessionStore;
 pub use space::{SpaceConnection, SpaceEvent};
+#[cfg(target_arch = "wasm32")]
+pub use web_session::LocalStorageSessionStore;
 pub use ws::{ClientOp, ConnectParams, Platform, ServerOp, TeleportTarget};
 
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");

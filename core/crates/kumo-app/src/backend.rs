@@ -7,13 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iced::futures::Stream;
-use kumo_core::auth::{Auth, AuthSession, FirebaseAuth, PasswordCredentials};
 use kumo_core::chat::{
     ChatEngine, ChatEngineDeps, ChatEvent, ChatListener, ChatStore, SendbirdTransport,
 };
 use kumo_core::http::{HttpClient, build_http_client};
 use kumo_core::platform::MaybeSend;
 use kumo_core::space::{SpaceListener, SpaceSession, SpaceSessionParams, SpaceState, SpaceUpdate};
+use kumo_core::{Auth, AuthSession, FirebaseAuth, PasswordCredentials};
 use kumo_core::{ClientOp, KumoApi, KumoConfig, Platform};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -191,7 +191,7 @@ impl Backend {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use kumo_core::FileSessionStore;
-            use kumo_core::auth::SessionStore;
+            use kumo_core::SessionStore;
             FileSessionStore::new(FileSessionStore::default_path()).load()
         }
         // A page cannot read another program's files.

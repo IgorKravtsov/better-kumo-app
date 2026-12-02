@@ -1,5 +1,5 @@
 //! The browser: `wasm-bindgen-futures` for tasks, `setTimeout` for timers, the browser's
-//! `WebSocket` (gloo-net) and web storage for the signed-in session.
+//! `WebSocket` (gloo-net).
 
 use std::future::Future;
 use std::time::Duration;
@@ -10,7 +10,6 @@ use gloo_net::websocket::futures::WebSocket as GlooSocket;
 use gloo_net::websocket::{Message, State, WebSocketError};
 
 use super::WsMessage;
-use crate::auth::{AuthSession, SessionStore};
 use crate::error::{CoreError, Result};
 
 pub mod time {
@@ -160,56 +159,5 @@ impl WebSocket {
         if let Some(socket) = self.0.take() {
             let _ = socket.close(code, code.map(|_| ""));
         }
-    }
-}
-
-/// The signed-in session in the page's `localStorage`, under one key (per origin). On a shared
-/// origin (`*.github.io`) it goes to `sessionStorage`, so it does not outlive the tab; another
-/// site on that origin can still frame the page and read it, so only a domain of Kumo's own
-/// keeps a sign-in private.
-pub struct LocalStorageSessionStore {
-    key: String,
-}
-
-impl LocalStorageSessionStore {
-    pub fn new(key: impl Into<String>) -> Self {
-        Self { key: key.into() }
-    }
-
-    fn storage() -> Result<web_sys::Storage> {
-        let window = web_sys::window().ok_or_else(|| CoreError::Storage("no window".into()))?;
-        let host = window.location().hostname().unwrap_or_default();
-        let storage = if super::shared_origin(&host) {
-            window.session_storage()
-        } else {
-            window.local_storage()
-        };
-        storage
-            .ok()
-            .flatten()
-            .ok_or_else(|| CoreError::Storage("web storage is not available".into()))
-    }
-}
-
-fn js_storage_error(e: wasm_bindgen::JsValue) -> CoreError {
-    CoreError::Storage(format!("{e:?}"))
-}
-
-impl SessionStore for LocalStorageSessionStore {
-    fn load(&self) -> Option<AuthSession> {
-        let text = Self::storage().ok()?.get_item(&self.key).ok()??;
-        serde_json::from_str(&text).ok()
-    }
-
-    fn save(&self, session: &AuthSession) -> Result<()> {
-        Self::storage()?
-            .set_item(&self.key, &serde_json::to_string(session)?)
-            .map_err(js_storage_error)
-    }
-
-    fn clear(&self) -> Result<()> {
-        Self::storage()?
-            .remove_item(&self.key)
-            .map_err(js_storage_error)
     }
 }

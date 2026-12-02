@@ -1,15 +1,66 @@
+//! An unofficial client for Firebase Authentication's REST API (Identity Toolkit and Secure
+//! Token), as the Firebase JS SDK uses it: password, anonymous and custom-token sign-in, profile
+//! photo updates and ID-token refresh. [`Auth`] keeps one session fresh and saves it through a
+//! [`SessionStore`] the application provides (a file, the browser's storage, a keychain…).
+//!
+//! The project's Web API key is the application's: it is passed in on sign-in and kept in the
+//! session. The HTTP client is the application's too, so it picks TLS, timeouts and the user
+//! agent. Builds for native targets and `wasm32-unknown-unknown`.
+
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::error::{CoreError, Result};
-use crate::http::now_ms;
-
 const IDENTITY_TOOLKIT: &str = "https://identitytoolkit.googleapis.com/v1";
 const SECURE_TOKEN: &str = "https://securetoken.googleapis.com/v1/token";
 const REFRESH_MARGIN_MS: u64 = 120_000;
 
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Firebase refused: its error code (`INVALID_PASSWORD`, `TOKEN_EXPIRED`…), or `HTTP_<status>`
+    /// when the body had none.
+    #[error("auth failed: {code}")]
+    Api { code: String },
+    #[error("not signed in")]
+    NotSignedIn,
+    #[error("network: {0}")]
+    Network(String),
+    #[error("decode: {0}")]
+    Decode(String),
+    /// A [`SessionStore`] could not save or clear.
+    #[error("storage: {0}")]
+    Storage(String),
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(e: reqwest::Error) -> Self {
+        if e.is_decode() {
+            Error::Decode(e.to_string())
+        } else {
+            Error::Network(e.to_string())
+        }
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(e: serde_json::Error) -> Self {
+        Error::Decode(e.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+/// A signed-in Firebase user. Stores serialize it as it is (snake_case field names): renaming a
+/// field signs everyone out.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthSession {
     pub uid: String,
@@ -22,8 +73,7 @@ pub struct AuthSession {
 }
 
 impl AuthSession {
-    /// A guest's session: Firebase's anonymous accounts have neither an email nor a name
-    /// (Kumospace's own accounts always have an email).
+    /// A guest's session: Firebase's anonymous accounts have neither an email nor a name.
     pub fn is_anonymous(&self) -> bool {
         self.email.is_none() && self.display_name.is_none()
     }
@@ -31,8 +81,36 @@ impl AuthSession {
     pub fn needs_refresh(&self, now_ms: u64) -> bool {
         self.id_token.is_none() || self.expires_at_ms <= now_ms + REFRESH_MARGIN_MS
     }
+
+    /// The session the Firebase JS SDK keeps in a page's `localStorage`: `key` is its
+    /// `firebase:authUser:<apiKey>:<appName>` key, `user` the JSON stored under it.
+    pub fn from_web_sdk_user(key: &str, user: &serde_json::Value) -> Result<Self> {
+        let missing = |what: &str| Error::Decode(format!("no {what} in the stored user"));
+        let api_key = user["apiKey"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| key.split(':').nth(2).map(String::from))
+            .ok_or_else(|| missing("api key"))?;
+        let tokens = &user["stsTokenManager"];
+        Ok(AuthSession {
+            uid: user["uid"]
+                .as_str()
+                .ok_or_else(|| missing("uid"))?
+                .to_string(),
+            email: user["email"].as_str().map(String::from),
+            display_name: user["displayName"].as_str().map(String::from),
+            api_key,
+            refresh_token: tokens["refreshToken"]
+                .as_str()
+                .ok_or_else(|| missing("refresh token"))?
+                .to_string(),
+            id_token: tokens["accessToken"].as_str().map(String::from),
+            expires_at_ms: tokens["expirationTime"].as_u64().unwrap_or_default(),
+        })
+    }
 }
 
+/// Where [`Auth`] keeps the session between runs.
 pub trait SessionStore: Send + Sync {
     fn load(&self) -> Option<AuthSession>;
     fn save(&self, session: &AuthSession) -> Result<()>;
@@ -152,7 +230,7 @@ impl FirebaseAuth {
     }
 
     /// A new anonymous account, as the Firebase SDK's `signInAnonymously` makes one
-    /// (`accounts:signUp` with no email or password): how a guest without a Kumospace
+    /// (`accounts:signUp` with no email or password): how a guest without an
     /// account joins through an invite link.
     pub async fn sign_in_anonymously(&self, api_key: &str) -> Result<AuthSession> {
         let url = format!("{IDENTITY_TOOLKIT}/accounts:signUp?key={api_key}");
@@ -200,7 +278,7 @@ impl FirebaseAuth {
             .send()
             .await?;
         let parsed: LookupResponse = parse_firebase(res).await?;
-        parsed.users.into_iter().next().ok_or(CoreError::Auth {
+        parsed.users.into_iter().next().ok_or(Error::Api {
             code: "USER_NOT_FOUND".into(),
         })
     }
@@ -232,7 +310,7 @@ impl FirebaseAuth {
         let res = self.http.post(url).json(&body).send().await?;
         let parsed: RefreshResponse = parse_firebase(res).await?;
         if parsed.user_id != session.uid {
-            return Err(CoreError::Auth {
+            return Err(Error::Api {
                 code: "USER_MISMATCH".into(),
             });
         }
@@ -268,7 +346,7 @@ async fn parse_firebase<T: serde::de::DeserializeOwned>(res: reqwest::Response) 
     let code = serde_json::from_str::<FirebaseErrorBody>(&text)
         .map(|b| b.error.message)
         .unwrap_or_else(|_| format!("HTTP_{}", status.as_u16()));
-    Err(CoreError::Auth { code })
+    Err(Error::Api { code })
 }
 
 pub struct Auth {
@@ -350,7 +428,7 @@ impl Auth {
         self.session()
             .await
             .map(|s| s.uid)
-            .ok_or(CoreError::NotSignedIn)
+            .ok_or(Error::NotSignedIn)
     }
 
     pub async fn id_token(&self) -> Result<String> {
@@ -368,7 +446,7 @@ impl Auth {
             .session()
             .await
             .map(|s| s.api_key)
-            .ok_or(CoreError::NotSignedIn)?;
+            .ok_or(Error::NotSignedIn)?;
         self.firebase
             .update_photo_url(&api_key, &token, photo_url)
             .await?;
@@ -377,7 +455,7 @@ impl Auth {
 
     async fn token(&self, force: bool) -> Result<String> {
         let mut guard = self.current.lock().await;
-        let session = guard.as_ref().ok_or(CoreError::NotSignedIn)?;
+        let session = guard.as_ref().ok_or(Error::NotSignedIn)?;
         if !force
             && !session.needs_refresh(now_ms())
             && let Some(token) = &session.id_token
@@ -431,5 +509,78 @@ mod tests {
         let auth = Auth::new(FirebaseAuth::new(reqwest::Client::new()), store);
         assert_eq!(auth.id_token().await.unwrap(), "cached");
         assert_eq!(auth.uid().await.unwrap(), "u");
+    }
+
+    /// A session saved by an earlier release must still load: the field names are the
+    /// stores' format.
+    #[test]
+    fn a_saved_session_still_loads() {
+        let saved = r#"{
+  "uid": "u1",
+  "email": "a@b.c",
+  "display_name": "Amy",
+  "api_key": "KEY",
+  "refresh_token": "r1",
+  "id_token": "t1",
+  "expires_at_ms": 1700000000000
+}"#;
+        let session: AuthSession = serde_json::from_str(saved).unwrap();
+        assert_eq!(
+            session,
+            AuthSession {
+                uid: "u1".into(),
+                email: Some("a@b.c".into()),
+                display_name: Some("Amy".into()),
+                api_key: "KEY".into(),
+                refresh_token: "r1".into(),
+                id_token: Some("t1".into()),
+                expires_at_ms: 1_700_000_000_000,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&session).unwrap(),
+            serde_json::from_str::<serde_json::Value>(saved).unwrap()
+        );
+        let guest = r#"{"uid":"g","email":null,"display_name":null,"api_key":"KEY","refresh_token":"r","id_token":null,"expires_at_ms":0}"#;
+        assert!(
+            serde_json::from_str::<AuthSession>(guest)
+                .unwrap()
+                .is_anonymous()
+        );
+    }
+
+    #[test]
+    fn maps_the_web_sdk_user() {
+        let user = serde_json::json!({
+            "uid": "u1",
+            "email": "a@b.c",
+            "apiKey": "KEY",
+            "stsTokenManager": {"refreshToken": "r", "accessToken": "a", "expirationTime": 5}
+        });
+        let s = AuthSession::from_web_sdk_user("firebase:authUser:OTHER:[DEFAULT]", &user).unwrap();
+        assert_eq!(s.uid, "u1");
+        assert_eq!(s.api_key, "KEY");
+        assert_eq!(s.id_token.as_deref(), Some("a"));
+        assert_eq!(s.expires_at_ms, 5);
+    }
+
+    #[test]
+    fn web_sdk_user_falls_back_to_the_key_for_the_api_key() {
+        let user = serde_json::json!({"uid": "u1", "stsTokenManager": {"refreshToken": "r"}});
+        let s = AuthSession::from_web_sdk_user("firebase:authUser:KEY:[DEFAULT]", &user).unwrap();
+        assert_eq!(s.api_key, "KEY");
+        assert_eq!(s.id_token, None);
+        let no_refresh = serde_json::json!({"uid": "u1", "apiKey": "KEY"});
+        assert!(AuthSession::from_web_sdk_user("k", &no_refresh).is_err());
+    }
+
+    #[tokio::test]
+    async fn signed_out_has_no_token() {
+        let auth = Auth::new(
+            FirebaseAuth::new(reqwest::Client::new()),
+            Arc::new(MemorySessionStore::default()),
+        );
+        assert!(matches!(auth.id_token().await, Err(Error::NotSignedIn)));
+        assert!(auth.session_snapshot().is_none());
     }
 }

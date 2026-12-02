@@ -99,22 +99,3 @@ mod tests {
         assert!(rx.await.is_err());
     }
 }
-
-/// Hosts whose web storage other sites share: every GitHub Pages project site of one owner is
-/// the same origin.
-pub fn shared_origin(host: &str) -> bool {
-    let host = host.to_ascii_lowercase();
-    host.ends_with(".github.io") || host == "github.io"
-}
-
-#[cfg(test)]
-mod shared_origin_tests {
-    #[test]
-    fn github_pages_hosts_are_shared() {
-        assert!(super::shared_origin("igorkravtsov.github.io"));
-        assert!(super::shared_origin("IgorKravtsov.GitHub.io"));
-        assert!(!super::shared_origin("kumo.example.com"));
-        assert!(!super::shared_origin("github.io.example.com"));
-        assert!(!super::shared_origin("localhost"));
-    }
-}

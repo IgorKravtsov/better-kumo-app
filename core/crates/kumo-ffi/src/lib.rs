@@ -107,12 +107,12 @@ impl SessionStore for StorageAdapter {
         serde_json::from_str(&self.0.load()?).ok()
     }
 
-    fn save(&self, session: &AuthSession) -> kumo_core::Result<()> {
+    fn save(&self, session: &AuthSession) -> firebase_auth_client::Result<()> {
         self.0.save(serde_json::to_string(session)?);
         Ok(())
     }
 
-    fn clear(&self) -> kumo_core::Result<()> {
+    fn clear(&self) -> firebase_auth_client::Result<()> {
         self.0.clear();
         Ok(())
     }
@@ -271,7 +271,7 @@ impl KumoApp {
         let auth = self.auth.clone();
         let key = self.config.firebase_api_key.clone();
         let session = self
-            .spawn(async move { auth.sign_in_with_custom_token(&key, token.trim()).await })
+            .spawn(async move { Ok(auth.sign_in_with_custom_token(&key, token.trim()).await?) })
             .await?;
         Ok(UserInfo::from(&session))
     }
@@ -285,12 +285,13 @@ impl KumoApp {
         let key = self.config.firebase_api_key.clone();
         let session = self
             .spawn(async move {
-                auth.sign_in_with_password(PasswordCredentials {
-                    api_key: &key,
-                    email: email.trim(),
-                    password: &password,
-                })
-                .await
+                Ok(auth
+                    .sign_in_with_password(PasswordCredentials {
+                        api_key: &key,
+                        email: email.trim(),
+                        password: &password,
+                    })
+                    .await?)
             })
             .await?;
         Ok(UserInfo::from(&session))
@@ -316,7 +317,7 @@ impl KumoApp {
         std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .build()
-                .map(|rt| rt.block_on(auth.sign_out()))
+                .map(|rt| rt.block_on(auth.sign_out()).map_err(CoreError::from))
         })
         .join()
         .map_err(|_| KumoError::Other {

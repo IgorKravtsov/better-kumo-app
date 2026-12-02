@@ -9,8 +9,8 @@ use tokio::sync::mpsc;
 
 use super::floor::FloorMap;
 use super::socket::{SpaceConnection, SpaceEvent};
+use crate::Auth;
 use crate::admin::SpaceSettings;
-use crate::auth::Auth;
 use crate::calendar::{CalendarEvent, CensusCalendarEvent};
 use crate::call::{CallZone, Credentials, Mate};
 use crate::chat::notifications::{MyStatus, StatusSignals};

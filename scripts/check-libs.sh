@@ -38,7 +38,12 @@ for name in $libs; do
   grep -Eq '^publish *= *false' "$manifest" || problem "$name lacks publish = false"
   grep -Eq '^description *=' "$manifest" || problem "$name lacks a description"
   grep -Eq '^license *=' "$manifest" || problem "$name lacks a license"
-  if grep -rniE 'kumo|kumospace' "$dir/src" "$dir/tests" 2>/dev/null; then
+  # grep exits 2 when one of its paths is missing, even with matches: pass only existing ones.
+  sources=()
+  for sub in src tests benches examples build.rs; do
+    [[ -e $dir/$sub ]] && sources+=("$dir/$sub")
+  done
+  if ((${#sources[@]})) && grep -rniE 'kumo|kumospace' "${sources[@]}"; then
     problem "$name mentions Kumo in its source"
   fi
 done

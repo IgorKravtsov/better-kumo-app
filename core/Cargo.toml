@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kumo-cli", "crates/kumo-core", "crates/kumo-desktop", "crates/kumo-devtools", "crates/kumo-ffi", "crates/kumo-mcp", "crates/kumo-meetings", "crates/kumo-relay", "crates/kumo-transcriber", "crates/kumo-app", "crates/kumo-daily", "crates/kumo-agora"]
+members = ["crates/*", "libs/*"]
 
 [workspace.package]
 version = "0.2.30"
@@ -8,6 +8,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+firebase-auth-client = { path = "libs/firebase-auth-client", version = "0.1.0" }
 kumo-core = { path = "crates/kumo-core" }
 kumo-devtools = { path = "crates/kumo-devtools" }
 serde = { version = "1.0.229", features = ["derive"] }
