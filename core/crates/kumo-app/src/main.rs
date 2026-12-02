@@ -42,6 +42,7 @@ mod tray;
 mod ui;
 #[cfg_attr(target_arch = "wasm32", path = "web_stubs/updater.rs")]
 mod updater;
+mod video_preview;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod web_link;

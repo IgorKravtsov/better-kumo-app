@@ -1223,6 +1223,18 @@ impl App {
                     shape: ui::chat::PHOTO,
                 });
             }
+            if crate::video_preview::SUPPORTED
+                && let Some(url) = crate::video_preview::video_url(msg)
+            {
+                keys.push(ImageKey {
+                    url: self
+                        .backend
+                        .chat()
+                        .map(|c| c.authorized_file_url(&url))
+                        .unwrap_or(url),
+                    shape: crate::video_preview::FRAME,
+                });
+            }
             for url in kumo_core::chat::markdown::parse(&msg.text).images {
                 keys.push(ImageKey {
                     url,
