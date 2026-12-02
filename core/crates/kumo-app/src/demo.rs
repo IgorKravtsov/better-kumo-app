@@ -367,6 +367,7 @@ fn account_extras(state: &mut SpaceState) {
             name: "Jordan Visitor".into(),
             avatar_url: String::new(),
             availability: "available".into(),
+            availability_since: None,
             idle: false,
             zone_id: None,
             floor_id: None,
@@ -444,6 +445,23 @@ pub fn echo(state: &mut SpaceState, op: &ClientOp) -> bool {
                 z.open = open;
             }
             true
+        }
+        ClientOp::SetUserStatus(change) => {
+            let availability = change.availability.as_str().to_string();
+            if let Some(a) = state.map.avatars.get_mut(&me) {
+                a.availability = availability.clone();
+            }
+            match state.people.values_mut().find(|p| p.is_self) {
+                Some(p) => {
+                    if p.availability != availability {
+                        p.availability_since = Some(kumo_core::platform::now_ms() as i64);
+                    }
+                    p.availability = availability;
+                    p.status_message = change.message.clone();
+                    true
+                }
+                None => false,
+            }
         }
         ClientOp::SetHandRaised { is_hand_raised } => state
             .map

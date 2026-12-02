@@ -243,14 +243,8 @@ impl App {
                     SoundSource::Kumo => sound::SoundChoice::Kumo,
                     #[cfg(not(target_arch = "wasm32"))]
                     SoundSource::File => {
-                        return Task::perform(
-                            async {
-                                crate::os::blocking(crate::pick::audio)
-                                    .await
-                                    .and_then(|r| r)
-                            },
-                            move |r| Message::SoundFilePicked(sound, r),
-                        );
+                        return crate::pick::audio()
+                            .map(move |r| Message::SoundFilePicked(sound, r));
                     }
                     #[cfg(target_arch = "wasm32")]
                     SoundSource::File => return Task::none(),

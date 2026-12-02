@@ -14,7 +14,10 @@ pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -
     match images.avatar(url, crate::ui::map::AVATAR_TEXTURE) {
         Some((img, corner)) => {
             let look = crate::look::get();
-            let picture = image(img.handle.clone()).width(size).height(size);
+            let picture = image(img.handle.clone())
+                .width(size)
+                .height(size)
+                .opacity(theme::fade());
             // Masked with a smaller corner while the look's corner changes: clipped to it.
             if corner < look.corner_pct() {
                 picture.border_radius(size * look.corner).into()
@@ -23,12 +26,12 @@ pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -
             }
         }
         None => {
-            let bg = theme::initials_bg(name);
+            let bg = theme::alpha(theme::initials_bg(name), theme::fade());
             container(
                 text(initials(name))
                     .size((size * 0.38).round())
                     .font(theme::SEMIBOLD)
-                    .color(Color::WHITE),
+                    .color(theme::alpha(Color::WHITE, theme::fade())),
             )
             .width(size)
             .height(size)

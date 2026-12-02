@@ -111,6 +111,30 @@ impl App {
                     data: vec![0; 180_000],
                 }]);
             }
+            // `away` / `focusing`: the status banner.
+            for (word, availability) in [
+                ("away", kumo_core::ws::Availability::Away),
+                ("focusing", kumo_core::ws::Availability::Focusing),
+            ] {
+                if show.contains(word) {
+                    self.backend.send(kumo_core::ClientOp::SetUserStatus(
+                        crate::status_note::user_change(availability, ""),
+                    ));
+                }
+            }
+            if show.contains("edit")
+                && let Some(mine) = main
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|r| r.sender_id == crate::demo::SELF_ID)
+            {
+                main.edit = Some(crate::composer::InlineEdit::new(
+                    mine.id,
+                    &mine.text,
+                    |_| None,
+                ));
+            }
             if show.contains("editor") {
                 self.theme_editor = Some(ThemeDraft {
                     id: None,

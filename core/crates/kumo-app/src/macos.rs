@@ -13,14 +13,18 @@
 //! It also watches trackpad pinches: winit reports them as `PinchGesture`, which iced 0.14
 //! drops, so a local `NSEvent` monitor for magnify events passes them on as
 //! [`DesktopEvent::Pinch`] (and lets AppKit have them as before).
+//!
+//! And it brings Kumo to the front ([`activate`]) and opens AppKit's file panel
+//! ([`open_panel`]).
 
+use std::path::PathBuf;
 use std::ptr::NonNull;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, Sel};
+use objc2::runtime::{AnyObject, Bool, NSObject, Sel};
 use objc2::{ClassType, class, define_class, msg_send, sel};
-use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
+use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSArray, NSString, NSURL};
 
 use crate::desktop::{self, DesktopEvent};
 
@@ -130,6 +134,73 @@ fn after_launch_once() {
     install(sel!(reopen:withReply:), CORE_EVENT_CLASS, REOPEN);
     // Again, in case AppKit replaced it while launching; the launch link was delivered by now.
     install(sel!(getUrl:withReply:), GET_URL, GET_URL);
+}
+
+/// Makes Kumo the active app, in front of the one the user was in: winit's window focus only
+/// orders the window front within Kumo, which stays behind while another app is active (a
+/// click on the menu bar icon leaves that app active).
+pub fn activate() {
+    // SAFETY: `NSApplication` is AppKit's; `activate` (macOS 14+) and
+    // `activateIgnoringOtherApps:` take nothing and a BOOL; run on the main thread (`update`).
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        if app.is_null() {
+            return;
+        }
+        let modern: bool = msg_send![app, respondsToSelector: sel!(activate)];
+        if modern {
+            let _: () = msg_send![app, activate];
+        }
+        // Still what brings an accessory or background app forward at once.
+        let _: () = msg_send![app, activateIgnoringOtherApps: Bool::YES];
+    }
+}
+
+/// Opens AppKit's open panel at once (no helper process): files of the Uniform Type
+/// Identifiers `types` (any if empty), several if `multiple`. Must run on the main thread.
+/// Resolves to what was chosen, empty if cancelled.
+pub fn open_panel(types: &[&str], multiple: bool) -> tokio::sync::oneshot::Receiver<Vec<PathBuf>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    activate();
+    // SAFETY: AppKit's documented NSOpenPanel API, on the main thread. The completion block
+    // keeps the panel alive until it answers; AppKit copies the block.
+    unsafe {
+        let panel: Option<Retained<AnyObject>> = msg_send![class!(NSOpenPanel), openPanel];
+        let Some(panel) = panel else {
+            let _ = tx.send(Vec::new());
+            return rx;
+        };
+        let _: () = msg_send![&*panel, setCanChooseFiles: Bool::YES];
+        let _: () = msg_send![&*panel, setCanChooseDirectories: Bool::NO];
+        let _: () = msg_send![&*panel, setAllowsMultipleSelection: Bool::new(multiple)];
+        if !types.is_empty() {
+            let types: Vec<Retained<NSString>> =
+                types.iter().map(|t| NSString::from_str(t)).collect();
+            let types = NSArray::from_retained_slice(&types);
+            // Deprecated for `allowedContentTypes` (UTType objects), but still honoured, and
+            // it takes the identifiers as strings.
+            let _: () = msg_send![&*panel, setAllowedFileTypes: &*types];
+        }
+        let tx = std::cell::Cell::new(Some(tx));
+        let answered = panel.clone();
+        let done = RcBlock::new(move |response: isize| {
+            // NSModalResponseOK.
+            let chosen = if response == 1 {
+                let urls: Retained<NSArray<NSURL>> = msg_send![&*answered, URLs];
+                (0..urls.count())
+                    .filter_map(|i| urls.objectAtIndex(i).path())
+                    .map(|p| PathBuf::from(p.to_string()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(chosen);
+            }
+        });
+        let _: () = msg_send![&*panel, beginWithCompletionHandler: &*done];
+    }
+    rx
 }
 
 /// System Settings → Accessibility → Display → Reduce motion.

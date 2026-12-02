@@ -226,6 +226,9 @@ pub enum Message {
     FileHovered,
     FilesHoveredLeft,
     FileDropped(PathBuf),
+    /// The composer's paperclip: choose files to attach.
+    AttachFiles,
+    FilesPicked(Result<Vec<PathBuf>, String>),
     FileLoaded(Result<Attachment, String>),
     RemoveFile(usize),
     PreviewSound(Sound),
@@ -258,7 +261,10 @@ pub enum Message {
     SendThread,
     React(i64, String),
     Hover(Option<i64>),
+    /// Edit a message where it is: start, type, save (Enter), cancel (Escape).
     Edit(i64),
+    EditAction(text_editor::Action),
+    SaveEdit,
     CancelEdit,
     Delete(i64),
 }

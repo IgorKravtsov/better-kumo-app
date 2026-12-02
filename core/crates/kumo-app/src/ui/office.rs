@@ -26,6 +26,56 @@ use crate::ui::minimap::{self, MiniMap};
 use crate::ui::sidebar::{search_field, status_menu};
 use crate::ui::widgets::{avatar_with_status, badge, clock, dot, label, muted, subtle, tip, vline};
 
+/// The official app's status banner (`SpacePage`, 2026-12-02): a 60 px bar across the top
+/// while you are away or focusing, "You've been away since 3:45" with "Return to available".
+pub fn status_banner(m: &Main) -> Element<'_, Message> {
+    let Some(b) = m.status_banner else {
+        return Space::new().into();
+    };
+    let fg = if b.away { theme::INK } else { Color::WHITE };
+    let word = if b.away { "away" } else { "focusing" };
+    let mut line = row![
+        text("You\u{2019}ve been ").size(theme::TEXT),
+        text(word).size(theme::TEXT).font(theme::SEMIBOLD),
+    ]
+    .align_y(Alignment::Center);
+    if let Some(since) = b.since.filter(|ms| *ms > 0) {
+        line = line
+            .push(text(" since ").size(theme::TEXT))
+            .push(text(clock(since)).size(theme::TEXT).font(theme::SEMIBOLD));
+    }
+    let back = tip(
+        button(
+            text("Return to available")
+                .size(theme::TEXT)
+                .font(theme::MEDIUM),
+        )
+        .padding([7, 14])
+        .style(theme::banner_button)
+        .on_press(Message::QuickStatus {
+            availability: kumo_core::ws::Availability::Available,
+            note: false,
+        }),
+        "Set status to available (3)",
+        tooltip::Position::Bottom,
+    );
+    container(
+        row![
+            icon(if b.away { Icon::Coffee } else { Icon::VolumeX }, 20.0, fg),
+            line.width(Length::Fill),
+            back,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(60)
+    .padding([8, 24])
+    .align_y(alignment::Vertical::Center)
+    .style(theme::status_banner(b.away))
+    .into()
+}
+
 /// Narrower maps get an icon-only dock.
 const COMPACT_BELOW: f32 = 860.0;
 

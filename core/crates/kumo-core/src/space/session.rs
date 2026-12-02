@@ -19,7 +19,7 @@ use crate::desktop::Presence;
 use crate::profile::UserProfile;
 use crate::ws::{
     BroadcastStarted, ClientOp, Command, ConnectParams, JoinData, OfficeNotification, Platform,
-    ServerOp, TeleportTarget,
+    ServerOp, TeleportTarget, UserStatus,
 };
 
 const KNOCK_WINDOW: Duration = Duration::from_secs(5);
@@ -39,6 +39,9 @@ pub struct Person {
     pub name: String,
     pub avatar_url: String,
     pub availability: String,
+    /// Since when (ms since the epoch) `availability` holds: the server's time, else when this
+    /// client saw it change; `None` while unknown.
+    pub availability_since: Option<i64>,
     /// The status message ("lunch"), empty when none.
     pub status_message: String,
     pub idle: bool,
@@ -884,6 +887,10 @@ impl SpaceState {
                                         .map(|e| e.status_message.clone())
                                         .unwrap_or_default(),
                                 },
+                                availability_since: availability_since(
+                                    existing.as_ref(),
+                                    u.user_status.as_ref(),
+                                ),
                                 availability: u
                                     .user_status
                                     .and_then(|st| st.availability)
@@ -1067,6 +1074,22 @@ impl SpaceState {
     }
 }
 
+/// Since when a person's availability holds after a census entry: the server's
+/// `availabilityUpdatedAt` when it sends one, else now if the availability changed, else as
+/// before.
+fn availability_since(existing: Option<&Person>, status: Option<&UserStatus>) -> Option<i64> {
+    if let Some(at) = status.and_then(|s| s.availability_updated_at) {
+        return Some(at as i64);
+    }
+    let new = status.and_then(|s| s.availability.as_deref());
+    match (existing, new) {
+        (Some(e), Some(a)) if e.availability == a => e.availability_since,
+        (_, Some(_)) => Some(crate::platform::now_ms() as i64),
+        (Some(e), None) => e.availability_since,
+        (None, None) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1182,6 +1205,29 @@ mod tests {
             }
             .to_frame(),
             r#"{"op":"uploadSelfCalendar","data":{"events":[{"id":"e"}]}}"#
+        );
+    }
+
+    #[test]
+    fn availability_since_is_the_servers_time_or_when_it_changed() {
+        let mut state = SpaceState::default();
+        let census = |status: &str| {
+            ServerOp::parse(&format!(
+                r#"{{"op":"census","data":{{"me":{{"firebaseUid":"u0","isSelf":true,"userStatus":{status}}}}}}}"#
+            ))
+            .unwrap()
+        };
+        let since = |s: &SpaceState| s.people["me"].availability_since;
+        state.apply(census(
+            r#"{"availability":"away","availabilityUpdatedAt":1700000000000}"#,
+        ));
+        assert_eq!(since(&state), Some(1_700_000_000_000));
+        state.apply(census(r#"{"availability":"away"}"#));
+        assert_eq!(since(&state), Some(1_700_000_000_000), "unchanged: kept");
+        state.apply(census(r#"{"availability":"focusing"}"#));
+        assert!(
+            since(&state).is_some_and(|t| t > 1_700_000_000_000),
+            "changed: now"
         );
     }
 

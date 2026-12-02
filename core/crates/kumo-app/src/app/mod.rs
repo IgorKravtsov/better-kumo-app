@@ -35,7 +35,7 @@ use crate::ui;
 pub use message::{Message, SettingKey};
 pub use state::{
     Anchor, Main, MapMenu, PasswordPrompt, Prompt, PromptChoice, PromptKind, Screen, Section,
-    SessionLine, SideTab, SignIn, Spaces, ThemeDraft, Thread, Toast,
+    SessionLine, SideTab, SignIn, Spaces, StatusBanner, ThemeDraft, Thread, Toast,
 };
 
 const MESSAGE_PAGE: u32 = 120;
@@ -206,6 +206,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
         self.sync_tray();
+        self.sync_banner();
         task
     }
 
@@ -224,6 +225,22 @@ impl App {
             _ => Default::default(),
         };
         tray.set(&state);
+    }
+
+    /// The status banner follows your availability, wherever it was set (the tray, a
+    /// shortcut, idle, another device).
+    fn sync_banner(&mut self) {
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        let now = m
+            .office
+            .me()
+            .and_then(|p| StatusBanner::of(&p.availability, p.availability_since));
+        m.banner_open = now.is_some();
+        if now.is_some() {
+            m.status_banner = now;
+        }
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -426,6 +443,8 @@ impl App {
             | Message::React(..)
             | Message::Hover(..)
             | Message::Edit(..)
+            | Message::EditAction(..)
+            | Message::SaveEdit
             | Message::CancelEdit
             | Message::Delete(..)) => self.update_chat(msg),
             msg @ (Message::Compose(..)
@@ -447,6 +466,8 @@ impl App {
             | Message::FileHovered
             | Message::FilesHoveredLeft
             | Message::FileDropped(..)
+            | Message::AttachFiles
+            | Message::FilesPicked(..)
             | Message::FileLoaded(..)
             | Message::RemoveFile(..)
             | Message::Send) => self.update_composer(msg),
@@ -479,6 +500,7 @@ impl App {
         ];
         if let Screen::Main(m) = &self.screen {
             subs.push(keyboard::listen().map(Message::Key));
+            subs.push(iced::event::listen_with(keys::settings_shortcut));
             if m.animating(now) || m.last_frame.is_none() {
                 subs.push(window::frames().map(Message::Frame));
             }

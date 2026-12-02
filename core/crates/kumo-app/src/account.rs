@@ -386,16 +386,7 @@ impl App {
                 a.profile.busy = false;
                 a.profile.error = Some(e);
             }
-            Msg::PickPhoto => {
-                return Task::perform(
-                    async {
-                        crate::os::blocking(crate::pick::image)
-                            .await
-                            .map_err(|e| e.to_string())?
-                    },
-                    |r| Msg::PhotoPath(r).into(),
-                );
-            }
+            Msg::PickPhoto => return crate::pick::image().map(|r| Msg::PhotoPath(r).into()),
             Msg::PhotoPath(Ok(Some(path))) => return open_photo(path),
             Msg::PhotoPath(Ok(None)) => {}
             Msg::PhotoPath(Err(e)) | Msg::PhotoLoaded(Err(e)) => {
@@ -548,16 +539,7 @@ impl App {
                     }
                 }
             }
-            Msg::PickCsv => {
-                return Task::perform(
-                    async {
-                        crate::os::blocking(crate::pick::csv)
-                            .await
-                            .unwrap_or(Ok(None))
-                    },
-                    |r| Msg::CsvPicked(r).into(),
-                );
-            }
+            Msg::PickCsv => return crate::pick::csv().map(|r| Msg::CsvPicked(r).into()),
             Msg::CsvPicked(Ok(None)) => {}
             Msg::CsvPicked(Err(e)) => a.admin.invite_error = Some(e),
             Msg::CsvPicked(Ok(Some(path))) => {
