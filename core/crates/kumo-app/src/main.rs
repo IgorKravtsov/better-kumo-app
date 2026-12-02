@@ -18,6 +18,7 @@ mod bundled;
 mod calls;
 #[cfg(feature = "calls")]
 mod camera;
+mod chat_state;
 mod composer;
 mod demo;
 mod desktop;

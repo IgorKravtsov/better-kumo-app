@@ -25,6 +25,7 @@ use kumo_core::ws::{
 
 use crate::anim;
 use crate::backend::{self, Backend, Event};
+use crate::chat_state::{Pane, ReactionPicker, ThreadChange, ThreadMode};
 use crate::composer::{self, Candidate, Composer};
 use crate::images::{Images, Key as ImageKey, Loaded, Shape};
 use crate::settings::{Settings, SpaceRef};
@@ -252,11 +253,7 @@ pub enum Section {
     Direct,
 }
 
-pub struct Thread {
-    pub parent_id: i64,
-    pub messages: Vec<MessageRow>,
-    pub draft: String,
-}
+pub use crate::chat_state::Thread;
 
 pub struct Main {
     pub space: SpaceRef,
@@ -325,6 +322,9 @@ pub struct Main {
     pub editing: Option<i64>,
     pub hovered_message: Option<i64>,
     pub thread: Option<Thread>,
+    /// The panel whose edge is being dragged.
+    pub resizing: Option<Pane>,
+    pub reaction_picker: Option<ReactionPicker>,
     pub typing: HashMap<String, Vec<String>>,
     // Floor extras
     pub prompts: Vec<Prompt>,
@@ -404,6 +404,8 @@ impl Main {
             editing: None,
             hovered_message: None,
             thread: None,
+            resizing: None,
+            reaction_picker: None,
             typing: HashMap::new(),
             prompts: Vec::new(),
             gallery: false,
@@ -737,8 +739,19 @@ pub enum Message {
     ChatDone(Result<(), String>),
     LoadOlder,
     OlderLoaded(Result<(), String>),
+    /// Expands the thread under its message, or collapses it.
     OpenThread(i64),
+    /// Opens the thread in the side panel.
+    OpenThreadPanel(i64),
     CloseThread,
+    /// Dragging a panel's edge: pressed, moved (window coordinates), released.
+    ResizeStart(Pane),
+    ResizeMove(iced::Point),
+    ResizeEnd,
+    /// The reaction picker for a message: opened (or closed), searched, a tab chosen.
+    ToggleReactionPicker(i64),
+    ReactionQuery(String),
+    ReactionGroup(usize),
     ThreadDraft(String),
     SendThread,
     React(i64, String),
@@ -935,15 +948,30 @@ impl App {
             if show.contains("status") {
                 main.status_menu.go_mut(true, now);
             }
-            if show.contains("thread")
-                && let Some(parent) = main.messages.iter().find(|m| m.reply_count > 0)
+            // `thread`: in the side panel; `inline`: under its message.
+            for (word, mode) in [
+                ("thread", ThreadMode::Panel),
+                ("inline", ThreadMode::Inline),
+            ] {
+                if show.contains(word)
+                    && let Some(parent) = main.messages.iter().find(|m| m.reply_count > 0)
+                {
+                    let mut t = Thread::new(parent.id, mode);
+                    t.messages = crate::demo::replies(&parent.channel_url, parent.id);
+                    main.thread = Some(t);
+                    if mode == ThreadMode::Panel {
+                        main.thread_panel.go_mut(true, now);
+                    }
+                }
+            }
+            if show.contains("react")
+                && let Some(last) = main.messages.last()
             {
-                main.thread = Some(Thread {
-                    parent_id: parent.id,
-                    messages: crate::demo::replies(&parent.channel_url, parent.id),
-                    draft: String::new(),
+                main.hovered_message = Some(last.id);
+                main.reaction_picker = Some(ReactionPicker {
+                    message_id: last.id,
+                    ..Default::default()
                 });
-                main.thread_panel.go_mut(true, now);
             }
             if show.contains("emoji") {
                 main.composer.emoji_open = true;
@@ -2789,7 +2817,12 @@ impl App {
         let Screen::Main(m) = &mut self.screen else {
             return;
         };
-        if !m.thread_panel.value() && !m.thread_panel.is_animating(now) {
+        if !m.thread_panel.value()
+            && !m.thread_panel.is_animating(now)
+            && m.thread
+                .as_ref()
+                .is_some_and(|t| t.mode == ThreadMode::Panel)
+        {
             m.thread = None;
         }
         if !m.conversation.value()
@@ -3269,6 +3302,7 @@ impl App {
                 }
                 m.thread = None;
                 m.thread_panel = anim::toggle(false, anim::PANEL);
+                m.reaction_picker = None;
                 m.editing = None;
                 m.composer.clear();
                 m.message_limit = MESSAGE_PAGE;
@@ -3534,31 +3568,103 @@ impl App {
                 self.reload_messages();
                 return self.want_chat_images();
             }
-            Message::OpenThread(parent_id) => {
+            Message::OpenThread(parent_id) | Message::OpenThreadPanel(parent_id) => {
                 let Some(url) = m.open.clone() else {
                     return Task::none();
                 };
-                m.thread_panel.go_mut(true, Instant::now());
-                m.thread = Some(Thread {
-                    parent_id,
-                    messages: backend
+                let panel = matches!(message, Message::OpenThreadPanel(_));
+                let change = if panel {
+                    crate::chat_state::open_panel(&mut m.thread, parent_id)
+                } else {
+                    crate::chat_state::toggle_inline(&mut m.thread, parent_id)
+                };
+                if panel {
+                    m.thread_panel.go_mut(true, Instant::now());
+                } else {
+                    // Inline, the panel goes at once: the thread is under its message now.
+                    m.thread_panel = anim::toggle(false, anim::PANEL);
+                }
+                if change == ThreadChange::Collapsed {
+                    return Task::none();
+                }
+                let focus = iced::widget::operation::focus(ui::chat::THREAD_REPLY);
+                if change == ThreadChange::Moved {
+                    return focus;
+                }
+                if let Some(t) = &mut m.thread {
+                    t.messages = backend
                         .with_chat(|c| c.thread(&url, parent_id).unwrap_or_default())
-                        .unwrap_or_default(),
-                    draft: String::new(),
-                });
+                        .unwrap_or_default();
+                    if t.messages.is_empty() && crate::demo::dir().is_some() {
+                        t.messages = crate::demo::replies(&url, parent_id);
+                    }
+                }
                 if let Some(engine) = backend.chat() {
-                    return Task::perform(
-                        backend.run(async move {
-                            engine
-                                .load_thread(&url, parent_id)
-                                .await
-                                .map_err(|e| e.to_string())
-                        }),
-                        Message::ChatDone,
-                    );
+                    return Task::batch([
+                        focus,
+                        Task::perform(
+                            backend.run(async move {
+                                engine
+                                    .load_thread(&url, parent_id)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            }),
+                            Message::ChatDone,
+                        ),
+                    ]);
+                }
+                return focus;
+            }
+            Message::CloseThread => {
+                if m.thread
+                    .as_ref()
+                    .is_some_and(|t| t.mode == ThreadMode::Inline)
+                {
+                    m.thread = None;
+                } else {
+                    m.thread_panel.go_mut(false, Instant::now());
                 }
             }
-            Message::CloseThread => m.thread_panel.go_mut(false, Instant::now()),
+            Message::ResizeStart(pane) => m.resizing = Some(pane),
+            Message::ResizeMove(p) => {
+                // The conversation starts right of the sidebar, the thread panel right of it.
+                let conversation = crate::theme::SIDEBAR_WIDTH + 1.0;
+                match m.resizing {
+                    Some(Pane::Conversation) => {
+                        self.settings.chat_width = crate::chat_state::width_at(p.x, conversation);
+                    }
+                    Some(Pane::Thread) => {
+                        let left = conversation
+                            + crate::chat_state::clamp_width(self.settings.chat_width)
+                            + crate::chat_state::HANDLE;
+                        self.settings.thread_width = crate::chat_state::width_at(p.x, left);
+                    }
+                    None => {}
+                }
+            }
+            Message::ResizeEnd => {
+                if m.resizing.take().is_some() {
+                    self.settings.save(&self.backend.data_dir);
+                }
+            }
+            Message::ToggleReactionPicker(id) => {
+                ReactionPicker::toggle(&mut m.reaction_picker, id);
+                if m.reaction_picker.is_some() {
+                    m.composer.emoji_open = false;
+                    m.composer.gifs.open = false;
+                }
+            }
+            Message::ReactionQuery(q) => {
+                if let Some(p) = &mut m.reaction_picker {
+                    p.query = q;
+                }
+            }
+            Message::ReactionGroup(g) => {
+                if let Some(p) = &mut m.reaction_picker {
+                    p.group = g;
+                    p.query.clear();
+                }
+            }
             Message::ThreadDraft(s) => {
                 if let Some(t) = &mut m.thread {
                     t.draft = s;
@@ -3587,6 +3693,23 @@ impl App {
                 );
             }
             Message::React(id, key) => {
+                m.reaction_picker = None;
+                // A reaction added (not taken back) goes first in "Recently used".
+                let mine = m
+                    .messages
+                    .iter()
+                    .chain(m.thread.iter().flat_map(|t| t.messages.iter()))
+                    .find(|r| r.id == id)
+                    .is_some_and(|r| {
+                        r.reactions
+                            .iter()
+                            .any(|x| x.key == key && x.user_ids.contains(&m.self_id))
+                    });
+                if !mine {
+                    let recent = std::mem::take(&mut self.settings.recent_reactions);
+                    self.settings.recent_reactions = kumo_core::chat::emoji::remember(recent, &key);
+                    self.settings.save(&self.backend.data_dir);
+                }
                 let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
                     return Task::none();
                 };

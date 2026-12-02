@@ -7,16 +7,18 @@ use std::sync::LazyLock;
 use iced::keyboard::{Key, key::Named};
 use iced::widget::text::Span;
 use iced::widget::text_editor::{self, Binding, KeyPress};
+use iced::widget::tooltip::Position;
 use iced::widget::{
-    Id, Space, button, column, container, image, mouse_area, rich_text, row, scrollable, stack,
-    text, text_editor as editor, text_input,
+    Id, Space, button, column, container, float, image, mouse_area, rich_text, row, scrollable,
+    stack, text, text_editor as editor, text_input,
 };
-use iced::{Alignment, Element, Font, Length, font};
+use iced::{Alignment, Element, Font, Length, Vector, font};
 use kumo_core::chat::emoji::{self, EmojiGroup};
 use kumo_core::chat::markdown::{self, Inline};
 use kumo_core::chat::{ChannelCategory, ChannelRow, MessageRow, MessageState};
 
 use crate::app::{App, Main, Message, Thread};
+use crate::chat_state::{ReactionPicker, ThreadMode};
 use crate::composer::{self, Candidate};
 use crate::icons::{Icon, icon};
 use crate::images::{Images, Shape};
@@ -28,6 +30,8 @@ use crate::ui::widgets::{
 
 pub const MESSAGES: Id = Id::new("messages");
 pub const COMPOSER: Id = Id::new("composer");
+/// The thread's reply box, inline or in the side panel (only one shows at a time).
+pub const THREAD_REPLY: Id = Id::new("thread-reply");
 
 /// Scrolls the messages to the newest. They are anchored to the bottom, where iced counts the
 /// offset from: its `snap_to_end` would go to the oldest.
@@ -48,7 +52,7 @@ pub fn image_url(m: &MessageRow) -> Option<String> {
     (!m.file_url.is_empty() && m.file_type.starts_with("image/")).then(|| m.file_url.clone())
 }
 
-pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
     let url = m.open.as_deref().unwrap_or_default();
     let channel = m.channels.iter().find(|c| c.url == url);
     let lead: Element<_> = match channel.map(ChannelRow::category) {
@@ -83,7 +87,7 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         ),
         conversation(app, m, channel)
     ]
-    .width(theme::CHAT_WIDTH)
+    .width(width)
     .height(Length::Fill)
     .into()
 }
@@ -122,6 +126,9 @@ fn conversation<'a>(
                 && same_day(p.created_at, msg.created_at)
         });
         list = list.push(message(app, m, msg, grouped, true));
+        if let Some(t) = m.thread.as_ref().filter(|t| t.is_inline(msg.id)) {
+            list = list.push(inline_thread(app, m, t));
+        }
         prev = Some(msg);
     }
     list = list.push(Space::new().height(12));
@@ -149,7 +156,13 @@ fn conversation<'a>(
         composer_card(m, title, typing, suggestions.len())
     };
     // Mention suggestions and the emoji picker float over the bottom of the messages.
-    let popover: Option<Element<_>> = if !suggestions.is_empty() {
+    let popover: Option<Element<_>> = if let Some(p) = m
+        .reaction_picker
+        .as_ref()
+        .filter(|p| !in_thread_panel(m, p.message_id))
+    {
+        Some(reaction_picker(app, p))
+    } else if !suggestions.is_empty() {
         Some(mention_list(app, &suggestions, m.composer.highlight))
     } else if m.composer.emoji_open && !frozen {
         Some(emoji_picker(m))
@@ -599,7 +612,171 @@ fn day_separator<'a>(ms: i64) -> Element<'a, Message> {
     .into()
 }
 
-pub fn thread_panel<'a>(app: &'a App, m: &'a Main, t: &'a Thread) -> Element<'a, Message> {
+/// The reaction picker shows in the thread panel when its message is there.
+fn in_thread_panel(m: &Main, id: i64) -> bool {
+    m.thread.as_ref().is_some_and(|t| {
+        t.mode == ThreadMode::Panel && (t.parent_id == id || t.messages.iter().any(|r| r.id == id))
+    })
+}
+
+/// The thread's reply box.
+fn thread_reply<'a>(t: &'a Thread) -> Element<'a, Message> {
+    container(
+        text_input("Reply in thread…", &t.draft)
+            .id(THREAD_REPLY)
+            .on_input(Message::ThreadDraft)
+            .on_submit(Message::SendThread)
+            .size(BODY)
+            .padding([8, 12])
+            .style(theme::bare_input),
+    )
+    .style(theme::composer)
+    .into()
+}
+
+/// A small text button with an icon, as under a thread.
+fn text_action<'a>(glyph: Icon, label: &'a str, msg: Message) -> Element<'a, Message> {
+    button(
+        row![
+            icon(glyph, 13.0, theme::t().primary_hover),
+            text(label).size(theme::TEXT_SM).font(theme::MEDIUM)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([2, 0])
+    .style(theme::link)
+    .on_press(msg)
+    .into()
+}
+
+/// A thread expanded under its message: the replies, a reply box, and a way to the side panel.
+fn inline_thread<'a>(app: &'a App, m: &'a Main, t: &'a Thread) -> Element<'a, Message> {
+    let mut list = column![].spacing(0);
+    let mut prev: Option<&MessageRow> = None;
+    for msg in &t.messages {
+        let grouped = prev.is_some_and(|p| {
+            p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
+        });
+        list = list.push(message(app, m, msg, grouped, false));
+        prev = Some(msg);
+    }
+    let actions = row![
+        text_action(
+            Icon::PanelRight,
+            "Open in side panel",
+            Message::OpenThreadPanel(t.parent_id)
+        ),
+        text_action(Icon::ChevronDown, "Hide replies", Message::CloseThread),
+    ]
+    .spacing(16)
+    .align_y(Alignment::Center);
+    // Indented under the message's text, on a faint band that marks where the thread ends.
+    container(
+        container(
+            column![list, thread_reply(t), container(actions).padding([0, 4])]
+                .spacing(8)
+                .padding([6, 4]),
+        )
+        .padding(iced::Padding {
+            left: 6.0,
+            ..iced::Padding::ZERO
+        })
+        .style(|_: &iced::Theme| container::Style {
+            background: Some(theme::tint(0.03).into()),
+            border: iced::Border {
+                radius: 8.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        }),
+    )
+    .padding(iced::Padding {
+        left: 50.0,
+        right: 6.0,
+        top: 2.0,
+        bottom: 8.0,
+    })
+    .into()
+}
+
+/// Reacting with any emoji: a search and the emoji groups, "Recently used" first.
+fn reaction_picker<'a>(app: &'a App, p: &'a ReactionPicker) -> Element<'a, Message> {
+    let recent = &app.settings.recent_reactions;
+    let list = p.emojis(recent, &EMOJI_GROUPS);
+    let tabs = ReactionPicker::tabs(recent, &EMOJI_GROUPS);
+    let tabs = row(tabs.into_iter().enumerate().map(|(i, (name, glyph))| {
+        tip(
+            button(text(glyph).size(15))
+                .padding([3, 6])
+                .style(theme::row(i == p.group && p.query.is_empty()))
+                .on_press(Message::ReactionGroup(i)),
+            name,
+            Position::Top,
+        )
+    }))
+    .spacing(2);
+    let id = p.message_id;
+    let grid = column(list.chunks(EMOJI_COLUMNS).map(|chunk| {
+        row(chunk.iter().map(|e| {
+            button(
+                container(text(e.clone()).size(20))
+                    .center_x(30)
+                    .center_y(30),
+            )
+            .padding(0)
+            .style(theme::ghost)
+            .on_press(Message::React(id, e.clone()))
+            .into()
+        }))
+        .spacing(2)
+        .into()
+    }))
+    .spacing(2);
+    let grid: Element<_> = if list.is_empty() {
+        container(subtle("No emoji found"))
+            .center_x(Length::Fill)
+            .padding(20)
+            .into()
+    } else {
+        scrollable(container(grid).padding(iced::Padding {
+            right: 12.0,
+            ..iced::Padding::ZERO
+        }))
+        .height(Length::Fixed(200.0))
+        .style(theme::scrollbar)
+        .into()
+    };
+    container(
+        column![
+            row![
+                text_input("Search emoji to react", &p.query)
+                    .on_input(Message::ReactionQuery)
+                    .size(theme::TEXT)
+                    .padding([6, 10])
+                    .style(theme::input)
+                    .width(Length::Fixed(260.0)),
+                icon_button(Icon::X, Some(Message::ToggleReactionPicker(id)), "Close"),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            tabs,
+            grid,
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Shrink)
+    .style(theme::popover(1.0))
+    .into()
+}
+
+pub fn thread_panel<'a>(
+    app: &'a App,
+    m: &'a Main,
+    t: &'a Thread,
+    width: f32,
+) -> Element<'a, Message> {
     let parent = m.messages.iter().find(|r| r.id == t.parent_id);
     let mut list = column![].spacing(0).padding([8, 4]);
     if let Some(p) = parent {
@@ -627,37 +804,48 @@ pub fn thread_panel<'a>(app: &'a App, m: &'a Main, t: &'a Thread) -> Element<'a,
         list = list.push(message(app, m, msg, grouped, false));
         prev = Some(msg);
     }
+    let replies = scrollable(list)
+        .anchor_bottom()
+        .height(Length::Fill)
+        .style(theme::scrollbar);
+    let body: Element<_> = match m
+        .reaction_picker
+        .as_ref()
+        .filter(|p| in_thread_panel(m, p.message_id))
+    {
+        Some(p) => stack![
+            replies,
+            container(reaction_picker(app, p))
+                .align_bottom(Length::Fill)
+                .width(Length::Fill)
+                .padding([4, 12])
+        ]
+        .into(),
+        None => replies.into(),
+    };
     container(
         column![
             container(
                 row![
                     title("Thread").width(Length::Fill),
+                    icon_button(
+                        Icon::ChevronDown,
+                        Some(Message::OpenThread(t.parent_id)),
+                        "Show under the message"
+                    ),
                     icon_button(Icon::X, Some(Message::CloseThread), "Close"),
                 ]
+                .spacing(4)
                 .align_y(Alignment::Center)
             )
             .height(theme::TOPBAR_HEIGHT)
             .padding([0, 12])
             .align_y(iced::alignment::Vertical::Center),
             hline(),
-            scrollable(list)
-                .anchor_bottom()
-                .height(Length::Fill)
-                .style(theme::scrollbar),
-            container(
-                container(
-                    text_input("Reply…", &t.draft)
-                        .on_input(Message::ThreadDraft)
-                        .on_submit(Message::SendThread)
-                        .size(BODY)
-                        .padding([10, 12])
-                        .style(theme::bare_input)
-                )
-                .style(theme::composer)
-            )
-            .padding(12),
+            body,
+            container(thread_reply(t)).padding(12),
         ]
-        .width(theme::CHAT_WIDTH),
+        .width(width),
     )
     .height(Length::Fill)
     .into()
@@ -853,19 +1041,38 @@ fn message<'a>(
             .on_press(Message::React(msg.id, r.key.clone()))
             .into()
         }))
-        .spacing(4);
+        .spacing(4)
+        .push(tip(
+            button(icon(Icon::SmilePlus, 14.0, theme::t().muted))
+                .padding([3, 8])
+                .style(theme::reaction(false))
+                .on_press(Message::ToggleReactionPicker(msg.id)),
+            "Add reaction",
+            Position::Top,
+        ))
+        .wrap()
+        .vertical_spacing(4);
         body = body.push(chips);
     }
+    let expanded = m.thread.as_ref().is_some_and(|t| t.is_inline(msg.id));
     if in_channel && msg.reply_count > 0 {
-        let label = if msg.reply_count == 1 {
-            "1 reply".to_string()
-        } else {
-            format!("{} replies", msg.reply_count)
+        let label = match (expanded, msg.reply_count) {
+            (true, _) => "Hide replies".to_string(),
+            (false, 1) => "1 reply".to_string(),
+            (false, n) => format!("{n} replies"),
         };
         body = body.push(
             button(
                 row![
-                    icon(Icon::Reply, 13.0, theme::t().primary_hover),
+                    icon(
+                        if expanded {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::Reply
+                        },
+                        13.0,
+                        theme::t().primary_hover
+                    ),
                     text(label).size(theme::TEXT_SM).font(theme::MEDIUM)
                 ]
                 .spacing(6)
@@ -890,27 +1097,12 @@ fn message<'a>(
     } else {
         avatar(&app.images, &msg.sender_avatar, &msg.sender_name, 32.0)
     };
-    let mut line = row![left, body].spacing(12);
-    let hovered = m.hovered_message == Some(msg.id) && msg.state == MessageState::Sent;
-    if hovered {
-        let mut tools = row(QUICK_REACTIONS.iter().map(|e| {
-            button(text(*e).size(14))
-                .padding([3, 6])
-                .style(theme::ghost)
-                .on_press(Message::React(msg.id, (*e).to_string()))
-                .into()
-        }))
-        .spacing(0)
-        .align_y(Alignment::Center);
-        if in_channel {
-            tools = tools.push(tool(Icon::Reply, Message::OpenThread(msg.id), false));
-        }
-        if mine && in_channel {
-            tools = tools.push(tool(Icon::Pencil, Message::Edit(msg.id), false));
-            tools = tools.push(tool(Icon::TrashTwo, Message::Delete(msg.id), true));
-        }
-        line = line.push(container(tools).padding(2).style(theme::popover(1.0)));
-    }
+    let line = row![left, body].spacing(12);
+    let picking = m
+        .reaction_picker
+        .as_ref()
+        .is_some_and(|p| p.message_id == msg.id);
+    let hovered = (m.hovered_message == Some(msg.id) || picking) && msg.state == MessageState::Sent;
     let content = container(line)
         .padding([if grouped { 2 } else { 8 }, 10])
         .width(Length::Fill);
@@ -919,23 +1111,120 @@ fn message<'a>(
     } else {
         content
     };
-    mouse_area(content)
-        .on_enter(Message::Hover(Some(msg.id)))
+    let content = mouse_area(content).on_enter(Message::Hover(Some(msg.id)));
+    if !hovered {
+        return content.into();
+    }
+    // The actions float over the row's top right corner, lifted onto its top edge (kept inside
+    // the list's viewport): the row's text never moves.
+    let toolbar = float(toolbar(msg, mine, in_channel, picking)).translate(|bounds, viewport| {
+        Vector::new(0.0, (viewport.y - bounds.y).clamp(-TOOLBAR_LIFT, -0.5))
+    });
+    stack![
+        content,
+        container(toolbar)
+            .align_right(Length::Fill)
+            .padding(iced::Padding {
+                right: 10.0,
+                ..iced::Padding::ZERO
+            })
+    ]
+    .into()
+}
+
+/// How far the hover toolbar rises above its row.
+const TOOLBAR_LIFT: f32 = 14.0;
+
+/// A message's hover actions: the quick reactions, any emoji, the thread, edit and delete.
+fn toolbar<'a>(
+    msg: &MessageRow,
+    mine: bool,
+    in_channel: bool,
+    picking: bool,
+) -> Element<'a, Message> {
+    let mut tools = row(QUICK_REACTIONS.iter().map(|e| {
+        tip(
+            button(text(*e).size(14))
+                .padding([3, 6])
+                .style(theme::ghost)
+                .on_press(Message::React(msg.id, (*e).to_string())),
+            "React",
+            Position::Top,
+        )
+    }))
+    .spacing(0)
+    .align_y(Alignment::Center);
+    tools = tools.push(tool(
+        Icon::SmilePlus,
+        "Add reaction",
+        Message::ToggleReactionPicker(msg.id),
+        false,
+        picking,
+    ));
+    if in_channel {
+        tools = tools.push(tool(
+            Icon::MessageSquareText,
+            "Reply in thread",
+            Message::OpenThread(msg.id),
+            false,
+            false,
+        ));
+        tools = tools.push(tool(
+            Icon::PanelRight,
+            "Open thread in side panel",
+            Message::OpenThreadPanel(msg.id),
+            false,
+            false,
+        ));
+    }
+    if mine && in_channel {
+        tools = tools.push(tool(
+            Icon::Pencil,
+            "Edit",
+            Message::Edit(msg.id),
+            false,
+            false,
+        ));
+        tools = tools.push(tool(
+            Icon::TrashTwo,
+            "Delete",
+            Message::Delete(msg.id),
+            true,
+            false,
+        ));
+    }
+    container(tools)
+        .padding(2)
+        .style(theme::popover(1.0))
         .into()
 }
 
-fn tool<'a>(glyph: Icon, msg: Message, danger: bool) -> Element<'a, Message> {
-    button(
-        container(icon(glyph, 14.0, theme::t().muted))
-            .center_x(26)
-            .center_y(24),
-    )
-    .padding(0)
-    .style(if danger {
-        theme::ghost_danger
+fn tool<'a>(
+    glyph: Icon,
+    hint: &'a str,
+    msg: Message,
+    danger: bool,
+    active: bool,
+) -> Element<'a, Message> {
+    let color = if active {
+        theme::t().primary_hover
     } else {
-        theme::ghost
-    })
-    .on_press(msg)
-    .into()
+        theme::t().muted
+    };
+    tip(
+        button(
+            container(icon(glyph, 15.0, color))
+                .center_x(28)
+                .center_y(26),
+        )
+        .padding(0)
+        .style(if danger {
+            theme::ghost_danger
+        } else {
+            theme::ghost
+        })
+        .on_press(msg),
+        hint,
+        Position::Top,
+    )
 }
