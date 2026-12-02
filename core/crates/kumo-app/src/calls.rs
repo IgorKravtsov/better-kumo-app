@@ -134,8 +134,9 @@ impl Calls {
                 }
             }
             if let (Some(me), Ok(capture)) = (me, self.camera.lock())
-                && let Some((side, px)) = capture.as_ref().and_then(|c| c.take_thumb())
+                && let Some((side, mut px)) = capture.as_ref().and_then(|c| c.take_thumb())
             {
+                mirror(side, &mut px);
                 out.push((me.to_string(), side, px));
             }
             out
@@ -876,5 +877,30 @@ mod tests {
             .map(|m| m.key.clone())
             .collect();
         assert_eq!(keys, ["in-room"]);
+    }
+}
+
+/// Flips a square RGBA picture left to right: you see your own camera as in a mirror, as in the
+/// official app; the video sent to others stays as the camera takes it.
+#[cfg_attr(not(feature = "calls"), allow(dead_code))]
+fn mirror(side: u32, px: &mut [u8]) {
+    for row in px.chunks_exact_mut(side as usize * 4) {
+        let pixels = side as usize;
+        for i in 0..pixels / 2 {
+            let (a, b) = (i * 4, (pixels - 1 - i) * 4);
+            for c in 0..4 {
+                row.swap(a + c, b + c);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    #[test]
+    fn your_own_camera_is_shown_as_in_a_mirror() {
+        let mut px = vec![1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4];
+        super::mirror(2, &mut px);
+        assert_eq!(px, [2, 2, 2, 2, 1, 1, 1, 1, 4, 4, 4, 4, 3, 3, 3, 3]);
     }
 }
