@@ -3923,6 +3923,7 @@ dependencies = [
  "jpeg-decoder",
  "js-sys",
  "ksni",
+ "kumo-agora",
  "kumo-core",
  "kumo-daily",
  "kumo-meetings",

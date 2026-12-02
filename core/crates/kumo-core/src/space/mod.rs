@@ -9,7 +9,7 @@ pub use floor::{
     AudioRange, Avatar, FloorInfo, FloorMap, Fog, Furniture, SpawnHome, Tile, Wall, ZoneShape,
 };
 pub use session::{
-    ActiveBroadcast, BroadcastKind, CallCredentials, JoinPlace, Person, SENDER_KEYS, SessionChat,
+    ActiveBroadcast, AgoraChannel, BroadcastKind, CallCredentials, JoinPlace, Person, SENDER_KEYS, SessionChat,
     SpaceListener, SpaceSession, SpaceSessionParams, SpaceState, SpaceUpdate, Zone, sender_ids,
 };
 pub use socket::{SpaceConnection, SpaceEvent};
