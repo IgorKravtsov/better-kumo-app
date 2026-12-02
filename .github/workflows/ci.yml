@@ -22,6 +22,8 @@ jobs:
           workspaces: core
       - run: cargo fmt --all --check
         working-directory: core
+      # Standalone crates (core/libs/) depend on nothing Kumo and build on their own (ADR 0004).
+      - run: scripts/check-libs.sh --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: core
       - run: cargo test --workspace

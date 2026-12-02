@@ -145,3 +145,25 @@ _Avoid_: give back, release
 **Lease**:
 A phone's ongoing claim on a handed-off call, renewed every few seconds; the newest Handoff takes it from any other phone, and when it lapses the Relay Reclaims.
 _Avoid_: heartbeat, keepalive
+
+### Code
+
+**Outside service**:
+A backend or protocol Kumowatch talks to that is not Kumospace's own: Daily, Agora, Sendbird, Firebase, Giphy,
+Chrome DevTools, ntfy, APNs. The Office, Kumospace's REST API and the Relay's API are not outside services.
+_Avoid_: third-party API, integration
+
+**Standalone crate**:
+A crate under `core/libs/` for an Outside service or a generic library, named after it and with no dependency on
+Kumo code, so it can move to its own repository.
+_Avoid_: adapter crate, external crate, vendor crate
+
+**WebRTC engine**:
+The implementation of PeerConnections, capture and playback that the Daily and Agora clients run on; one per
+process, so a Broadcast's audio and the call's share one audio device and echo canceller.
+_Avoid_: media backend, media stack
+
+**Platform shim**:
+The one place where native and browser builds differ (tasks, timers, WebSocket).
+_Avoid_: runtime, platform layer
+
