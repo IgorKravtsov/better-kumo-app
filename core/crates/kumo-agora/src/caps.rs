@@ -216,11 +216,14 @@ fn is_fec(c: &Codec) -> bool {
 
 /// `JP(sdp, filters, direction)`: the first video and audio m-section with that direction.
 fn capabilities_in(offer: &sdp::SessionDescription, direction: &str) -> Result<Capabilities, String> {
+    // `MediaEngine::capability_offers` makes its recvonly offer with the legacy
+    // `offerToReceive*: false`, which writes those sections `inactive`; same codecs.
+    let wanted = |d: Option<&str>| d == Some(direction) || (direction == "recvonly" && d == Some("inactive"));
     let first = |kind: &str| {
         offer
             .media
             .iter()
-            .find(|m| m.kind == kind && m.direction.as_deref() == Some(direction))
+            .find(|m| m.kind == kind && wanted(m.direction.as_deref()))
     };
     let video = first("video").ok_or("Cannot get video capabilities from SDP.")?;
     let audio = first("audio").ok_or("Cannot get audio capabilities from SDP.")?;
@@ -242,6 +245,22 @@ fn capabilities_in(offer: &sdp::SessionDescription, direction: &str) -> Result<C
 pub fn local_capabilities(send_offer: &str, recv_offer: &str) -> Result<RtpCapabilities, String> {
     let send = capabilities_in(&sdp::parse(send_offer), "sendonly")?;
     let recv = capabilities_in(&sdp::parse(recv_offer), "recvonly")?;
+    Ok(split(send, recv))
+}
+
+/// What an audience member sends in `join_v3`: the codecs and extensions of the recvonly
+/// offer of the PeerConnection it will use, as both what it receives and what it could send.
+///
+/// The SDK reads them from a throwaway PeerConnection; Chrome numbers header extensions the
+/// same way in every PeerConnection, LiveKit's libwebrtc does not, and an answer whose ids
+/// differ from the offer's is refused ("RTP extension ID reassignment"). An audience never
+/// sends, so the send side only has to be plausible.
+pub fn audience_capabilities(offer: &str) -> Result<RtpCapabilities, String> {
+    let recv = capabilities_in(&sdp::parse(offer), "recvonly")?;
+    Ok(split(recv.clone(), recv))
+}
+
+fn split(send: Capabilities, recv: Capabilities) -> RtpCapabilities {
     let mut only_send = Capabilities::default();
     let mut only_recv = Capabilities::default();
     let mut both = Capabilities::default();
@@ -337,11 +356,11 @@ pub fn local_capabilities(send_offer: &str, recv_offer: &str) -> Result<RtpCapab
                 .retain(|c| !(is_h264(c) && c.param("profile-level-id") != Some("42001f")));
         }
     }
-    Ok(RtpCapabilities {
+    RtpCapabilities {
         send: Some(only_send),
         recv: Some(only_recv),
         sendrecv: Some(both),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -392,6 +411,15 @@ a=rtpmap:116 ulpfec/90000\r\n";
                    "rtcpFeedbacks": [{"type": "transport-cc"}],
                    "fmtp": {"parameters": {"minptime": "10", "useinbandfec": "1"}}})
         );
+    }
+
+    #[test]
+    fn an_audience_shares_everything_it_receives() {
+        let recv = SEND_OFFER.replace("a=sendonly", "a=recvonly");
+        let caps = audience_capabilities(&recv).unwrap();
+        assert_eq!(caps.send, Some(Capabilities::default()));
+        assert_eq!(caps.recv, Some(Capabilities::default()));
+        assert_eq!(caps.sendrecv.unwrap().video_codecs.len(), 3);
     }
 
     #[test]

@@ -787,9 +787,16 @@ impl PeerConnection for WebRtcPc {
     }
 
     async fn create_offer(&self) -> Result<String> {
+        // The binding's default sets the legacy `offerToReceive*: false`, which would turn
+        // recvonly transceivers (`add_recv_transceiver`) inactive; leave them as they are.
+        let options = OfferOptions {
+            offer_to_receive_audio: None,
+            offer_to_receive_video: None,
+            ..OfferOptions::default()
+        };
         Ok(self
             .pc
-            .create_offer(OfferOptions::default())
+            .create_offer(options)
             .await
             .map_err(engine_err)?
             .to_string())

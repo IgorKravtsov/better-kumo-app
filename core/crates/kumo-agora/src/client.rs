@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::ap::{AccessPoints, ChooseServerRequest, Gateway};
-use crate::caps::local_capabilities;
+use crate::caps::audience_capabilities;
 use crate::proto::{self, Event, Uid, types};
 use crate::sdp::{Kind, RemoteSdp, RemoteTransport, SendAttributes, SsrcSpec};
 use crate::signal::{Signal, SignalError, SignalEvent};
@@ -382,11 +382,7 @@ where
         Ok(t) => t,
         Err(e) => return End::Fatal(format!("offer: {e}")),
     };
-    let caps = match step!(engine.capability_offers()) {
-        Ok((recv, send)) => local_capabilities(&send, &recv),
-        Err(e) => return End::Fatal(format!("webrtc: {e}")),
-    };
-    let caps = match caps {
+    let caps = match audience_capabilities(&offer) {
         Ok(c) => c,
         Err(e) => return End::Fatal(format!("capabilities: {e}")),
     };
