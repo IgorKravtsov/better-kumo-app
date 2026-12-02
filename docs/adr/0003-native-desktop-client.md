@@ -101,8 +101,17 @@ phones; `kumo-app` is UI and glue.
   `screen-video`, already consumed in earshot) opens over the map; pointers, drawings and stamps are a canvas over
   the picture in its own coordinates, the pointer sent as fractions through `kumo_core::space::pointer`'s
   throttle. Record is a Daily cloud recording asked of the SFU (`kumo_daily::recording`), then registered with
-  Kumospace's API; the list and downloads are in Settings. Camera simulcast sends Kumospace's three layers,
-  checked against mediasoup-client and libwebrtc offline.
+  Kumospace's API; the list and downloads are in Settings. The dock's Record opens a choice: that Kumospace
+  recording, or a local one by the bundled Relay's meetings service (Better Kumo's recorder and Whisper
+  transcription), started and stopped in-process (`Relay::start_meeting_now`/`stop_meeting_now`, as its
+  Settings → Meetings does) with its phase, time and automatic recording shown; without the meetings module it
+  links to the Relay's Meetings page. Calls are on for new installs (`join_calls`; a saved value is kept); with
+  them off, Present and Record offer to join the call in one click ("Colleagues will see you in the call").
+  Camera simulcast sends Kumospace's three layers, checked against mediasoup-client and libwebrtc offline.
+- **Status messages**: the status shortcuts (3, 4, 5) change the status at once, keeping its message, and open a
+  small input with the keyboard in it: Enter sends `setUserStatus {availability, message}`, Escape closes it. The
+  status menu edits the message too (Enter saves it). Everyone's message is shown under their name plate on the
+  map (one line, cut to fit), in the people list and in their card.
 - **Guests** join with an invite link from the sign-in or spaces screen: an anonymous Firebase account when nobody
   is signed in, the invitation's token on the socket and every `join`; a guest session is signed out at the next
   launch instead of being kept.
@@ -208,7 +217,7 @@ phones; `kumo-app` is UI and glue.
   saved); the browser hand-off comes back through the `kumospace://` handler. On Windows Kumo's installer takes the
   scheme over from the Kumospace app for the user.
 - `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
-  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture; `gallery` with `pinned`, `present`, `recording`, `recordings` shows the
+  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture, `quickstatus` the status message input, `recordmenu` Record's choice with a local recording, `joinoffer` Present's offer to join the call; `gallery` with `pinned`, `present`, `recording`, `recordings` shows the
 call extras; build-mode edits apply to the demo Floor.
 
 ## Addendum (2026-12): the same Kumo in a web browser

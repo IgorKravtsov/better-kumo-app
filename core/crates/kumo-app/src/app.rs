@@ -305,6 +305,8 @@ pub struct Main {
     pub session_public: bool,
     pub status_message: String,
     pub status_menu: Animation<bool>,
+    /// The status message input a status shortcut opens (`status_note`).
+    pub status_note: Option<crate::status_note::StatusNote>,
     pub people_panel: Animation<bool>,
     pub thread_panel: Animation<bool>,
     pub collapsed: HashSet<Section>,
@@ -387,6 +389,7 @@ impl Main {
             session_public: false,
             status_message: String::new(),
             status_menu: anim::toggle(false, anim::QUICK),
+            status_note: None,
             people_panel: anim::toggle(false, anim::PANEL),
             thread_panel: anim::toggle(false, anim::PANEL),
             collapsed: HashSet::new(),
@@ -669,6 +672,17 @@ pub enum Message {
     ToggleSection(Section),
     SetStatus(Availability),
     StatusNote(String),
+    /// Enter in the status menu's message: saves it with the current status.
+    StatusMenuSave,
+    /// A status set from a shortcut (`note`: then the message input opens) or the tray and
+    /// phones: the status message is kept.
+    QuickStatus {
+        availability: Availability,
+        note: bool,
+    },
+    StatusNoteInput(String),
+    StatusNoteSave,
+    StatusNoteClose,
     Emote(String),
     Side(SideTab),
     SessionDraft(String),
@@ -934,6 +948,27 @@ impl App {
             }
             if show.contains("status") {
                 main.status_menu.go_mut(true, now);
+            }
+            if show.contains("quickstatus") {
+                main.status_note = Some(crate::status_note::StatusNote {
+                    availability: kumo_core::ws::Availability::Away,
+                    draft: "Lunch, back at 2".into(),
+                });
+            }
+            if show.contains("recordmenu") {
+                main.present.menu = Some(crate::present::DockMenu::Record);
+                main.present.local = Some(crate::present::LocalRecording {
+                    phase: crate::present::LocalPhase::Recording {
+                        since_ms: kumo_core::http::now_ms() as i64 - 95_000,
+                    },
+                    auto_start: true,
+                    transcribing: 1,
+                    model_download: None,
+                    problem: None,
+                });
+            }
+            if show.contains("joinoffer") {
+                main.present.menu = Some(crate::present::DockMenu::JoinToPresent);
             }
             if show.contains("thread")
                 && let Some(parent) = main.messages.iter().find(|m| m.reply_count > 0)
@@ -1477,7 +1512,11 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
-        if let Message::SetStatus(_) = message {
+        if let Message::SetStatus(_)
+        | Message::QuickStatus { .. }
+        | Message::StatusNoteSave
+        | Message::StatusMenuSave = message
+        {
             // The user's own choice; idle detection no longer owns the status.
             self.idle_away = false;
         }
@@ -2130,7 +2169,10 @@ impl App {
             DesktopEvent::Quit => return iced::exit(),
             DesktopEvent::SetStatus(availability) => {
                 if matches!(self.screen, Screen::Main(_)) {
-                    return self.handle(Message::SetStatus(availability));
+                    return self.handle(Message::QuickStatus {
+                        availability,
+                        note: false,
+                    });
                 }
             }
             DesktopEvent::Link(link) => match crate::desktop::link_action(&link) {
@@ -2760,6 +2802,8 @@ impl App {
                         m.status_menu.go_mut(false, now);
                     }
                     m.map_menu = None;
+                    m.present.menu = None;
+                    m.status_note = None;
                     return Task::none();
                 }
                 if let Some(d) = direction(&key)
@@ -2889,6 +2933,29 @@ impl App {
             }
             if m.broadcast.dragging() {
                 subs.push(iced::event::listen_with(crate::ui::broadcast::drag_events));
+            }
+            // The local recorder (the bundled Relay's meetings): closely while Record's menu
+            // is open or it records, else now and then for the dock's Record.
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::demo::dir().is_none() {
+                subs.push(
+                    iced::time::every(Duration::from_secs(if m.present.watching_local() {
+                        1
+                    } else {
+                        5
+                    }))
+                    .map(|_| Message::Present(crate::present::Msg::LocalTick)),
+                );
+            }
+            // Escape closes the status message input even while it has the keyboard.
+            if m.status_note.is_some() {
+                subs.push(iced::event::listen_with(|event, _, _| match event {
+                    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: Key::Named(Named::Escape),
+                        ..
+                    }) => Some(Message::StatusNoteClose),
+                    _ => None,
+                }));
             }
             if m.present.ticking() {
                 subs.push(
@@ -3162,6 +3229,14 @@ impl App {
             Message::DirectOpened(Err(e)) => self.toast("Could not open the conversation", e),
             Message::ToggleStatus(anchor) => {
                 let open = !m.status_open() || m.status_anchor != anchor;
+                if open && !m.status_open() {
+                    // The message to edit starts as the one set now.
+                    m.status_message = m
+                        .office
+                        .me()
+                        .map(|p| p.status_message.clone())
+                        .unwrap_or_default();
+                }
                 m.status_anchor = anchor;
                 m.map_menu = None;
                 m.status_menu.go_mut(open, Instant::now());
@@ -3204,13 +3279,43 @@ impl App {
             }
             Message::StatusNote(s) => m.status_message = s,
             Message::SetStatus(availability) => {
-                backend.send(ClientOp::SetUserStatus(UserStatusChange {
+                backend.send(ClientOp::SetUserStatus(crate::status_note::user_change(
                     availability,
-                    message: m.status_message.trim().to_string(),
-                    set_by: None,
-                }));
+                    &m.status_message,
+                )));
                 m.status_menu.go_mut(false, Instant::now());
             }
+            Message::StatusMenuSave => {
+                let current = m.office.me().map(|p| p.availability.clone());
+                let availability =
+                    crate::status_note::availability(current.as_deref().unwrap_or(""));
+                return self.update_main(Message::SetStatus(availability));
+            }
+            Message::QuickStatus { availability, note } => {
+                let current = m
+                    .office
+                    .me()
+                    .map(|p| p.status_message.clone())
+                    .unwrap_or_default();
+                let (change, open) = crate::status_note::shortcut(availability, &current);
+                backend.send(ClientOp::SetUserStatus(change));
+                if note {
+                    m.status_menu.go_mut(false, Instant::now());
+                    m.status_note = Some(open);
+                    return iced::widget::operation::focus(crate::status_note::INPUT);
+                }
+            }
+            Message::StatusNoteInput(s) => {
+                if let Some(n) = m.status_note.as_mut() {
+                    n.draft = s;
+                }
+            }
+            Message::StatusNoteSave => {
+                if let Some(n) = m.status_note.take() {
+                    backend.send(ClientOp::SetUserStatus(n.change()));
+                }
+            }
+            Message::StatusNoteClose => m.status_note = None,
             Message::Emote(emoji) => backend.send(ClientOp::Emote { emoji }),
             Message::Side(side) => m.side = side,
             Message::SessionDraft(s) => m.session_draft = s,
@@ -3651,6 +3756,14 @@ fn knocked_door(m: &Main, zone: Option<&str>, wall: Option<&str>) -> Option<(Str
     Some((mine, wall))
 }
 
+/// A status shortcut: the status now, then its message input.
+fn quick_status(availability: Availability) -> Message {
+    Message::QuickStatus {
+        availability,
+        note: true,
+    }
+}
+
 /// The official app's single-key shortcuts (`SpacePage`, 2026-12-01), for what Kumo has.
 pub fn shortcut(key: &Key) -> Option<Message> {
     let Key::Character(c) = key.as_ref() else {
@@ -3666,9 +3779,9 @@ pub fn shortcut(key: &Key) -> Option<Message> {
         "c" => Message::ToggleChat,
         "f" => Message::FindPeople,
         "?" | "/" => Message::ToggleShortcuts,
-        "3" => Message::SetStatus(Availability::Available),
-        "4" => Message::SetStatus(Availability::Away),
-        "5" => Message::SetStatus(Availability::Focusing),
+        "3" => quick_status(Availability::Available),
+        "4" => quick_status(Availability::Away),
+        "5" => quick_status(Availability::Focusing),
         ":" => Message::ToggleMapMenu(MapMenu::Reactions),
         "+" | "=" => Message::ZoomBy(1.25),
         "-" => Message::ZoomBy(1.0 / 1.25),
@@ -3721,7 +3834,10 @@ mod tests {
         ));
         assert!(matches!(
             shortcut(&key("4")),
-            Some(Message::SetStatus(Availability::Away))
+            Some(Message::QuickStatus {
+                availability: Availability::Away,
+                note: true
+            })
         ));
         assert!(shortcut(&key("w")).is_none(), "WASD walks");
         assert!(shortcut(&Key::Named(Named::Enter)).is_none());

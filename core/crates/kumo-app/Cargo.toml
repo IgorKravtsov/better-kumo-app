@@ -47,6 +47,8 @@ arboard = "3.7.0"
 auto-launch = "0.6.0"
 iced = { version = "0.14.0", features = ["tokio"] }
 kumo-relay = { path = "../kumo-relay" }
+# The meetings recorder's status, for the dock's Record (the Relay runs it).
+kumo-meetings = { path = "../kumo-meetings" }
 minisign-verify = "0.3.0"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 mimalloc = { version = "0.1.52", default-features = false }

@@ -251,7 +251,8 @@ milestone is usable on its own.
 - [x] `kumo-daily`: Daily signalling (from daily-js 0.92.2), a port of its mediasoup-client and WebRTC through
       LiveKit's `libwebrtc` (feature `media`) behind `kumo-core::call::MediaPort`. Verified offline only.
 - [x] Wired into Kumo (`calls` feature, on by default): the phones' call machine with `DailyMedia`, credentials from
-      the office's `room` frame, behind Settings → Calls (off until turned on: colleagues see you in the call).
+      the office's `room` frame, behind Settings → Calls (on for new installs, as the official app is always in
+      the call; a saved choice is kept; with calls off, Present and Record offer to join in one click).
       Camera capture with `nokhwa`. The phone's Desktop screen sees the call, turns the mic, takes the call over.
 - [ ] First live test in a real call (needs the user's go-ahead).
 - [x] Camera simulcast: Kumospace's three layers (90/340/680 kbit/s), as daily-js hands them to mediasoup-client;

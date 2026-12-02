@@ -42,6 +42,18 @@ impl Bundled {
         None
     }
 
+    pub fn local_recording(&self) -> Option<crate::present::LocalRecording> {
+        None
+    }
+
+    pub fn start_local_recording(&self) -> Result<(), String> {
+        Err("Local recording runs in the desktop app".into())
+    }
+
+    pub fn stop_local_recording(&self) -> Result<(), String> {
+        Err("Local recording runs in the desktop app".into())
+    }
+
     #[allow(dead_code)]
     pub fn running(&self) -> bool {
         false
