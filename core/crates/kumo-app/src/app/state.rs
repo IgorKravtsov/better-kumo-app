@@ -213,7 +213,7 @@ pub struct Main {
     pub positions: HashMap<String, Point>,
     /// How each avatar gets from one server position to the next (see `glide`).
     pub(super) glides: crate::glide::Glides,
-    /// The Floor is drawn once its pictures are in (or after [`FLOOR_WAIT`]), never as bare
+    /// The Floor is drawn once its pictures are in (or after [`FLOOR_WAIT`](super::FLOOR_WAIT)), never as bare
     /// floor with the walls and furniture popping in.
     pub floor_ready: bool,
     pub(super) floor_since: Instant,
