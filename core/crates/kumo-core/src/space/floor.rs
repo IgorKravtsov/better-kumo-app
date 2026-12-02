@@ -247,6 +247,15 @@ impl FloorMap {
         self.self_id.as_ref().and_then(|id| self.avatars.get(id))
     }
 
+    /// "Raise hand" / "Lower hand": flips your hand at once (the server's echo confirms it)
+    /// and returns the `setHandRaised` value to send; `None` before you are on a Floor.
+    pub fn toggle_my_hand(&mut self) -> Option<bool> {
+        let id = self.self_id.as_ref()?;
+        let me = self.avatars.get_mut(id)?;
+        me.hand_raised = !me.hand_raised;
+        Some(me.hand_raised)
+    }
+
     pub fn current_floor_id(&self) -> Option<&str> {
         self.me().and_then(|a| a.floor_id.as_deref())
     }
@@ -481,11 +490,13 @@ impl FloorMap {
             if e.room_name.is_some() {
                 a.floor_id = e.room_name.clone();
             }
-            if e.emoji.is_some() {
-                a.emoji = e.emoji.clone().filter(|s| !s.is_empty());
+            if let Some(emoji) = &e.emoji {
+                a.emoji = emoji.clone().filter(|s| !s.is_empty());
             }
             if let Some(t) = e.hand_raised_timestamp {
-                a.hand_raised = t > 0.0;
+                // Lowering comes as `null`: before it was read as "absent" and the hand
+                // stayed up, so "Lower hand" seemed to do nothing.
+                a.hand_raised = t.is_some_and(|t| t > 0.0);
             }
             if let Some(on) = e.sound_enabled {
                 a.deafened = !on;
@@ -826,6 +837,49 @@ mod tests {
         ])));
         assert!(map.followers().is_empty());
         assert!(map.following().is_none());
+    }
+
+    #[test]
+    fn a_null_timestamp_lowers_the_hand_and_a_null_emoji_clears_it() {
+        let mut map = FloorMap::default();
+        map.apply_entities(&entities(json!([
+            {"id": "me", "type": "user", "self": true, "roomName": "f1", "name": "Me",
+             "handRaisedTimestamp": 1764600000000.0_f64, "emoji": "👋"}
+        ])));
+        assert!(map.me().unwrap().hand_raised);
+        map.apply_entities(&entities(json!([{"id": "me", "x": 5, "y": 5}])));
+        assert!(
+            map.me().unwrap().hand_raised,
+            "a frame without the field keeps it"
+        );
+        map.apply_entities(&entities(json!([
+            {"id": "me", "handRaisedTimestamp": null, "emoji": null}
+        ])));
+        let me = map.me().unwrap();
+        assert!(!me.hand_raised, "null lowers the hand");
+        assert_eq!(me.emoji, None);
+        map.apply_entities(&entities(json!([{"id": "me", "handRaisedTimestamp": 1.0}])));
+        map.apply_entities(&entities(json!([{"id": "me", "handRaisedTimestamp": 0}])));
+        assert!(!map.me().unwrap().hand_raised, "0 lowers it too");
+    }
+
+    #[test]
+    fn toggling_the_hand_raises_then_lowers() {
+        let mut map = FloorMap::default();
+        assert_eq!(map.toggle_my_hand(), None);
+        map.apply_entities(&entities(json!([
+            {"id": "me", "type": "user", "self": true, "roomName": "f1", "name": "Me"}
+        ])));
+        assert_eq!(map.toggle_my_hand(), Some(true));
+        assert!(map.me().unwrap().hand_raised);
+        // The server's echo of the raise, then "Lower hand".
+        map.apply_entities(&entities(json!([{"id": "me", "handRaisedTimestamp": 5.0}])));
+        assert_eq!(map.toggle_my_hand(), Some(false));
+        map.apply_entities(&entities(
+            json!([{"id": "me", "handRaisedTimestamp": null}]),
+        ));
+        assert!(!map.me().unwrap().hand_raised);
+        assert_eq!(map.toggle_my_hand(), Some(true));
     }
 
     #[test]

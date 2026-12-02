@@ -33,6 +33,49 @@ pub const TEXTURE_SCALE: f32 = 0.5;
 pub const MIN_ZOOM: f32 = 0.08;
 pub const MAX_ZOOM: f32 = 2.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+/// Name plates are solid down to this zoom and fade out towards `NAMES_GONE`, so at the
+/// farthest zoom (`MIN_ZOOM`) they are still half there. They used to vanish at 0.15.
+const NAMES_FULL: f32 = 0.11;
+const NAMES_GONE: f32 = 0.05;
+/// Room names likewise (they used to vanish at 0.12).
+const ROOMS_FULL: f32 = 0.10;
+const ROOMS_GONE: f32 = 0.04;
+/// Text on furniture (desk names, signs) fades between these screen sizes (it used to
+/// vanish below 7 px).
+const FURNITURE_TEXT_FULL: f32 = 6.0;
+const FURNITURE_TEXT_GONE: f32 = 3.0;
+
+/// 1 at `full` and above, 0 at `gone` and below, linear between.
+pub fn fade(value: f32, full: f32, gone: f32) -> f32 {
+    ((value - gone) / (full - gone)).clamp(0.0, 1.0)
+}
+
+/// The status badge on an avatar's top right corner; one at a time, the first that applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Badge {
+    /// Sound off (deafened): the official app's first badge.
+    SoundOff,
+    Hand,
+    /// Microphone off. Kumo knows it only from its own call (Daily's presence), so it is
+    /// shown for people in Kumo's call and nobody else: no badge means "on" or "unknown",
+    /// never a guess.
+    MicOff,
+    Away,
+}
+
+pub fn badge_for(a: &Avatar, mic_off: bool) -> Option<Badge> {
+    if a.deafened {
+        Some(Badge::SoundOff)
+    } else if a.hand_raised {
+        Some(Badge::Hand)
+    } else if mic_off {
+        Some(Badge::MicOff)
+    } else if a.availability == "away" {
+        Some(Badge::Away)
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
@@ -78,6 +121,55 @@ impl Camera {
         self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         let after = self.to_world(bounds, anchor);
         self.center += before - after;
+    }
+}
+
+/// What a wheel or trackpad scroll does on the map, as in the official app: a plain scroll
+/// (two fingers on a trackpad, a mouse wheel) pans; with Ctrl or Cmd it zooms. Browsers
+/// deliver a trackpad pinch as Ctrl + wheel, so on the web a pinch zooms too; on macOS winit
+/// sends pinches as their own event, which iced drops, so Kumo reads them from AppKit
+/// (`macos::pinches`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Wheel {
+    /// Screen pixels to move the map's content by (the same sense as a drag).
+    Pan(Vector),
+    /// A zoom factor around the cursor.
+    Zoom(f32),
+}
+
+/// Screen pixels per wheel "line" (a mouse wheel's notch).
+const WHEEL_LINE: f32 = 60.0;
+
+pub fn wheel(delta: mouse::ScrollDelta, modifiers: iced::keyboard::Modifiers) -> Wheel {
+    let (x, y, lines) = match delta {
+        mouse::ScrollDelta::Lines { x, y } => (x, y, true),
+        mouse::ScrollDelta::Pixels { x, y } => (x, y, false),
+    };
+    if modifiers.control() || modifiers.logo() {
+        let steps = if lines { y } else { y / WHEEL_LINE };
+        return Wheel::Zoom(1.15_f32.powf(steps));
+    }
+    let scale = if lines { WHEEL_LINE } else { 1.0 };
+    // Shift turns a plain mouse wheel sideways (macOS does this itself and sends x).
+    let (x, y) = if modifiers.shift() && x == 0.0 {
+        (y, 0.0)
+    } else {
+        (x, y)
+    };
+    Wheel::Pan(Vector::new(x * scale, y * scale))
+}
+
+/// Where the cursor is over the map, and the map's size: the anchor for a trackpad pinch,
+/// which reaches the app outside the canvas (macOS).
+static POINTER: std::sync::Mutex<Option<(Point, Size)>> = std::sync::Mutex::new(None);
+
+pub fn pointer() -> Option<(Point, Size)> {
+    POINTER.lock().ok().and_then(|p| *p)
+}
+
+fn set_pointer(at: Option<Point>, size: Size) {
+    if let Ok(mut p) = POINTER.lock() {
+        *p = at.map(|at| (at, size));
     }
 }
 
@@ -214,6 +306,8 @@ pub struct FloorView<'a> {
     pub speaking: &'a [String],
     /// The census's people by key, for their status messages.
     pub people: &'a HashMap<String, kumo_core::space::Person>,
+    /// People in Kumo's call with their microphone off (census keys): a mic-off badge.
+    pub mic_off: &'a [String],
     pub camera: Camera,
     pub floor_cache: &'a Cache,
     pub overhead_cache: &'a Cache,
@@ -259,6 +353,8 @@ pub struct Interaction {
     cursor: Option<Point>,
     /// Build mode: what the press holds, and where it started (world).
     drag: Option<(Drag, Point)>,
+    /// Ctrl or Cmd turns the wheel into zoom.
+    modifiers: iced::keyboard::Modifiers,
 }
 
 impl FloorView<'_> {
@@ -833,11 +929,12 @@ impl FloorView<'_> {
                 let box_h = (f.img_height as f32) * 0.45;
                 let world = (box_w / (chars * 0.58)).min(box_h).min(24.0);
                 let px = world * cam.zoom;
-                if px >= 7.0 {
+                let alpha = fade(px, FURNITURE_TEXT_FULL, FURNITURE_TEXT_GONE);
+                if alpha > 0.0 {
                     frame.fill_text(Text {
                         content: text.to_string(),
                         position: r.center(),
-                        color: theme::INK,
+                        color: theme::INK.scale_alpha(alpha),
                         size: px.into(),
                         font: theme::MEDIUM,
                         align_x: alignment::Horizontal::Center.into(),
@@ -854,7 +951,8 @@ impl FloorView<'_> {
         let cam = self.camera;
         let mut zones: Vec<_> = self.map.zones.values().collect();
         zones.sort_by(|a, b| a.id.cmp(&b.id));
-        if !self.show_rooms || cam.zoom <= 0.12 {
+        let alpha = fade(cam.zoom, ROOMS_FULL, ROOMS_GONE);
+        if !self.show_rooms || alpha <= 0.0 {
             return;
         }
         // Inside the room's top-left corner: the doors, and the name plates beside them, are
@@ -870,7 +968,14 @@ impl FloorView<'_> {
                 top_left.x + 10.0 + width / 2.0,
                 top_left.y + 10.0 + (font + 8.0) / 2.0,
             );
-            label(frame, &z.name, at, font, theme::ROOM_LABEL_BG, Color::WHITE);
+            label(
+                frame,
+                &z.name,
+                at,
+                font,
+                theme::ROOM_LABEL_BG.scale_alpha(alpha),
+                Color::WHITE.scale_alpha(alpha),
+            );
         }
     }
 
@@ -997,7 +1102,7 @@ impl FloorView<'_> {
         let full = Rectangle::new(Point::ORIGIN, size);
         let d = avatar_side(cam.zoom);
         let people = self.draw_order();
-        let my_uid = self.map.me().map(|m| m.uid.as_str());
+        let names = fade(cam.zoom, NAMES_FULL, NAMES_GONE);
         for a in people {
             let center = cam.to_screen(size, self.position(a));
             if !full.expand(d).contains(center) {
@@ -1005,43 +1110,42 @@ impl FloorView<'_> {
             }
             let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
             let look = crate::look::get();
-            if !look.badges {
-            } else if a.deafened {
-                // The web client's first badge: sound off.
-                status_badge(
-                    frame,
-                    center,
-                    d,
-                    color!(0x6b6b6b),
-                    Color::WHITE,
-                    Icon::VolumeX,
-                );
-            } else if a.hand_raised {
-                status_badge(frame, center, d, color!(0xe1e51b), Color::BLACK, Icon::Hand);
-            } else if a.availability == "away" {
-                status_badge(
-                    frame,
-                    center,
-                    d,
-                    color!(0xdc8250),
-                    Color::WHITE,
-                    Icon::Coffee,
-                );
+            let mic_off = self.mic_off.contains(&a.id);
+            if look.badges
+                && let Some(b) = badge_for(a, mic_off)
+            {
+                let (bg, fg, glyph) = match b {
+                    Badge::SoundOff => (color!(0x6b6b6b), Color::WHITE, Icon::VolumeX),
+                    Badge::Hand => (color!(0xe1e51b), Color::BLACK, Icon::Hand),
+                    Badge::MicOff => (color!(0xe5484d), Color::WHITE, Icon::MicOff),
+                    Badge::Away => (color!(0xdc8250), Color::WHITE, Icon::Coffee),
+                };
+                status_badge(frame, center, d, bg, fg, glyph);
             }
             if let Some(e) = &a.emoji {
                 badge(frame, top_left, e);
             }
             let highlighted = self.selected == Some(a.id.as_str());
-            // Your session on another device shows your name under your own "You".
-            let your_other = !a.is_self && my_uid.is_some_and(|u| !u.is_empty() && u == a.uid);
+            // Your sessions on other devices have their name plate like everyone else; this
+            // one says "You".
+            let alpha = if highlighted || a.is_self {
+                1.0
+            } else if self.show_names {
+                names
+            } else {
+                0.0
+            };
             let mut below = center.y + d / 2.0 + 30.0 * (d / AVATAR_SIZE);
-            if (self.show_names && cam.zoom > 0.15 && !your_other) || highlighted || a.is_self {
-                let plate = name_plate(frame, display_name(a), center, d, &look);
+            if alpha > 0.0 {
+                let plate = faded_name_plate(frame, display_name(a), center, d, &look, alpha);
                 let message = self
                     .people
                     .get(&a.id)
                     .map_or("", |p| p.status_message.as_str());
-                if let Some(bottom) = status_plate(frame, message, center.x, plate, d, &look) {
+                // A status message only once its name is clearly there.
+                if alpha >= 0.5
+                    && let Some(bottom) = status_plate(frame, message, center.x, plate, d, &look)
+                {
                     below = bottom + 2.0 * (d / AVATAR_SIZE);
                 }
             }
@@ -1127,16 +1231,50 @@ pub fn name_plate(
     d: f32,
     look: &crate::look::Look,
 ) -> Rectangle {
+    faded_name_plate(frame, name, center, d, look, 1.0)
+}
+
+/// The narrowest a plate gets when zoomed far out, where the avatar is tiny but the name
+/// should still be readable.
+const MIN_PLATE_WIDTH: f32 = 96.0;
+const MIN_PLATE_FONT: f32 = 8.0;
+
+/// A name cut to `max` characters, the last one an ellipsis.
+pub fn ellipsize(name: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    if name.chars().count() <= max {
+        return name.into();
+    }
+    let mut cut: String = name.chars().take(max.saturating_sub(1)).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    cut.into()
+}
+
+fn faded_name_plate(
+    frame: &mut Frame,
+    name: &str,
+    center: Point,
+    d: f32,
+    look: &crate::look::Look,
+    alpha: f32,
+) -> Rectangle {
     let s = d / AVATAR_SIZE;
+    let max_w = (d * 1.5).max(MIN_PLATE_WIDTH);
+    let pad = 24.0 * s;
     let chars = name.chars().count().max(1) as f32;
-    let max_w = d * 1.5;
     // Inter averages about 0.56 em per character in names; a long name gets a smaller font
-    // rather than spilling out of the plate (the official app cuts it with an ellipsis).
+    // rather than spilling out of the plate, and below the smallest font an ellipsis, as the
+    // official app cuts it.
     let font = (look.size * s)
-        .min((max_w - 24.0 * s) / (chars * 0.56))
-        .max(8.0);
+        .min((max_w - pad) / (chars * 0.56))
+        .max(MIN_PLATE_FONT);
+    let name = ellipsize(
+        name,
+        ((max_w - pad) / (font * 0.56)).floor().max(1.0) as usize,
+    );
+    let chars = name.chars().count().max(1) as f32;
     let h = (font * 1.15 + 18.0 * s).max(font + 8.0);
-    let w = (chars * font * 0.56 + 24.0 * s).max(h).min(max_w);
+    let w = (chars * font * 0.56 + pad).max(h).min(max_w);
     let top = center.y + d / 2.0 - 6.0 * s;
     frame.fill(
         &Path::rounded_rectangle(
@@ -1144,12 +1282,12 @@ pub fn name_plate(
             Size::new(w, h),
             (look.plate_radius * s).min(h / 2.0).into(),
         ),
-        look.plate,
+        look.plate.scale_alpha(alpha),
     );
     frame.fill_text(Text {
-        content: name.to_string(),
+        content: name.into_owned(),
         position: Point::new(center.x, top + h / 2.0),
-        color: look.text,
+        color: look.text.scale_alpha(alpha),
         size: font.into(),
         font: look.font,
         max_width: f32::INFINITY,
@@ -1380,10 +1518,19 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         if self.layer != Layer::Labels {
             return None;
         }
+        if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = event {
+            state.modifiers = *m;
+            return None;
+        }
         let iced::Event::Mouse(event) = event else {
             return None;
         };
         let size = bounds.size();
+        match event {
+            mouse::Event::CursorMoved { .. } => set_pointer(cursor.position_in(bounds), size),
+            mouse::Event::CursorLeft => set_pointer(None, size),
+            _ => {}
+        }
         if let Some(build) = &self.build
             && !matches!(event, mouse::Event::WheelScrolled { .. })
         {
@@ -1392,19 +1539,15 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         match event {
             mouse::Event::WheelScrolled { delta } => {
                 let at = cursor.position_in(bounds)?;
-                let lines = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => *y,
-                    mouse::ScrollDelta::Pixels { y, .. } => *y / 60.0,
-                };
-                let factor = 1.15_f32.powf(lines);
-                Some(
-                    Action::publish(MapEvent::Zoom {
+                let event = match wheel(*delta, state.modifiers) {
+                    Wheel::Pan(by) => MapEvent::Pan(by),
+                    Wheel::Zoom(factor) => MapEvent::Zoom {
                         factor,
                         anchor: at,
                         size,
-                    })
-                    .and_capture(),
-                )
+                    },
+                };
+                Some(Action::publish(event).and_capture())
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let at = cursor.position_in(bounds)?;
@@ -1609,6 +1752,77 @@ mod tests {
         );
         cam.zoom_at(size, s, 100.0);
         assert_eq!(cam.zoom, MAX_ZOOM);
+    }
+
+    #[test]
+    fn scrolling_pans_and_ctrl_or_cmd_zooms() {
+        use iced::keyboard::Modifiers;
+        use mouse::ScrollDelta::{Lines, Pixels};
+        // Two fingers on a trackpad: pixels, both ways.
+        assert_eq!(
+            wheel(Pixels { x: -3.0, y: 12.0 }, Modifiers::empty()),
+            Wheel::Pan(Vector::new(-3.0, 12.0))
+        );
+        // A mouse wheel notch pans vertically; with Shift sideways.
+        assert_eq!(
+            wheel(Lines { x: 0.0, y: -1.0 }, Modifiers::empty()),
+            Wheel::Pan(Vector::new(0.0, -WHEEL_LINE))
+        );
+        assert_eq!(
+            wheel(Lines { x: 0.0, y: 1.0 }, Modifiers::SHIFT),
+            Wheel::Pan(Vector::new(WHEEL_LINE, 0.0))
+        );
+        // Ctrl (a browser's pinch) or Cmd zooms: up in, down out.
+        let Wheel::Zoom(f) = wheel(Lines { x: 0.0, y: 1.0 }, Modifiers::CTRL) else {
+            panic!("ctrl + wheel zooms");
+        };
+        assert!((f - 1.15).abs() < 1e-6);
+        let Wheel::Zoom(f) = wheel(Pixels { x: 0.0, y: -60.0 }, Modifiers::LOGO) else {
+            panic!("cmd + wheel zooms");
+        };
+        assert!(f < 1.0);
+    }
+
+    #[test]
+    fn labels_fade_late_instead_of_popping() {
+        // Solid at the zooms that used to hide them (names 0.15, rooms 0.12).
+        assert_eq!(fade(0.15, NAMES_FULL, NAMES_GONE), 1.0);
+        assert_eq!(fade(0.12, NAMES_FULL, NAMES_GONE), 1.0);
+        assert_eq!(fade(0.12, ROOMS_FULL, ROOMS_GONE), 1.0);
+        // Still there, fainter, at the farthest zoom.
+        let far = fade(MIN_ZOOM, NAMES_FULL, NAMES_GONE);
+        assert!(far > 0.4 && far < 1.0, "{far}");
+        assert!(fade(MIN_ZOOM, ROOMS_FULL, ROOMS_GONE) > 0.5);
+        assert_eq!(fade(0.01, NAMES_FULL, NAMES_GONE), 0.0);
+        // Furniture text at 5 px (hidden before, under 7) shows.
+        assert!(fade(5.0, FURNITURE_TEXT_FULL, FURNITURE_TEXT_GONE) > 0.5);
+    }
+
+    #[test]
+    fn long_names_get_an_ellipsis() {
+        assert_eq!(ellipsize("Amy", 5), "Amy");
+        assert_eq!(ellipsize("Amy Pond Smith", 9), "Amy Pond…");
+        assert_eq!(ellipsize("Amy Pond", 5), "Amy…");
+        assert_eq!(ellipsize("Ігор Кравцов", 6), "Ігор…");
+    }
+
+    #[test]
+    fn badges_take_turns_by_priority() {
+        let mut a = Avatar {
+            availability: "away".into(),
+            ..Avatar::default()
+        };
+        assert_eq!(badge_for(&a, false), Some(Badge::Away));
+        assert_eq!(
+            badge_for(&a, true),
+            Some(Badge::MicOff),
+            "in the call, the mic first"
+        );
+        a.hand_raised = true;
+        assert_eq!(badge_for(&a, true), Some(Badge::Hand));
+        a.deafened = true;
+        assert_eq!(badge_for(&a, true), Some(Badge::SoundOff));
+        assert_eq!(badge_for(&Avatar::default(), false), None);
     }
 
     #[test]

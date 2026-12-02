@@ -1163,6 +1163,12 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                         SettingKey::MiniMap
                     ),
                     switch(
+                        "Where you are",
+                        "Floor, room and how many are online, in the map's top left corner",
+                        s.show_place,
+                        SettingKey::PlaceCard
+                    ),
+                    switch(
                         "Keyboard shortcuts",
                         "Single keys on the map: O Door, H Home, M mini-map… (? lists them)",
                         s.keyboard_shortcuts,

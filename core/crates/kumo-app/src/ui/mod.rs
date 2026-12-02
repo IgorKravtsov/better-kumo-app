@@ -7,6 +7,7 @@ pub mod map;
 pub mod minimap;
 pub mod office;
 pub mod present;
+pub mod reactions;
 pub mod settings;
 pub mod sidebar;
 pub mod sign_in;
@@ -106,12 +107,18 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     }
     screen = screen.push(office::view(app, m));
 
-    let mut layers = vec![Element::from(screen)];
+    // A map popover also closes on a click in the chat column (the map has its own scrim).
+    let screen: Element<_> = if m.map_popover_open() {
+        mouse_area(screen).on_press(Message::CloseMenus).into()
+    } else {
+        screen.into()
+    };
+    let mut layers = vec![screen];
     let status_t = anim::progress(&m.status_menu, now);
     if status_t > 0.001 && m.status_anchor == Anchor::Sidebar {
         layers.push(
             mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
-                .on_press(Message::ToggleStatus(Anchor::Sidebar))
+                .on_press(Message::CloseMenus)
                 .into(),
         );
         let menu = float(opaque(sidebar::status_menu(m, status_t)))

@@ -3939,6 +3939,7 @@ dependencies = [
  "arboard",
  "auto-launch",
  "base64 0.22.1",
+ "block2 0.6.2",
  "bytes",
  "console_error_panic_hook",
  "futures-util",

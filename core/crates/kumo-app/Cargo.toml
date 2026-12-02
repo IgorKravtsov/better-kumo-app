@@ -73,7 +73,8 @@ wasm-bindgen-futures = "0.4.50"
 web-sys = { version = "0.3.77", features = ["Window", "Document", "Location", "Storage", "Notification", "NotificationOptions", "NotificationPermission", "AudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioDestinationNode", "AudioNode", "AudioScheduledSourceNode", "BaseAudioContext", "HtmlAudioElement", "HtmlMediaElement"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Apple Events: kumospace:// links and Dock clicks (macos.rs).
+# Apple Events: kumospace:// links and Dock clicks; trackpad pinches (macos.rs).
+block2 = "0.6.2"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSString"] }
 

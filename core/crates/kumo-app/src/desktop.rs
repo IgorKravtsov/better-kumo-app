@@ -30,6 +30,8 @@ pub enum DesktopEvent {
     Link(String),
     /// A status picked in the tray menu.
     SetStatus(Availability),
+    /// A trackpad pinch (macOS): AppKit's magnification, + to zoom in.
+    Pinch(f32),
     Quit,
 }
 

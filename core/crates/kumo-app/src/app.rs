@@ -74,6 +74,8 @@ pub struct App {
     pub audio_devices: (Vec<String>, Vec<String>),
     /// Census keys of the people speaking in the call.
     pub speaking: Vec<String>,
+    /// Census keys of the people in the call with their microphone off (yours included).
+    pub mic_off: Vec<String>,
     /// The connection quality last told to the office (`setNetworkThreshold`).
     network_sent: Option<kumo_core::call::NetworkQuality>,
     /// Kumo's window, once open: the tray and links show it.
@@ -264,6 +266,9 @@ pub struct Main {
     pub settings_dialog: Animation<bool>,
     pub status_anchor: Anchor,
     pub map_menu: Option<MapMenu>,
+    /// The reactions menu's emoji search and group (see `ui::reactions`).
+    pub emote_query: String,
+    pub emote_group: usize,
     // Office
     pub office: SpaceState,
     pub camera: Camera,
@@ -361,6 +366,8 @@ impl Main {
             settings_dialog: anim::toggle(false, anim::QUICK),
             status_anchor: Anchor::Sidebar,
             map_menu: None,
+            emote_query: String::new(),
+            emote_group: 0,
             office: SpaceState::default(),
             camera: Camera {
                 zoom,
@@ -523,6 +530,27 @@ impl Main {
 
     pub fn status_open(&self) -> bool {
         self.status_menu.value()
+    }
+
+    /// A popover of the map is open: the status menu over the dock, the floors list, the
+    /// reactions menu or the screen-share picker. A click anywhere else closes it.
+    pub fn map_popover_open(&self) -> bool {
+        self.map_menu.is_some()
+            || (self.status_open() && self.status_anchor == Anchor::Dock)
+            || self.share_picker.is_some()
+            || self.present.menu.is_some()
+            || self.status_note.is_some()
+    }
+
+    /// Closes every popover (a click outside, or Escape).
+    pub fn close_menus(&mut self, now: Instant) {
+        if self.status_open() {
+            self.status_menu.go_mut(false, now);
+        }
+        self.map_menu = None;
+        self.share_picker = None;
+        self.present.menu = None;
+        self.status_note = None;
     }
 
     pub fn unread_total(&self) -> u64 {
@@ -689,6 +717,10 @@ pub enum Message {
     StatusNoteSave,
     StatusNoteClose,
     Emote(String),
+    EmoteQuery(String),
+    EmoteGroup(usize),
+    /// A click outside the open popover.
+    CloseMenus,
     Side(SideTab),
     SessionDraft(String),
     SessionPublic(bool),
@@ -800,6 +832,7 @@ pub enum SettingKey {
     DoubleClickWalk,
     Shortcuts,
     MiniMap,
+    PlaceCard,
     Sounds,
     SoundDirect,
     SoundMentions,
@@ -811,6 +844,23 @@ pub enum SettingKey {
     SoundRange,
     SoundRecording,
     Broadcasts,
+}
+
+/// The call's speakers and the people in it with their microphone off, by census key. Only
+/// people actually in Kumo's call: Daily's presence is the only place Kumo learns whether a
+/// microphone is on, so people outside the call get no mic badge at all.
+fn call_marks(call: &kumo_core::call::CallView) -> (Vec<String>, Vec<String>) {
+    if call.phase != kumo_core::call::CallPhase::Joined {
+        return Default::default();
+    }
+    let keys = |keep: fn(&kumo_core::call::CallTile) -> bool| {
+        call.tiles
+            .iter()
+            .filter(|t| keep(t))
+            .map(|t| t.key.clone())
+            .collect()
+    };
+    (keys(|t| t.speaking), keys(|t| t.in_call && !t.mic_on))
 }
 
 fn office_image_keys(m: &Main) -> Vec<ImageKey> {
@@ -847,6 +897,7 @@ impl App {
             call: Default::default(),
             audio_devices: Default::default(),
             speaking: Vec::new(),
+            mic_off: Vec::new(),
             network_sent: None,
             window: None,
             pip: None,
@@ -1046,6 +1097,12 @@ impl App {
                 self.settings.show_minimap = true;
             }
             main.shortcuts_open = show.contains("shortcuts");
+            if show.contains("reactions") {
+                main.map_menu = Some(MapMenu::Reactions);
+            }
+            if show.contains("whereabouts") {
+                self.settings.show_place = true;
+            }
             if show.contains("password") {
                 main.password = Some(PasswordPrompt {
                     floor: String::new(),
@@ -1134,6 +1191,7 @@ impl App {
                     tiles,
                     ..CallView::idle()
                 };
+                self.mark_call_tiles();
                 self.settings.join_calls = true;
                 main.gallery = true;
             }
@@ -2134,6 +2192,7 @@ impl App {
                     SettingKey::DoubleClickWalk => &mut s.double_click_to_walk,
                     SettingKey::Shortcuts => &mut s.keyboard_shortcuts,
                     SettingKey::MiniMap => &mut s.show_minimap,
+                    SettingKey::PlaceCard => &mut s.show_place,
                     SettingKey::Sounds => &mut s.sounds,
                     SettingKey::SoundDirect => &mut s.sound_direct,
                     SettingKey::SoundMentions => &mut s.sound_mentions,
@@ -2212,6 +2271,19 @@ impl App {
         match event {
             DesktopEvent::Show => return self.show_window(),
             DesktopEvent::Quit => return iced::exit(),
+            DesktopEvent::Pinch(magnification) => {
+                // Only while the cursor is over the map, zooming around it.
+                if let Screen::Main(m) = &self.screen
+                    && !m.settings_dialog.value()
+                    && let Some((anchor, size)) = crate::ui::map::pointer()
+                {
+                    return self.update_main(Message::Map(MapEvent::Zoom {
+                        factor: (1.0 + magnification).clamp(0.5, 2.0),
+                        anchor,
+                        size,
+                    }));
+                }
+            }
             DesktopEvent::SetStatus(availability) => {
                 if matches!(self.screen, Screen::Main(_)) {
                     return self.handle(Message::QuickStatus {
@@ -2330,6 +2402,13 @@ impl App {
         {
             m.broadcast_frame = Some((iced::widget::image::Handle::from_rgba(w, h, px), peer));
         }
+    }
+
+    /// Who is speaking and whose microphone is off, for the map.
+    fn mark_call_tiles(&mut self) {
+        let (speaking, mic_off) = call_marks(&self.call);
+        self.speaking = speaking;
+        self.mic_off = mic_off;
     }
 
     fn wants_video(&self) -> bool {
@@ -2543,13 +2622,7 @@ impl App {
                         self.chime(Sound::RangeLeave, self.settings.sound_range);
                     }
                 }
-                self.speaking = self
-                    .call
-                    .tiles
-                    .iter()
-                    .filter(|t| t.speaking)
-                    .map(|t| t.key.clone())
-                    .collect();
+                self.mark_call_tiles();
                 self.update_videos();
             }
             Event::CallProblem(problem) => {
@@ -2846,13 +2919,7 @@ impl App {
                     m.selected_person = None;
                     m.shown = None;
                     m.shortcuts_open = false;
-                    let now = Instant::now();
-                    if m.status_open() {
-                        m.status_menu.go_mut(false, now);
-                    }
-                    m.map_menu = None;
-                    m.present.menu = None;
-                    m.status_note = None;
+                    m.close_menus(Instant::now());
                     return Task::none();
                 }
                 if let Some(d) = direction(&key)
@@ -3158,9 +3225,9 @@ impl App {
                 }
             }
             Message::ToggleHand => {
-                if let Some(me) = m.office.map.me() {
+                if let Some(raised) = m.office.map.toggle_my_hand() {
                     backend.send(ClientOp::SetHandRaised {
-                        is_hand_raised: !me.hand_raised,
+                        is_hand_raised: raised,
                     });
                 }
             }
@@ -3330,6 +3397,9 @@ impl App {
                 } else {
                     Some(menu)
                 };
+                if m.map_menu == Some(MapMenu::Reactions) {
+                    m.emote_query.clear();
+                }
             }
             Message::StatusNote(s) => m.status_message = s,
             Message::SetStatus(availability) => {
@@ -3371,6 +3441,12 @@ impl App {
             }
             Message::StatusNoteClose => m.status_note = None,
             Message::Emote(emoji) => backend.send(ClientOp::Emote { emoji }),
+            Message::EmoteQuery(q) => m.emote_query = q,
+            Message::EmoteGroup(i) => {
+                m.emote_group = i;
+                m.emote_query.clear();
+            }
+            Message::CloseMenus => m.close_menus(Instant::now()),
             Message::Side(side) => m.side = side,
             Message::SessionDraft(s) => m.session_draft = s,
             Message::SessionPublic(public) => m.session_public = public,
@@ -3974,6 +4050,74 @@ fn search_gifs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_outside_or_escape_closes_every_popover() {
+        let space = SpaceRef {
+            name: "acme".into(),
+            uid: "u1".into(),
+            display_name: "Acme".into(),
+            guest: None,
+        };
+        let mut m = Main::new(space, 0.5);
+        assert!(!m.map_popover_open());
+        let now = Instant::now();
+        for open in [
+            |m: &mut Main, _| m.map_menu = Some(MapMenu::Reactions),
+            |m: &mut Main, _| m.map_menu = Some(MapMenu::Floors),
+            |m: &mut Main, _| m.share_picker = Some(Vec::new()),
+            |m: &mut Main, now| {
+                m.status_anchor = Anchor::Dock;
+                m.status_menu.go_mut(true, now);
+            },
+        ] as [fn(&mut Main, Instant); 4]
+        {
+            open(&mut m, now);
+            assert!(m.map_popover_open());
+            m.close_menus(now);
+            assert!(!m.map_popover_open() && !m.status_open());
+        }
+        // The sidebar's status menu has its own scrim; closing it is the same call.
+        m.status_anchor = Anchor::Sidebar;
+        m.status_menu.go_mut(true, now);
+        assert!(!m.map_popover_open());
+        m.close_menus(now);
+        assert!(!m.status_open());
+    }
+
+    #[test]
+    fn mic_badges_only_for_people_in_the_call() {
+        use kumo_core::call::{CallPhase, CallTile, CallView};
+        let tile = |key: &str, in_call: bool, mic_on: bool, speaking: bool| CallTile {
+            key: key.into(),
+            participant_id: None,
+            name: key.into(),
+            avatar: String::new(),
+            presence: kumo_core::desktop::Presence::Offline,
+            is_local: key == "me",
+            in_call,
+            mic_on,
+            has_camera: false,
+            has_screen: false,
+            speaking,
+        };
+        let mut call = CallView {
+            phase: CallPhase::Joined,
+            tiles: vec![
+                tile("me", true, false, false),
+                tile("amy", true, true, true),
+                tile("bob", true, false, false),
+                // A room mate not in the call yet: unknown, so no badge.
+                tile("cat", false, false, false),
+            ],
+            ..CallView::idle()
+        };
+        let (speaking, mic_off) = call_marks(&call);
+        assert_eq!(speaking, vec!["amy".to_string()]);
+        assert_eq!(mic_off, vec!["me".to_string(), "bob".to_string()]);
+        call.phase = CallPhase::Joining;
+        assert_eq!(call_marks(&call), (vec![], vec![]));
+    }
 
     #[test]
     fn shortcuts_match_the_official_keys() {

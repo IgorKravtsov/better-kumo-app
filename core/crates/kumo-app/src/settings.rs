@@ -81,6 +81,9 @@ pub struct Settings {
     pub keyboard_shortcuts: bool,
     /// The mini-map in the map's bottom right corner (`M`).
     pub show_minimap: bool,
+    /// The card in the map's top left corner: Floor, room and how many are online. Off by
+    /// default; while the office connects it shows anyway.
+    pub show_place: bool,
     pub zoom: f32,
     /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
     pub theme: String,
@@ -91,6 +94,11 @@ pub struct Settings {
     /// app always is: on for new installs (colleagues see you in the call); a value already in
     /// settings.json is kept.
     pub join_calls: bool,
+    /// Calls became the default after installs had saved them off: those are turned on once
+    /// (the user's decision, 2026-12-02); turning them off afterwards sticks.
+    /// Missing in older settings.json, so `false` there (`true` only for new installs).
+    #[serde(default)]
+    pub calls_on_by_default: bool,
     /// See and hear Broadcasts (Agora audience). On by default, as in the Kumospace app: viewers
     /// are not shown to anyone, unlike being in the call.
     pub watch_broadcasts: bool,
@@ -137,10 +145,12 @@ impl Default for Settings {
             double_click_to_walk: true,
             keyboard_shortcuts: true,
             show_minimap: false,
+            show_place: false,
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
             join_calls: true,
+            calls_on_by_default: true,
             watch_broadcasts: true,
             keep_better_kumo: false,
             mic_device: None,
@@ -181,8 +191,23 @@ impl Settings {
         };
         #[cfg(not(target_arch = "wasm32"))]
         let text = fs::read_to_string(Self::path(dir)).ok();
-        text.and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        let mut settings: Self = text
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if settings.turn_calls_on_once() {
+            settings.save(dir);
+        }
+        settings
+    }
+
+    /// See [`Settings::calls_on_by_default`]; true when it changed something.
+    fn turn_calls_on_once(&mut self) -> bool {
+        if self.calls_on_by_default {
+            return false;
+        }
+        self.calls_on_by_default = true;
+        self.join_calls = true;
+        true
     }
 
     /// The browser keeps them in `localStorage`.
@@ -214,6 +239,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn calls_are_turned_on_once_for_installs_that_saved_them_off() {
+        let mut old: Settings =
+            serde_json::from_str(r#"{"join_calls": false}"#).expect("old settings");
+        assert!(!old.join_calls && !old.calls_on_by_default);
+        assert!(old.turn_calls_on_once());
+        assert!(old.join_calls);
+        // Turned off afterwards: it stays off.
+        old.join_calls = false;
+        let saved: Settings = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        let mut again = saved;
+        assert!(!again.turn_calls_on_once());
+        assert!(!again.join_calls);
+        let mut fresh = Settings::default();
+        assert!(!fresh.turn_calls_on_once() && fresh.join_calls);
+    }
+
+    #[test]
     fn round_trips_and_tolerates_missing_fields() {
         let dir = std::env::temp_dir().join(format!("kumo-settings-{}", std::process::id()));
         let s = Settings {
@@ -236,6 +278,7 @@ mod tests {
         assert!(loaded.notify_messages);
         assert!(loaded.double_click_to_walk && loaded.keyboard_shortcuts);
         assert!(!loaded.show_minimap);
+        assert!(!loaded.show_place, "the place card is hidden by default");
         assert!(loaded.sounds && loaded.sound_knocks);
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.away_when_idle_minutes, 10);

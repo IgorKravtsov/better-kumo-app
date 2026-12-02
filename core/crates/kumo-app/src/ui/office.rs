@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use web_time::Instant;
 
 use iced::widget::{
-    Canvas, Space, button, column, container, float, opaque, row, scrollable, stack, text,
-    text_input, tooltip,
+    Canvas, Space, button, column, container, float, mouse_area, opaque, row, scrollable, stack,
+    text, text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Length, Padding, Vector, alignment, color};
 use kumo_core::calendar::MeetingTarget;
@@ -26,7 +26,6 @@ use crate::ui::minimap::{self, MiniMap};
 use crate::ui::sidebar::{search_field, status_menu};
 use crate::ui::widgets::{avatar_with_status, badge, clock, dot, label, muted, subtle, tip, vline};
 
-const EMOTES: [&str; 6] = ["👋", "👍", "❤️", "😂", "🎉", "☕"];
 /// Narrower maps get an icon-only dock.
 const COMPACT_BELOW: f32 = 860.0;
 
@@ -523,6 +522,7 @@ fn map_view<'a>(
             videos: &m.videos,
             speaking: &app.speaking,
             people: &m.office.people,
+            mic_off: &app.mic_off,
             camera: m.camera,
             floor_cache: &m.floor_cache,
             overhead_cache: &m.overhead_cache,
@@ -579,7 +579,10 @@ fn map_view<'a>(
         .align_y(Alignment::Center),
     )
     .padding([7, 12]);
-    let mut top_left = column![place].spacing(8);
+    let mut top_left = column![].spacing(8);
+    if app.settings.show_place || !m.office.connected {
+        top_left = top_left.push(place);
+    }
     if let Some(banner) = broadcast_banner(app, m) {
         top_left = top_left.push(banner);
     }
@@ -681,7 +684,9 @@ fn map_view<'a>(
             "Keyboard shortcuts (?)",
             m.shortcuts_open,
         )));
-    let mut right: Element<_> = controls.into();
+    let right: Element<_> = controls.into();
+    // The floors list is its own layer, above the scrim that closes popovers.
+    let mut floors_list = None;
     if floors_open {
         let list = column(map.floors.iter().map(|f| {
             let current = map.current_floor_id() == Some(f.id.as_str());
@@ -706,15 +711,20 @@ fn map_view<'a>(
         }))
         .spacing(2)
         .width(220);
-        right = row![
-            container(opaque(list))
-                .padding(6)
-                .style(theme::popover(1.0)),
-            right
-        ]
-        .spacing(8)
-        .align_y(Alignment::Start)
-        .into();
+        floors_list = Some(
+            container(
+                container(opaque(list))
+                    .padding(6)
+                    .style(theme::popover(1.0)),
+            )
+            .width(Length::Fill)
+            .padding(Padding {
+                // Left of the controls column: a 32 px button in a 3 px card, 8 apart.
+                right: 12.0 + 38.0 + 8.0,
+                ..Padding::new(12.0)
+            })
+            .align_x(alignment::Horizontal::Right),
+        );
     }
 
     // Bottom centre: the call dock.
@@ -953,6 +963,18 @@ fn map_view<'a>(
             .align_y(alignment::Vertical::Bottom)
             .into()
     };
+    // A click anywhere outside the open popover closes it (and only does that).
+    if m.map_popover_open() {
+        layers.push(
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                .on_press(Message::CloseMenus)
+                .on_right_press(Message::CloseMenus)
+                .into(),
+        );
+    }
+    if let Some(list) = floors_list {
+        layers.push(list.into());
+    }
     if let Some(sources) = &m.share_picker {
         layers.push(above_dock(share_picker(sources)));
     }
@@ -963,20 +985,7 @@ fn map_view<'a>(
         layers.push(above_dock(opaque(crate::ui::sidebar::status_note_card(n))));
     }
     if reactions_open {
-        let emotes = row(EMOTES.iter().map(|e| {
-            button(container(text(*e).size(20)).center_x(40).center_y(40))
-                .padding(0)
-                .style(theme::floating_button(false))
-                .on_press(Message::Emote((*e).to_string()))
-                .into()
-        }))
-        .spacing(2);
-        layers.push(above_dock(
-            container(opaque(emotes))
-                .padding(4)
-                .style(theme::popover(1.0))
-                .into(),
-        ));
+        layers.push(above_dock(opaque(crate::ui::reactions::menu(m))));
     }
     let status_t = anim::progress(&m.status_menu, Instant::now());
     if status_t > 0.001 && m.status_anchor == Anchor::Dock {
@@ -1741,9 +1750,11 @@ pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
 }
 
 /// The shortcuts Kumo has, laid out like the official app's "Keyboard shortcuts" window.
-pub const SHORTCUTS: [(&str, &str); 14] = [
+pub const SHORTCUTS: [(&str, &str); 16] = [
     ("W A S D / arrows", "Walk"),
     ("+ / −", "Zoom in / out"),
+    ("Scroll / two fingers", "Move the map"),
+    ("Pinch / Ctrl + scroll", "Zoom"),
     ("H", "Go Home"),
     ("O", "Open or close the Door of your room"),
     ("M", "Show or hide the mini-map"),

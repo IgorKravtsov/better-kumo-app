@@ -9,10 +9,17 @@
 //! - `rapp` (`kAEReopenApplication`): a click on the Dock icon, which must show the window
 //!   while it is hidden in the menu bar. AppKit installs its own handler for it while
 //!   launching, so Kumo's goes in once the app is running ([`after_launch`]).
+//!
+//! It also watches trackpad pinches: winit reports them as `PinchGesture`, which iced 0.14
+//! drops, so a local `NSEvent` monitor for magnify events passes them on as
+//! [`DesktopEvent::Pinch`] (and lets AppKit have them as before).
 
+use std::ptr::NonNull;
+
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, Sel};
-use objc2::{ClassType, define_class, msg_send, sel};
+use objc2::{ClassType, class, define_class, msg_send, sel};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
 
 use crate::desktop::{self, DesktopEvent};
@@ -91,7 +98,35 @@ pub fn after_launch() {
     ONCE.call_once(after_launch_once);
 }
 
+/// `NSEventMaskMagnify`: `1 << NSEventTypeMagnify` (30).
+const MAGNIFY_MASK: usize = 1 << 30;
+
+fn watch_pinches() {
+    let handler = RcBlock::new(|event: NonNull<AnyObject>| -> *mut AnyObject {
+        // SAFETY: the monitor only sees magnify events, which answer `magnification` with
+        // a CGFloat.
+        let magnification: f64 = unsafe { msg_send![event.as_ref(), magnification] };
+        if magnification.is_finite() && magnification != 0.0 {
+            desktop::send(DesktopEvent::Pinch(magnification as f32));
+        }
+        // Returning the event lets AppKit (and winit) handle it as before.
+        event.as_ptr()
+    });
+    // SAFETY: `addLocalMonitorForEventsMatchingMask:handler:` takes an NSEventMask and a
+    // block `NSEvent * (^)(NSEvent *)`, and returns the monitor (or nil).
+    let monitor: Option<Retained<AnyObject>> = unsafe {
+        msg_send![
+            class!(NSEvent),
+            addLocalMonitorForEventsMatchingMask: MAGNIFY_MASK,
+            handler: &*handler
+        ]
+    };
+    // The monitor lasts as long as the app.
+    std::mem::forget(monitor);
+}
+
 fn after_launch_once() {
+    watch_pinches();
     install(sel!(reopen:withReply:), CORE_EVENT_CLASS, REOPEN);
     // Again, in case AppKit replaced it while launching; the launch link was delivered by now.
     install(sel!(getUrl:withReply:), GET_URL, GET_URL);

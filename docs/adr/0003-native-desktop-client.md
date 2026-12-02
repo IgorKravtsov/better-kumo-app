@@ -55,6 +55,16 @@ phones; `kumo-app` is UI and glue.
   (floors, people, center on me, zoom) run down the top right, Settings is a dialog over the office.
 - **Avatars match the official app:** 160 × 160 world px with a 40 px corner radius (measured on the live app's
   `div._avatar`, 2026-12-01), a one-letter tile when there is no photo, a dark name plate over the bottom edge.
+  Everyone has a name plate, your sessions on other devices too (yours says "You"); plates and room names stay
+  solid down to zoom 0.11 / 0.10 and then fade, so they are still faintly there at the farthest zoom. One status
+  badge at a time on the top right: sound off, hand, mic off, away. Mic off is known only from Kumo's own call
+  (Daily presence), so it shows only for people in that call; outside it there is no badge rather than a guess.
+- **Map input like the official app:** two-finger scroll and the mouse wheel pan (Shift: sideways); Ctrl/Cmd +
+  wheel and a trackpad pinch zoom around the cursor. iced 0.14 drops winit's `PinchGesture`, so on macOS an
+  `NSEvent` local monitor for magnify events feeds pinches in (`macos.rs`); browsers send a pinch as Ctrl + wheel.
+  Popovers (status, reactions, floors, share picker) close on a click outside them or Escape. The reactions menu
+  has the quick six and a search of every emoji (`emote {emoji}` carries any emoji as text). The top-left place
+  card (Floor, room, online count) is off by default (Settings → Office → "Where you are").
 - **Themes: pick one or make your own** (Settings → Theme). System follows the OS between Kumo Light and Kumo
   Dark (T3 Code's palettes, changes followed live); six more are built in (Office, Paper, Forest, Midnight,
   Arctic, Rose). A custom theme is four colours (background, panels, text, accent) plus light or dark, saved in
@@ -224,7 +234,7 @@ phones; `kumo-app` is UI and glue.
   saved); the browser hand-off comes back through the `kumospace://` handler. On Windows Kumo's installer takes the
   scheme over from the Kumospace app for the user.
 - `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
-  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`inline` expands a thread under its message, `react` opens the reaction picker) (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture, `quickstatus` the status message input, `recordmenu` Record's choice with a local recording, `joinoffer` Present's offer to join the call; `gallery` with `pinned`, `present`, `recording`, `recordings` shows the
+  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`inline` expands a thread under its message, `react` opens the reaction picker) (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture, `quickstatus` the status message input, `recordmenu` Record's choice with a local recording, `joinoffer` Present's offer to join the call, `reactions` the map's reactions menu, `whereabouts` the top-left place card; `gallery` with `pinned`, `present`, `recording`, `recordings` shows the
 call extras; build-mode edits apply to the demo Floor.
 
 ## Addendum (2026-12): the same Kumo in a web browser
