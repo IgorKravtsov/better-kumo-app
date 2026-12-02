@@ -62,7 +62,10 @@ fn text(v: &Value) -> Option<String> {
 impl RemoteTransport {
     /// `QP`: with the edge's address from the access point, the only candidate is that
     /// address over UDP (and its IPv6); otherwise the gateway's own candidates.
-    pub fn from_ortc(ortc: &Value, edge: Option<(&str, u16, Option<&str>)>) -> Result<Self, String> {
+    pub fn from_ortc(
+        ortc: &Value,
+        edge: Option<(&str, u16, Option<&str>)>,
+    ) -> Result<Self, String> {
         let ice = ortc.get("iceParameters").ok_or("no iceParameters")?;
         let dtls = ortc.get("dtlsParameters").ok_or("no dtlsParameters")?;
         let host = |ip: &str, port: u16| Candidate {
@@ -88,11 +91,17 @@ impl RemoteTransport {
                 .flatten()
                 .map(|c| Candidate {
                     foundation: c.get("foundation").and_then(text).unwrap_or_default(),
-                    transport: c.get("protocol").and_then(text).unwrap_or_else(|| "udp".into()),
+                    transport: c
+                        .get("protocol")
+                        .and_then(text)
+                        .unwrap_or_else(|| "udp".into()),
                     priority: c.get("priority").and_then(text).unwrap_or_default(),
                     ip: c.get("ip").and_then(text).unwrap_or_default(),
                     port: c.get("port").and_then(text).unwrap_or_default(),
-                    kind: c.get("type").and_then(text).unwrap_or_else(|| "host".into()),
+                    kind: c
+                        .get("type")
+                        .and_then(text)
+                        .unwrap_or_else(|| "host".into()),
                 })
                 .collect(),
         };
@@ -101,10 +110,9 @@ impl RemoteTransport {
             Some("client") => "active",
             _ => "actpass",
         };
-        let caps: RtpCapabilities = serde_json::from_value(
-            ortc.get("rtpCapabilities").cloned().unwrap_or(Value::Null),
-        )
-        .map_err(|e| format!("rtpCapabilities: {e}"))?;
+        let caps: RtpCapabilities =
+            serde_json::from_value(ortc.get("rtpCapabilities").cloned().unwrap_or(Value::Null))
+                .map_err(|e| format!("rtpCapabilities: {e}"))?;
         Ok(RemoteTransport {
             ice_ufrag: ice.get("iceUfrag").and_then(text).ok_or("no iceUfrag")?,
             ice_pwd: ice.get("icePwd").and_then(text).ok_or("no icePwd")?,
@@ -238,10 +246,19 @@ impl RemoteSdp {
     fn mung_send(&self, s: &mut Section, attrs: Option<SendAttributes>) {
         if let Some(a) = attrs {
             let (local_ext, local_codecs) = match s.kind {
-                Kind::Video => (&self.local_recv.video_extensions, &self.local_recv.video_codecs),
-                Kind::Audio => (&self.local_recv.audio_extensions, &self.local_recv.audio_codecs),
+                Kind::Video => (
+                    &self.local_recv.video_extensions,
+                    &self.local_recv.video_codecs,
+                ),
+                Kind::Audio => (
+                    &self.local_recv.audio_extensions,
+                    &self.local_recv.audio_codecs,
+                ),
             };
-            for (flag, uri, fb) in [(a.twcc, TWCC, "transport-cc"), (a.remb, ABS_SEND_TIME, "goog-remb")] {
+            for (flag, uri, fb) in [
+                (a.twcc, TWCC, "transport-cc"),
+                (a.remb, ABS_SEND_TIME, "goog-remb"),
+            ] {
                 match flag {
                     Some(true) => {
                         if let Some(e) = local_ext.iter().find(|e| e.extension_name == uri) {
@@ -407,7 +424,11 @@ impl RemoteSdp {
             "a=ice-lite".into(),
         ];
         for s in &self.sections {
-            let pts: Vec<String> = s.codecs.iter().map(|c| c.payload_type.to_string()).collect();
+            let pts: Vec<String> = s
+                .codecs
+                .iter()
+                .map(|c| c.payload_type.to_string())
+                .collect();
             out.push(format!(
                 "m={} {} UDP/TLS/RTP/SAVPF {}",
                 s.kind.as_str(),
@@ -453,7 +474,10 @@ impl RemoteSdp {
                 }
                 for f in &c.rtcp_feedbacks {
                     let mut line = format!("a=rtcp-fb:{} {}", c.payload_type, f.kind);
-                    for extra in [&f.parameter, &f.additional, &f.interval].into_iter().flatten() {
+                    for extra in [&f.parameter, &f.additional, &f.interval]
+                        .into_iter()
+                        .flatten()
+                    {
                         line.push(' ');
                         line.push_str(extra);
                     }
@@ -537,7 +561,10 @@ pub fn local_opus_stereo(desc: &str, mid: Option<&str>) -> String {
         .filter_map(|l| l.strip_prefix("a=rtpmap:"))
         .filter_map(|r| {
             let (pt, codec) = r.split_once(' ')?;
-            codec.to_lowercase().starts_with("opus/").then(|| pt.to_string())
+            codec
+                .to_lowercase()
+                .starts_with("opus/")
+                .then(|| pt.to_string())
         })
         .collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len() + 2);
@@ -554,7 +581,10 @@ pub fn local_opus_stereo(desc: &str, mid: Option<&str>) -> String {
                     let key = p.split('=').next().unwrap_or(p);
                     let has = line
                         .split_once(' ')
-                        .map(|(_, cfg)| cfg.split(';').any(|kv| kv.trim().split('=').next() == Some(key)))
+                        .map(|(_, cfg)| {
+                            cfg.split(';')
+                                .any(|kv| kv.trim().split('=').next() == Some(key))
+                        })
                         .unwrap_or(false);
                     if !has {
                         line.push(';');
@@ -618,7 +648,8 @@ mod tests {
     }
 
     fn remote() -> RemoteSdp {
-        let t = RemoteTransport::from_ortc(&join_ortc(), Some(("148.153.66.10", 4703, None))).unwrap();
+        let t =
+            RemoteTransport::from_ortc(&join_ortc(), Some(("148.153.66.10", 4703, None))).unwrap();
         RemoteSdp::new(t, &Merged::default()).with_counted_labels()
     }
 
@@ -709,7 +740,15 @@ a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;sprop-stereo=1;stereo=1;usei
             twcc: Some(true),
             remb: Some(false),
         };
-        r.send(Kind::Video, &[SsrcSpec { ssrc: 10, rtx: Some(11) }], "7", Some(attrs));
+        r.send(
+            Kind::Video,
+            &[SsrcSpec {
+                ssrc: 10,
+                rtx: Some(11),
+            }],
+            "7",
+            Some(attrs),
+        );
         let sdp = r.to_sdp();
         assert!(sdp.contains("a=ssrc-group:FID 10 11\r\n"));
         assert!(sdp.contains("a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"));
@@ -734,10 +773,14 @@ a=ice-ufrag:uf\r\na=ice-pwd:pw\r\na=fingerprint:sha-256 11:22\r\na=mid:0\r\na=re
         let desc = "v=0\r\nm=audio 9 X 111 0\r\na=mid:1\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\na=rtpmap:0 PCMU/8000\r\n\
 m=audio 9 X 111\r\na=mid:3\r\na=rtpmap:111 opus/48000/2\r\n";
         let first = local_opus_stereo(desc, None);
-        assert!(first.contains("a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1\r\n"));
+        assert!(
+            first.contains("a=fmtp:111 minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1\r\n")
+        );
         assert!(!first.contains("a=fmtp:111 stereo=1;sprop-stereo=1"));
         let third = local_opus_stereo(desc, Some("3"));
-        assert!(third.ends_with("a=rtpmap:111 opus/48000/2\r\na=fmtp:111 stereo=1;sprop-stereo=1\r\n"));
+        assert!(
+            third.ends_with("a=rtpmap:111 opus/48000/2\r\na=fmtp:111 stereo=1;sprop-stereo=1\r\n")
+        );
         assert!(third.contains("a=fmtp:111 minptime=10;useinbandfec=1\r\n"));
         // Idempotent.
         assert_eq!(local_opus_stereo(&first, None), first);

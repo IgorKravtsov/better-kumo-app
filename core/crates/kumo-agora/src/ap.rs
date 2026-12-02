@@ -248,8 +248,14 @@ pub fn parse_choose_server(resp: &Value) -> Result<ChooseServer, ApError> {
             format!("{prefix}.{domain}")
         } else {
             let Some(ip) = &ip else { continue };
-            if ip.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ':') {
-                format!("{}.{domain}", ip.replace(|c: char| !c.is_ascii_digit(), "-"))
+            if ip
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == ':')
+            {
+                format!(
+                    "{}.{domain}",
+                    ip.replace(|c: char| !c.is_ascii_digit(), "-")
+                )
             } else {
                 ip.clone()
             }
@@ -347,7 +353,10 @@ impl AccessPoints {
     }
 
     /// Asks the choose-server access points in turn (the SDK races three, then the backups).
-    pub async fn choose_server(&self, req: &ChooseServerRequest<'_>) -> Result<ChooseServer, ApError> {
+    pub async fn choose_server(
+        &self,
+        req: &ChooseServerRequest<'_>,
+    ) -> Result<ChooseServer, ApError> {
         let body = req.body().to_string();
         let mut last = ApError::Http("no access point".into());
         for base in &self.choose_server {
@@ -458,7 +467,10 @@ mod tests {
         assert_eq!(c.uid, 1234);
         assert_eq!(c.cid, Some(5678));
         assert_eq!(c.vid.as_deref(), Some("42"));
-        assert_eq!(c.gateways[0].url(), "wss://148-153-66-10.edge.agora.io:4703");
+        assert_eq!(
+            c.gateways[0].url(),
+            "wss://148-153-66-10.edge.agora.io:4703"
+        );
         assert_eq!(c.gateways[1].url(), "wss://164-52-1-2.edge.sd-rtn.com:4704");
         assert_eq!(c.gateways[1].ip6.as_deref(), Some("2001:db8::1"));
         assert_eq!(c.gateways[0].ip6, None);
@@ -481,7 +493,8 @@ mod tests {
             parse_choose_server(&refused),
             Err(ApError::Refused { code: 2 })
         );
-        let empty = json!({"response_body": [{"buffer": {"flag": 4096, "code": 0, "edges_services": []}}]});
+        let empty =
+            json!({"response_body": [{"buffer": {"flag": 4096, "code": 0, "edges_services": []}}]});
         assert_eq!(parse_choose_server(&empty), Err(ApError::NoGateway));
     }
 
@@ -489,6 +502,9 @@ mod tests {
     fn session_ids_are_32_uppercase_hex() {
         let s = session_id();
         assert_eq!(s.len(), 32);
-        assert!(s.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));
+        assert!(
+            s.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
+        );
     }
 }

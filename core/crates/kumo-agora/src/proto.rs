@@ -156,8 +156,14 @@ pub fn unsubscribe_message(stream_id: &Uid, streams: &[(Kind, u32)]) -> Value {
 /// A request frame.
 pub fn request(id: &str, kind: &str, message: Option<Value>) -> String {
     // In the SDK's key order (serde_json's maps are sorted).
-    let message = message.map(|m| format!(",\"_message\":{m}")).unwrap_or_default();
-    format!("{{\"_id\":{},\"_type\":{}{message}}}", json!(id), json!(kind))
+    let message = message
+        .map(|m| format!(",\"_message\":{m}"))
+        .unwrap_or_default();
+    format!(
+        "{{\"_id\":{},\"_type\":{}{message}}}",
+        json!(id),
+        json!(kind)
+    )
 }
 
 /// A frame that is not an answer (`QI.send`/`upload`).
@@ -313,7 +319,9 @@ pub fn parse_event(kind: &str, m: &Value) -> Event {
                 muted: kind.starts_with("mute"),
             })
         }
-        "enable_local_audio" | "disable_local_audio" | "enable_local_video"
+        "enable_local_audio"
+        | "disable_local_audio"
+        | "enable_local_video"
         | "disable_local_video" => {
             let k = if kind.ends_with("audio") {
                 Kind::Audio
@@ -343,8 +351,12 @@ pub fn parse_event(kind: &str, m: &Value) -> Event {
                         uid,
                         uint_id: u64_of(u.get("stream_id")),
                         // iI: Audio 1, LwoVideo 2, Video 4.
-                        audio: (bits & 1 != 0).then(|| u32_of(u.get("audio_ssrc"))).flatten(),
-                        video: (bits & 6 != 0).then(|| u32_of(u.get("video_ssrc"))).flatten(),
+                        audio: (bits & 1 != 0)
+                            .then(|| u32_of(u.get("audio_ssrc")))
+                            .flatten(),
+                        video: (bits & 6 != 0)
+                            .then(|| u32_of(u.get("video_ssrc")))
+                            .flatten(),
                         video_rtx: u32_of(u.get("video_rtx")),
                     })
                 })
@@ -393,15 +405,24 @@ mod tests {
         assert_eq!(m["details"], json!({"6": "census-1"}));
         assert_eq!(m["ortc"]["version"], "2");
         assert_eq!(m["ortc"]["iceParameters"]["iceUfrag"], "u");
-        assert_eq!(m["ortc"]["rtpCapabilities"], json!({"send": {}, "recv": {}, "sendrecv": {}}));
-        assert_eq!(m["attributes"]["userAttributes"]["enablePublishedUserList"], true);
+        assert_eq!(
+            m["ortc"]["rtpCapabilities"],
+            json!({"send": {}, "recv": {}, "sendrecv": {}})
+        );
+        assert_eq!(
+            m["attributes"]["userAttributes"]["enablePublishedUserList"],
+            true
+        );
         assert_eq!(m["ap_response"]["ticket"], "CERT");
         assert!(!format!("{p:?}").contains("TOKEN"));
     }
 
     #[test]
     fn requests_and_answers() {
-        assert_eq!(request("abc123", "leave", None), r#"{"_id":"abc123","_type":"leave"}"#);
+        assert_eq!(
+            request("abc123", "leave", None),
+            r#"{"_id":"abc123","_type":"leave"}"#
+        );
         assert_eq!(
             request("abc123", "ping", Some(json!({}))),
             r#"{"_id":"abc123","_type":"ping","_message":{}}"#
@@ -421,7 +442,10 @@ mod tests {
                 message: json!({"uid": "a"})
             })
         );
-        assert_eq!(error_code(&json!({"error_code": 17, "error_str": "x"})), Some(17));
+        assert_eq!(
+            error_code(&json!({"error_code": 17, "error_str": "x"})),
+            Some(17)
+        );
         assert_eq!(
             notice("ping_back", json!({"pingpongElapse": 12})),
             r#"{"_type":"ping_back","_message":{"pingpongElapse":12}}"#

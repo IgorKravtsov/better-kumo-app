@@ -215,10 +215,15 @@ fn is_fec(c: &Codec) -> bool {
 }
 
 /// `JP(sdp, filters, direction)`: the first video and audio m-section with that direction.
-fn capabilities_in(offer: &sdp::SessionDescription, direction: &str) -> Result<Capabilities, String> {
+fn capabilities_in(
+    offer: &sdp::SessionDescription,
+    direction: &str,
+) -> Result<Capabilities, String> {
     // `MediaEngine::capability_offers` makes its recvonly offer with the legacy
     // `offerToReceive*: false`, which writes those sections `inactive`; same codecs.
-    let wanted = |d: Option<&str>| d == Some(direction) || (direction == "recvonly" && d == Some("inactive"));
+    let wanted = |d: Option<&str>| {
+        d == Some(direction) || (direction == "recvonly" && d == Some("inactive"))
+    };
     let first = |kind: &str| {
         offer
             .media
@@ -265,10 +270,19 @@ fn split(send: Capabilities, recv: Capabilities) -> RtpCapabilities {
     let mut only_recv = Capabilities::default();
     let mut both = Capabilities::default();
     // `oL`: a codec is shared when the same payload type is identical on both sides.
-    fn split_codecs(s: &[Codec], r: &[Codec], os: &mut Vec<Codec>, or: &mut Vec<Codec>, b: &mut Vec<Codec>) {
+    fn split_codecs(
+        s: &[Codec],
+        r: &[Codec],
+        os: &mut Vec<Codec>,
+        or: &mut Vec<Codec>,
+        b: &mut Vec<Codec>,
+    ) {
         let mut matched = Vec::new();
         for c in s {
-            match r.iter().position(|x| x.payload_type == c.payload_type && x == c) {
+            match r
+                .iter()
+                .position(|x| x.payload_type == c.payload_type && x == c)
+            {
                 Some(i) => {
                     matched.push(i);
                     b.push(c.clone());
@@ -388,14 +402,21 @@ a=rtpmap:116 ulpfec/90000\r\n";
             .replace("a=extmap:13 urn:3gpp:video-orientation\r\n", "");
         let caps = local_capabilities(SEND_OFFER, &recv).unwrap();
         let both = caps.sendrecv.as_ref().unwrap();
-        let names: Vec<String> = both.video_codecs.iter().map(|c| c.payload_type.to_string()).collect();
+        let names: Vec<String> = both
+            .video_codecs
+            .iter()
+            .map(|c| c.payload_type.to_string())
+            .collect();
         // No rtx (97) nor ulpfec (116); the 42001f H.264 before the other one.
         assert_eq!(names, ["96", "103", "102"]);
         // Audio RED stays (FILTER_AUDIO_FEC is off).
         assert_eq!(both.audio_codecs.len(), 2);
         // The orientation extension is in the send offer only.
         let send = caps.send.as_ref().unwrap();
-        assert_eq!(send.video_extensions[0].extension_name, "urn:3gpp:video-orientation");
+        assert_eq!(
+            send.video_extensions[0].extension_name,
+            "urn:3gpp:video-orientation"
+        );
         assert_eq!(both.video_extensions.len(), 1);
         // The codec JSON is KP's.
         assert_eq!(

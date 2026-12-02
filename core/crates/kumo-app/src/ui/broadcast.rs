@@ -31,7 +31,9 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
     };
     let mut header = row![
         icon(Icon::Presentation, 15.0, t().primary),
-        text(title(shown.kind)).size(theme::TEXT).font(theme::MEDIUM),
+        text(title(shown.kind))
+            .size(theme::TEXT)
+            .font(theme::MEDIUM),
         subtle(name),
         Space::new().width(Length::Fill),
     ]

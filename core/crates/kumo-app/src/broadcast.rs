@@ -218,7 +218,11 @@ impl Overlay {
             .viewers
             .iter()
             .find(|v| v.kind == BroadcastKind::Screen && v.status != Status::Connecting)
-            .or_else(|| self.viewers.iter().find(|v| v.kind == BroadcastKind::Camera))
+            .or_else(|| {
+                self.viewers
+                    .iter()
+                    .find(|v| v.kind == BroadcastKind::Camera)
+            })
             .or_else(|| self.viewers.first())?;
         let video = v.tracks.iter().find(|t| t.video && !t.muted);
         Some(Shown {
@@ -378,7 +382,11 @@ mod tests {
         o.on_event("b1", ViewerEvent::Connected);
         o.on_event(
             "b1",
-            ViewerEvent::Tracks(vec![track("c-bob", true, true), track("c-cid", true, false), track("c-cid", false, false)]),
+            ViewerEvent::Tracks(vec![
+                track("c-bob", true, true),
+                track("c-cid", true, false),
+                track("c-cid", false, false),
+            ]),
         );
         let shown = o.shown().unwrap();
         assert_eq!(shown.status, Status::Live);
@@ -394,7 +402,8 @@ mod tests {
         o.on_event("other", ViewerEvent::Connected);
 
         // A presentation takes the window once it is under way.
-        s.broadcasts.push(broadcast("b9", BroadcastKind::Screen, "space", true));
+        s.broadcasts
+            .push(broadcast("b9", BroadcastKind::Screen, "space", true));
         o.sync(&wanted(&s, true));
         assert_eq!(o.shown().unwrap().kind, BroadcastKind::Camera);
         o.on_event("b9", ViewerEvent::Connected);
@@ -422,7 +431,10 @@ mod tests {
     fn dragging_moves_it_and_it_stays_inside_the_map() {
         let mut o = Overlay::default();
         // Before any drag: top right.
-        assert_eq!(o.place((1000.0, 800.0), (320.0, 260.0), 16.0, 56.0), (664.0, 56.0));
+        assert_eq!(
+            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, 56.0),
+            (664.0, 56.0)
+        );
         o.drag_to((5.0, 5.0));
         assert_eq!(o.offset, (0.0, 0.0));
         o.drag_start();
@@ -437,11 +449,20 @@ mod tests {
         assert_eq!(o.offset, (-110.0, 60.0));
         o.drag_end();
         assert!(!o.dragging());
-        assert_eq!(o.place((1000.0, 800.0), (320.0, 260.0), 16.0, 56.0), (554.0, 116.0));
+        assert_eq!(
+            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, 56.0),
+            (554.0, 116.0)
+        );
         // Dragged far away: kept inside.
         o.offset = (-5000.0, 5000.0);
-        assert_eq!(o.place((1000.0, 800.0), (320.0, 260.0), 16.0, 56.0), (16.0, 524.0));
+        assert_eq!(
+            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, 56.0),
+            (16.0, 524.0)
+        );
         // A map smaller than the window: pinned to the top left margin.
-        assert_eq!(o.place((200.0, 100.0), (320.0, 260.0), 16.0, 56.0), (16.0, 56.0));
+        assert_eq!(
+            o.place((200.0, 100.0), (320.0, 260.0), 16.0, 56.0),
+            (16.0, 56.0)
+        );
     }
 }

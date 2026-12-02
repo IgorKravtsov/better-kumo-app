@@ -45,7 +45,12 @@ struct FakePc {
 impl PeerConnection for FakePc {
     type Track = ();
     type RemoteTrack = String;
-    fn add_send_transceiver(&self, _: &(), _: &str, _: Option<&[RtpEncodingParameters]>) -> TResult<usize> {
+    fn add_send_transceiver(
+        &self,
+        _: &(),
+        _: &str,
+        _: Option<&[RtpEncodingParameters]>,
+    ) -> TResult<usize> {
         Err(TransportError::Unsupported)
     }
     fn add_recv_transceiver(&self, kind: MediaKind) -> TResult<()> {
@@ -123,7 +128,8 @@ impl MediaEngine for FakeEngine {
     fn set_source_enabled(&self, _: &str, _: bool) {}
     fn close_source(&self, _: &str) {}
     fn remote_track_added(&self, peer_id: &str, media_tag: &str, track: String) {
-        self.log.push(format!("added {peer_id} {media_tag} {track}"));
+        self.log
+            .push(format!("added {peer_id} {media_tag} {track}"));
     }
     fn remote_track_removed(&self, peer_id: &str, media_tag: &str) {
         self.log.push(format!("removed {peer_id} {media_tag}"));
@@ -148,10 +154,16 @@ async fn access_points(gateway_port: u16, requests: Arc<Log>) -> u16 {
                     }
                     buf.extend_from_slice(&chunk[..n]);
                     let text = String::from_utf8_lossy(&buf).to_string();
-                    let Some(head_end) = text.find("\r\n\r\n") else { continue };
+                    let Some(head_end) = text.find("\r\n\r\n") else {
+                        continue;
+                    };
                     let len = text[..head_end]
                         .lines()
-                        .find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .find_map(|l| {
+                            l.to_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
                         .unwrap_or(0);
                     if buf.len() < head_end + 4 + len {
                         continue;
@@ -317,35 +329,81 @@ async fn watch_a_broadcast_against_a_fake_gateway() {
     let (audience, mut events) = Audience::join(engine.clone(), options);
 
     until(&mut events, |e| *e == AudienceEvent::Connected).await;
-    assert_eq!(ap_log.lines(), ["stringuid \"census-me\"", "choose \"chan\""]);
+    assert_eq!(
+        ap_log.lines(),
+        ["stringuid \"census-me\"", "choose \"chan\""]
+    );
     let elog = engine.log.lines();
     assert_eq!(
         &elog[..5],
-        ["pc", "recv transceiver Video", "recv transceiver Audio", "local Offer", "remote Answer"]
+        [
+            "pc",
+            "recv transceiver Video",
+            "recv transceiver Audio",
+            "local Offer",
+            "remote Answer"
+        ]
     );
     let answer = engine.remote.lock().unwrap()[0].1.clone();
     assert!(answer.contains("a=ice-lite"));
-    assert!(answer.contains(&format!("a=candidate:udpcandidate 1 udp 2103266323 127.0.0.1 {gw_port} typ host")));
+    assert!(answer.contains(&format!(
+        "a=candidate:udpcandidate 1 udp 2103266323 127.0.0.1 {gw_port} typ host"
+    )));
 
     // Our own uid is never subscribed to; the presenter is.
     script
-        .send(Script::Event("on_add_video_stream", json!({"uid": "census-me", "ssrcId": 5})))
+        .send(Script::Event(
+            "on_add_video_stream",
+            json!({"uid": "census-me", "ssrcId": 5}),
+        ))
         .unwrap();
     script
-        .send(Script::Event("on_user_online", json!({"uid": "presenter", "uint_id": 99})))
+        .send(Script::Event(
+            "on_user_online",
+            json!({"uid": "presenter", "uint_id": 99}),
+        ))
         .unwrap();
     script
-        .send(Script::Event("on_add_video_stream", json!({"uid": "presenter", "uint_id": 99, "ssrcId": 1001})))
+        .send(Script::Event(
+            "on_add_video_stream",
+            json!({"uid": "presenter", "uint_id": 99, "ssrcId": 1001}),
+        ))
         .unwrap();
     script
-        .send(Script::Event("on_add_audio_stream", json!({"uid": "presenter", "uint_id": 99, "ssrcId": 2001})))
+        .send(Script::Event(
+            "on_add_audio_stream",
+            json!({"uid": "presenter", "uint_id": 99, "ssrcId": 2001}),
+        ))
         .unwrap();
-    let tracks = until(&mut events, |e| matches!(e, AudienceEvent::Tracks(t) if t.len() == 2)).await;
-    let AudienceEvent::Tracks(tracks) = tracks else { unreachable!() };
-    assert!(tracks.iter().all(|t| t.user == "presenter" && t.peer_id == "agora:camera:presenter" && !t.muted));
-    until_log(&engine.log, "added agora:camera:presenter cam-audio track-1").await;
-    assert!(engine.log.lines().contains(&"added agora:camera:presenter cam-video track-0".to_string()));
-    let subs: Vec<String> = gw_log.lines().into_iter().filter(|l| l.starts_with("subscribe")).collect();
+    let tracks = until(
+        &mut events,
+        |e| matches!(e, AudienceEvent::Tracks(t) if t.len() == 2),
+    )
+    .await;
+    let AudienceEvent::Tracks(tracks) = tracks else {
+        unreachable!()
+    };
+    assert!(
+        tracks
+            .iter()
+            .all(|t| t.user == "presenter" && t.peer_id == "agora:camera:presenter" && !t.muted)
+    );
+    until_log(
+        &engine.log,
+        "added agora:camera:presenter cam-audio track-1",
+    )
+    .await;
+    assert!(
+        engine
+            .log
+            .lines()
+            .contains(&"added agora:camera:presenter cam-video track-0".to_string())
+    );
+    let subs: Vec<String> = gw_log
+        .lines()
+        .into_iter()
+        .filter(|l| l.starts_with("subscribe"))
+        .collect();
     assert_eq!(subs.len(), 2);
     assert!(subs[0].contains("\"stream_type\":\"video\"") && subs[0].contains("\"ssrcId\":1001"));
     assert!(subs[0].contains("\"stream_id\":\"presenter\""));
@@ -365,11 +423,22 @@ async fn watch_a_broadcast_against_a_fake_gateway() {
 
     // Unpublishing unsubscribes both.
     script
-        .send(Script::Event("on_remove_stream", json!({"uid": "presenter", "uint_id": 99})))
+        .send(Script::Event(
+            "on_remove_stream",
+            json!({"uid": "presenter", "uint_id": 99}),
+        ))
         .unwrap();
-    until(&mut events, |e| matches!(e, AudienceEvent::Tracks(t) if t.is_empty())).await;
+    until(
+        &mut events,
+        |e| matches!(e, AudienceEvent::Tracks(t) if t.is_empty()),
+    )
+    .await;
     until_log(&gw_log, "unsubscribe").await;
-    let unsub = gw_log.lines().into_iter().find(|l| l.starts_with("unsubscribe")).unwrap();
+    let unsub = gw_log
+        .lines()
+        .into_iter()
+        .find(|l| l.starts_with("unsubscribe"))
+        .unwrap();
     assert!(unsub.contains("{\"ssrcId\":2001,\"stream_type\":\"audio\"}"));
     assert!(unsub.contains("{\"ssrcId\":1001,\"stream_type\":\"video\"}"));
     let elog = engine.log.lines();
@@ -379,15 +448,25 @@ async fn watch_a_broadcast_against_a_fake_gateway() {
 
     // The gateway drops the socket: a new join, from the access points on.
     script.send(Script::Drop).unwrap();
-    until(&mut events, |e| matches!(e, AudienceEvent::Reconnecting { attempt: 1, .. })).await;
+    until(&mut events, |e| {
+        matches!(e, AudienceEvent::Reconnecting { attempt: 1, .. })
+    })
+    .await;
     until(&mut events, |e| *e == AudienceEvent::Connected).await;
     assert_eq!(gw_log.lines().iter().filter(|l| *l == "join").count(), 2);
     assert_eq!(ap_log.lines().len(), 4);
 
     audience.leave();
-    until(&mut events, |e| matches!(e, AudienceEvent::Ended { reason } if reason == "left")).await;
+    until(
+        &mut events,
+        |e| matches!(e, AudienceEvent::Ended { reason } if reason == "left"),
+    )
+    .await;
     until_log(&gw_log, "leave").await;
-    assert_eq!(engine.log.lines().iter().filter(|l| *l == "close").count(), 2);
+    assert_eq!(
+        engine.log.lines().iter().filter(|l| *l == "close").count(),
+        2
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

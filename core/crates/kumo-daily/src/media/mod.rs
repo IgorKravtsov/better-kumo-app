@@ -177,7 +177,10 @@ impl AudioRules {
     fn audible(&self, peer: &str) -> bool {
         !self.deafened
             && !self.silenced.contains(peer)
-            && !self.muted_groups.iter().any(|g| peer.starts_with(g.as_str()))
+            && !self
+                .muted_groups
+                .iter()
+                .any(|g| peer.starts_with(g.as_str()))
     }
 
     fn apply(&self, remote: &HashMap<(String, String), RtcAudioTrack>) {

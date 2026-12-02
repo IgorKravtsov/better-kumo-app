@@ -1017,7 +1017,11 @@ mod tests {
             panic!("not a broadcast");
         };
         assert_eq!(
-            (b.app_id.as_deref(), b.channel.as_deref(), b.token.as_deref()),
+            (
+                b.app_id.as_deref(),
+                b.channel.as_deref(),
+                b.token.as_deref()
+            ),
             (Some("APP"), Some("ch-1"), Some("SECRET"))
         );
         assert!(!format!("{b:?}").contains("SECRET"));

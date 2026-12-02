@@ -112,12 +112,17 @@ pub enum AudienceEvent {
     Connecting,
     Connected,
     /// The connection was lost; joining again after a pause.
-    Reconnecting { attempt: u32, reason: String },
+    Reconnecting {
+        attempt: u32,
+        reason: String,
+    },
     /// Every subscribed track, after each change.
     Tracks(Vec<RemoteTrack>),
     TokenWillExpire,
     /// Gave up: left, the token expired, banned, or too many failed joins.
-    Ended { reason: String },
+    Ended {
+        reason: String,
+    },
 }
 
 enum Cmd {
@@ -224,7 +229,8 @@ async fn run<E: MediaEngine>(
                     attempt: failures,
                     reason,
                 });
-                let pause = Duration::from_secs(1 << (failures - 1).min(5)).min(Duration::from_secs(30));
+                let pause =
+                    Duration::from_secs(1 << (failures - 1).min(5)).min(Duration::from_secs(30));
                 tokio::select! {
                     _ = tokio::time::sleep(pause) => {}
                     cmd = cmds.recv() => match cmd {
@@ -446,17 +452,15 @@ where
         .ip
         .as_deref()
         .map(|ip| (ip, gateway.port, gateway.ip6.as_deref()));
-    let remote_transport = match RemoteTransport::from_ortc(
-        answer.get("ortc").unwrap_or(&Value::Null),
-        edge,
-    ) {
-        Ok(t) => t,
-        Err(e) => {
-            signal.close();
-            pc.close();
-            return End::Fatal(format!("join answer: {e}"));
-        }
-    };
+    let remote_transport =
+        match RemoteTransport::from_ortc(answer.get("ortc").unwrap_or(&Value::Null), edge) {
+            Ok(t) => t,
+            Err(e) => {
+                signal.close();
+                pc.close();
+                return End::Fatal(format!("join answer: {e}"));
+            }
+        };
     let remote = RemoteSdp::new(remote_transport, &local_merged);
     // `P2PConnection.connect`: our offer (Opus in stereo), the gateway's answer.
     let connect = async {
@@ -515,11 +519,11 @@ fn gateway_urls(g: &Gateway, mode: &Gateways) -> Vec<String> {
         Gateways::Edge => std::iter::once(g.url())
             .chain(g.other_domain().map(|o| o.url()))
             .collect(),
-        Gateways::PlainLocal => g
-            .ip
-            .iter()
-            .map(|ip| format!("ws://{ip}:{}", g.port))
-            .collect(),
+        Gateways::PlainLocal => {
+            g.ip.iter()
+                .map(|ip| format!("ws://{ip}:{}", g.port))
+                .collect()
+        }
     }
 }
 

@@ -5,7 +5,9 @@
 #![cfg(feature = "media")]
 
 use kumo_agora::caps::audience_capabilities;
-use kumo_agora::sdp::{Kind, RemoteSdp, RemoteTransport, SsrcSpec, local_opus_stereo, local_transport};
+use kumo_agora::sdp::{
+    Kind, RemoteSdp, RemoteTransport, SsrcSpec, local_opus_stereo, local_transport,
+};
 use kumo_daily::call::MediaEngine;
 use kumo_daily::media::{WebRtcEngine, track_kind};
 use kumo_daily::room::IceConfig;
@@ -20,11 +22,19 @@ async fn renegotiate(pc: &impl PeerConnection, remote: &RemoteSdp, audio_mid: Op
     let mut answer = pc.create_answer().await.unwrap();
     if let Some(mid) = audio_mid {
         answer = local_opus_stereo(&answer, Some(mid));
-        let fmtp = answer.lines().find(|l| l.starts_with("a=fmtp:111 ")).unwrap_or_default();
-        assert!(fmtp.contains(";stereo=1") && fmtp.contains("sprop-stereo=1"), "{answer}");
+        let fmtp = answer
+            .lines()
+            .find(|l| l.starts_with("a=fmtp:111 "))
+            .unwrap_or_default();
+        assert!(
+            fmtp.contains(";stereo=1") && fmtp.contains("sprop-stereo=1"),
+            "{answer}"
+        );
         assert_eq!(fmtp.matches("sprop-stereo").count(), 1, "{fmtp}");
     }
-    pc.set_local_description(SdpType::Answer, answer).await.unwrap();
+    pc.set_local_description(SdpType::Answer, answer)
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -42,7 +52,10 @@ async fn libwebrtc_accepts_the_gateway_descriptions() {
     let offer = pc.create_offer().await.unwrap();
     assert_eq!(offer.matches("a=recvonly").count(), 2, "{offer}");
     let transport = local_transport(&offer).unwrap();
-    assert_eq!(transport["dtlsParameters"]["fingerprints"][0]["hashFunction"], "sha-256");
+    assert_eq!(
+        transport["dtlsParameters"]["fingerprints"][0]["hashFunction"],
+        "sha-256"
+    );
 
     let caps = audience_capabilities(&offer).unwrap();
     let both = caps.sendrecv.clone().unwrap();
@@ -75,13 +88,23 @@ async fn libwebrtc_accepts_the_gateway_descriptions() {
     renegotiate(&pc, &remote, None).await;
     assert_eq!(remote.send(Kind::Audio, &one(2001), "99", None), "1");
     renegotiate(&pc, &remote, Some("1")).await;
-    assert_eq!(pc.remote_track("0").as_ref().map(track_kind), Some(MediaKind::Video));
-    assert_eq!(pc.remote_track("1").as_ref().map(track_kind), Some(MediaKind::Audio));
+    assert_eq!(
+        pc.remote_track("0").as_ref().map(track_kind),
+        Some(MediaKind::Video)
+    );
+    assert_eq!(
+        pc.remote_track("1").as_ref().map(track_kind),
+        Some(MediaKind::Audio)
+    );
     // A second presenter's video: a new section.
     assert_eq!(remote.send(Kind::Video, &one(1002), "100", None), "2");
     renegotiate(&pc, &remote, None).await;
     assert!(pc.remote_track("2").is_some());
-    engine.remote_track_added("agora:camera:100", "cam-video", pc.remote_track("2").unwrap());
+    engine.remote_track_added(
+        "agora:camera:100",
+        "cam-video",
+        pc.remote_track("2").unwrap(),
+    );
 
     // Both unpublish their extra tracks: the sections close.
     remote.stop_sending(&["1".into(), "2".into()]);
@@ -92,8 +115,14 @@ async fn libwebrtc_accepts_the_gateway_descriptions() {
     renegotiate(&pc, &remote, None).await;
     assert_eq!(remote.send(Kind::Audio, &one(2003), "101", None), "4");
     renegotiate(&pc, &remote, Some("4")).await;
-    assert_eq!(pc.remote_track("3").as_ref().map(track_kind), Some(MediaKind::Video));
-    assert_eq!(pc.remote_track("4").as_ref().map(track_kind), Some(MediaKind::Audio));
+    assert_eq!(
+        pc.remote_track("3").as_ref().map(track_kind),
+        Some(MediaKind::Video)
+    );
+    assert_eq!(
+        pc.remote_track("4").as_ref().map(track_kind),
+        Some(MediaKind::Audio)
+    );
     // And mid 0 losing its SSRC keeps it open.
     remote.stop_sending(&["0".into()]);
     renegotiate(&pc, &remote, None).await;
