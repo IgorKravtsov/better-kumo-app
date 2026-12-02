@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use crate::error::{CoreError, Result};
 
-pub type HttpClient = reqwest::Client;
+// TODO(merge): delete with the Giphy branch, whose chat/gifs.rs no longer uses it (ADR 0004:
+// libs and Kumo crates take reqwest::Client).
+pub(crate) type HttpClient = reqwest::Client;
 
 pub const USER_AGENT: &str = concat!("kumowatch/", env!("CARGO_PKG_VERSION"));
 

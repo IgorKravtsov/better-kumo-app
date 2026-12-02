@@ -10,7 +10,7 @@ use iced::futures::Stream;
 use kumo_core::chat::{
     ChatEngine, ChatEngineDeps, ChatEvent, ChatListener, ChatStore, SendbirdTransport,
 };
-use kumo_core::http::{HttpClient, build_http_client};
+use kumo_core::http::build_http_client;
 use kumo_core::platform::MaybeSend;
 use kumo_core::space::{SpaceListener, SpaceSession, SpaceSessionParams, SpaceState, SpaceUpdate};
 use kumo_core::{Auth, AuthSession, FirebaseAuth, PasswordCredentials};
@@ -80,7 +80,7 @@ pub struct Backend {
     #[cfg(not(target_arch = "wasm32"))]
     rt: tokio::runtime::Runtime,
     pub config: KumoConfig,
-    pub http: HttpClient,
+    pub http: reqwest::Client,
     pub auth: Arc<Auth>,
     pub api: KumoApi,
     pub data_dir: PathBuf,

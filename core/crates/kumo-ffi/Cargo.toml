@@ -19,6 +19,7 @@ bindgen = ["uniffi/cli"]
 [dependencies]
 firebase-auth-client.workspace = true
 kumo-core.workspace = true
+reqwest = { version = "0.13.5", default-features = false }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "sync", "macros"] }

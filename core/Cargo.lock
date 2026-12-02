@@ -4114,6 +4114,7 @@ version = "0.2.30"
 dependencies = [
  "firebase-auth-client",
  "kumo-core",
+ "reqwest 0.13.5",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

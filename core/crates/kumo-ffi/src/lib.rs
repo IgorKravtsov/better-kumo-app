@@ -16,7 +16,7 @@ use kumo_core::chat::{
     self, Attachment, ChatEngine, ChatEngineDeps, ChatEvent, ChatListener, ChatStore,
     OutgoingMessage, SendbirdTransport,
 };
-use kumo_core::http::{HttpClient, build_http_client};
+use kumo_core::http::build_http_client;
 use kumo_core::{
     Auth, AuthSession, ChannelKind, ChannelUrl, CoreError, FirebaseAuth, KumoApi, KumoConfig,
     PasswordCredentials, SessionStore,
@@ -145,7 +145,7 @@ struct ChatState {
 pub struct KumoApp {
     runtime: tokio::runtime::Runtime,
     config: KumoConfig,
-    http: HttpClient,
+    http: reqwest::Client,
     giphy: Arc<chat::gifs::Giphy>,
     auth: Arc<Auth>,
     api: KumoApi,

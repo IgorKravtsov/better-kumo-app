@@ -12,7 +12,6 @@ use web_time::Instant;
 
 use iced::widget::image::Handle;
 use image::ImageEncoder;
-use kumo_core::http::HttpClient;
 use tokio::sync::Semaphore;
 
 /// How an image is prepared.
@@ -160,10 +159,10 @@ pub struct Images {
 pub struct Loader {
     /// `None` when the restricted media client could not be built: pictures and videos are
     /// then not fetched at all, rather than with a client that reaches any address.
-    http: Option<HttpClient>,
+    http: Option<reqwest::Client>,
     /// The general client (proxies honoured) for the hosts Kumospace and its services serve
     /// pictures from: the Floor and avatars keep loading on a network that only lets a proxy out.
-    trusted: HttpClient,
+    trusted: reqwest::Client,
     dir: PathBuf,
     /// Downloads in flight.
     permits: Arc<Semaphore>,
@@ -174,7 +173,7 @@ pub struct Loader {
 }
 
 impl Images {
-    pub fn new(http: HttpClient, dir: PathBuf) -> Self {
+    pub fn new(http: reqwest::Client, dir: PathBuf) -> Self {
         Self {
             entries: HashMap::new(),
             animated: Cell::new(None),
@@ -536,7 +535,7 @@ impl Loader {
         }
     }
 
-    fn client_for(&self, url: &str) -> Option<&HttpClient> {
+    fn client_for(&self, url: &str) -> Option<&reqwest::Client> {
         if url::Url::parse(url).is_ok_and(|u| u.host_str().is_some_and(trusted_host)) {
             Some(&self.trusted)
         } else {
@@ -618,7 +617,7 @@ fn may_follow(to: &url::Url, redirects_so_far: usize) -> bool {
 /// The client pictures and videos are fetched with: a link in a message must not reach this
 /// computer or its network, by an address, a redirect, or a name that resolves there.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn media_client() -> Result<HttpClient, String> {
+pub fn media_client() -> Result<reqwest::Client, String> {
     struct PublicOnly;
     impl reqwest::dns::Resolve for PublicOnly {
         fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
@@ -1192,7 +1191,7 @@ mod tests {
     }
 
     fn images() -> Images {
-        Images::new(HttpClient::new(), std::env::temp_dir())
+        Images::new(reqwest::Client::new(), std::env::temp_dir())
     }
 
     fn key(n: u32) -> Key {

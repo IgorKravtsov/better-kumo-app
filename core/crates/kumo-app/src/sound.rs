@@ -151,7 +151,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(24 * 3600);
 /// Fetches the official sounds not kept yet: from where they were last known, else from where
 /// the web app's scripts say they are now. Sounds that cannot be fetched play Kumo's tone.
 #[cfg(not(target_arch = "wasm32"))]
-pub async fn fetch_official(http: kumo_core::http::HttpClient, dir: PathBuf) {
+pub async fn fetch_official(http: reqwest::Client, dir: PathBuf) {
     let mut wanted: Vec<Official> = Sound::ALL.iter().map(|s| s.official()).collect();
     wanted.dedup_by_key(|o| o.name);
     wanted.retain(|o| !cached(&dir, *o).is_file());
@@ -184,7 +184,7 @@ pub async fn fetch_official(http: kumo_core::http::HttpClient, dir: PathBuf) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn download(http: &kumo_core::http::HttpClient, url: &str, to: &Path) -> bool {
+async fn download(http: &reqwest::Client, url: &str, to: &Path) -> bool {
     let Ok(res) = http.get(url).send().await else {
         return false;
     };

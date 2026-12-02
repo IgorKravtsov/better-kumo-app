@@ -152,7 +152,7 @@ pub enum UpdateState {
 }
 
 /// The newest released version, from where `releases/latest` redirects.
-pub async fn latest_version(http: kumo_core::http::HttpClient) -> Result<String, String> {
+pub async fn latest_version(http: reqwest::Client) -> Result<String, String> {
     let response = http
         .get(RELEASES)
         .send()
@@ -183,7 +183,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 /// Downloads, checks and installs `version`; on success Kumo must quit (and is restarted).
 pub async fn install(
-    http: kumo_core::http::HttpClient,
+    http: reqwest::Client,
     version: String,
     progress: impl Fn(u8) + Send,
 ) -> Result<(), String> {
@@ -223,7 +223,7 @@ pub async fn install(
     result
 }
 
-async fn fetch_text(http: &kumo_core::http::HttpClient, url: &str) -> Result<String, String> {
+async fn fetch_text(http: &reqwest::Client, url: &str) -> Result<String, String> {
     let response = http
         .get(url)
         .send()
@@ -234,7 +234,7 @@ async fn fetch_text(http: &kumo_core::http::HttpClient, url: &str) -> Result<Str
 }
 
 async fn download(
-    http: &kumo_core::http::HttpClient,
+    http: &reqwest::Client,
     url: &str,
     file: &Path,
     progress: impl Fn(u8),
