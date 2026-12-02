@@ -25,11 +25,16 @@ pub fn video_url(m: &MessageRow) -> Option<String> {
     (!m.file_url.is_empty() && m.file_type.starts_with("video/")).then(|| m.file_url.clone())
 }
 
-/// Durations by file (the URL without its session key), learnt with the frames.
+/// Durations by file (the URL without its session key), learnt with the frames; read again
+/// from the disk cache's `.meta` files once forgotten.
 static DURATIONS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+const MAX_DURATIONS: usize = 4096;
 
 pub fn remember_duration(key: String, ms: u64) {
     if let Ok(mut d) = DURATIONS.lock() {
+        if d.len() >= MAX_DURATIONS {
+            d.clear();
+        }
         d.insert(key, ms);
     }
 }

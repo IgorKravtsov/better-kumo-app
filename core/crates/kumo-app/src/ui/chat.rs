@@ -336,7 +336,7 @@ fn gif_picker<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     for (i, gif) in g.found.iter().enumerate() {
         let h = GIF_WIDTH * gif.preview_height.max(1) as f32 / gif.preview_width.max(1) as f32;
         let cell: Element<_> = match app.images.get(&gif.preview_url, GIF_PREVIEW) {
-            Some(img) => image(img.frame().clone())
+            Some(img) => image(app.images.moving(img).clone())
                 .width(GIF_WIDTH)
                 .height(h)
                 .content_fit(iced::ContentFit::Cover)
@@ -710,18 +710,39 @@ fn styled<'a>(span: Span<'a, String>, style: markdown::Style) -> Span<'a, String
     span
 }
 
-fn photo<'a>(images: &'a Images, url: &str) -> Option<Element<'a, Message>> {
+/// `moving`: an animated GIF plays; otherwise it shows its first frame.
+fn photo<'a>(images: &'a Images, url: &str, moving: bool) -> Option<Element<'a, Message>> {
     let img = images.get(url, PHOTO)?;
+    let handle = if moving {
+        images.moving(img)
+    } else {
+        &img.handle
+    };
     let (w, h) = img.size();
     // Tall pictures are limited by height, wide ones by width.
     let w = (w as f32)
         .min(360.0)
         .min(w as f32 * 280.0 / h.max(1) as f32);
     Some(
-        container(image(img.frame().clone()).width(w))
+        container(image(handle.clone()).width(w))
             .padding([4, 0])
             .into(),
     )
+}
+
+/// GIFs play in the newest messages of the conversation and of the open thread, where the
+/// view usually is: the GIF tick redraws everything 25 times a second, and the view does not
+/// know which rows are scrolled into sight.
+const MOVING_ROWS: usize = 10;
+
+fn moving(m: &Main, msg: &MessageRow) -> bool {
+    let newest = |rows: &[MessageRow]| {
+        rows.iter()
+            .rev()
+            .take(MOVING_ROWS)
+            .any(|r| std::ptr::eq(r, msg))
+    };
+    newest(&m.messages) || m.thread.as_ref().is_some_and(|t| newest(&t.messages))
 }
 
 fn message<'a>(
@@ -774,7 +795,7 @@ fn message<'a>(
         let url = engine
             .as_ref()
             .map_or(url.clone(), |e| e.authorized_file_url(&url));
-        if let Some(p) = photo(&app.images, &url) {
+        if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
             body = body.push(p);
         }
     } else if let Some(url) = crate::video_preview::video_url(msg) {
@@ -798,7 +819,7 @@ fn message<'a>(
         );
     }
     for url in markdown::parse(&msg.text).images {
-        if let Some(p) = photo(&app.images, &url) {
+        if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
             body = body.push(p);
         }
     }

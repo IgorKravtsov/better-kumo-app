@@ -56,11 +56,18 @@ struct Animation {
     bytes: usize,
 }
 
-/// Frames an animation may keep; beyond it every other frame goes (each shown twice as long).
-/// A small one gets as many bytes as this many frames at its size, so a picker full of GIFs
-/// stays small.
-const ANIMATION_BYTES: usize = 24 << 20;
+/// Frames one animation may keep; beyond it every other frame goes (each shown twice as long).
+const ANIMATION_BYTES: usize = 16 << 20;
 const ANIMATION_FRAMES: usize = 24;
+/// Picker previews (at most this many pixels across) keep fewer: a page holds dozens.
+const PREVIEW_SIDE: u32 = 200;
+const PREVIEW_FRAMES: usize = 10;
+/// All animations' frames together; over it the least recently drawn stand still.
+const ANIMATIONS_BUDGET: usize = 64 << 20;
+/// A GIF's frames are composited at its full canvas before shrinking: larger canvases, or more
+/// pixels composited than this, keep only what was decoded so far.
+const MAX_GIF_CANVAS: u64 = 4096 * 4096;
+const MAX_GIF_PIXELS: u64 = 160 << 20;
 /// Browsers show GIF frames with no or a tiny delay for this long.
 const DEFAULT_FRAME_MS: u32 = 100;
 
@@ -80,7 +87,7 @@ impl Loaded {
     }
 
     /// What to draw now: the current frame of an animation, the picture otherwise.
-    pub fn frame(&self) -> &Handle {
+    fn frame(&self) -> &Handle {
         self.frame_at(Instant::now())
     }
 
@@ -101,7 +108,11 @@ impl Loaded {
 
     /// Pixels it holds in memory.
     fn cost(&self) -> usize {
-        self.width as usize * self.height as usize * 4 + self.anim.as_ref().map_or(0, |a| a.bytes)
+        self.width as usize * self.height as usize * 4 + self.anim_bytes()
+    }
+
+    fn anim_bytes(&self) -> usize {
+        self.anim.as_ref().map_or(0, |a| a.bytes)
     }
 }
 
@@ -163,15 +174,25 @@ impl Images {
             shape,
         }) {
             Some(Entry::Ready(l, used)) => {
-                let now = Instant::now();
-                used.set(now);
-                if l.is_animated() {
-                    self.animated.set(Some(now));
-                }
+                used.set(Instant::now());
                 Some(l)
             }
             _ => None,
         }
+    }
+
+    /// What to draw now for an image that moves where it is shown (others draw `handle`): an
+    /// animation's current frame, which keeps the GIF tick going ([`Images::animating`]).
+    pub fn moving<'a>(&self, l: &'a Loaded) -> &'a Handle {
+        if l.is_animated() {
+            self.animated.set(Some(Instant::now()));
+        }
+        l.frame()
+    }
+
+    /// Drops every image prepared as `shape` (the GIF picker's previews once it closes).
+    pub fn drop_shape(&mut self, shape: Shape) {
+        self.entries.retain(|k, _| k.shape != shape);
     }
 
     /// Whether an animation was on screen lately, so frames should keep coming.
@@ -212,6 +233,7 @@ impl Images {
     /// Drops the least recently used images while their pixels exceed [`BUDGET_BYTES`],
     /// never one used in the last [`KEEP_USED`]; they load again (from disk) when asked for.
     fn evict(&mut self, now: Instant) {
+        self.limit_animations();
         let cost = Loaded::cost;
         let mut total: usize = self
             .entries
@@ -244,6 +266,31 @@ impl Images {
         }
     }
 
+    /// Stops the least recently drawn animations while all frames exceed [`ANIMATIONS_BUDGET`]:
+    /// they keep their first frame.
+    fn limit_animations(&mut self) {
+        let mut animated: Vec<(Instant, &mut Loaded)> = self
+            .entries
+            .values_mut()
+            .filter_map(|e| match e {
+                Entry::Ready(l, used) if l.anim.is_some() => Some((used.get(), l)),
+                _ => None,
+            })
+            .collect();
+        let mut total: usize = animated.iter().map(|(_, l)| l.anim_bytes()).sum();
+        if total <= ANIMATIONS_BUDGET {
+            return;
+        }
+        animated.sort_by_key(|(used, _)| *used);
+        for (_, l) in animated {
+            if total <= ANIMATIONS_BUDGET {
+                break;
+            }
+            total -= l.anim_bytes();
+            l.anim = None;
+        }
+    }
+
     /// Drops avatar textures masked with another corner radius than `corner`.
     pub fn keep_avatars(&mut self, corner: u8) {
         self.entries.retain(|k, _| match k.shape {
@@ -258,15 +305,11 @@ impl Images {
 
     pub fn finish(&mut self, key: Key, result: Result<Loaded, String>) {
         let entry = match result {
-            Ok(l) => {
-                if l.is_animated() {
-                    self.animated.set(Some(Instant::now()));
-                }
-                Entry::Ready(l, Cell::new(Instant::now()))
-            }
+            Ok(l) => Entry::Ready(l, Cell::new(Instant::now())),
             Err(_) => Entry::Failed(Instant::now()),
         };
         self.entries.insert(key, entry);
+        self.limit_animations();
         if self.mem_log && self.pending() == 0 {
             eprintln!("{}", self.stats());
         }
@@ -311,12 +354,13 @@ impl Images {
 
 impl Loader {
     pub async fn load(self, key: Key) -> Result<Loaded, String> {
+        if !fetchable(&key.url) {
+            return Err("not an https link to a public host".into());
+        }
+        prune_once(&self.dir);
         // The prepared (shrunk, masked) image is cached as a small PNG: later launches never
         // decode the original again.
-        let prepared = self.dir.join(format!(
-            "p{:016x}",
-            fnv1a(&format!("{}|{:?}", cache_key(&key.url), key.shape))
-        ));
+        let prepared = self.dir.join(prepared_name(&key.url, key.shape));
         if let Shape::Video { .. } = key.shape {
             return self.video(key, prepared).await;
         }
@@ -403,9 +447,116 @@ impl Loader {
         if !response.status().is_success() {
             return Err(format!("HTTP {}", response.status()));
         }
-        let bytes = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
+        if response.content_length().is_some_and(|n| n > MAX_IMAGE_BYTES as u64) {
+            return Err("too big".into());
+        }
+        let bytes = kumo_core::http::body_up_to(response, MAX_IMAGE_BYTES)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("too big")?;
         cache_write(&self.dir, &path, &bytes).await;
         Ok(bytes)
+    }
+}
+
+/// The prepared PNG's file name. Only still pictures are written, so `Animated` shares
+/// `Fit`'s name (and the photos prepared before chat GIFs moved are still found).
+fn prepared_name(url: &str, shape: Shape) -> String {
+    let shape = match shape {
+        Shape::Animated { w, h } => Shape::Fit { w, h },
+        s => s,
+    };
+    format!("p{:016x}", fnv1a(&format!("{}|{:?}", cache_key(url), shape)))
+}
+
+/// An image file read at most.
+const MAX_IMAGE_BYTES: usize = 32 << 20;
+
+/// Whether `url` may be fetched: any member can put an image link in a message, and it is
+/// fetched as soon as the message shows, so only https to a named or public host (a name that
+/// resolves to a private address is not caught here).
+fn fetchable(url: &str) -> bool {
+    use std::net::IpAddr;
+    let Ok(u) = url::Url::parse(url) else {
+        return false;
+    };
+    if u.scheme() != "https" {
+        return false;
+    }
+    let public = |ip: IpAddr| match ip {
+        IpAddr::V4(v4) => {
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64)
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => !(v4.is_private() || v4.is_loopback() || v4.is_link_local()),
+            None => {
+                !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.segments()[0] & 0xfe00 == 0xfc00
+                    || v6.segments()[0] & 0xffc0 == 0xfe80)
+            }
+        },
+    };
+    match u.host() {
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d != "localhost" && !d.ends_with(".localhost") && !d.ends_with(".local")
+        }
+        Some(url::Host::Ipv4(ip)) => public(ip.into()),
+        Some(url::Host::Ipv6(ip)) => public(ip.into()),
+        None => false,
+    }
+}
+
+/// The disk cache is kept under [`DISK_BUDGET`]: once a launch, the files written longest ago
+/// go (`.part` leftovers first) until it is down to three quarters of it.
+#[cfg(not(target_arch = "wasm32"))]
+const DISK_BUDGET: u64 = 512 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn prune_once(dir: &std::path::Path) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let dir = dir.to_path_buf();
+        std::thread::spawn(move || prune(&dir, DISK_BUDGET));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn prune_once(_: &std::path::Path) {}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn prune(dir: &std::path::Path, budget: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(bool, std::time::SystemTime, u64, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok().filter(|m| m.is_file())?;
+            let path = e.path();
+            let kept = path.extension().is_none_or(|x| x != "part");
+            Some((kept, meta.modified().ok()?, meta.len(), path))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|f| f.2).sum();
+    let partial = files.iter().any(|f| !f.0);
+    if total <= budget && !partial {
+        return;
+    }
+    files.sort();
+    for (kept, _, len, path) in files {
+        if kept && total <= budget / 4 * 3 {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= len;
+        }
     }
 }
 
@@ -533,36 +684,48 @@ fn fit(img: image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
 /// pile up. `None` for a single frame (drawn as a plain picture) or a broken file.
 fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
     use image::AnimationDecoder;
+    use image::ImageDecoder;
     let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
-    let cap = (w as usize * h as usize * 4 * ANIMATION_FRAMES).min(ANIMATION_BYTES);
+    let (cw, ch) = decoder.dimensions();
+    let canvas = u64::from(cw) * u64::from(ch);
+    if canvas > MAX_GIF_CANVAS {
+        return None;
+    }
+    let keep = if w.max(h) <= PREVIEW_SIDE {
+        PREVIEW_FRAMES
+    } else {
+        ANIMATION_FRAMES
+    };
+    let cap = (w as usize * h as usize * 4 * keep).min(ANIMATION_BYTES);
     let mut frames: Vec<(image::RgbaImage, u32)> = Vec::new();
     let (mut bytes_kept, mut step, mut seen) = (0usize, 1usize, 0usize);
     let mut carried = 0u32;
     for frame in decoder.into_frames() {
+        if (seen as u64 + 1).saturating_mul(canvas) > MAX_GIF_PIXELS {
+            break;
+        }
         let frame = frame.ok()?;
         let (n, d) = frame.delay().numer_denom_ms();
         let ms = n.checked_div(d).unwrap_or(0);
         let ms = if ms < 20 { DEFAULT_FRAME_MS } else { ms };
         seen += 1;
         if (seen - 1) % step != 0 {
-            // A dropped frame's time goes to the one kept before it.
             if let Some(last) = frames.last_mut() {
-                last.1 += ms;
+                last.1 = last.1.saturating_add(ms);
             } else {
-                carried += ms;
+                carried = carried.saturating_add(ms);
             }
             continue;
         }
         let img = fit(frame.into_buffer(), w, h);
         bytes_kept += img.len();
-        frames.push((img, ms + std::mem::take(&mut carried)));
+        frames.push((img, ms.saturating_add(std::mem::take(&mut carried))));
         if bytes_kept > cap && frames.len() > 1 {
-            // Halve: keep every other frame, each showing for the pair's time.
             let mut halved = Vec::with_capacity(frames.len() / 2 + 1);
             let mut it = frames.into_iter();
             while let Some((img, ms)) = it.next() {
                 let extra = it.next().map_or(0, |(_, m)| m);
-                halved.push((img, ms + extra));
+                halved.push((img, ms.saturating_add(extra)));
             }
             frames = halved;
             bytes_kept = frames.iter().map(|(i, _)| i.len()).sum();
@@ -845,6 +1008,148 @@ mod tests {
         assert_eq!(images.entries.len(), 8);
         assert!(!images.entries.contains_key(&key(0)) && !images.entries.contains_key(&key(1)));
         assert!(images.entries.contains_key(&key(9)));
+    }
+
+    #[test]
+    fn only_https_links_to_public_hosts_are_fetched() {
+        for ok in ["https://media.giphy.com/a.gif", "https://8.8.8.8/a.png"] {
+            assert!(fetchable(ok), "{ok}");
+        }
+        for no in [
+            "http://media.giphy.com/a.gif",
+            "file:///etc/passwd",
+            "https://localhost/a.png",
+            "https://printer.local/a.png",
+            "https://127.0.0.1/a.png",
+            "https://10.0.0.5/a.png",
+            "https://192.168.1.1/a.png",
+            "https://169.254.169.254/latest",
+            "https://100.64.0.1/a.png",
+            "https://[::1]/a.png",
+            "https://[fd00::1]/a.png",
+            "https://[::ffff:10.0.0.1]/a.png",
+            "not a url",
+        ] {
+            assert!(!fetchable(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn prepared_photos_keep_their_name_when_they_may_move() {
+        let url = "https://x/a.png?auth=k";
+        assert_eq!(
+            prepared_name(url, Shape::Animated { w: 480, h: 360 }),
+            prepared_name(url, Shape::Fit { w: 480, h: 360 })
+        );
+        assert_ne!(
+            prepared_name(url, Shape::Video { w: 480, h: 360 }),
+            prepared_name(url, Shape::Fit { w: 480, h: 360 })
+        );
+    }
+
+    fn animated(frames: usize, used: Instant) -> Entry {
+        let bytes = 8 << 20;
+        let a = Animation {
+            frames: vec![(Handle::from_rgba(1, 1, vec![0; 4]), 40); frames],
+            total_ms: 40 * frames as u64,
+            bytes,
+        };
+        Entry::Ready(
+            Loaded {
+                handle: Handle::from_rgba(1, 1, vec![0; 4]),
+                png: bytes::Bytes::new(),
+                width: 1,
+                height: 1,
+                anim: Some(Arc::new(a)),
+            },
+            Cell::new(used),
+        )
+    }
+
+    #[test]
+    fn animations_over_their_budget_stand_still_oldest_first() {
+        let mut images = images();
+        let t0 = Instant::now();
+        // 8 MB each: ten are over the 64 MB, even though all were drawn just now.
+        for n in 0..10u32 {
+            let used = t0 + Duration::from_millis(n.into());
+            images.entries.insert(key(n), animated(2, used));
+        }
+        images.limit_animations();
+        let moving = |images: &Images, n| match &images.entries[&key(n)] {
+            Entry::Ready(l, _) => l.is_animated(),
+            _ => unreachable!(),
+        };
+        assert!(!moving(&images, 0) && !moving(&images, 1));
+        assert!((2..10).all(|n| moving(&images, n)));
+        assert_eq!(images.entries.len(), 10, "their first frames stay");
+    }
+
+    #[test]
+    fn only_drawn_moving_gifs_keep_the_tick_going() {
+        let mut images = images();
+        let now = Instant::now();
+        images.entries.insert(key(1), animated(2, now));
+        let l = images.get(&key(1).url, key(1).shape).unwrap();
+        assert!(!images.animating(Instant::now()), "a still first frame");
+        let _ = images.moving(l);
+        assert!(images.animating(Instant::now()));
+    }
+
+    #[test]
+    fn the_picker_previews_go_when_it_closes() {
+        let mut images = images();
+        let preview = Key {
+            url: "https://x/p.gif".into(),
+            shape: Shape::Animated { w: 200, h: 200 },
+        };
+        images.entries.insert(preview.clone(), Entry::Loading);
+        images.entries.insert(key(1), Entry::Loading);
+        images.drop_shape(preview.shape);
+        assert!(!images.entries.contains_key(&preview));
+        assert!(images.entries.contains_key(&key(1)));
+    }
+
+    #[test]
+    fn picker_previews_keep_fewer_frames() {
+        let preview = prepare(&gif(200, 200, 40, 4), Shape::Animated { w: 200, h: 200 }).unwrap();
+        let a = preview.anim.unwrap();
+        assert!(a.frames.len() <= PREVIEW_FRAMES, "{} frames", a.frames.len());
+        assert_eq!(a.total_ms, 40 * 40);
+    }
+
+    #[test]
+    fn huge_gif_canvases_are_not_composited() {
+        // A header for a 5000 × 5000 canvas, no colour table, then the trailer.
+        let mut bytes = b"GIF89a".to_vec();
+        bytes.extend_from_slice(&5000u16.to_le_bytes());
+        bytes.extend_from_slice(&5000u16.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 0x3b]);
+        assert!(animation(&bytes, 480, 360).is_none());
+    }
+
+    #[test]
+    fn the_disk_cache_is_pruned_oldest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..8 {
+            let path = dir.path().join(format!("f{n}"));
+            std::fs::write(&path, vec![0u8; 100]).unwrap();
+            let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + n);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        std::fs::write(dir.path().join("f9.part"), b"x").unwrap();
+        prune(dir.path(), 400);
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["f5", "f6", "f7"], "down to three quarters, newest kept");
     }
 
     #[test]

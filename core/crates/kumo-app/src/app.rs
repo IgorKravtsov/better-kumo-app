@@ -1329,6 +1329,9 @@ impl App {
                 keys.push(ui::map::avatar_key(&member.profile_url));
             }
         }
+        if !m.composer.gifs.open {
+            self.images.drop_shape(ui::chat::GIF_PREVIEW);
+        }
         if m.composer.gifs.open {
             keys.extend(m.composer.gifs.found.iter().map(|g| ImageKey {
                 url: g.preview_url.clone(),
@@ -2761,8 +2764,8 @@ impl App {
             // `check_better_kumo`); a process list read every few seconds costs ~1 ms.
             #[cfg(not(target_arch = "wasm32"))]
             subs.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::BetterKumoCheck));
-            if self.images.animating(now) {
-                // 25 frames a second, GIF's usual pace; nothing ticks once no GIF is on screen.
+            // GIFs' usual 25 fps, while the window has focus and a moving GIF was drawn lately.
+            if self.focused && self.images.animating(now) {
                 subs.push(iced::time::every(Duration::from_millis(40)).map(|_| Message::GifTick));
             }
             if self.wants_video() {
