@@ -10,6 +10,7 @@
 // The browser build has no Relay to answer: the page interface is native only.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+use std::collections::HashMap;
 use std::sync::Weak;
 
 use base64::Engine;
@@ -84,8 +85,10 @@ pub trait MeetingCall: Send + Sync {
 }
 
 /// `window.__kumoMeet.tick(capture)`'s answer: `me` and `people` by census key (as the official
-/// app's Daily `user_id`), the people you hear being the ones in the call with you.
-fn tick(r: Reading) -> Value {
+/// app's Daily `user_id`), the people you hear being the ones in the call with you. `known`
+/// keeps who each Daily participant was during this call, so the last words of someone who
+/// just left earshot still carry their name (the page script keeps them too).
+fn tick(r: Reading, known: &mut HashMap<String, (String, String)>) -> Value {
     let Reading {
         view,
         zone,
@@ -94,6 +97,7 @@ fn tick(r: Reading) -> Value {
         error,
     } = r;
     if view.phase != CallPhase::Joined {
+        known.clear();
         return json!({
             "inCall": false, "me": null, "people": [], "zone": "", "capturing": 0,
             "error": error, "chunks": [],
@@ -106,18 +110,21 @@ fn tick(r: Reading) -> Value {
         .iter()
         .filter(|t| !t.is_local && t.in_call)
         .collect();
+    for t in &people {
+        if let Some(peer) = &t.participant_id {
+            known.insert(peer.clone(), (t.key.clone(), t.name.clone()));
+        }
+    }
     let chunks: Vec<Value> = heard
         .into_iter()
         .filter_map(|h| {
-            let tile = match &h.peer_id {
-                None => me?,
-                Some(peer) => *people
-                    .iter()
-                    .find(|t| t.participant_id.as_deref() == Some(peer))?,
+            let (id, name, is_me) = match &h.peer_id {
+                None => me.map(|t| (&t.key, &t.name, true))?,
+                Some(peer) => known.get(peer).map(|(k, n)| (k, n, false))?,
             };
             let bytes: Vec<u8> = h.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
             Some(json!({
-                "id": tile.key, "name": tile.name, "me": tile.is_local, "at": h.at_ms,
+                "id": id, "name": name, "me": is_me, "at": h.at_ms,
                 "pcm": STANDARD.encode(bytes),
             }))
         })
@@ -193,6 +200,8 @@ impl MeetingCall for LiveCall {
 /// Kumo as the meetings service's page.
 pub struct KumoMeetings {
     call: std::sync::Arc<dyn MeetingCall>,
+    /// Who each Daily participant of the current call was.
+    known: std::sync::Mutex<HashMap<String, (String, String)>>,
 }
 
 impl KumoMeetings {
@@ -201,13 +210,20 @@ impl KumoMeetings {
     }
 
     pub fn with_call(call: std::sync::Arc<dyn MeetingCall>) -> Self {
-        Self { call }
+        Self {
+            call,
+            known: Default::default(),
+        }
     }
 
     fn answer(&self, expression: &str) -> anyhow::Result<Value> {
         match ask(expression) {
             Some(Ask::Install) => Ok(Value::Bool(true)),
-            Some(Ask::Tick { capture }) => Ok(tick(self.call.read(capture)?)),
+            Some(Ask::Tick { capture }) => {
+                let reading = self.call.read(capture)?;
+                let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(tick(reading, &mut known))
+            }
             None => anyhow::bail!(
                 "Kumo does not answer this meetings call: {}",
                 expression.chars().take(60).collect::<String>()
@@ -296,7 +312,11 @@ mod tests {
                 samples: vec![9],
             },
         ];
-        let t = parse_tick(tick(reading(joined(), "Kitchen", 2, heard))).unwrap();
+        let t = parse_tick(tick(
+            reading(joined(), "Kitchen", 2, heard),
+            &mut HashMap::new(),
+        ))
+        .unwrap();
         assert!(t.in_call);
         assert_eq!(t.me.as_ref().unwrap().id, "me");
         assert_eq!(
@@ -315,11 +335,40 @@ mod tests {
     }
 
     #[test]
+    fn the_last_words_of_someone_who_left_keep_their_name() {
+        let mut known = HashMap::new();
+        let words = |at_ms| Heard {
+            peer_id: Some("p-anna".into()),
+            at_ms,
+            samples: vec![3; 4],
+        };
+        parse_tick(tick(reading(joined(), "", 2, vec![words(0)]), &mut known)).unwrap();
+        let mut left = joined();
+        left.tiles.retain(|t| t.key != "anna");
+        let t = parse_tick(tick(
+            reading(left.clone(), "", 1, vec![words(100)]),
+            &mut known,
+        ))
+        .unwrap();
+        assert!(t.earshot().is_empty(), "no longer in earshot");
+        assert_eq!(
+            t.chunks.len(),
+            1,
+            "but what she said before leaving is kept"
+        );
+        assert_eq!(t.chunks[0].speaker.name, "ANNA");
+        // A new call has new participants.
+        tick(reading(CallView::idle(), "", 0, Vec::new()), &mut known);
+        let t = parse_tick(tick(reading(left, "", 1, vec![words(200)]), &mut known)).unwrap();
+        assert!(t.chunks.is_empty());
+    }
+
+    #[test]
     fn a_capture_problem_reaches_the_service_in_or_out_of_a_call() {
         for view in [joined(), CallView::idle()] {
             let mut r = reading(view, "", 0, Vec::new());
             r.error = Some("cannot hear your microphone: busy".into());
-            let t = parse_tick(tick(r)).unwrap();
+            let t = parse_tick(tick(r, &mut HashMap::new())).unwrap();
             assert_eq!(
                 t.error.as_deref(),
                 Some("cannot hear your microphone: busy")
@@ -329,9 +378,17 @@ mod tests {
 
     #[test]
     fn out_of_a_call_nobody_is_heard() {
-        let t = parse_tick(tick(reading(CallView::idle(), "Kitchen", 2, Vec::new()))).unwrap();
+        let t = parse_tick(tick(
+            reading(CallView::idle(), "Kitchen", 2, Vec::new()),
+            &mut HashMap::new(),
+        ))
+        .unwrap();
         assert!(!t.in_call && t.me.is_none() && t.earshot().is_empty());
-        let t = parse_tick(tick(reading(joined(), "", 0, Vec::new()))).unwrap();
+        let t = parse_tick(tick(
+            reading(joined(), "", 0, Vec::new()),
+            &mut HashMap::new(),
+        ))
+        .unwrap();
         assert_eq!(t.capturing, 0);
     }
 
@@ -357,12 +414,10 @@ mod tests {
             *self.0.lock().unwrap() += 1;
             let value = match ask(e) {
                 Some(Ask::Install) => Value::Bool(true),
-                Some(Ask::Tick { capture }) => tick(reading(
-                    joined(),
-                    "Kitchen",
-                    usize::from(capture),
-                    Vec::new(),
-                )),
+                Some(Ask::Tick { capture }) => tick(
+                    reading(joined(), "Kitchen", usize::from(capture), Vec::new()),
+                    &mut HashMap::new(),
+                ),
                 None => Value::Null,
             };
             Box::pin(async move { Ok(value) })

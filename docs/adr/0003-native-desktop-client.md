@@ -170,7 +170,7 @@ phones; `kumo-app` is UI and glue.
     whose audio runs through kumo-daily's resampler and chunker; one ignored test runs the real Whisper transcriber
     over `say` clips and gets each line under the right name. Differences from the official app: the people heard
     are the call's tiles in earshot rather than Daily's subscribed audio tracks; a muted microphone sends no audio
-    (gaps become silence) rather than a silent track; the last chunks of someone who just left earshot are dropped.
+    (gaps become silence) rather than a silent track.
     Broadcast presenters (Agora) are not heard or recorded.
 
 ## Considered options
