@@ -231,8 +231,8 @@ fn share_picker<'a>(sources: &'a [crate::calls::ShareSource]) -> Element<'a, Mes
     )
 }
 
-/// A Broadcast or presentation on now, when Kumo does not show it (calls off, the browser,
-/// no Agora channel): its window (`ui::broadcast`) does otherwise.
+/// A Broadcast or presentation on now, when Kumo does not show it ("Watch Broadcasts" off,
+/// the browser, no Agora channel): its window (`ui::broadcast`) does otherwise.
 fn broadcast_banner<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
     if m.broadcast.visible() {
         return None;
@@ -254,8 +254,8 @@ fn broadcast_banner<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message
                 text(format!("{what}: {name}"))
                     .size(theme::TEXT_SM)
                     .font(theme::MEDIUM),
-                subtle(if crate::calls::AVAILABLE && !app.settings.join_calls {
-                    "turn on calls in Settings to watch it"
+                subtle(if crate::calls::AVAILABLE && !app.settings.watch_broadcasts {
+                    "turn on Watch Broadcasts in Settings to see it"
                 } else {
                     "watch it in the Kumospace app"
                 }),

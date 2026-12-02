@@ -376,7 +376,11 @@ Where Kumo differs: it offers its capabilities from the PeerConnection it uses (
 alike in every PeerConnection, LiveKit's libwebrtc does not, and a reassigned id fails the answer), with identical
 send and receive sets; it skips the cloud-proxy/TURN fallback (service 26), the config-distribute and event-report
 requests, `traffic_stats` and `rejoin_v3`; `browser` is `Kumo/<version> (<os>; libwebrtc) AgoraWebSDK-compatible/4.19.2`
-rather than a browser's user agent.
+rather than a browser's user agent. It joins again with pauses of 1, 2, 4… 30 s, at most 8 joins in a row; a session
+counts as working (the count starts over) only after 30 s, and libwebrtc refusing the gateway's description twice in a
+row ends it. A refused or unanswered `subscribe` is asked again at most three times, 5, 10 and 15 s later (the SDK
+retries once). Gateway strings that would break the description (spaces, CR/LF) are left out, and a publisher whose
+uid cannot be an `mslabel` is not subscribed to. On leave, the tracks and the PeerConnection go first, then `leave`.
 
 ### The Floor over the web protocol (verified 2026-12-01, `WebSocketProvider-BEBMJbmZ.js`, `SpacePage-BqaQev5S.js`)
 

@@ -533,7 +533,7 @@ pub struct BroadcastStarted {
     pub app_id: Option<String>,
     #[serde(default)]
     pub channel: Option<String>,
-    /// The channel's token. Never logged ([`Debug`] leaves it out).
+    /// The channel's token. Never logged ([`Debug`] leaves out the app id, channel and token).
     #[serde(default)]
     pub token: Option<String>,
 }
@@ -546,8 +546,6 @@ impl std::fmt::Debug for BroadcastStarted {
             .field("host_user_id", &self.host_user_id)
             .field("presenter_ids", &self.presenter_ids)
             .field("range", &self.range)
-            .field("channel", &self.channel)
-            .field("token", &self.token.as_ref().map(|_| "…"))
             .finish_non_exhaustive()
     }
 }
@@ -1024,7 +1022,8 @@ mod tests {
             ),
             (Some("APP"), Some("ch-1"), Some("SECRET"))
         );
-        assert!(!format!("{b:?}").contains("SECRET"));
+        let shown = format!("{b:?}");
+        assert!(!shown.contains("SECRET") && !shown.contains("ch-1") && !shown.contains("APP"));
         assert!(matches!(
             ServerOp::parse(r#"{"op":"broadcastEnded","data":{"broadcastId":"b1"}}"#).unwrap(),
             ServerOp::BroadcastEnded(Some(_))

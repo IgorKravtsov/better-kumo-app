@@ -597,8 +597,10 @@ pub enum Message {
     ToggleStartAtLogin,
     ToggleMic,
     VideoTick,
-    /// The Broadcast window's volume, 0–100.
-    BroadcastVolume(u8),
+    /// Mutes (true) or unmutes the Broadcasts.
+    BroadcastMute(bool),
+    /// "Try again" on a Broadcast that could not be played (its viewer key).
+    BroadcastRetry(String),
     BroadcastDrag(crate::ui::broadcast::DragMsg),
     ToggleGallery,
     MicDevice(String),
@@ -1322,7 +1324,7 @@ impl App {
         let Screen::Main(m) = &self.screen else {
             return;
         };
-        let presenters = m.office.camera_presenters();
+        let presenters = m.broadcast.voiced_presenters();
         self.backend
             .calls
             .set_audio_rules(&self.call, self.deafened(), &presenters);
@@ -1782,11 +1784,18 @@ impl App {
                 self.update_presentation_frame();
                 self.update_broadcast_frame();
             }
-            Message::BroadcastVolume(v) => {
+            Message::BroadcastMute(muted) => {
                 if let Screen::Main(m) = &mut self.screen {
-                    m.broadcast.set_volume(v);
+                    m.broadcast.muted = muted;
                 }
                 self.sync_call();
+            }
+            Message::BroadcastRetry(key) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.broadcast.retry(&key);
+                }
+                self.backend.calls.forget_broadcast(&key);
+                self.sync_broadcasts();
             }
             Message::BroadcastDrag(d) => {
                 use crate::ui::broadcast::DragMsg;
@@ -2191,8 +2200,9 @@ impl App {
         let allowed = crate::calls::AVAILABLE && self.settings.watch_broadcasts;
         let wanted = match &mut self.screen {
             Screen::Main(m) => {
-                let wanted = crate::broadcast::wanted(&m.office, allowed);
-                m.broadcast.sync(&wanted);
+                let Some(wanted) = m.broadcast.update(&m.office, allowed, Instant::now()) else {
+                    return;
+                };
                 if !m.broadcast.visible() {
                     m.broadcast_frame = None;
                 }
@@ -2459,9 +2469,13 @@ impl App {
                 }
             }
             Event::Recording(news) => return self.on_recording(news),
-            Event::Broadcast { key, event } => {
+            Event::Broadcast {
+                key,
+                generation,
+                event,
+            } => {
                 if let Screen::Main(m) = &mut self.screen {
-                    m.broadcast.on_event(&key, event);
+                    m.broadcast.on_event(&key, generation, event);
                 }
             }
             Event::Space(update) => self.on_space(update),
@@ -2565,12 +2579,12 @@ impl App {
                     kumo_core::space::BroadcastKind::Screen => "is presenting",
                     kumo_core::space::BroadcastKind::Camera => "is broadcasting",
                 };
-                let body = if crate::calls::AVAILABLE && self.settings.join_calls {
-                    "Kumo shows it over the map."
-                } else if crate::calls::AVAILABLE {
-                    "Turn on calls in Settings to watch it here."
-                } else {
+                let body = if !crate::calls::AVAILABLE {
                     "Watch it in the Kumospace app."
+                } else if self.settings.watch_broadcasts {
+                    "Kumo shows it over the map."
+                } else {
+                    "Turn on Watch Broadcasts in Settings to see it here."
                 };
                 self.notify(format!("{who} {what}"), body.into(), true);
             }

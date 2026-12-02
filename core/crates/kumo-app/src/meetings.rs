@@ -10,7 +10,7 @@
 // The browser build has no Relay to answer: the page interface is native only.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Weak;
 
 use base64::Engine;
@@ -73,6 +73,8 @@ pub struct Reading {
     pub heard: Vec<Heard>,
     /// Why the call's audio cannot be captured (a microphone that does not open), once.
     pub error: Option<String>,
+    /// Names by census key, for Broadcast presenters (heard as `agora:<kind>:<census key>`).
+    pub names: HashMap<String, String>,
 }
 
 /// Kumo's call, as meetings reach it: [`LiveCall`] in the app, a fake in tests.
@@ -96,6 +98,7 @@ fn tick(r: Reading, known: &mut HashMap<String, (String, String)>) -> Value {
         capturing,
         heard,
         error,
+        names,
     } = r;
     if view.phase != CallPhase::Joined {
         known.clear();
@@ -116,12 +119,34 @@ fn tick(r: Reading, known: &mut HashMap<String, (String, String)>) -> Value {
             known.insert(peer.clone(), (t.key.clone(), t.name.clone()));
         }
     }
+    // A Broadcast's camera presenter is silenced in the call but still tapped there: their
+    // voice is taken from the Broadcast only.
+    let presenters: HashSet<&str> = heard
+        .iter()
+        .filter_map(|h| broadcast_key(h.peer_id.as_deref()?))
+        .collect();
     let chunks: Vec<Value> = heard
-        .into_iter()
+        .iter()
         .filter_map(|h| {
             let (id, name, is_me) = match &h.peer_id {
-                None => me.map(|t| (&t.key, &t.name, true))?,
-                Some(peer) => known.get(peer).map(|(k, n)| (k, n, false))?,
+                None => me.map(|t| (t.key.as_str(), t.name.as_str(), true))?,
+                Some(peer) => match broadcast_key(peer) {
+                    Some(key) => (
+                        key,
+                        names
+                            .get(key)
+                            .map(String::as_str)
+                            .or_else(|| {
+                                view.tiles.iter().find(|t| t.key == key).map(|t| t.name.as_str())
+                            })
+                            .unwrap_or("Someone"),
+                        false,
+                    ),
+                    None => known
+                        .get(peer)
+                        .filter(|(k, _)| !presenters.contains(k.as_str()))
+                        .map(|(k, n)| (k.as_str(), n.as_str(), false))?,
+                },
             };
             let bytes: Vec<u8> = h.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
             Some(json!({
@@ -139,6 +164,12 @@ fn tick(r: Reading, known: &mut HashMap<String, (String, String)>) -> Value {
         "error": error,
         "chunks": chunks,
     })
+}
+
+/// The census key of a Broadcast track's peer id (`agora:camera:<key>`, `agora:screen:<key>`).
+fn broadcast_key(peer: &str) -> Option<&str> {
+    let rest = peer.strip_prefix(crate::broadcast::PEER_PREFIX)?;
+    rest.split_once(':').map(|(_, key)| key).filter(|k| !k.is_empty())
 }
 
 /// Kumo's own call, for the Relay it was started for.
@@ -166,15 +197,25 @@ impl MeetingCall for LiveCall {
         let view = backend.calls.view();
         let joined = view.phase == CallPhase::Joined;
         let heard = backend.calls.heard(capture && joined);
+        let space = backend.space_snapshot_quiet();
+        let names = heard
+            .iter()
+            .filter_map(|h| broadcast_key(h.peer_id.as_deref()?))
+            .filter_map(|key| {
+                let person = space.as_ref()?.people.get(key)?;
+                Some((key.to_string(), person.name.clone()))
+            })
+            .collect();
         Ok(Reading {
             capturing: backend.calls.capturing(),
             error: backend.calls.meeting_error(),
-            zone: backend
-                .space_snapshot_quiet()
-                .map(|s| crate::bridge::call_room_name(&s))
+            zone: space
+                .as_ref()
+                .map(crate::bridge::call_room_name)
                 .unwrap_or_default(),
             view,
             heard,
+            names,
         })
     }
 
@@ -278,6 +319,7 @@ mod tests {
             capturing,
             heard,
             error: None,
+            names: HashMap::new(),
         }
     }
 
@@ -333,6 +375,36 @@ mod tests {
         assert_eq!(t.chunks[0].samples, [1, -1, i16::MIN]);
         assert_eq!(t.chunks[0].at_ms, 1_000);
         assert!(t.chunks[1].speaker.me);
+    }
+
+    #[test]
+    fn a_broadcast_presenter_is_heard_from_the_broadcast_only() {
+        let words = |peer: &str, at_ms| Heard {
+            peer_id: Some(peer.into()),
+            at_ms,
+            samples: vec![7; 4],
+        };
+        let mut r = reading(
+            joined(),
+            "",
+            3,
+            vec![
+                words("agora:camera:anna", 0),
+                // Silenced in the call, still tapped there.
+                words("p-anna", 0),
+                words("agora:screen:zoe", 10),
+            ],
+        );
+        r.names.insert("zoe".into(), "Zoe".into());
+        let t = parse_tick(tick(r, &mut HashMap::new())).unwrap();
+        let speakers: Vec<(&str, &str)> = t
+            .chunks
+            .iter()
+            .map(|c| (c.speaker.id.as_str(), c.speaker.name.as_str()))
+            .collect();
+        assert_eq!(speakers, [("anna", "ANNA"), ("zoe", "Zoe")]);
+        assert_eq!(broadcast_key("agora:camera:"), None);
+        assert_eq!(broadcast_key("p-anna"), None);
     }
 
     #[test]
