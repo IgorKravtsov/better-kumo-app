@@ -32,6 +32,7 @@ pub fn view(app: &App) -> Vec<Element<'_, Message>> {
     app.cards
         .list
         .iter()
+        .filter(|card| card.open() || card.anim.is_animating(now))
         .map(|card| {
             let p = anim::progress(&card.anim, now);
             let go_to = can_go_to(&m.office, &card.note.sender_id);

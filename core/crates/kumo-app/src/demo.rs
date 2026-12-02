@@ -654,6 +654,31 @@ pub fn incoming() -> Vec<crate::backend::Event> {
     ]
 }
 
+/// `KUMO_DEMO_SHOT=<file.png>` (with `KUMO_DEMO_SHOT_AFTER=<seconds>`, 6 by default): saves a
+/// picture of the demo's window, drawn by Kumo itself, so it needs no screen recording rights.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn screenshot<M: Send + 'static>(window: iced::window::Id) -> iced::Task<M> {
+    let (Some(path), Some(_)) = (std::env::var_os("KUMO_DEMO_SHOT"), dir()) else {
+        return iced::Task::none();
+    };
+    let after = std::env::var("KUMO_DEMO_SHOT_AFTER")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .unwrap_or(6.0);
+    iced::Task::perform(
+        crate::os::sleep(std::time::Duration::from_secs_f32(after)),
+        |_| (),
+    )
+    .then(move |_| iced::window::screenshot(window))
+    .then(move |shot| {
+        let saved =
+            image::RgbaImage::from_raw(shot.size.width, shot.size.height, shot.rgba.to_vec())
+                .map(|img| img.save(&path));
+        eprintln!("kumo: demo screenshot {:?}: {saved:?}", path);
+        iced::Task::none()
+    })
+}
+
 pub fn replies(url: &str, parent: i64) -> Vec<MessageRow> {
     let mut rows: Vec<MessageRow> = messages(url).into_iter().take(2).collect();
     for (i, r) in rows.iter_mut().enumerate() {

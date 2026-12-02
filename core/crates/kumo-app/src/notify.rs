@@ -64,18 +64,6 @@ pub fn conversation_link(channel_url: &str) -> String {
     url.into()
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_notification_link_opens_its_conversation() {
-        let url = "sendbird_group_channel_1&x=y #2";
-        assert_eq!(
-            crate::desktop::link_action(&super::conversation_link(url)),
-            crate::desktop::LinkAction::OpenChannel(url.into())
-        );
-    }
-}
-
 /// macOS shows a notification as coming from an app's bundle id, Finder's unless one is set. Kumo.app
 /// sends them as itself; a bare `cargo run` binary has no bundle and keeps the default.
 #[cfg(target_os = "macos")]
@@ -94,4 +82,16 @@ fn as_this_app() {
 #[cfg(target_arch = "wasm32")]
 pub fn show(title: &str, body: &str) {
     crate::web::notify(title, body);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_notification_link_opens_its_conversation() {
+        let url = "sendbird_group_channel_1&x=y #2";
+        assert_eq!(
+            crate::desktop::link_action(&super::conversation_link(url)),
+            crate::desktop::LinkAction::OpenChannel(url.into())
+        );
+    }
 }

@@ -214,11 +214,6 @@ impl Cards {
         }
     }
 
-    /// Escape: closes the reply field and the card.
-    pub fn cancel_reply(&mut self, id: u64, now: Instant) {
-        self.dismiss(id, now);
-    }
-
     /// Enter: the reply to send, and the card closes. Nothing for an empty reply.
     pub fn submit(&mut self, id: u64, now: Instant) -> Option<Reply> {
         let card = self.get_mut(id)?;
@@ -231,8 +226,9 @@ impl Cards {
         Some(Reply { target, text })
     }
 
-    /// The card whose reply field is open, newest first: Escape and Enter go to it.
-    pub fn replying(&self) -> Option<u64> {
+    /// The card whose reply field is open, newest first.
+    #[cfg(test)]
+    fn replying(&self) -> Option<u64> {
         self.list
             .iter()
             .find(|c| c.open() && c.reply.is_some())
@@ -433,7 +429,7 @@ mod tests {
             text_editor::Action::Edit(text_editor::Edit::Insert('d')),
         );
         assert_eq!(cards.get(id).unwrap().reply.as_ref().unwrap().text(), "d");
-        cards.cancel_reply(id, now);
+        cards.dismiss(id, now);
         assert!(!cards.get(id).unwrap().open());
         assert_eq!(cards.replying(), None);
     }

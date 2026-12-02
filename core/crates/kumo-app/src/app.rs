@@ -1707,6 +1707,8 @@ impl App {
                 }
                 #[cfg(target_os = "macos")]
                 crate::macos::after_launch();
+                #[cfg(not(target_arch = "wasm32"))]
+                return crate::demo::screenshot(id);
             }
             Message::IdleCheck => {
                 return Task::perform(crate::idle::idle_seconds(), Message::IdleRead);
@@ -2233,6 +2235,7 @@ impl App {
                     }
                 }
                 self.cards.tick(now);
+                self.cards.sweep(now);
                 if let Screen::Main(m) = &mut self.screen
                     && m.walk_target
                         .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(15))
