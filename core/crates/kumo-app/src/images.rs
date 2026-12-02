@@ -137,6 +137,8 @@ pub struct Loader {
     permits: Arc<Semaphore>,
     /// Decodes in flight: a camera photo decodes to tens of MB before it is shrunk.
     decoders: Arc<Semaphore>,
+    /// Video previews in flight, from the first read to the decoded frame.
+    videos: Arc<Semaphore>,
 }
 
 impl Images {
@@ -149,6 +151,7 @@ impl Images {
                 dir,
                 permits: Arc::new(Semaphore::new(8)),
                 decoders: Arc::new(Semaphore::new(2)),
+                videos: Arc::new(Semaphore::new(2)),
             },
             mem_log: std::env::var_os("KUMO_MEM_LOG").is_some(),
         }
@@ -355,36 +358,24 @@ impl Loader {
             remember(&cache_read(&meta).await.unwrap_or_default());
             return Ok(loaded);
         }
-        let bytes = {
+        // Held until the decode ends, so at most two key frames are in memory at once.
+        let _video = self.videos.acquire().await.map_err(|e| e.to_string())?;
+        let found = {
             let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
-            let response = self
-                .http
-                .get(&key.url)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
-            if !response.status().is_success() {
-                return Err(format!("HTTP {}", response.status()));
-            }
-            let max = crate::video_preview::MAX_BYTES;
-            let body = match response.content_length() {
-                Some(n) if n > max as u64 => None,
-                _ => kumo_core::http::body_up_to(response, max)
-                    .await
-                    .map_err(|e| e.to_string())?,
-            };
-            match body {
-                Some(b) => b,
-                None => {
-                    cache_write(&self.dir, &none, b"").await;
-                    return Err("too big to preview".into());
-                }
+            crate::video_preview::fetch_key_frame(&self.http, &key.url).await
+        };
+        let frame = match found {
+            Ok(f) => f,
+            Err(crate::video_preview::Miss::Now(e)) => return Err(e),
+            Err(crate::video_preview::Miss::Never(e)) => {
+                cache_write(&self.dir, &none, b"").await;
+                return Err(e);
             }
         };
         let _decode = self.decoders.acquire().await.map_err(|e| e.to_string())?;
         let shape = key.shape;
         let result = crate::os::blocking(move || {
-            let (frame, ms) = crate::video_preview::first_frame(&bytes)?;
+            let (frame, ms) = frame.decode()?;
             Ok::<_, String>((shrink(frame, shape)?, ms))
         })
         .await?;
