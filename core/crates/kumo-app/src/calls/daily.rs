@@ -300,6 +300,14 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
     }
 
     fn set_inputs(&self, attempt: u64, mic: bool, camera: bool) {
+        if std::env::var_os("DAILY_SFU_TRACE").is_some() {
+            let slots = self.slots.lock().expect("slots");
+            eprintln!(
+                "kumo: call: inputs mic={mic} camera={camera} attempt={attempt}, slots {:?}, has call {}",
+                slots.keys().collect::<Vec<_>>(),
+                slots.get(&attempt).is_some_and(|s| s.call.is_some())
+            );
+        }
         self.with_slot(attempt, |slot| match &slot.call {
             Some(call) => call.set_inputs(mic, camera),
             None => slot.inputs = Some((mic, camera)),

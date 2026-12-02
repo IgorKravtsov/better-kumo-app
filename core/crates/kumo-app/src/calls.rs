@@ -270,8 +270,10 @@ impl Calls {
         let Ok(mut media) = self.media.lock() else {
             return;
         };
+        // A port of its own for each session: their call machines count attempts from 1 each,
+        // so a shared port mixed up the leaving session's attempt with the new one's.
         let media = media
-            .get_or_insert_with(|| {
+            .insert({
                 let media = daily::DailyMedia::new(
                     backend.handle(),
                     backend.http.clone(),

@@ -671,8 +671,9 @@ fn error_text(err: &Value) -> String {
         .unwrap_or_else(|| err.to_string())
 }
 
-/// `DAILY_SFU_TRACE=1` prints every signalling frame to stderr, tokens redacted.
-fn trace(what: &str, text: &str) {
+/// `DAILY_SFU_TRACE=1` prints every signalling frame and the call's commands to stderr,
+/// tokens redacted.
+pub(crate) fn trace(what: &str, text: &str) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *ON.get_or_init(|| std::env::var_os("DAILY_SFU_TRACE").is_some_and(|v| v != "0")) {
         eprintln!("daily-sfu {what}: {}", redact_jwts(text));

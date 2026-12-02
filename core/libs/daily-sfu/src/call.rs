@@ -446,11 +446,13 @@ impl<E: MediaEngine> CallTask<E> {
                 biased;
                 cmd = commands.recv() => match cmd {
                     Some(Command::SetInputs { mic, camera }) => {
+                        crate::signal::client::trace("command", &format!("inputs mic={mic} camera={camera}"));
                         (self.mic, self.camera) = (mic, camera);
                         self.update_presence();
                         self.sync_producers().await;
                     }
                     Some(Command::SetScreen(on)) => {
+                        crate::signal::client::trace("command", &format!("screen={on}"));
                         self.screen = on;
                         self.update_presence();
                         self.sync_producers().await;
@@ -850,7 +852,16 @@ impl<E: MediaEngine> CallTask<E> {
         }
         let track = engine.open_source(source).map_err(|e| e.to_string())?;
         let track_id = engine.track_id(&track);
+        crate::signal::client::trace("produce", &format!("{} start", media_tag(source)));
         let result = self.send_track(source, &track, &track_id).await;
+        crate::signal::client::trace(
+            "produce",
+            &format!(
+                "{} {}",
+                media_tag(source),
+                if result.is_ok() { "done" } else { "failed" }
+            ),
+        );
         match result {
             Ok((id, local_id)) => {
                 if let Some(sfu) = self.sfu.as_mut() {
