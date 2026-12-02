@@ -4,6 +4,8 @@ pub mod build;
 pub mod call_bar;
 pub mod cards;
 pub mod chat;
+pub mod drinks;
+pub mod layered;
 pub mod map;
 pub mod minimap;
 pub mod motion;

@@ -30,6 +30,7 @@ pub enum Icon {
     File,
     Hand,
     Hash,
+    Headphones,
     House,
     Keyboard,
     Layers,
@@ -80,7 +81,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 67] = [
+    const ALL: [Icon; 68] = [
         Icon::Hammer,
         Icon::UndoTwo,
         Icon::RedoTwo,
@@ -101,6 +102,7 @@ impl Icon {
         Icon::File,
         Icon::Hand,
         Icon::Hash,
+        Icon::Headphones,
         Icon::House,
         Icon::Keyboard,
         Icon::Layers,
@@ -174,6 +176,7 @@ impl Icon {
             Icon::File => include_bytes!("../assets/icons/file.svg"),
             Icon::Hand => include_bytes!("../assets/icons/hand.svg"),
             Icon::Hash => include_bytes!("../assets/icons/hash.svg"),
+            Icon::Headphones => include_bytes!("../assets/icons/headphones.svg"),
             Icon::House => include_bytes!("../assets/icons/house.svg"),
             Icon::Keyboard => include_bytes!("../assets/icons/keyboard.svg"),
             Icon::Layers => include_bytes!("../assets/icons/layers.svg"),

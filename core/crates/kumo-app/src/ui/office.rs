@@ -516,7 +516,7 @@ fn map_view<'a>(
     let host = kumo_core::admin::is_admin(role) || role == Some("floorManager");
     let can_build = kumo_core::space::build::can_build(role);
     let layer = |layer: Layer| -> Element<'a, MapEvent> {
-        Canvas::new(FloorView {
+        let view = FloorView {
             map,
             images: &app.images,
             videos: &m.videos,
@@ -543,10 +543,16 @@ fn map_view<'a>(
                 wall_tool: matches!(m.build.tool, Some(crate::build::Tool::Wall { .. })),
                 ghost: m.build.ghost(),
             }),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        };
+        // The labels are drawn person by person, the one in front over the one behind.
+        if layer == Layer::Labels {
+            crate::ui::layered::Layered::new(view).into()
+        } else {
+            Canvas::new(view)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
     };
     let canvas = stack![
         layer(Layer::Floor),

@@ -56,13 +56,14 @@ impl App {
                 let now = Instant::now();
                 for a in snapshot.map.avatars_here() {
                     if let (Some(drink), Some(before)) = (&a.drink, m.office.map.avatars.get(&a.id))
-                        && crate::ui::map::sipped(before.drink.as_ref(), drink)
+                        && crate::ui::map::newly_taken(before.drink.as_ref(), drink)
                     {
                         m.sips.insert(a.id.clone(), now);
                     }
                 }
                 m.sips.retain(|id, at| {
-                    now - *at < crate::ui::map::SIP && snapshot.map.avatars.contains_key(id)
+                    now - *at < crate::ui::map::DRINK_APPEAR
+                        && snapshot.map.avatars.contains_key(id)
                 });
                 m.office = snapshot;
                 let ready = m.office.connected && m.office.me().is_some();

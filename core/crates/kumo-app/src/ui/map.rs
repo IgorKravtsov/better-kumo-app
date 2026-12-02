@@ -56,32 +56,36 @@ pub fn fade(value: f32, full: f32, gone: f32) -> f32 {
     ((value - gone) / (full - gone)).clamp(0.0, 1.0)
 }
 
-/// The status badge on an avatar's top right corner; one at a time, the first that applies.
+/// The status badge on an avatar's top right corner; one at a time, the first that applies,
+/// in the web client's order (`SharedSettingsModal`, read 2026-12-02). A microphone that is
+/// off is not a badge there but a red dot on the name plate (see [`faded_name_plate`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Badge {
-    /// Sound off (deafened): the official app's first badge.
+    /// Sound off (`soundEnabled: false`): purple headphones. Focusing turns the sound off,
+    /// so this is also how people who focus look.
     SoundOff,
-    Hand,
-    /// Microphone off. Kumo knows it only from its own call (Daily's presence), so it is
-    /// shown for people in Kumo's call and nobody else: no badge means "on" or "unknown",
-    /// never a guess.
-    MicOff,
     Away,
+    Hand,
 }
 
-pub fn badge_for(a: &Avatar, mic_off: bool) -> Option<Badge> {
+pub fn badge_for(a: &Avatar) -> Option<Badge> {
     if a.deafened {
         Some(Badge::SoundOff)
-    } else if a.hand_raised {
-        Some(Badge::Hand)
-    } else if mic_off {
-        Some(Badge::MicOff)
     } else if a.availability == "away" {
         Some(Badge::Away)
+    } else if a.hand_raised {
+        Some(Badge::Hand)
     } else {
         None
     }
 }
+
+/// The web client's badge colours (CSS `_badge_18gxy`, read 2026-12-02): background, icon.
+const SOUND_OFF_BADGE: (Color, Color) = (color!(0xc37fed), Color::WHITE);
+const AWAY_BADGE: (Color, Color) = (color!(0xdc8250), Color::WHITE);
+const HAND_BADGE: (Color, Color) = (color!(0xe1e51b), Color::BLACK);
+/// The red dot with a crossed-out microphone on a muted person's name plate (`_isMutedIcon`).
+const MUTED: Color = color!(0xe25e58);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Camera {
@@ -263,6 +267,7 @@ pub fn wanted_images(map: &FloorMap, images: &Images) -> Vec<Key> {
     }
     for a in map.avatars_here() {
         keys.push(avatar_key(images, &a.avatar_url));
+        keys.extend(a.drink.as_ref().and_then(super::drinks::wanted));
     }
     keys
 }
@@ -436,7 +441,7 @@ pub struct FloorView<'a> {
     pub show_rooms: bool,
     /// Where you are walking, and how long ago you clicked (for the ripple).
     pub walk_target: Option<(Point, f32)>,
-    /// When people last sipped, by census key (see [`SIP`]).
+    /// When people took the drink in their hand, by census key (see [`DRINK_APPEAR`]).
     pub sips: &'a HashMap<String, Instant>,
     /// Off: one click walks (the official app's "double-click to move" setting).
     pub double_click_to_walk: bool,
@@ -501,15 +506,15 @@ impl<'a> FloorView<'a> {
     /// Over the drink in your hand, which a click sips (only yours: the web client's
     /// `isConsumable`).
     fn my_drink_under(&self, size: Size, screen: Point) -> bool {
-        let Some(me) = self.map.me().filter(|m| m.drink.is_some()) else {
+        let Some((me, drink)) = self.map.me().and_then(|m| Some((m, m.drink.as_ref()?))) else {
             return false;
         };
         let d = avatar_side(self.camera.zoom);
         if d < DRINK_MIN_AVATAR {
             return false;
         }
-        let (at, r) = drink_spot(self.camera.to_screen(size, self.position(me)), d);
-        at.distance(screen) <= r
+        let center = self.camera.to_screen(size, self.position(me));
+        super::drinks::spot(&drink.kind, center, d).is_some_and(|r| r.contains(screen))
     }
 
     fn door_under(&self, size: Size, screen: Point) -> Option<(String, String)> {
@@ -1286,92 +1291,179 @@ impl<'a> FloorView<'a> {
             if !full.expand(d).contains(center) {
                 continue;
             }
-            match self.videos.get(&a.id) {
-                Some(video) => {
-                    let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
-                    let mut image = canvas::Image::new(video.clone());
-                    image.border_radius = (d * crate::look::get().corner).into();
-                    frame.draw_image(Rectangle::new(top_left, Size::new(d, d)), image);
-                }
-                None => draw_avatar(frame, self.images, &a.avatar_url, &a.name, center, d),
-            }
-            if self.speaking.contains(&a.id) {
-                outline(frame, center, d, 3.0, SPEAKING);
-            }
-            if self.selected == Some(a.id.as_str()) {
-                outline(frame, center, d, 6.0, theme::t().primary);
-            }
+            self.draw_person(frame, a, center, d);
         }
     }
 
-    /// Everything written over people: badges and name plates, in the people's order.
-    fn draw_labels(&self, frame: &mut Frame, size: Size) {
+    /// A person's photo (or camera), with the speaking and selection rings.
+    fn draw_person(&self, frame: &mut Frame, a: &Avatar, center: Point, d: f32) {
+        match self.videos.get(&a.id) {
+            Some(video) => {
+                let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
+                let mut image = canvas::Image::new(video.clone());
+                image.border_radius = (d * crate::look::get().corner).into();
+                frame.draw_image(Rectangle::new(top_left, Size::new(d, d)), image);
+            }
+            None => draw_avatar(frame, self.images, &a.avatar_url, &a.name, center, d),
+        }
+        if self.speaking.contains(&a.id) {
+            outline(frame, center, d, 3.0, SPEAKING);
+        }
+        if self.selected == Some(a.id.as_str()) {
+            outline(frame, center, d, 6.0, theme::t().primary);
+        }
+    }
+
+    /// Everything written over people (badges, drinks, name plates), person by person in the
+    /// people's order, so that whoever stands in front hides the plate of whoever stands behind,
+    /// as in the official app. People whose marks overlap nobody drawn before them share a
+    /// layer; the others start a new one, over which their photo is drawn again (the People
+    /// layer is below the earlier plates).
+    fn draw_labels(&self, renderer: &Renderer, size: Size) -> Vec<Geometry> {
         let cam = self.camera;
         let full = Rectangle::new(Point::ORIGIN, size);
         let d = avatar_side(cam.zoom);
-        let people = self.draw_order();
-        let names = fade(cam.zoom, NAMES_FULL, NAMES_GONE);
-        for a in people {
-            let center = cam.to_screen(size, self.position(a));
-            if !full.expand(d).contains(center) {
-                continue;
-            }
-            let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
-            let look = crate::look::get();
-            let mic_off = self.mic_off.contains(&a.id);
-            if look.badges
-                && let Some(b) = badge_for(a, mic_off)
-            {
-                let (bg, fg, glyph) = match b {
-                    Badge::SoundOff => (color!(0x6b6b6b), Color::WHITE, Icon::VolumeX),
-                    Badge::Hand => (color!(0xe1e51b), Color::BLACK, Icon::Hand),
-                    Badge::MicOff => (color!(0xe5484d), Color::WHITE, Icon::MicOff),
-                    Badge::Away => (color!(0xdc8250), Color::WHITE, Icon::Coffee),
-                };
-                status_badge(frame, center, d, bg, fg, glyph);
-            }
-            if let Some(e) = &a.emoji {
-                badge(frame, top_left, e);
-            }
-            if let Some(drink) = &a.drink
-                && d >= DRINK_MIN_AVATAR
-            {
-                let sip = self
-                    .sips
-                    .get(&a.id)
-                    .map(|at| at.elapsed().as_secs_f32() / SIP.as_secs_f32())
-                    .filter(|p| *p < 1.0);
-                draw_drink(frame, center, d, drink, sip);
-            }
-            let highlighted = self.selected == Some(a.id.as_str());
-            // Your sessions on other devices have their name plate like everyone else; this
-            // one says "You".
-            let alpha = if highlighted || a.is_self {
-                1.0
-            } else if self.show_names {
-                names
-            } else {
-                0.0
-            };
-            let mut below = center.y + d / 2.0 + 30.0 * (d / AVATAR_SIZE);
-            if alpha > 0.0 {
-                let plate = faded_name_plate(frame, display_name(a), center, d, &look, alpha);
-                let message = self
-                    .people
-                    .get(&a.id)
-                    .map_or("", |p| p.status_message.as_str());
-                // A status message only once its name is clearly there.
-                if alpha >= 0.5
-                    && let Some(bottom) = status_plate(frame, message, center.x, plate, d, &look)
-                {
-                    below = bottom + 2.0 * (d / AVATAR_SIZE);
+        let people: Vec<(&Avatar, Point)> = self
+            .draw_order()
+            .into_iter()
+            .map(|a| (a, cam.to_screen(size, self.position(a))))
+            .filter(|(_, center)| full.expand(d).contains(*center))
+            .collect();
+        // Someone standing on the very spot of someone in front of them (your own session on
+        // another device, under you) is hidden whole: their plate would only peek out around
+        // the front one's.
+        let people: Vec<(&Avatar, Point)> = people
+            .iter()
+            .enumerate()
+            .filter(|(i, (_, c))| {
+                !people[i + 1..]
+                    .iter()
+                    .any(|(_, front)| front.distance(*c) < d * SAME_SPOT)
+            })
+            .map(|(_, p)| *p)
+            .collect();
+        let boxes: Vec<Rectangle> = people.iter().map(|(_, c)| marks_box(*c, d)).collect();
+        let groups = depth_groups(&boxes);
+        let mut layers = Vec::new();
+        let mut i = 0;
+        while i < people.len() {
+            let group = groups[i];
+            let end = groups[i..]
+                .iter()
+                .position(|g| *g != group)
+                .map_or(people.len(), |n| i + n);
+            if group > 0 {
+                let mut photos = Frame::new(renderer, size);
+                for (a, center) in &people[i..end] {
+                    self.draw_person(&mut photos, a, *center, d);
                 }
+                layers.push(photos.into_geometry());
             }
-            if let Some(words) = a.network.and_then(|q| q.label()) {
-                network_note(frame, words, center, d, below);
+            let mut marks = Frame::new(renderer, size);
+            for (a, center) in &people[i..end] {
+                self.draw_marks(&mut marks, a, *center, d);
+            }
+            layers.push(marks.into_geometry());
+            i = end;
+        }
+        layers
+    }
+
+    /// One person's badge, emoji, drink, name plate, status message and connection note.
+    fn draw_marks(&self, frame: &mut Frame, a: &Avatar, center: Point, d: f32) {
+        let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
+        let look = crate::look::get();
+        if look.badges
+            && let Some(b) = badge_for(a)
+        {
+            let ((bg, fg), glyph) = match b {
+                Badge::SoundOff => (SOUND_OFF_BADGE, Icon::Headphones),
+                Badge::Away => (AWAY_BADGE, Icon::Coffee),
+                Badge::Hand => (HAND_BADGE, Icon::Hand),
+            };
+            status_badge(frame, center, d, bg, fg, glyph);
+        }
+        if let Some(e) = &a.emoji {
+            badge(frame, top_left, e);
+        }
+        if let Some(drink) = &a.drink
+            && d >= DRINK_MIN_AVATAR
+        {
+            let alpha = self
+                .sips
+                .get(&a.id)
+                .filter(|_| !crate::anim::reduced())
+                .map_or(1.0, |at| {
+                    (at.elapsed().as_secs_f32() / DRINK_APPEAR.as_secs_f32()).min(1.0)
+                });
+            super::drinks::draw(frame, self.images, drink, center, d, alpha);
+        }
+        let highlighted = self.selected == Some(a.id.as_str());
+        // Your sessions on other devices have their name plate like everyone else; this
+        // one says "You".
+        let alpha = if highlighted || a.is_self {
+            1.0
+        } else if self.show_names {
+            fade(self.camera.zoom, NAMES_FULL, NAMES_GONE)
+        } else {
+            0.0
+        };
+        let mut below = center.y + d / 2.0 + 30.0 * (d / AVATAR_SIZE);
+        if alpha > 0.0 {
+            // Kumo knows a microphone is off only from its own call, so only people in it get
+            // the dot: none means "on" or "unknown", never a guess.
+            let muted = self.mic_off.contains(&a.id);
+            let plate = faded_name_plate(frame, display_name(a), center, d, &look, alpha, muted);
+            let message = self
+                .people
+                .get(&a.id)
+                .map_or("", |p| p.status_message.as_str());
+            // A status message only once its name is clearly there.
+            if alpha >= 0.5
+                && let Some(bottom) = status_plate(frame, message, center.x, plate, d, &look)
+            {
+                below = bottom + 2.0 * (d / AVATAR_SIZE);
             }
         }
+        if let Some(words) = a.network.and_then(|q| q.label()) {
+            network_note(frame, words, center, d, below);
+        }
     }
+}
+
+/// Two people closer than this many avatar sides stand on one spot.
+const SAME_SPOT: f32 = 0.1;
+
+/// Generously, the box a person's photo and marks may cover: the badge 20 px outside the top
+/// right corner, the emoji at the top left, the drink out to the left, and below the plate,
+/// status message and connection note (each with its smallest readable size).
+fn marks_box(center: Point, d: f32) -> Rectangle {
+    let s = d / AVATAR_SIZE;
+    let half_w = (0.75 * d)
+        .max(MIN_PLATE_WIDTH / 2.0)
+        .max(0.5 * d + 20.0 * s + 2.0);
+    let top = center.y - (0.5 * d + 22.0 * s).max(0.5 * d + 14.0);
+    let bottom = center.y + 0.5 * d + (100.0 * s).max(64.0);
+    Rectangle::new(
+        Point::new(center.x - half_w, top),
+        Size::new(2.0 * half_w, bottom - top),
+    )
+}
+
+/// Splits people, back to front, into runs drawn one layer each: a run ends where the next
+/// person's box overlaps a box already in it. Returns each person's run, counting from 0.
+pub fn depth_groups(boxes: &[Rectangle]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(boxes.len());
+    let mut group = 0;
+    let mut start = 0;
+    for (i, b) in boxes.iter().enumerate() {
+        if boxes[start..i].iter().any(|o| o.intersects(b)) {
+            group += 1;
+            start = i;
+        }
+        out.push(group);
+    }
+    out
 }
 
 /// A rounded-square outline `gap` px outside an avatar of side `d`.
@@ -1446,7 +1538,7 @@ pub fn name_plate(
     d: f32,
     look: &crate::look::Look,
 ) -> Rectangle {
-    faded_name_plate(frame, name, center, d, look, 1.0)
+    faded_name_plate(frame, name, center, d, look, 1.0, false)
 }
 
 /// The narrowest a plate gets when zoomed far out, where the avatar is tiny but the name
@@ -1465,6 +1557,8 @@ pub fn ellipsize(name: &str, max: usize) -> std::borrow::Cow<'_, str> {
     cut.into()
 }
 
+/// A plate as [`name_plate`] draws it, faded to `alpha`; `muted` adds the web client's red dot
+/// with a crossed-out microphone after the name (24 px, 4 px from the name and the edge).
 fn faded_name_plate(
     frame: &mut Frame,
     name: &str,
@@ -1472,10 +1566,12 @@ fn faded_name_plate(
     d: f32,
     look: &crate::look::Look,
     alpha: f32,
+    muted: bool,
 ) -> Rectangle {
     let s = d / AVATAR_SIZE;
     let max_w = (d * 1.5).max(MIN_PLATE_WIDTH);
-    let pad = 24.0 * s;
+    let dot = if muted { (24.0 * s).max(10.0) } else { 0.0 };
+    let pad = 24.0 * s + dot;
     let chars = name.chars().count().max(1) as f32;
     // Inter averages about 0.56 em per character in names; a long name gets a smaller font
     // rather than spilling out of the plate, and below the smallest font an ellipsis, as the
@@ -1499,9 +1595,13 @@ fn faded_name_plate(
         ),
         look.plate.scale_alpha(alpha),
     );
+    if muted {
+        let at = Point::new(center.x + w / 2.0 - 4.0 * s - dot / 2.0, top + h / 2.0);
+        mic_off_dot(frame, at, dot, alpha);
+    }
     frame.fill_text(Text {
         content: name.into_owned(),
-        position: Point::new(center.x, top + h / 2.0),
+        position: Point::new(center.x - dot / 2.0, top + h / 2.0),
         color: look.text.scale_alpha(alpha),
         size: font.into(),
         font: look.font,
@@ -1511,6 +1611,47 @@ fn faded_name_plate(
         ..Text::default()
     });
     Rectangle::new(Point::new(center.x - w / 2.0, top), Size::new(w, h))
+}
+
+/// A red dot `side` across with a white, filled microphone struck through, in the manner of
+/// the web client's `MicOffFilled` (drawn on a 32 grid).
+fn mic_off_dot(frame: &mut Frame, at: Point, side: f32, alpha: f32) {
+    let u = side / 32.0;
+    let p = |x: f32, y: f32| Point::new(at.x + (x - 16.0) * u, at.y + (y - 16.0) * u);
+    let red = MUTED.scale_alpha(alpha);
+    let white = Color::WHITE.scale_alpha(alpha);
+    frame.fill(&Path::circle(at, side / 2.0), red);
+    frame.fill(
+        &Path::rounded_rectangle(
+            p(11.0, 4.0),
+            Size::new(10.0 * u, 15.0 * u),
+            (5.0 * u).into(),
+        ),
+        white,
+    );
+    let line = |w: f32, c: Color| {
+        Stroke::default()
+            .with_width(w * u)
+            .with_color(c)
+            .with_line_cap(canvas::LineCap::Round)
+    };
+    let stand = Path::new(|b| {
+        b.move_to(p(8.0, 13.0));
+        b.line_to(p(8.0, 15.0));
+        b.arc(canvas::path::Arc {
+            center: p(16.0, 15.0),
+            radius: 8.0 * u,
+            start_angle: iced::Radians(std::f32::consts::PI),
+            end_angle: iced::Radians(0.0),
+        });
+        b.line_to(p(24.0, 13.0));
+        b.move_to(p(16.0, 23.0));
+        b.line_to(p(16.0, 28.0));
+    });
+    frame.stroke(&stand, line(2.0, white));
+    let slash = Path::line(p(5.0, 26.0), p(26.0, 5.0));
+    frame.stroke(&slash, line(5.0, red));
+    frame.stroke(&slash, line(2.0, white));
 }
 
 /// Where the status message goes under a name plate: its text (one line, cut to fit), font
@@ -1596,15 +1737,22 @@ fn network_note(frame: &mut Frame, words: &str, center: Point, d: f32, top: f32)
     });
 }
 
-/// The official app's status badge: a 56 circle with a 2 px white ring on the avatar's top
-/// right corner (20 outside it), with an icon.
+/// The official app's status badge: a 56 circle, its outer 2 px a white ring, on the avatar's
+/// top right corner (20 outside it), with a 32 px icon and a soft shadow (`0 2px 4px` at 30 %).
 pub fn status_badge(frame: &mut Frame, center: Point, d: f32, bg: Color, fg: Color, glyph: Icon) {
     let s = d / AVATAR_SIZE;
     let at = Point::new(center.x + 72.0 * s, center.y - 72.0 * s);
     let r = 28.0 * s;
-    frame.fill(&Path::circle(at, r + 2.0 * s), Color::WHITE);
-    frame.fill(&Path::circle(at, r), bg);
-    let icon = r * 1.05;
+    for (grow, a) in [(2.0, 0.08), (1.0, 0.12)] {
+        frame.fill(
+            &Path::circle(Point::new(at.x, at.y + 2.0 * s), r + grow * s),
+            Color::BLACK.scale_alpha(a),
+        );
+    }
+    frame.fill(&Path::circle(at, r), Color::WHITE);
+    frame.fill(&Path::circle(at, r - 2.0 * s), bg);
+    // Lucide draws within 20 of its 24 grid; this makes it as big as the official 32 px icon.
+    let icon = 34.0 * s;
     frame.draw_svg(
         Rectangle::new(
             Point::new(at.x - icon / 2.0, at.y - icon / 2.0),
@@ -1708,83 +1856,15 @@ fn badge(frame: &mut Frame, at: Point, emoji: &str) {
     });
 }
 
-/// How long a sip or bite takes on screen: the drink goes to the mouth and back.
-pub const SIP: Duration = Duration::from_millis(900);
+/// A drink or food just taken fades in over this long; the web client shows it at once, and
+/// has no animation for a sip or bite either.
+pub const DRINK_APPEAR: Duration = Duration::from_millis(180);
 /// Below this avatar side the drink is not drawn.
 const DRINK_MIN_AVATAR: f32 = 24.0;
 
-/// Whether `now` is a sip or bite of `before`, or a drink just taken from a tray.
-pub fn sipped(before: Option<&Drink>, now: &Drink) -> bool {
-    before.is_none_or(|b| b.kind != now.kind || now.remaining < b.remaining - 1e-4)
-}
-
-/// The emoji Kumo draws for a drink or food; the web client has a drawing of each
-/// (`SharedSettingsModal`). `None` for one it does not know either.
-pub fn drink_glyph(kind: &str) -> Option<&'static str> {
-    Some(match kind {
-        "beer" => "🍺",
-        "boba" => "🧋",
-        "champagne" => "🥂",
-        "coffee" => "\u{2615}\u{fe0f}",
-        "cola" => "🥤",
-        "juice" => "🧃",
-        "margarita" => "🍸",
-        "redWine" => "🍷",
-        "water" => "💧",
-        "whiskey" => "🥃",
-        k if k.starts_with("cookie") => "🍪",
-        k if k.starts_with("cupcake") => "🧁",
-        k if k.starts_with("donut") => "🍩",
-        k if k.ends_with("Pizza") => "🍕",
-        _ => return None,
-    })
-}
-
-/// Where the drink sits beside an avatar of side `d`, and its radius: over the avatar's
-/// bottom left corner, as the web client places it (`left: -5px; bottom: 18px`, shifted a
-/// quarter of its width out, on the 160 px avatar).
-pub fn drink_spot(center: Point, d: f32) -> (Point, f32) {
-    let u = d / AVATAR_SIZE;
-    (
-        Point::new(center.x - 77.0 * u, center.y + 46.0 * u),
-        (22.0 * u).max(7.0),
-    )
-}
-
-/// The drink in someone's hand: the item on a plate, ringed by what is left of it. `sip` is
-/// the progress of a sip (0 to 1), which lifts it to the mouth and back.
-fn draw_drink(frame: &mut Frame, center: Point, d: f32, drink: &Drink, sip: Option<f32>) {
-    let Some(glyph) = drink_glyph(&drink.kind) else {
-        return;
-    };
-    let (mut at, r) = drink_spot(center, d);
-    let lift = sip.map_or(0.0, |p| (std::f32::consts::PI * p.clamp(0.0, 1.0)).sin());
-    at.x += 0.22 * d * lift;
-    at.y -= 0.18 * d * lift;
-    let t = theme::t();
-    let ring = Stroke::default().with_width((r * 0.16).max(1.5));
-    frame.fill(&Path::circle(at, r), t.floating);
-    frame.stroke(&Path::circle(at, r), ring.with_color(t.border));
-    if drink.remaining > 0.0 {
-        let start = -std::f32::consts::FRAC_PI_2;
-        let arc = canvas::path::Arc {
-            center: at,
-            radius: r,
-            start_angle: iced::Radians(start),
-            end_angle: iced::Radians(start + std::f32::consts::TAU * drink.remaining),
-        };
-        frame.stroke(&Path::new(|p| p.arc(arc)), ring.with_color(t.primary));
-    }
-    frame.fill_text(Text {
-        content: glyph.to_string(),
-        position: at,
-        size: (r * 1.15 * (1.0 + 0.15 * lift)).into(),
-        // Colour emoji ignore it; a glyph a text font draws instead stays readable on the plate.
-        color: t.foreground,
-        align_x: alignment::Horizontal::Center.into(),
-        align_y: alignment::Vertical::Center,
-        ..Text::default()
-    });
+/// Whether `now` is a drink or food just taken: none in hand before, or another kind.
+pub fn newly_taken(before: Option<&Drink>, now: &Drink) -> bool {
+    before.is_none_or(|b| b.kind != now.kind)
 }
 
 pub fn initials(name: &str) -> String {
@@ -1972,15 +2052,18 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 self.draw_furniture_marks(&mut frame, size, state);
                 self.draw_room_names(&mut frame, size);
                 self.draw_doors(&mut frame, size, state.hovered_door.as_ref());
-                self.draw_labels(&mut frame, size);
+                let mut layers = vec![frame.into_geometry()];
+                layers.extend(self.draw_labels(renderer, size));
                 if let Some(a) = state
                     .hovered
                     .as_deref()
                     .and_then(|id| self.map.avatars.get(id))
                 {
+                    let mut frame = Frame::new(renderer, size);
                     self.draw_highlight(&mut frame, size, a);
+                    layers.push(frame.into_geometry());
                 }
-                vec![frame.into_geometry()]
+                layers
             }
         }
     }
@@ -2228,20 +2311,25 @@ mod tests {
     #[test]
     fn badges_take_turns_by_priority() {
         let mut a = Avatar {
-            availability: "away".into(),
+            hand_raised: true,
             ..Avatar::default()
         };
-        assert_eq!(badge_for(&a, false), Some(Badge::Away));
+        assert_eq!(badge_for(&a), Some(Badge::Hand));
+        a.availability = "away".into();
         assert_eq!(
-            badge_for(&a, true),
-            Some(Badge::MicOff),
-            "in the call, the mic first"
+            badge_for(&a),
+            Some(Badge::Away),
+            "away before a raised hand"
         );
-        a.hand_raised = true;
-        assert_eq!(badge_for(&a, true), Some(Badge::Hand));
         a.deafened = true;
-        assert_eq!(badge_for(&a, true), Some(Badge::SoundOff));
-        assert_eq!(badge_for(&Avatar::default(), false), None);
+        assert_eq!(badge_for(&a), Some(Badge::SoundOff));
+        let focusing = Avatar {
+            availability: "focusing".into(),
+            deafened: true,
+            ..Avatar::default()
+        };
+        assert_eq!(badge_for(&focusing), Some(Badge::SoundOff));
+        assert_eq!(badge_for(&Avatar::default()), None);
     }
 
     #[test]
@@ -2252,62 +2340,33 @@ mod tests {
     }
 
     #[test]
-    fn a_sip_is_less_left_or_a_new_drink() {
+    fn only_a_new_drink_appears_a_sip_does_not() {
         let drink = |kind: &str, remaining: f32| Drink {
             kind: kind.into(),
             remaining,
         };
-        assert!(sipped(None, &drink("coffee", 1.0)), "just taken");
-        assert!(sipped(Some(&drink("coffee", 1.0)), &drink("coffee", 0.8)));
-        assert!(sipped(Some(&drink("coffee", 0.4)), &drink("beer", 1.0)));
-        assert!(!sipped(Some(&drink("coffee", 0.8)), &drink("coffee", 0.8)));
+        assert!(newly_taken(None, &drink("coffee", 1.0)));
+        assert!(newly_taken(
+            Some(&drink("coffee", 0.4)),
+            &drink("beer", 1.0)
+        ));
+        assert!(!newly_taken(
+            Some(&drink("coffee", 1.0)),
+            &drink("coffee", 0.8)
+        ));
     }
 
     #[test]
-    fn every_drink_and_food_of_the_web_client_has_a_glyph() {
-        for kind in [
-            "boba",
-            "beer",
-            "champagne",
-            "coffee",
-            "cola",
-            "cookieMitten",
-            "cookieStar",
-            "cookieTree",
-            "cupcakeBlue",
-            "cupcakeGreen",
-            "cupcakePink",
-            "cupcakeRed",
-            "donutBlue",
-            "donutChocolate",
-            "donutGlazed",
-            "donutStrawberry",
-            "juice",
-            "margarita",
-            "redWine",
-            "water",
-            "whiskey",
-            "hawaiianPizza",
-            "plainPizza",
-            "pepperoniPizza",
-            "supremePizza",
-            "veggiePizza",
-        ] {
-            assert!(drink_glyph(kind).is_some(), "{kind}");
-        }
-        assert_eq!(drink_glyph("tea"), None);
-    }
-
-    #[test]
-    fn the_drink_sits_on_the_bottom_left_corner_and_scales() {
-        let (at, r) = drink_spot(Point::new(0.0, 0.0), AVATAR_SIZE);
-        assert_eq!((at.x, at.y, r), (-77.0, 46.0, 22.0));
-        let (at, r) = drink_spot(Point::new(100.0, 100.0), AVATAR_SIZE / 2.0);
-        assert_eq!((at.x, at.y, r), (100.0 - 38.5, 123.0, 11.0));
+    fn people_on_one_spot_are_drawn_in_turn() {
+        let at = |x: f32, y: f32| marks_box(Point::new(x, y), AVATAR_SIZE);
+        // Two on one spot, one far away, then one beside the first two.
+        let boxes = [at(0.0, 0.0), at(0.0, 0.0), at(2000.0, 0.0), at(40.0, 10.0)];
+        assert_eq!(depth_groups(&boxes), vec![0, 1, 1, 2]);
+        let apart = [at(0.0, 0.0), at(1000.0, 0.0), at(0.0, 1000.0)];
         assert_eq!(
-            drink_spot(Point::ORIGIN, 24.0).1,
-            7.0,
-            "never too small to click"
+            depth_groups(&apart),
+            vec![0, 0, 0],
+            "one layer when nobody overlaps"
         );
     }
 }
