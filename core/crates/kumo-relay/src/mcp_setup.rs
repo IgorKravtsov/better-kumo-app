@@ -166,6 +166,11 @@ impl App {
     }
 }
 
+/// Whether this Relay runs inside Kumo (not Better Kumo).
+pub(crate) fn runs_in_kumo() -> bool {
+    App::this() == App::Kumo
+}
+
 fn save_commands(url: &str, app: App) -> SaveCommands {
     let (mac, win, linux) = match app {
         App::BetterKumo => ("Better Kumo", "Better Kumo", "kumo-mcp"),

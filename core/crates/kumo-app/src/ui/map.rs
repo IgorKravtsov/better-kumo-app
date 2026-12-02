@@ -900,12 +900,29 @@ impl FloorView<'_> {
         }
     }
 
+    /// Back to front: your own sessions on other devices (the official app, a phone), which stand
+    /// where you stand, behind everyone; then lower on the map in front. The ids settle ties, so
+    /// two people on one spot do not swap places from frame to frame.
+    fn draw_order(&self) -> Vec<&Avatar> {
+        let my_uid = self.map.me().map(|m| m.uid.as_str());
+        let yours_elsewhere =
+            |a: &Avatar| !a.is_self && my_uid.is_some_and(|u| !u.is_empty() && u == a.uid);
+        let mut people: Vec<&Avatar> = self.map.avatars_here().collect();
+        people.sort_by(|a, b| {
+            yours_elsewhere(b)
+                .cmp(&yours_elsewhere(a))
+                .then(self.position(a).y.total_cmp(&self.position(b).y))
+                .then(a.is_self.cmp(&b.is_self))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        people
+    }
+
     fn draw_avatars(&self, frame: &mut Frame, size: Size) {
         let cam = self.camera;
         let full = Rectangle::new(Point::ORIGIN, size);
         let d = avatar_side(cam.zoom);
-        let mut people: Vec<&Avatar> = self.map.avatars_here().collect();
-        people.sort_by(|a, b| self.position(a).y.total_cmp(&self.position(b).y));
+        let people = self.draw_order();
 
         if let Some(target) = self.walk_target {
             let p = cam.to_screen(size, target);
@@ -963,8 +980,8 @@ impl FloorView<'_> {
         let cam = self.camera;
         let full = Rectangle::new(Point::ORIGIN, size);
         let d = avatar_side(cam.zoom);
-        let mut people: Vec<&Avatar> = self.map.avatars_here().collect();
-        people.sort_by(|a, b| self.position(a).y.total_cmp(&self.position(b).y));
+        let people = self.draw_order();
+        let my_uid = self.map.me().map(|m| m.uid.as_str());
         for a in people {
             let center = cam.to_screen(size, self.position(a));
             if !full.expand(d).contains(center) {
@@ -999,7 +1016,9 @@ impl FloorView<'_> {
                 badge(frame, top_left, e);
             }
             let highlighted = self.selected == Some(a.id.as_str());
-            if (self.show_names && cam.zoom > 0.15) || highlighted || a.is_self {
+            // Your session on another device shows your name under your own "You".
+            let your_other = !a.is_self && my_uid.is_some_and(|u| !u.is_empty() && u == a.uid);
+            if (self.show_names && cam.zoom > 0.15 && !your_other) || highlighted || a.is_self {
                 name_plate(frame, display_name(a), center, d, &look);
             }
             if let Some(words) = a.network.and_then(|q| q.label()) {
