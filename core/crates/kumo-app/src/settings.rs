@@ -86,8 +86,10 @@ pub struct Settings {
     pub double_click_to_walk: bool,
     /// Single-key shortcuts on the map (`?` lists them), as in the official app.
     pub keyboard_shortcuts: bool,
-    /// The mini-map in the map's bottom right corner (`M`).
+    /// The Map window: the whole Floor with everyone on it (`M`).
     pub show_minimap: bool,
+    /// What is drawn around the Floor.
+    pub backdrop: Backdrop,
     /// The card in the map's top left corner: Floor, room and how many are online. Off by
     /// default; while the office connects it shows anyway.
     pub show_place: bool,
@@ -153,6 +155,7 @@ impl Default for Settings {
             double_click_to_walk: true,
             keyboard_shortcuts: true,
             show_minimap: false,
+            backdrop: Backdrop::default(),
             show_place: false,
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
@@ -169,6 +172,25 @@ impl Default for Settings {
             thread_width: crate::chat_state::DEFAULT_WIDTH,
             recent_reactions: Vec::new(),
             avatar: crate::look::AvatarLook::official(),
+        }
+    }
+}
+
+/// Around the Floor: the theme's gradient, or a picture of your own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Backdrop {
+    /// The picture's file name in the data folder (a copy, so the original may move).
+    pub picture: Option<String>,
+    /// The picture shifts a little as the view moves, as if far behind the Floor.
+    pub parallax: bool,
+}
+
+impl Default for Backdrop {
+    fn default() -> Self {
+        Self {
+            picture: None,
+            parallax: true,
         }
     }
 }
@@ -286,6 +308,7 @@ mod tests {
         assert!(loaded.notify_messages);
         assert!(loaded.double_click_to_walk && loaded.keyboard_shortcuts);
         assert!(!loaded.show_minimap);
+        assert_eq!(loaded.backdrop, Backdrop::default());
         assert!(!loaded.show_place, "the place card is hidden by default");
         assert!(loaded.sounds && loaded.sound_knocks);
         assert!(

@@ -22,7 +22,6 @@ use crate::app::{
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
 use crate::ui::map::{FloorView, Layer, MapEvent};
-use crate::ui::minimap::{self, MiniMap};
 use crate::ui::sidebar::{search_field, status_menu};
 use crate::ui::widgets::{avatar_with_status, badge, clock, dot, label, muted, subtle, tip, vline};
 
@@ -562,6 +561,7 @@ fn map_view<'a>(
         ]
         .into();
     }
+    m.map_view.set(view_size);
     let role = m.office.my_role();
     let host = kumo_core::admin::is_admin(role) || role == Some("floorManager");
     let can_build = kumo_core::space::build::can_build(role);
@@ -712,9 +712,9 @@ fn map_view<'a>(
             Icon::Map,
             Some(Message::ToggleMiniMap),
             if app.settings.show_minimap {
-                "Hide the mini-map (M)"
+                "Hide the map (M)"
             } else {
-                "Show the mini-map (M)"
+                "Map (M)"
             },
             app.settings.show_minimap,
         )))
@@ -866,12 +866,26 @@ fn map_view<'a>(
         .spacing(2),
     );
 
+    let mut floor_layers = stack![];
+    if let (Some(picture), Some(floor)) = (&app.backdrop, map.current_floor()) {
+        floor_layers = floor_layers.push(
+            Canvas::new(crate::backdrop::Layer {
+                picture,
+                camera: m.camera,
+                floor: iced::Size::new(floor.width as f32, floor.height as f32),
+                parallax: app.settings.backdrop.parallax,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill),
+        );
+    }
+    floor_layers = floor_layers.push(Element::from(canvas).map(Message::Map));
     let mut layers: Vec<Element<_>> = vec![
-        container(Element::from(canvas).map(Message::Map))
+        container(floor_layers)
             .width(Length::Fill)
             .height(Length::Fill)
             .clip(true)
-            .style(theme::map_bg)
+            .style(theme::map_backdrop)
             .into(),
         container(top_left)
             .width(Length::Fill)
@@ -900,27 +914,28 @@ fn map_view<'a>(
         chat_button(m),
     ];
     if app.settings.show_minimap {
-        let mini = Canvas::new(MiniMap {
-            map,
-            positions: &m.positions,
-            camera: m.camera,
-            view: view_size,
-        })
-        .width(minimap::WIDTH)
-        .height(minimap::height(map));
-        layers.push(
-            container(card(mini))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                // Above the dock, which it would cover on all but very wide maps.
-                .padding(Padding {
-                    bottom: 14.0 + dock_height(compact) + 8.0,
-                    ..Padding::new(14.0)
-                })
-                .align_x(alignment::Horizontal::Right)
-                .align_y(alignment::Vertical::Bottom)
-                .into(),
+        // Beside the view controls, as the official app's window is, and clear of the dock.
+        let (top, right) = (12.0, 60.0);
+        let bottom = 14.0 + dock_height(compact) + 8.0;
+        let room = iced::Size::new(
+            view_size.width - right - 12.0,
+            view_size.height - top - bottom,
         );
+        if let Some(window) = crate::ui::floor_map::window(app, m, room) {
+            layers.push(
+                container(opaque(window))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(Padding {
+                        top,
+                        right,
+                        bottom,
+                        left: 12.0,
+                    })
+                    .align_x(alignment::Horizontal::Right)
+                    .into(),
+            );
+        }
     }
     if m.build.on {
         layers.push(
@@ -1831,7 +1846,7 @@ pub const SHORTCUTS: [(&str, &str); 18] = [
     ("Pinch / Ctrl + scroll", "Zoom"),
     ("H", "Go Home"),
     ("O", "Open or close the Door of your room"),
-    ("M", "Show or hide the mini-map"),
+    ("M", "Show or hide the Map"),
     ("C", "Show or hide Chat"),
     ("F", "Find people"),
     (":", "Reactions"),

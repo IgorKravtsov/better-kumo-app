@@ -1,5 +1,6 @@
 //! The application: state, messages, `update` and `subscription`. Views live in `ui::*`.
 
+mod backdrop;
 mod call;
 mod chat;
 mod composer;
@@ -113,6 +114,8 @@ pub struct App {
     pub update_way: crate::updater::Way,
     /// Furniture sound effects and the music near you.
     furniture_audio: sounds::FurnitureAudio,
+    /// The picture behind the Floor, once loaded (see `backdrop`).
+    pub backdrop: Option<crate::backdrop::Picture>,
 }
 
 impl App {
@@ -156,6 +159,7 @@ impl App {
             update: Default::default(),
             update_way: crate::updater::Install::current().way(),
             furniture_audio: Default::default(),
+            backdrop: None,
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
@@ -167,6 +171,7 @@ impl App {
             Message::UpdateCheck(false)
         });
         let sounds = app.fetch_sounds();
+        let backdrop = app.load_backdrop();
         (
             app,
             Task::batch([
@@ -175,6 +180,7 @@ impl App {
                 iced::system::theme().map(Message::SystemTheme),
                 first_check,
                 sounds,
+                backdrop,
             ]),
         )
     }
@@ -358,6 +364,7 @@ impl App {
                 Task::none()
             }
             Message::Card(msg) => self.on_card(msg),
+            Message::Backdrop(msg) => self.on_backdrop(msg),
             Message::DismissToast(id) => {
                 self.dismiss_toast(id);
                 Task::none()
@@ -395,7 +402,6 @@ impl App {
             | Message::GoHome
             | Message::FindPeople
             | Message::ToggleMiniMap
-            | Message::MiniMapJump(..)
             | Message::ToggleShortcuts
             | Message::Nudge(..)) => self.update_map(msg),
             msg @ (Message::TogglePeople

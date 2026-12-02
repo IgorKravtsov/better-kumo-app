@@ -6,7 +6,7 @@ use web_time::Instant;
 
 use iced::keyboard;
 use iced::widget::text_editor;
-use iced::{Point, window};
+use iced::window;
 use kumo_core::chat::Attachment;
 use kumo_core::ws::Availability;
 
@@ -182,8 +182,10 @@ pub enum Message {
     CancelPassword,
     GoHome,
     FindPeople,
+    /// The Map window (`M`).
     ToggleMiniMap,
-    MiniMapJump(Point),
+    /// Settings → Office: the picture behind the Floor.
+    Backdrop(crate::backdrop::Msg),
     ToggleShortcuts,
     // Chat
     ChatQuery(String),

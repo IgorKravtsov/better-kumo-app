@@ -144,7 +144,7 @@ impl App {
                 });
                 self.apply_theme();
             }
-            if show.contains("minimap") {
+            if show.split(',').any(|w| w == "map" || w == "minimap") {
                 self.settings.show_minimap = true;
             }
             main.shortcuts_open = show.contains("shortcuts");

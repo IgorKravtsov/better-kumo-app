@@ -22,13 +22,16 @@ impl App {
                     anchor,
                     size,
                 } => {
+                    m.map_view.set(size);
                     m.camera.zoom_at(size, anchor, factor);
+                    m.camera = m.clamped(m.camera);
                     self.settings.zoom = m.camera.zoom;
                     m.redraw_map();
                 }
                 MapEvent::Pan(delta) => {
                     m.follow_me = false;
                     m.camera.center -= delta * (1.0 / m.camera.zoom);
+                    m.camera = m.clamped(m.camera);
                     m.redraw_map();
                 }
                 MapEvent::Walk(p) => {
@@ -66,6 +69,7 @@ impl App {
             Message::ZoomBy(factor) => {
                 let mut goal = m.camera_goal.unwrap_or(m.camera);
                 goal.zoom_at(Size::new(1.0, 1.0), Point::new(0.5, 0.5), factor);
+                let goal = m.clamped(goal);
                 m.camera_goal = Some(goal);
                 self.settings.zoom = goal.zoom;
                 self.settings.save(&backend.data_dir);
@@ -227,12 +231,6 @@ impl App {
             Message::ToggleMiniMap => {
                 self.settings.show_minimap = !self.settings.show_minimap;
                 self.settings.save(&backend.data_dir);
-            }
-            Message::MiniMapJump(world) => {
-                m.follow_me = false;
-                let mut goal = m.camera_goal.unwrap_or(m.camera);
-                goal.center = world;
-                m.camera_goal = Some(goal);
             }
             Message::ToggleShortcuts => m.shortcuts_open = !m.shortcuts_open,
             Message::Nudge(id) => {
