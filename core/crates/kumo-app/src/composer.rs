@@ -71,6 +71,8 @@ pub struct GifPicker {
     pub reached_end: bool,
     pub loading: bool,
     pub error: Option<String>,
+    /// How far its list is scrolled: only the previews in sight move.
+    pub scroll_y: f32,
     /// The newest search; a slower answer to an older one is dropped, and a search waits a
     /// moment for typing to stop.
     pub latest: std::sync::Arc<std::sync::atomic::AtomicU64>,

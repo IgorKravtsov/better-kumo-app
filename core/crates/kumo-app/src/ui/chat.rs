@@ -161,6 +161,10 @@ fn conversation<'a>(
     let messages = scrollable(container(list).padding([0, 8]))
         .id(MESSAGES)
         .anchor_bottom()
+        .on_scroll(|v| Message::ChatScrolled {
+            thread: false,
+            older: reading_older(v),
+        })
         .height(Length::Fill)
         .style(theme::scrollbar);
     let body: Element<_> = match popover {
@@ -322,25 +326,59 @@ fn emoji_picker<'a>(m: &'a Main) -> Element<'a, Message> {
     .into()
 }
 
+/// How tall each column is with the previews of `heights` placed as `gif_picker` places them.
+fn column_heights(heights: &[f32]) -> [f32; GIF_COLUMNS] {
+    let mut cols = [0.0f32; GIF_COLUMNS];
+    for h in heights {
+        let shortest = (0..GIF_COLUMNS)
+            .min_by(|&a, &b| cols[a].total_cmp(&cols[b]))
+            .expect("GIF_COLUMNS > 0");
+        cols[shortest] += h + 6.0;
+    }
+    cols
+}
+
 /// GIF picker columns and their width.
 const GIF_COLUMNS: usize = 2;
 const GIF_WIDTH: f32 = 150.0;
 
+/// The GIF picker's list height.
+const GIF_LIST_HEIGHT: f32 = 300.0;
+
 /// Giphy's trending GIFs or a search; a click sends one. Two columns, each GIF placed in the
-/// shorter one, as the official picker lays them out.
+/// shorter one, as the official picker lays them out. Only the previews scrolled into sight
+/// move: their places are known here, and the list reports how far it is scrolled.
 fn gif_picker<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let g = &m.composer.gifs;
     let mut columns: Vec<(f32, iced::widget::Column<'a, Message>)> = (0..GIF_COLUMNS)
         .map(|_| (0.0, column![].spacing(6)))
         .collect();
+    let heights: Vec<f32> = g
+        .found
+        .iter()
+        .map(|gif| GIF_WIDTH * gif.preview_height.max(1) as f32 / gif.preview_width.max(1) as f32)
+        .collect();
+    let top = g
+        .scroll_y
+        .min((column_heights(&heights).into_iter().fold(0.0, f32::max) - GIF_LIST_HEIGHT).max(0.0));
     for (i, gif) in g.found.iter().enumerate() {
-        let h = GIF_WIDTH * gif.preview_height.max(1) as f32 / gif.preview_width.max(1) as f32;
+        let h = heights[i];
+        let shortest = columns
+            .iter_mut()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("GIF_COLUMNS > 0");
+        let y = shortest.0;
+        let in_sight = y < top + GIF_LIST_HEIGHT && y + h > top;
         let cell: Element<_> = match app.images.get(&gif.preview_url, GIF_PREVIEW) {
-            Some(img) => image(app.images.moving(img).clone())
-                .width(GIF_WIDTH)
-                .height(h)
-                .content_fit(iced::ContentFit::Cover)
-                .into(),
+            Some(img) => image(if in_sight {
+                app.images.moving(img).clone()
+            } else {
+                img.handle.clone()
+            })
+            .width(GIF_WIDTH)
+            .height(h)
+            .content_fit(iced::ContentFit::Cover)
+            .into(),
             None => container(Space::new())
                 .width(GIF_WIDTH)
                 .height(h)
@@ -359,10 +397,6 @@ fn gif_picker<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             },
             iced::widget::tooltip::Position::Top,
         );
-        let shortest = columns
-            .iter_mut()
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .expect("GIF_COLUMNS > 0");
         shortest.0 += h + 6.0;
         let col = std::mem::replace(&mut shortest.1, column![]);
         shortest.1 = col.push(cell);
@@ -396,13 +430,12 @@ fn gif_picker<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             right: 12.0,
             ..iced::Padding::ZERO
         }))
-        .height(Length::Fixed(300.0))
+        .height(Length::Fixed(GIF_LIST_HEIGHT))
         .on_scroll(|v| {
-            let left = v.content_bounds().height - v.bounds().height - v.absolute_offset().y;
-            if left < 200.0 {
-                Message::MoreGifs
-            } else {
-                Message::GifTick
+            let y = v.absolute_offset().y;
+            Message::GifsScrolled {
+                y,
+                near_end: v.content_bounds().height - v.bounds().height - y < 200.0,
             }
         })
         .style(theme::scrollbar)
@@ -642,6 +675,10 @@ pub fn thread_panel<'a>(app: &'a App, m: &'a Main, t: &'a Thread) -> Element<'a,
             hline(),
             scrollable(list)
                 .anchor_bottom()
+                .on_scroll(|v| Message::ChatScrolled {
+                    thread: true,
+                    older: reading_older(v),
+                })
                 .height(Length::Fill)
                 .style(theme::scrollbar),
             container(
@@ -737,19 +774,31 @@ fn photo<'a>(images: &'a Images, url: &str, moving: bool) -> Option<Element<'a, 
     )
 }
 
-/// GIFs play in the newest messages of the conversation and of the open thread, where the
-/// view usually is: the GIF tick redraws everything 25 times a second, and the view does not
-/// know which rows are scrolled into sight.
+/// GIFs play in the newest messages of the conversation and of the open thread, and only while
+/// that list is scrolled to its newest edge: the GIF tick redraws everything 25 times a second,
+/// and the view does not know which rows are in sight, only how far the list is scrolled.
 const MOVING_ROWS: usize = 10;
+/// Scrolled less than this from the newest message still counts as at the newest edge.
+const NEWEST_EDGE: f32 = 48.0;
+
+/// Whether a list anchored to the bottom is scrolled away from its newest messages.
+fn reading_older(v: iced::widget::scrollable::Viewport) -> bool {
+    v.absolute_offset().y > NEWEST_EDGE
+}
 
 fn moving(m: &Main, msg: &MessageRow) -> bool {
-    let newest = |rows: &[MessageRow]| {
-        rows.iter()
-            .rev()
-            .take(MOVING_ROWS)
-            .any(|r| std::ptr::eq(r, msg))
+    let newest = |rows: &[MessageRow], older: bool| {
+        !older
+            && rows
+                .iter()
+                .rev()
+                .take(MOVING_ROWS)
+                .any(|r| std::ptr::eq(r, msg))
     };
-    newest(&m.messages) || m.thread.as_ref().is_some_and(|t| newest(&t.messages))
+    newest(&m.messages, m.reading_older)
+        || m.thread
+            .as_ref()
+            .is_some_and(|t| newest(&t.messages, t.reading_older))
 }
 
 fn message<'a>(
