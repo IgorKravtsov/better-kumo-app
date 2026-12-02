@@ -45,7 +45,12 @@ phones; `kumo-app` is UI and glue.
   `cubic-bezier(0.32, 0.72, 0, 1)` (`anim::drawer`); the camera glides to zoom and "center on me" goals.
 - **The office never closes; the controls sit where the official app has them.** The Floor is always on screen.
   Chat (the conversation list, then the open conversation, then a thread) slides in as columns to its left; the
-  Chat button at the bottom left shows and hides them. The call dock (Camera, Mic, status, React, Present,
+  Chat button at the bottom left shows and hides them. The conversation and thread columns are resized by dragging
+  their right edge (320–960 px, saved in settings). A message's actions (quick reactions, any emoji through a
+  searchable picker, reply in thread, open in side panel, edit, delete) float over its top right corner on hover
+  and never move its text. A thread opens under its message with a reply box; "Open in side panel" moves it to its
+  own column for long threads. Reactions are Unicode emoji: Sendbird keys, as the official app sends them (no
+  workspace emoji found in its chat). The call dock (Camera, Mic, status, React, Present,
   Record, Gallery, Pop-out; icon over label, icons only on a narrow map) is at the bottom centre, view controls
   (floors, people, center on me, zoom) run down the top right, Settings is a dialog over the office.
 - **Avatars match the official app:** 160 × 160 world px with a 40 px corner radius (measured on the live app's
@@ -208,7 +213,7 @@ phones; `kumo-app` is UI and glue.
   saved); the browser hand-off comes back through the `kumospace://` handler. On Windows Kumo's installer takes the
   scheme over from the Kumospace app for the user.
 - `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
-  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture; `gallery` with `pinned`, `present`, `recording`, `recordings` shows the
+  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`inline` expands a thread under its message, `react` opens the reaction picker) (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture; `gallery` with `pinned`, `present`, `recording`, `recordings` shows the
 call extras; build-mode edits apply to the demo Floor.
 
 ## Addendum (2026-12): the same Kumo in a web browser
