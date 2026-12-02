@@ -13,7 +13,7 @@ path = "src/main.rs"
 default = ["calls"]
 # Calls through Kumo's own Daily client (kumo-daily) and LiveKit's prebuilt libwebrtc, which the
 # build downloads. Without it Kumo is the office and chat only.
-calls = ["dep:kumo-daily", "kumo-daily/media", "dep:nokhwa"]
+calls = ["dep:kumo-daily", "kumo-daily/media", "dep:kumo-agora", "kumo-agora/media", "dep:nokhwa"]
 
 [dependencies]
 bytes = "1.12.1"
@@ -27,6 +27,8 @@ jiff = "0.2.16"
 jpeg-decoder = { version = "0.3.2", default-features = false }
 kumo-core.workspace = true
 kumo-daily = { path = "../kumo-daily", optional = true }
+# Broadcasts: Kumo's own Agora audience client, on kumo-daily's libwebrtc engine.
+kumo-agora = { path = "../kumo-agora", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1.54.1", features = ["macros", "sync"] }

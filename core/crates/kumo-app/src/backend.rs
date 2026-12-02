@@ -37,6 +37,12 @@ pub enum Event {
     /// A cloud recording in the call started, stopped or failed.
     #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     Recording(crate::present::RecordingNews),
+    /// A Broadcast viewer's news (`key` as in `crate::broadcast::Wanted`).
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    Broadcast {
+        key: String,
+        event: crate::broadcast::ViewerEvent,
+    },
 }
 
 static EVENTS: Mutex<Option<UnboundedReceiver<Event>>> = Mutex::new(None);
@@ -319,6 +325,7 @@ impl Backend {
         // Its phones must not reach whoever signs in or whichever space opens next.
         self.bundled.stop();
         self.calls.leave();
+        self.calls.stop_broadcasts();
         if let Some(space) = self.space.lock().ok().and_then(|mut s| s.take()) {
             space.stop();
         }

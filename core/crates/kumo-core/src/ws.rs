@@ -515,7 +515,7 @@ pub struct ServerError {
     pub message: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BroadcastStarted {
     #[serde(default)]
@@ -528,6 +528,28 @@ pub struct BroadcastStarted {
     /// `room` (the Floor) or `space`; who sees and hears it.
     #[serde(default)]
     pub range: Option<String>,
+    /// The Agora channel carrying its media: every viewer joins it as audience.
+    #[serde(default)]
+    pub app_id: Option<String>,
+    #[serde(default)]
+    pub channel: Option<String>,
+    /// The channel's token. Never logged ([`Debug`] leaves it out).
+    #[serde(default)]
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for BroadcastStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BroadcastStarted")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("host_user_id", &self.host_user_id)
+            .field("presenter_ids", &self.presenter_ids)
+            .field("range", &self.range)
+            .field("channel", &self.channel)
+            .field("token", &self.token.as_ref().map(|_| "…"))
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -983,8 +1005,26 @@ mod tests {
                 host_user_id: "c-amy".into(),
                 presenter_ids: vec!["c-amy".into()],
                 range: Some("space".into()),
+                app_id: None,
+                channel: None,
+                token: None,
             })
         );
+        let ServerOp::BroadcastStarted(b) = ServerOp::parse(
+            r#"{"op":"broadcastStarted","data":{"id":"b1","type":"camera","hostUserId":"c-amy","presenterIds":[],"appId":"APP","channel":"ch-1","token":"SECRET"}}"#,
+        )
+        .unwrap() else {
+            panic!("not a broadcast");
+        };
+        assert_eq!(
+            (
+                b.app_id.as_deref(),
+                b.channel.as_deref(),
+                b.token.as_deref()
+            ),
+            (Some("APP"), Some("ch-1"), Some("SECRET"))
+        );
+        assert!(!format!("{b:?}").contains("SECRET"));
         assert!(matches!(
             ServerOp::parse(r#"{"op":"broadcastEnded","data":{"broadcastId":"b1"}}"#).unwrap(),
             ServerOp::BroadcastEnded(Some(_))

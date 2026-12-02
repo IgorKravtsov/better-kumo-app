@@ -262,6 +262,10 @@ pub struct Main {
     pub overhead_cache: Cache,
     /// Camera pictures in avatars, by census key (see `calls::video_frames`).
     pub videos: HashMap<String, iced::widget::image::Handle>,
+    /// The Broadcast window (see `crate::broadcast`).
+    pub broadcast: crate::broadcast::Overlay,
+    /// Its newest picture and the engine peer it came from.
+    pub broadcast_frame: Option<(iced::widget::image::Handle, String)>,
     pub positions: HashMap<String, Point>,
     last_frame: Option<Instant>,
     pub selected_person: Option<String>,
@@ -340,6 +344,8 @@ impl Main {
             floor_cache: Cache::new(),
             overhead_cache: Cache::new(),
             videos: HashMap::new(),
+            broadcast: Default::default(),
+            broadcast_frame: None,
             positions: HashMap::new(),
             last_frame: None,
             selected_person: None,
@@ -563,6 +569,9 @@ pub enum Message {
     ToggleStartAtLogin,
     ToggleMic,
     VideoTick,
+    /// The Broadcast window's volume, 0–100.
+    BroadcastVolume(u8),
+    BroadcastDrag(crate::ui::broadcast::DragMsg),
     ToggleGallery,
     MicDevice(String),
     SpeakerDevice(String),
@@ -1227,6 +1236,10 @@ impl App {
         self.backend
             .calls
             .set_audio_rules(&self.call, self.deafened(), &presenters);
+        // Broadcasts play at `soundEnabled ? volume : 0`, as in the web client.
+        self.backend
+            .calls
+            .set_broadcast_muted(m.broadcast.audio_muted(self.deafened()));
         if !m.office.connected {
             // A new connection starts without it, as the web client resends it once ready.
             self.network_sent = None;
@@ -1366,6 +1379,7 @@ impl App {
         match message {
             Message::Backend(event) => {
                 let task = self.on_backend(event);
+                self.sync_broadcasts();
                 self.sync_call();
                 return Task::batch([task, self.close_pip_after_call()]);
             }
@@ -1660,6 +1674,23 @@ impl App {
             Message::VideoTick => {
                 self.update_videos();
                 self.update_presentation_frame();
+                self.update_broadcast_frame();
+            }
+            Message::BroadcastVolume(v) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.broadcast.set_volume(v);
+                }
+                self.sync_call();
+            }
+            Message::BroadcastDrag(d) => {
+                use crate::ui::broadcast::DragMsg;
+                if let Screen::Main(m) = &mut self.screen {
+                    match d {
+                        DragMsg::Start => m.broadcast.drag_start(),
+                        DragMsg::Move(p) => m.broadcast.drag_to((p.x, p.y)),
+                        DragMsg::End => m.broadcast.drag_end(),
+                    }
+                }
             }
             // Only redraws: each GIF picks its frame from the clock.
             Message::GifTick => {}
@@ -1905,6 +1936,8 @@ impl App {
                         self.backend.calls.leave();
                         self.call = Default::default();
                     }
+                    self.sync_broadcasts();
+                    self.sync_call();
                 }
             }
             Message::PreviewSound(s) => self.play_sound(s),
@@ -2026,7 +2059,45 @@ impl App {
         ])
     }
 
+    /// Watches the Broadcasts there are now (see `crate::broadcast`), and no others.
+    fn sync_broadcasts(&mut self) {
+        let allowed = crate::calls::AVAILABLE && self.settings.join_calls;
+        let wanted = match &mut self.screen {
+            Screen::Main(m) => {
+                let wanted = crate::broadcast::wanted(&m.office, allowed);
+                m.broadcast.sync(&wanted);
+                if !m.broadcast.visible() {
+                    m.broadcast_frame = None;
+                }
+                wanted
+            }
+            _ => Vec::new(),
+        };
+        self.backend.calls.sync_broadcasts(&self.backend, &wanted);
+    }
+
+    /// The Broadcast window's newest picture.
+    fn update_broadcast_frame(&mut self) {
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        let Some(peer) = m.broadcast.shown().and_then(|s| s.video_peer) else {
+            return;
+        };
+        if let Some((w, h, px)) = self
+            .backend
+            .calls
+            .broadcast_frame(&peer, crate::ui::broadcast::WIDTH as u32 * 2)
+        {
+            m.broadcast_frame = Some((iced::widget::image::Handle::from_rgba(w, h, px), peer));
+        }
+    }
+
     fn wants_video(&self) -> bool {
+        if matches!(&self.screen, Screen::Main(m) if m.broadcast.shown().is_some_and(|s| s.video_peer.is_some()))
+        {
+            return true;
+        }
         let viewing = matches!(&self.screen, Screen::Main(m) if m.present.viewing.is_some());
         self.call.phase == kumo_core::call::CallPhase::Joined
             && (viewing
@@ -2242,6 +2313,11 @@ impl App {
                 }
             }
             Event::Recording(news) => return self.on_recording(news),
+            Event::Broadcast { key, event } => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.broadcast.on_event(&key, event);
+                }
+            }
             Event::Space(update) => self.on_space(update),
             Event::Chat(event) => return self.on_chat(event),
         }
@@ -2343,11 +2419,14 @@ impl App {
                     kumo_core::space::BroadcastKind::Screen => "is presenting",
                     kumo_core::space::BroadcastKind::Camera => "is broadcasting",
                 };
-                self.notify(
-                    format!("{who} {what}"),
-                    "Broadcasts play in the Kumospace app; Kumo can't show them yet.".into(),
-                    true,
-                );
+                let body = if crate::calls::AVAILABLE && self.settings.join_calls {
+                    "Kumo shows it over the map."
+                } else if crate::calls::AVAILABLE {
+                    "Turn on calls in Settings to watch it here."
+                } else {
+                    "Watch it in the Kumospace app."
+                };
+                self.notify(format!("{who} {what}"), body.into(), true);
             }
             SpaceUpdate::AccessRequest { name, .. } => {
                 let admin = matches!(&self.screen, Screen::Main(m) if kumo_core::admin::is_admin(m.office.my_role()));
@@ -2633,6 +2712,9 @@ impl App {
             }
             if self.settings.away_when_idle_minutes > 0 {
                 subs.push(iced::time::every(crate::idle::CHECK_EVERY).map(|_| Message::IdleCheck));
+            }
+            if m.broadcast.dragging() {
+                subs.push(iced::event::listen_with(crate::ui::broadcast::drag_events));
             }
             if m.present.ticking() {
                 subs.push(

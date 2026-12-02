@@ -104,6 +104,26 @@ pub struct ActiveBroadcast {
     pub presenter_ids: Vec<String>,
     /// `room` (the Floor) or `space`.
     pub range: Option<String>,
+    /// The Agora channel its media is on, when `broadcastStarted` gave one.
+    pub media: Option<AgoraChannel>,
+}
+
+/// An Agora channel to watch as audience (`appId`, `channel`, `token` of `broadcastStarted`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AgoraChannel {
+    pub app_id: String,
+    pub channel: String,
+    /// Never logged ([`Debug`] leaves it out).
+    pub token: String,
+}
+
+impl std::fmt::Debug for AgoraChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgoraChannel")
+            .field("app_id", &self.app_id)
+            .field("channel", &self.channel)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SpaceState {
@@ -639,6 +659,14 @@ impl SpaceState {
             host_id: b.host_user_id.clone(),
             presenter_ids: b.presenter_ids.clone(),
             range: b.range.clone(),
+            media: match (&b.app_id, &b.channel, &b.token) {
+                (Some(app_id), Some(channel), Some(token)) => Some(AgoraChannel {
+                    app_id: app_id.clone(),
+                    channel: channel.clone(),
+                    token: token.clone(),
+                }),
+                _ => None,
+            },
         });
         if self.is_me(&b.host_user_id) || b.presenter_ids.iter().any(|id| self.is_me(id)) {
             return vec![SpaceUpdate::Changed];

@@ -11,6 +11,7 @@ mod anim;
 mod app;
 mod backend;
 mod bridge;
+mod broadcast;
 mod build;
 #[cfg_attr(target_arch = "wasm32", path = "web_stubs/bundled.rs")]
 mod bundled;

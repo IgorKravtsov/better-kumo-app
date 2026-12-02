@@ -42,6 +42,10 @@ pub struct Calls {
     /// The last remote frame shown per tile (and `screen:<peer>`), to skip ones already shown.
     #[cfg(feature = "calls")]
     seen: Mutex<std::collections::HashMap<String, u64>>,
+    /// Broadcasts watched as Agora audience, by `crate::broadcast::Wanted::key`; dropping
+    /// one leaves its channel.
+    #[cfg(feature = "calls")]
+    broadcasts: Mutex<std::collections::HashMap<String, kumo_agora::Audience>>,
     screen: std::sync::atomic::AtomicBool,
     /// A phone took the call over (the Relay's handoff); Kumo stays out until it gives it back.
     handed_off: std::sync::atomic::AtomicBool,
@@ -467,6 +471,88 @@ impl Calls {
         let _ = instance_id;
     }
 
+    /// Watches these Broadcasts (joining their Agora channels as audience on the call's
+    /// engine) and leaves any other.
+    pub fn sync_broadcasts(&self, backend: &Arc<Backend>, wanted: &[crate::broadcast::Wanted]) {
+        #[cfg(feature = "calls")]
+        {
+            let Ok(mut open) = self.broadcasts.lock() else {
+                return;
+            };
+            open.retain(|key, _| wanted.iter().any(|w| &w.key == key));
+            for w in wanted {
+                if open.contains_key(&w.key) {
+                    continue;
+                }
+                let options = kumo_agora::AudienceOptions::new(
+                    &w.channel.app_id,
+                    &w.channel.channel,
+                    &w.channel.token,
+                    &w.uid,
+                    crate::broadcast::peer_prefix(w.kind),
+                );
+                let engine = self.engine(backend);
+                let _rt = backend.handle().enter();
+                let (audience, mut events) = kumo_agora::Audience::join(engine, options);
+                let weak = Arc::downgrade(backend);
+                let key = w.key.clone();
+                backend.handle().spawn(async move {
+                    while let Some(e) = events.recv().await {
+                        let Some(backend) = weak.upgrade() else { break };
+                        if let Some(event) = viewer_event(e) {
+                            backend.notify(Event::Broadcast {
+                                key: key.clone(),
+                                event,
+                            });
+                        }
+                    }
+                });
+                open.insert(w.key.clone(), audience);
+            }
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (backend, wanted);
+    }
+
+    /// Leaves every Broadcast (signing out).
+    pub fn stop_broadcasts(&self) {
+        #[cfg(feature = "calls")]
+        if let Ok(mut open) = self.broadcasts.lock() {
+            open.clear();
+        }
+    }
+
+    /// Broadcasts' audio off (your sound off, or their volume at 0) or on.
+    pub fn set_broadcast_muted(&self, muted: bool) {
+        #[cfg(feature = "calls")]
+        if let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) {
+            engine.set_group_muted(crate::broadcast::PEER_PREFIX, muted);
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = muted;
+    }
+
+    /// A Broadcast presenter's newest picture (their engine peer id), at most `max_width`
+    /// wide, when it is a new one: `(width, height, rgba)`.
+    pub fn broadcast_frame(&self, peer: &str, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+        #[cfg(feature = "calls")]
+        {
+            let engine = self.engine.lock().ok().and_then(|e| e.clone())?;
+            let frame = engine.latest_frame(peer, kumo_agora::client::VIDEO_TAG)?;
+            if let Ok(mut seen) = self.seen.lock()
+                && seen.insert(format!("broadcast:{peer}"), frame.seq) == Some(frame.seq)
+            {
+                return None;
+            }
+            scaled(frame.width, frame.height, &frame.data, max_width)
+        }
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = (peer, max_width);
+            None
+        }
+    }
+
     /// The office moved on (people walked, credentials arrived): who to hear may have changed.
     pub fn office_changed(&self) {
         if let Ok(s) = self.session.lock()
@@ -475,6 +561,32 @@ impl Calls {
             s.office_changed();
         }
     }
+}
+
+/// kumo-agora's news as the Broadcast window takes it.
+#[cfg(feature = "calls")]
+fn viewer_event(e: kumo_agora::AudienceEvent) -> Option<crate::broadcast::ViewerEvent> {
+    use crate::broadcast::{TrackView, ViewerEvent};
+    use kumo_agora::AudienceEvent as A;
+    Some(match e {
+        A::Connecting => ViewerEvent::Connecting,
+        A::Connected => ViewerEvent::Connected,
+        A::Reconnecting { .. } => ViewerEvent::Reconnecting,
+        A::Tracks(tracks) => ViewerEvent::Tracks(
+            tracks
+                .into_iter()
+                .map(|t| TrackView {
+                    user: t.user,
+                    video: t.kind == kumo_agora::Kind::Video,
+                    peer_id: t.peer_id,
+                    muted: t.muted,
+                })
+                .collect(),
+        ),
+        // Kumospace's web client does not renew Broadcast tokens either.
+        A::TokenWillExpire => return None,
+        A::Ended { reason } => ViewerEvent::Ended(reason),
+    })
 }
 
 /// A screen or a window that Present can share.

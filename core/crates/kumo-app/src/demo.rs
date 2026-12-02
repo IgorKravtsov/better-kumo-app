@@ -348,6 +348,8 @@ pub fn call_extras(state: &mut SpaceState) {
             host_id: host.clone(),
             presenter_ids: vec![host.clone()],
             range: Some("room".into()),
+            // No Agora channel: the demo never joins one.
+            media: None,
         });
     }
 }

@@ -3917,6 +3917,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumo-agora"
+version = "0.2.30"
+dependencies = [
+ "futures-util",
+ "kumo-daily",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "kumo-app"
 version = "0.2.30"
 dependencies = [
@@ -3934,6 +3949,7 @@ dependencies = [
  "jpeg-decoder",
  "js-sys",
  "ksni",
+ "kumo-agora",
  "kumo-core",
  "kumo-daily",
  "kumo-meetings",

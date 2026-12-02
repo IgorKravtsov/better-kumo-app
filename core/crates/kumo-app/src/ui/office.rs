@@ -231,8 +231,12 @@ fn share_picker<'a>(sources: &'a [crate::calls::ShareSource]) -> Element<'a, Mes
     )
 }
 
-/// A Broadcast or presentation on now. Its media is Agora's, which Kumo does not play.
-fn broadcast_banner<'a>(m: &'a Main) -> Option<Element<'a, Message>> {
+/// A Broadcast or presentation on now, when Kumo does not show it (calls off, the browser,
+/// no Agora channel): its window (`ui::broadcast`) does otherwise.
+fn broadcast_banner<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
+    if m.broadcast.visible() {
+        return None;
+    }
     let b = m.office.broadcasts.first()?;
     let name = m
         .office
@@ -250,7 +254,11 @@ fn broadcast_banner<'a>(m: &'a Main) -> Option<Element<'a, Message>> {
                 text(format!("{what}: {name}"))
                     .size(theme::TEXT_SM)
                     .font(theme::MEDIUM),
-                subtle("watch it in the Kumospace app"),
+                subtle(if crate::calls::AVAILABLE && !app.settings.join_calls {
+                    "turn on calls in Settings to watch it"
+                } else {
+                    "watch it in the Kumospace app"
+                }),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -555,7 +563,7 @@ fn map_view<'a>(
     )
     .padding([7, 12]);
     let mut top_left = column![place].spacing(8);
-    if let Some(banner) = broadcast_banner(m) {
+    if let Some(banner) = broadcast_banner(app, m) {
         top_left = top_left.push(banner);
     }
     if let Some(chip) = follow_chip(m) {
@@ -886,6 +894,9 @@ fn map_view<'a>(
                 })
                 .into(),
         );
+    }
+    if let Some(window) = crate::ui::broadcast::window(app, m, view_size) {
+        layers.push(window);
     }
     if let Some(chip) = crate::ui::present::recording_chip(m) {
         layers.push(
