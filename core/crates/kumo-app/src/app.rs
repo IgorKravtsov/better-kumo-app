@@ -1601,7 +1601,6 @@ impl App {
                     let sender_near = chat != SessionChat::Nearby
                         || m.office.map.in_earshot().iter().any(|a| a.id == sender);
                     if !same_place || !sender_near {
-                        // Kept under anything already typed there, not over it.
                         if m.session_draft.trim().is_empty() {
                             m.session_draft = text;
                         } else {

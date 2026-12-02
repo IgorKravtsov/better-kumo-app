@@ -85,6 +85,7 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         app.window_width,
     );
     if m.open.is_some()
+        && chat_width > 0.0
         && let Some(d) = drawer(
             row![
                 container(chat::view(app, m, chat_width))
@@ -100,6 +101,7 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         screen = screen.push(d);
     }
     if let Some(thread) = m.thread.as_ref().filter(|t| t.mode == ThreadMode::Panel)
+        && thread_width > 0.0
         && let Some(d) = drawer(
             row![
                 container(chat::thread_panel(app, m, thread, thread_width))

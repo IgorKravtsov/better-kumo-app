@@ -177,44 +177,46 @@ fn group_emojis(groups: &[emoji::EmojiGroup], i: usize) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The conversation's and the thread panel's widths (0 for one not shown) in `room`, handles
-/// included: the thread gives way first, then the conversation, each down to [`MIN_WIDTH`];
-/// below that both share what is left, never narrower than [`NARROWEST`].
+/// The conversation's and the thread panel's widths (0 for one not shown or that does not fit) in
+/// `room`, handles included. The conversation is kept before the thread panel.
 pub fn fit_panels(chat: f32, thread: f32, room: f32) -> (f32, f32) {
-    let handles = [chat, thread].iter().filter(|w| **w > 0.0).count() as f32 * HANDLE;
-    let room = (room - handles).max(0.0);
-    if chat + thread <= room {
+    let handle = |w: f32| if w > 0.0 { HANDLE } else { 0.0 };
+    let free = (room - handle(chat) - handle(thread)).max(0.0);
+    if chat + thread <= free {
         return (chat, thread);
     }
     let thread = if thread > 0.0 {
-        (room - chat).max(MIN_WIDTH.min(thread))
+        (free - chat).max(MIN_WIDTH.min(thread))
     } else {
         0.0
     };
     let chat = if chat > 0.0 {
-        (room - thread).max(MIN_WIDTH.min(chat))
+        (free - thread).max(MIN_WIDTH.min(chat))
     } else {
         0.0
     };
-    if chat + thread <= room {
+    if chat + thread <= free {
         return (chat, thread);
     }
-    let scale = room / (chat + thread);
-    let narrow = |w: f32| {
-        if w > 0.0 {
-            (w * scale).max(NARROWEST)
-        } else {
-            0.0
-        }
-    };
-    (narrow(chat), narrow(thread))
+    if chat > 0.0 && thread > 0.0 && free >= 2.0 * NARROWEST {
+        let scale = free / (chat + thread);
+        return (
+            (chat * scale).max(NARROWEST),
+            (thread * scale).max(NARROWEST),
+        );
+    }
+    // No room for two: the thread panel waits, the conversation takes what there is.
+    let only = (room - handle(chat)).max(0.0);
+    if chat > 0.0 {
+        (chat.min(only), 0.0)
+    } else {
+        (0.0, thread.min((room - handle(thread)).max(0.0)))
+    }
 }
 
-/// What a panel leaves the map, at least.
 pub const MAP_ROOM: f32 = 160.0;
 
-/// The widths drawn for the conversation and the thread panel (0 when not shown) from the saved
-/// ones and the window's width: the one rule for drawing and for dragging their edges.
+/// One rule for drawing the panels and for dragging their edges.
 pub fn drawn_widths(
     chat: f32,
     thread: f32,
@@ -240,7 +242,6 @@ pub fn drawn_widths(
     )
 }
 
-/// The narrowest a panel is drawn when the window leaves no room for two at [`MIN_WIDTH`].
 pub const NARROWEST: f32 = 120.0;
 
 #[cfg(test)]
@@ -249,20 +250,28 @@ mod tests {
 
     #[test]
     fn panels_fit_the_room_the_window_leaves() {
-        // Both shown at their widest in a 1280 window: 1280 - 266 sidebar - 160 map = 854.
+        let fits = |(c, t): (f32, f32), room: f32| {
+            let handles = [c, t].iter().filter(|w| **w > 0.0).count() as f32 * HANDLE;
+            assert!(c + t + handles <= room + 0.01, "{c} {t} in {room}");
+        };
         let (c, t) = fit_panels(960.0, 960.0, 854.0);
-        assert!(c + t + 2.0 * HANDLE <= 854.0 + 0.01, "{c} {t}");
+        fits((c, t), 854.0);
         assert!(c >= MIN_WIDTH && t >= MIN_WIDTH);
-        // Defaults fit as they are.
         assert_eq!(fit_panels(440.0, 440.0, 2000.0), (440.0, 440.0));
-        // Only the conversation.
         let (c, t) = fit_panels(960.0, 0.0, 500.0);
         assert_eq!(t, 0.0);
-        assert!(c + HANDLE <= 500.0 + 0.01);
-        // A narrow window: both share it.
+        fits((c, t), 500.0);
         let (c, t) = fit_panels(440.0, 440.0, 400.0);
-        assert!(c + t + 2.0 * HANDLE <= 400.0 + 0.01, "{c} {t}");
+        fits((c, t), 400.0);
         assert!(c >= NARROWEST && t >= NARROWEST);
+        // A 500 px window: no room for two, the conversation alone fits the window.
+        let window = 500.0;
+        let (c, t) = drawn_widths(440.0, 440.0, true, true, Some(window));
+        assert_eq!(t, 0.0);
+        assert!(
+            crate::theme::SIDEBAR_WIDTH + 1.0 + c + HANDLE <= window,
+            "{c}"
+        );
     }
 
     #[test]
