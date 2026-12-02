@@ -309,7 +309,15 @@ fn settings_html() -> &'static str {
 }
 
 /// Where Kumo's page says more than its name in place of Better Kumo's.
-const IN_KUMO: [(&str, &str); 3] = [
+const IN_KUMO: [(&str, &str); 5] = [
+    (
+        "<h2>Meetings need the Kumospace desktop app</h2>",
+        "<h2>Meetings need Kumo in the office</h2>",
+    ),
+    (
+        "Recordings need the Kumospace desktop app on this computer.",
+        "Recordings need Kumo in the office.",
+    ),
     (
         "The Kumospace status and the setup guide are in Better Kumo's Settings window: its menu → <b>Settings…</b>",
         "Start at login and updates are in Kumo itself: <b>Settings</b> → <b>This computer</b>.",
@@ -626,7 +634,7 @@ async fn open_meetings_folder(
     local_call(&peer, &headers, s.config.port())?;
     let folder = s.relay.meetings_folder().ok_or((
         StatusCode::CONFLICT,
-        "meetings need the Kumospace desktop app".into(),
+        "meetings need the Kumospace app or Kumo".into(),
     ))?;
     // The folder can be on a network drive that stalls.
     tokio::task::spawn_blocking(move || {

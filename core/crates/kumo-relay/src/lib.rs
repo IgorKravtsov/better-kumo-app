@@ -598,7 +598,7 @@ impl Relay {
     pub fn transcribe_pending_meetings(&self) -> anyhow::Result<()> {
         self.meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?
+            .context("meeting recording needs the Kumospace app or Kumo")?
             .transcribe_pending()
     }
 
@@ -615,7 +615,7 @@ impl Relay {
     pub fn start_meeting_now(&self) -> anyhow::Result<()> {
         self.meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?
+            .context("meeting recording needs the Kumospace app or Kumo")?
             .start_now()
     }
 
@@ -636,7 +636,7 @@ impl Relay {
     pub fn set_meetings_auto_start(&self, auto_start: bool) -> anyhow::Result<()> {
         let mut config = self
             .meetings_config()
-            .context("meeting recording needs the desktop app")?;
+            .context("meeting recording needs the Kumospace app or Kumo")?;
         config.auto_start = auto_start;
         self.set_meetings_config(config)
     }
@@ -645,7 +645,7 @@ impl Relay {
         let meetings = self
             .meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?;
+            .context("meeting recording needs the Kumospace app or Kumo")?;
         let mut config = config.validated()?;
         config.transcriber = meetings.config().transcriber;
         if config.auto_start && !meetings.module_ready() {
@@ -693,7 +693,7 @@ impl Relay {
     pub async fn delete_meeting_audio(&self, folder: PathBuf) -> anyhow::Result<usize> {
         self.meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?
+            .context("meeting recording needs the Kumospace app or Kumo")?
             .delete_audio(folder)
             .await
     }
@@ -750,7 +750,7 @@ impl Relay {
     pub fn install_meetings_module(&self) -> anyhow::Result<()> {
         self.meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?
+            .context("meeting recording needs the Kumospace app or Kumo")?
             .install_module();
         Ok(())
     }
@@ -759,7 +759,7 @@ impl Relay {
         let meetings = self
             .meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?;
+            .context("meeting recording needs the Kumospace app or Kumo")?;
         if meetings.config().auto_start {
             self.set_meetings_auto_start(false)?;
         }
