@@ -379,6 +379,20 @@ pub fn avatar_image(images: &Images, url: &str, d: f32) -> Option<canvas::Image>
     Some(image)
 }
 
+/// Draws `image` at `bounds` with its corners rounded. iced rounds an image at its clip
+/// bounds, which on a canvas are the whole canvas: the image gets a clip of its own (kept
+/// within `canvas`, so one partly off screen is cut at the edge, square there).
+pub fn draw_rounded_image(
+    frame: &mut Frame,
+    canvas: Rectangle,
+    bounds: Rectangle,
+    image: canvas::Image,
+) {
+    if let Some(clip) = bounds.intersection(&canvas) {
+        frame.with_clip(clip, |f| f.draw_image(bounds, image));
+    }
+}
+
 /// An avatar's side on screen at `zoom`.
 pub fn avatar_side(zoom: f32) -> f32 {
     (AVATAR_SIZE * crate::look::get().scale * zoom).max(16.0)
@@ -1291,7 +1305,12 @@ impl<'a> FloorView<'a> {
                     let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
                     let mut image = canvas::Image::new(video.clone());
                     image.border_radius = (d * crate::look::get().corner).into();
-                    frame.draw_image(Rectangle::new(top_left, Size::new(d, d)), image);
+                    draw_rounded_image(
+                        frame,
+                        full,
+                        Rectangle::new(top_left, Size::new(d, d)),
+                        image,
+                    );
                 }
                 None => draw_avatar(frame, self.images, &a.avatar_url, &a.name, center, d),
             }
