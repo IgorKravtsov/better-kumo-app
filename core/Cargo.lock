@@ -187,6 +187,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "apns-client"
+version = "0.1.0"
+dependencies = [
+ "jsonwebtoken",
+ "reqwest 0.13.5",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4171,6 +4182,7 @@ name = "kumo-relay"
 version = "0.2.30"
 dependencies = [
  "anyhow",
+ "apns-client",
  "aws-lc-rs",
  "axum",
  "cdp-client",
@@ -4179,10 +4191,10 @@ dependencies = [
  "getrandom 0.4.3",
  "if-addrs",
  "jiff",
- "jsonwebtoken",
  "kumo-core",
  "kumo-devtools",
  "kumo-meetings",
+ "ntfy-client",
  "open",
  "qrcode",
  "regex",
@@ -5058,6 +5070,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
 dependencies = [
  "winapi",
+]
+
+[[package]]
+name = "ntfy-client"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
