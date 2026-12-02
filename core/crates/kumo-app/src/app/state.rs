@@ -226,8 +226,8 @@ pub struct Main {
     pub(super) last_frame: Option<Instant>,
     pub selected_person: Option<String>,
     pub walk_target: Option<(Point, Instant)>,
-    /// When someone last took a sip or bite (or got a drink), by census key: the drink in
-    /// their hand moves to the mouth for [`SIP`](crate::ui::map::SIP).
+    /// When someone took the drink or food in their hand, by census key: it fades in over
+    /// [`DRINK_APPEAR`](crate::ui::map::DRINK_APPEAR).
     pub sips: HashMap<String, Instant>,
     /// A `join` was sent on this connection: the web protocol sends no Floor until the
     /// client enters one.
@@ -456,7 +456,7 @@ impl Main {
             || self
                 .sips
                 .values()
-                .any(|at| now.saturating_duration_since(*at) < crate::ui::map::SIP)
+                .any(|at| now.saturating_duration_since(*at) < crate::ui::map::DRINK_APPEAR)
             // The wait for a Floor's pictures is at most FLOOR_WAIT; with no Floor yet there is
             // nothing to time.
             || (!self.floor_ready && self.office.map.current_floor().is_some())

@@ -191,6 +191,13 @@ sent. Kumo implements each rule below; the ops' JSON is pinned by `kumo-core`'s 
   are subscribed to plays at full volume.
 - **Sound off** (`deafenSelf`): no call audio and no notification sounds (`playSound` and the alert sounds check
   `soundEnabled`). The avatar's first status badge is sound-off.
+- **Avatar badges** (`SharedSettingsModal-BefivC9k.js` and its CSS, read 2026-12-02): one 56 px circle (2 px white
+  border, `0 2px 4px` shadow at 30 %, `top: -20px; right: -20px` on the 160 px avatar) with a 32 px icon, the first
+  that applies: disconnected (grey `#adaba5`, `Warning`, behind a feature gate), sound off (`#c37fed` purple,
+  `Deafen` = headphones), away (`#dc8250`, `Coffee`), presenting a Broadcast (white, blue icon), sharing a screen in
+  view, hand raised (`#e1e51b`, black `HandUp`). Focusing has no badge of its own; it turns the sound off, so focusing
+  people wear the purple headphones (the status menu's Focusing icon is `Deafen` too). A muted microphone is no badge:
+  it is a 24 px `#e25e58` circle with a white `MicOffFilled` after the name on the plate, while in the call.
 - **Mute on entering a Room**: a Zone's `muteOnEnter` ("Mute users automatically when entering Room", Zone settings;
   on by default in the form). The web client has no code that acts on it, so the server mutes whoever enters,
   presumably with `hostMute` **(inferred)**.
@@ -491,8 +498,9 @@ page; nothing was clicked or sent.
 same id and sound-off rules; the pour on a tray click; music near you looped at the web client's volume scaled by
 Kumo's (so the default matches), fading over 0.8 s instead of cutting. Links are fetched only over https from public
 hosts (the picture rules) and kept by link. Settings → Sounds has "Sound effects" and "Ambient sounds" (both on) under
-"Play sounds". The drink is drawn as an emoji on a plate at the same spot, ringed by what is left; a sip lifts it to
-the avatar's mouth for 0.9 s, and a click on your own sends `consumeItem`.
+"Play sounds". Food is drawn with the web client's pictures (fetched from those `/assets/` links), drinks as Kumo's
+own glasses in the same manner (the web client's are drawings inside its code), at the same spot and size, the liquid
+at `remaining`; a new one fades in over 0.18 s, a sip has no animation, and a click on your own sends `consumeItem`.
 
 **Fog.** When the Floor's `features.fog` is on (and the "show range" setting), the scene's fog manager covers what
 you cannot hear with black at 30 %: in a room, everything outside it (the room cut at the Floor's edge); in the
