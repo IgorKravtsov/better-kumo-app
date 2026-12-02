@@ -117,7 +117,7 @@ impl Backend {
         if let Ok(mut slot) = EVENTS.lock() {
             *slot = Some(rx);
         }
-        let giphy = Arc::new(kumo_core::chat::gifs::Giphy::new(http.clone()));
+        let giphy = Arc::new(kumo_core::chat::gifs::giphy(http.clone()));
         Ok(Arc::new(Self {
             #[cfg(not(target_arch = "wasm32"))]
             rt,

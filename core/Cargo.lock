@@ -2671,6 +2671,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "giphy-client"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "web-time",
+]
+
+[[package]]
 name = "gl_generator"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4001,6 +4013,7 @@ name = "kumo-core"
 version = "0.2.30"
 dependencies = [
  "futures-util",
+ "giphy-client",
  "gloo-net",
  "gloo-timers",
  "jiff",
