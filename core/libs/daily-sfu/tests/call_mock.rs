@@ -9,16 +9,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{FakePc, data};
+use daily_sfu::call::{CallEvent, DailyCall, JoinOptions};
 use futures_util::{SinkExt, StreamExt};
-use kumo_daily::call::{CallEvent, DailyCall, JoinOptions, LocalSource, MediaEngine};
-use kumo_daily::room::IceConfig;
-use kumo_daily::transport::TransportError;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use webrtc_engine::{Error as TransportError, IceConfig, LocalSource, MediaEngine};
 
 #[derive(Default)]
 struct FakeEngine {
@@ -295,7 +294,7 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
 
     let engine = Arc::new(FakeEngine::default());
     let options = JoinOptions {
-        url: "https://kumospace.daily.co/Room1".into(),
+        url: "https://acme.daily.co/Room1".into(),
         token: "token".into(),
         mic: true,
         camera: false,
@@ -308,7 +307,7 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
         .unwrap();
 
     let join = expect_msg(&mut seen, "join-for-sig").await;
-    assert_eq!(join["mtgStr"], "kumospace/Room1");
+    assert_eq!(join["mtgStr"], "acme/Room1");
     assert_eq!(join["msgData"]["presence"]["user_id"], "entity-1");
     assert_eq!(join["msgData"]["presence"]["audioState"], "");
     expect_event(&mut events, |e| matches!(e, CallEvent::Joined { .. })).await;
@@ -407,7 +406,7 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
     );
     let local = call.local_id().to_string();
     expect_event(&mut events, |e| {
-        matches!(e, CallEvent::Recording(kumo_daily::recording::RecordingEvent::Started { recording_id, instance_id, recorded, .. })
+        matches!(e, CallEvent::Recording(daily_sfu::recording::RecordingEvent::Started { recording_id, instance_id, recorded, .. })
             if recording_id == "rec-1" && instance_id == "inst-1" && recorded.len() == 2 && recorded[0] == local)
     })
     .await;
@@ -417,7 +416,7 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
         "inst-1"
     );
     expect_event(&mut events, |e| {
-        matches!(e, CallEvent::Recording(kumo_daily::recording::RecordingEvent::Stopped { instance_id }) if instance_id == "inst-1")
+        matches!(e, CallEvent::Recording(daily_sfu::recording::RecordingEvent::Stopped { instance_id }) if instance_id == "inst-1")
     })
     .await;
 
@@ -467,7 +466,7 @@ async fn start(script: Script) -> Harness {
     tokio::spawn(serve_scripted(daily, script, seen_tx, drops_rx));
     let engine = Arc::new(FakeEngine::default());
     let options = JoinOptions {
-        url: "https://kumospace.daily.co/Room1".into(),
+        url: "https://acme.daily.co/Room1".into(),
         token: "token".into(),
         mic: true,
         camera: false,

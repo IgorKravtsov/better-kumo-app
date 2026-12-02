@@ -367,10 +367,10 @@ mod tests {
         let f: Value = serde_json::from_str(&frame(
             JOIN_FOR_SIG,
             json!({"sfuRequired": true}),
-            Some(("kumospace/r1", "me")),
+            Some(("acme/r1", "me")),
         ))
         .unwrap();
-        assert_eq!(f["mtgStr"], "kumospace/r1");
+        assert_eq!(f["mtgStr"], "acme/r1");
         assert_eq!(f["from"], "me");
         assert_eq!(f["msgStr"], "join-for-sig");
         let f: Value = serde_json::from_str(&frame(SIG_ACK, json!({"lTs": 5}), None)).unwrap();

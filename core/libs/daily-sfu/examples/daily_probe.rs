@@ -1,8 +1,8 @@
 //! Joins a Daily room without media, lists the participants and their tracks, and leaves.
 //! For manual testing of the signalling and SFU join.
 //!
-//!     DAILY_URL=https://kumospace.daily.co/<id> DAILY_TOKEN=<jwt> \
-//!         cargo run -p kumo-daily --example daily_probe
+//!     DAILY_URL=https://acme.daily.co/<id> DAILY_TOKEN=<jwt> \
+//!         cargo run -p daily-sfu --example daily_probe
 //!
 //! Without the variables it reads the URL and then the token from stdin (one per line).
 //! `DAILY_PROBE_SECS` (default 5) is how long it stays.
@@ -14,7 +14,8 @@ use std::io::BufRead;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kumo_daily::call::{CallEvent, DailyCall, JoinOptions, NoMedia};
+use daily_sfu::call::{CallEvent, DailyCall, JoinOptions};
+use webrtc_engine::NoMedia;
 
 fn input(var: &str, lines: &mut impl Iterator<Item = String>) -> String {
     std::env::var(var)

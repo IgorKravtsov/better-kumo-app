@@ -43,13 +43,13 @@ use libwebrtc::video_stream::native::NativeVideoStream;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
-use crate::call::{LocalSource, MediaEngine};
-use crate::room::IceConfig;
-use crate::rtp::{Direction, MediaKind, RtpEncodingParameters};
-use crate::transport::{PeerConnection, Result, SdpType, TransportError};
+use webrtc_engine::{
+    Direction, Error, IceConfig, LocalSource, MediaEngine, MediaKind, PacketCounts, PeerConnection,
+    Result, RtpEncodingParameters, SdpType,
+};
 
-fn engine_err(e: impl std::fmt::Debug) -> TransportError {
-    TransportError::Engine(format!("{e:?}"))
+fn engine_err(e: impl std::fmt::Debug) -> Error {
+    Error::Engine(format!("{e:?}"))
 }
 
 /// An audio input or output device.
@@ -389,19 +389,17 @@ impl WebRtcEngine {
                 let mut options = DesktopCapturerOptions::new(DesktopCaptureSourceType::Screen);
                 options.set_include_cursor(true);
                 let capturer = DesktopCapturer::new(options)
-                    .ok_or_else(|| TransportError::Engine("no screen capturer".into()))?;
+                    .ok_or_else(|| Error::Engine("no screen capturer".into()))?;
                 (capturer, None)
             }
             ScreenChoice::Source(wanted) => {
                 let capturer = DesktopCapturer::new(capturer_options(wanted.window))
-                    .ok_or_else(|| TransportError::Engine("no screen capturer".into()))?;
+                    .ok_or_else(|| Error::Engine("no screen capturer".into()))?;
                 let source = capturer
                     .get_source_list()
                     .into_iter()
                     .find(|s| s.id() == wanted.id)
-                    .ok_or_else(|| {
-                        TransportError::Engine(format!("{} is no longer there", wanted.title))
-                    })?;
+                    .ok_or_else(|| Error::Engine(format!("{} is no longer there", wanted.title)))?;
                 (capturer, Some(source))
             }
         };
@@ -515,7 +513,7 @@ fn ice_servers(ice: &IceConfig) -> Vec<IceServer> {
 impl MediaEngine for WebRtcEngine {
     type Pc = WebRtcPc;
 
-    async fn capability_offers(&self) -> std::result::Result<(String, String), TransportError> {
+    async fn capability_offers(&self) -> std::result::Result<(String, String), Error> {
         let mut offers = Vec::new();
         for direction in [
             RtpTransceiverDirection::RecvOnly,
@@ -559,10 +557,7 @@ impl MediaEngine for WebRtcEngine {
         Ok((recv, send))
     }
 
-    fn create_peer_connection(
-        &self,
-        ice: &IceConfig,
-    ) -> std::result::Result<WebRtcPc, TransportError> {
+    fn create_peer_connection(&self, ice: &IceConfig) -> std::result::Result<WebRtcPc, Error> {
         let mut config = RtcConfiguration::default();
         config.ice_servers = ice_servers(ice);
         if ice.ice_transport_policy.as_deref() == Some("relay") {
@@ -579,10 +574,7 @@ impl MediaEngine for WebRtcEngine {
         })
     }
 
-    fn open_source(
-        &self,
-        source: LocalSource,
-    ) -> std::result::Result<MediaStreamTrack, TransportError> {
+    fn open_source(&self, source: LocalSource) -> std::result::Result<MediaStreamTrack, Error> {
         let n = self.next_track.fetch_add(1, Ordering::Relaxed);
         let local = match source {
             LocalSource::Microphone => LocalTrack {
@@ -858,7 +850,7 @@ impl PeerConnection for WebRtcPc {
 
     fn set_direction(&self, _: &str, _: Direction) -> Result<()> {
         // Not exposed by the bindings; the call pauses with pause-producer/close-consumer.
-        Err(TransportError::Engine(
+        Err(Error::Engine(
             "transceiver direction changes are not supported".into(),
         ))
     }
@@ -866,7 +858,7 @@ impl PeerConnection for WebRtcPc {
     fn remove_sender(&self, mid: &str) -> Result<()> {
         let t = self
             .transceiver(mid)
-            .ok_or_else(|| TransportError::State(format!("no transceiver {mid}")))?;
+            .ok_or_else(|| Error::State(format!("no transceiver {mid}")))?;
         // `removeTrack` also detaches the track; nulling it first (`replaceTrack(null)`, as
         // Chrome111 does) makes this binding's `remove_track` dereference a null track.
         self.pc.remove_track(t.sender()).map_err(engine_err)
@@ -887,7 +879,7 @@ impl PeerConnection for WebRtcPc {
         self.pc.close();
     }
 
-    async fn packet_counts(&self) -> Option<crate::transport::PacketCounts> {
+    async fn packet_counts(&self) -> Option<PacketCounts> {
         let stats = self.pc.get_stats().await.ok()?;
         Some(sum_packets(&stats))
     }
@@ -895,8 +887,8 @@ impl PeerConnection for WebRtcPc {
 
 /// What the network quality needs from `getStats()`: what reached us and was lost on the way,
 /// what we sent and what the far end says it lost.
-fn sum_packets(stats: &[RtcStats]) -> crate::transport::PacketCounts {
-    let mut c = crate::transport::PacketCounts::default();
+fn sum_packets(stats: &[RtcStats]) -> PacketCounts {
+    let mut c = PacketCounts::default();
     for s in stats {
         match s {
             RtcStats::InboundRtp(s) => {

@@ -3,9 +3,6 @@
 //! descriptions and a writer that emits lines in sdp-transform's grammar order, so the remote
 //! descriptions we build are byte-identical to mediasoup-client's.
 
-pub mod remote;
-pub mod utils;
-
 use crate::rtp::{ParamValue, Parameters};
 
 #[derive(Debug, Clone, PartialEq, Default)]

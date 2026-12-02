@@ -5,9 +5,8 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use kumo_daily::rtp::{Direction, RtpEncodingParameters};
-use kumo_daily::sdp;
-use kumo_daily::transport::{PeerConnection, Result, SdpType};
+use webrtc_engine::sdp;
+use webrtc_engine::{Direction, PeerConnection, Result, RtpEncodingParameters, SdpType};
 
 pub fn data(name: &str) -> serde_json::Value {
     let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -120,11 +119,11 @@ impl PeerConnection for FakePc {
         Ok(())
     }
     fn close(&self) {}
-    async fn packet_counts(&self) -> Option<kumo_daily::transport::PacketCounts> {
+    async fn packet_counts(&self) -> Option<webrtc_engine::PacketCounts> {
         let mut s = self.0.lock().unwrap();
         let loss = s.loss_per_read?;
         s.reads += 1;
-        Some(kumo_daily::transport::PacketCounts {
+        Some(webrtc_engine::PacketCounts {
             received: 100 * s.reads,
             lost: loss * s.reads as i64,
             ..Default::default()

@@ -8,11 +8,13 @@ description = "A native Agora audience client (what AgoraRTC Web SDK 4.19.2 does
 [features]
 default = []
 # Media through kumo-daily's libwebrtc engine (the same factory and audio device module).
-media = ["kumo-daily/media"]
+media = ["dep:kumo-daily", "kumo-daily/media"]
 
 [dependencies]
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
-kumo-daily = { path = "../kumo-daily" }
+webrtc-engine = { path = "../../libs/webrtc-engine" }
+# The libwebrtc engine, for tests/media_libwebrtc.rs.
+kumo-daily = { path = "../kumo-daily", optional = true }
 uuid = { version = "1.29.3", features = ["v4"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 serde.workspace = true

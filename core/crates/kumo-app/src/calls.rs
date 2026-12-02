@@ -265,7 +265,7 @@ impl Calls {
                 let weak = Arc::downgrade(backend);
                 media.set_recording_listener(Some(Arc::new(move |news| {
                     use crate::present::RecordingNews;
-                    use kumo_daily::recording::RecordingEvent as E;
+                    use daily_sfu::recording::RecordingEvent as E;
                     let news = match news {
                         E::Started {
                             recording_id,

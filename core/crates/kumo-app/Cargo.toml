@@ -13,7 +13,7 @@ path = "src/main.rs"
 default = ["calls"]
 # Calls through Kumo's own Daily client (kumo-daily) and LiveKit's prebuilt libwebrtc, which the
 # build downloads. Without it Kumo is the office and chat only.
-calls = ["dep:kumo-daily", "kumo-daily/media", "dep:kumo-agora", "kumo-agora/media", "dep:nokhwa"]
+calls = ["dep:daily-sfu", "dep:webrtc-engine", "dep:kumo-daily", "kumo-daily/media", "dep:kumo-agora", "kumo-agora/media", "dep:nokhwa"]
 
 [dependencies]
 bytes = "1.12.1"
@@ -28,6 +28,9 @@ jpeg-decoder = { version = "0.3.2", default-features = false }
 kumo-core.workspace = true
 # Range requests for video previews (kumo-core picks the TLS backend).
 reqwest = { version = "0.13.5", default-features = false }
+# Calls: Kumo's own Daily client on the WebRTC engine interface.
+daily-sfu = { path = "../../libs/daily-sfu", optional = true }
+webrtc-engine = { path = "../../libs/webrtc-engine", optional = true }
 kumo-daily = { path = "../kumo-daily", optional = true }
 # Broadcasts: Kumo's own Agora audience client, on kumo-daily's libwebrtc engine.
 kumo-agora = { path = "../kumo-agora", optional = true }

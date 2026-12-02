@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
+use daily_sfu::room::{RoomClient, RoomUrl};
+use daily_sfu::signal::proto::{self, TrackUpdate};
+use daily_sfu::signal::{SignalClient, SignalConfig, SignalError, SignalEvent};
 use futures_util::{SinkExt, StreamExt};
-use kumo_daily::room::{RoomClient, RoomUrl};
-use kumo_daily::signal::proto::{self, TrackUpdate};
-use kumo_daily::signal::{SignalClient, SignalConfig, SignalError, SignalEvent};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -59,11 +59,11 @@ async fn room_check_posts_the_form_daily_js_posts() {
     });
     let server = tokio::spawn(async move { http_once(&listener, &answer.to_string()).await });
     let client = RoomClient::with_base(reqwest::Client::new(), base);
-    let url = RoomUrl::parse("https://kumospace.daily.co/Room1").unwrap();
+    let url = RoomUrl::parse("https://acme.daily.co/Room1").unwrap();
     let info = client.check(&url, "session-1", "tok.en").await.unwrap();
     let request = server.await.unwrap();
     assert!(
-        request.starts_with("POST /rooms/check/kumospace/Room1 HTTP/1.1"),
+        request.starts_with("POST /rooms/check/acme/Room1 HTTP/1.1"),
         "{request}"
     );
     assert!(
@@ -84,7 +84,7 @@ async fn room_check_posts_the_form_daily_js_posts() {
     );
     assert_eq!(form[1], ("sessionId".into(), "session-1".into()));
     assert_eq!(form[2], ("joinToken".into(), "tok.en".into()));
-    assert_eq!(info.mtg_str(&url), "kumospace/Room1");
+    assert_eq!(info.mtg_str(&url), "acme/Room1");
     assert_eq!(info.worker.unwrap().wss_uri, "wss://eu.wss.daily.co/w-1");
     assert_eq!(
         info.ice_config.unwrap().ice_servers[0].urls.to_vec(),
@@ -98,7 +98,7 @@ async fn room_check_reports_refusals() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { http_once(&listener, r#"{"error":"exp-room"}"#).await });
     let client = RoomClient::with_base(reqwest::Client::new(), base);
-    let url = RoomUrl::parse("https://kumospace.daily.co/Room1").unwrap();
+    let url = RoomUrl::parse("https://acme.daily.co/Room1").unwrap();
     let err = client.check(&url, "s", "t").await.unwrap_err();
     server.await.unwrap();
     assert_eq!(err.to_string(), "room lookup refused: exp-room");
@@ -148,7 +148,7 @@ async fn signalling_joins_requests_keeps_alive_reconnects_and_leaves() {
         let mut ws = accept(&listener).await;
         let join = recv_json(&mut ws).await;
         assert_eq!(join["msgStr"], "join-for-sig");
-        assert_eq!(join["mtgStr"], "kumospace/Room1");
+        assert_eq!(join["mtgStr"], "acme/Room1");
         assert_eq!(join["from"], "me");
         assert_eq!(join["msgData"]["sigAuthz"], "authz-1");
         assert_eq!(join["msgData"]["sfuRequired"], true);
@@ -217,7 +217,7 @@ async fn signalling_joins_requests_keeps_alive_reconnects_and_leaves() {
 
     let config = SignalConfig {
         wss_uri: uri,
-        mtg_str: "kumospace/Room1".into(),
+        mtg_str: "acme/Room1".into(),
         session_id: "me".into(),
         sig_authz: "authz-1".into(),
         presence: proto::local_presence("me", Some("Ada"), Some("entity-1"), false, false),
@@ -329,7 +329,7 @@ async fn move_meeting_rejoins_the_new_worker_at_once() {
     });
     let config = SignalConfig {
         wss_uri: uri,
-        mtg_str: "kumospace/Room1".into(),
+        mtg_str: "acme/Room1".into(),
         session_id: "me".into(),
         sig_authz: "authz-1".into(),
         presence: proto::local_presence("me", Some("Ada"), None, false, false),
@@ -366,7 +366,7 @@ async fn what_follows_the_ack_in_a_batch_is_not_lost() {
     });
     let config = SignalConfig {
         wss_uri: uri,
-        mtg_str: "kumospace/Room1".into(),
+        mtg_str: "acme/Room1".into(),
         session_id: "me".into(),
         sig_authz: "authz-1".into(),
         presence: proto::local_presence("me", Some("Ada"), None, false, false),

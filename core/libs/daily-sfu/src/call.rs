@@ -1,12 +1,11 @@
 //! A Daily call over the SFU, as daily-js's `SoupSFU` runs it: room lookup, signalling,
 //! `join-as-new-peer`, one send and one receive transport, producers for the local sources and
-//! consumers only for the participants the caller subscribes to (Kumospace: earshot).
+//! consumers only for the participants the caller subscribes to.
 //!
 //! Media is pluggable ([`MediaEngine`]); without an engine the call still joins signalling and
 //! the SFU and reports participants and their tracks (see `examples/daily_probe.rs`).
 
 use std::collections::{BTreeSet, HashMap};
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,56 +13,44 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::device::{Device, local_rtp_capabilities};
-use crate::room::{IceConfig, RoomClient, RoomError, RoomUrl};
-use crate::roster::{Participant, Roster};
-use crate::rtp::{DtlsParameters, MediaKind, RtpCapabilities, RtpEncodingParameters};
-use crate::sdp;
-use crate::sdp::remote::CodecOptions;
-use crate::signal::proto::{self, soup, tags};
-use crate::signal::{SignalClient, SignalConfig, SignalError, SignalEvent};
-use crate::transport::{
-    Connector, ConsumerParameters, PacketCounts, PeerConnection, ProduceOptions, RecvTransport,
-    SendTransport, TransportError, TransportOptions,
+use mediasoup_client_port::device::{Device, local_rtp_capabilities};
+use mediasoup_client_port::rtp::{DtlsParameters, RtpCapabilities};
+use mediasoup_client_port::sdp;
+use mediasoup_client_port::sdp::remote::CodecOptions;
+use mediasoup_client_port::transport::{
+    Connector, ConsumerParameters, ProduceOptions, RecvTransport, SendTransport, TransportError,
+    TransportOptions,
+};
+use webrtc_engine::{
+    IceConfig, LocalSource, MediaEngine, PacketCounts, PeerConnection, RtpEncodingParameters,
 };
 
-/// A local media source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum LocalSource {
-    Microphone,
-    Camera,
-    Screen,
+use crate::room::{RoomClient, RoomError, RoomUrl};
+use crate::roster::{Participant, Roster};
+use crate::signal::proto::{self, soup, tags};
+use crate::signal::{SignalClient, SignalConfig, SignalError, SignalEvent};
+
+/// The media tag a local source is sent under.
+pub fn media_tag(source: LocalSource) -> &'static str {
+    match source {
+        LocalSource::Microphone => tags::CAM_AUDIO,
+        LocalSource::Camera => tags::CAM_VIDEO,
+        LocalSource::Screen => tags::SCREEN_VIDEO,
+    }
 }
 
-impl LocalSource {
-    pub fn media_tag(self) -> &'static str {
-        match self {
-            LocalSource::Microphone => tags::CAM_AUDIO,
-            LocalSource::Camera => tags::CAM_VIDEO,
-            LocalSource::Screen => tags::SCREEN_VIDEO,
-        }
-    }
-
-    pub fn kind(self) -> MediaKind {
-        match self {
-            LocalSource::Microphone => MediaKind::Audio,
-            _ => MediaKind::Video,
-        }
-    }
-
-    /// daily-js's `getCodecOptions`.
-    fn codec_options(self) -> CodecOptions {
-        match self {
-            LocalSource::Microphone => CodecOptions {
-                opus_fec: Some(true),
-                ..Default::default()
-            },
-            LocalSource::Camera => CodecOptions {
-                video_google_start_bitrate: Some(1000),
-                ..Default::default()
-            },
-            LocalSource::Screen => CodecOptions::default(),
-        }
+/// daily-js's `getCodecOptions`.
+fn codec_options(source: LocalSource) -> CodecOptions {
+    match source {
+        LocalSource::Microphone => CodecOptions {
+            opus_fec: Some(true),
+            ..Default::default()
+        },
+        LocalSource::Camera => CodecOptions {
+            video_google_start_bitrate: Some(1000),
+            ..Default::default()
+        },
+        LocalSource::Screen => CodecOptions::default(),
     }
 }
 
@@ -75,127 +62,9 @@ pub const CONSUMED_TAGS: [&str; 4] = [
     tags::SCREEN_AUDIO,
 ];
 
-/// A WebRTC engine: PeerConnections, local capture and remote playback/rendering.
-pub trait MediaEngine: Send + Sync + 'static {
-    type Pc: PeerConnection + 'static;
-
-    /// A recvonly and a sendonly offer with one audio and one video transceiver
-    /// (Chrome111's `getNativeRtpCapabilities`).
-    fn capability_offers(
-        &self,
-    ) -> impl Future<Output = Result<(String, String), TransportError>> + Send;
-    fn create_peer_connection(&self, ice: &IceConfig) -> Result<Self::Pc, TransportError>;
-    /// Opens a capture device (or the screen) and returns its track.
-    fn open_source(
-        &self,
-        source: LocalSource,
-    ) -> Result<<Self::Pc as PeerConnection>::Track, TransportError>;
-    fn track_id(&self, track: &<Self::Pc as PeerConnection>::Track) -> String;
-    /// Mutes a track [`Self::open_source`] opened without renegotiating (it sends silence /
-    /// black). Tracks are addressed by id so that one call never touches another's.
-    fn set_source_enabled(&self, track_id: &str, enabled: bool);
-    /// Closes a track [`Self::open_source`] opened; unknown ids are ignored.
-    fn close_source(&self, track_id: &str);
-    fn remote_track_added(
-        &self,
-        peer_id: &str,
-        media_tag: &str,
-        track: <Self::Pc as PeerConnection>::RemoteTrack,
-    );
-    fn remote_track_removed(&self, peer_id: &str, media_tag: &str);
-}
-
-/// Placeholder engine for signalling-only calls.
-pub enum NoMedia {}
-
-/// Never constructed (see [`NoMedia`]).
-pub enum NoPc {}
-
-impl PeerConnection for NoPc {
-    type Track = ();
-    type RemoteTrack = ();
-    fn add_send_transceiver(
-        &self,
-        _: &(),
-        _: &str,
-        _: Option<&[crate::rtp::RtpEncodingParameters]>,
-    ) -> crate::transport::Result<usize> {
-        match *self {}
-    }
-    async fn create_offer(&self) -> crate::transport::Result<String> {
-        match *self {}
-    }
-    async fn create_answer(&self) -> crate::transport::Result<String> {
-        match *self {}
-    }
-    async fn set_local_description(
-        &self,
-        _: crate::transport::SdpType,
-        _: String,
-    ) -> crate::transport::Result<()> {
-        match *self {}
-    }
-    async fn set_remote_description(
-        &self,
-        _: crate::transport::SdpType,
-        _: String,
-    ) -> crate::transport::Result<()> {
-        match *self {}
-    }
-    fn local_description(&self) -> Option<String> {
-        match *self {}
-    }
-    fn transceiver_mid(&self, _: usize) -> Option<String> {
-        match *self {}
-    }
-    fn remote_track(&self, _: &str) -> Option<()> {
-        match *self {}
-    }
-    fn set_direction(&self, _: &str, _: crate::rtp::Direction) -> crate::transport::Result<()> {
-        match *self {}
-    }
-    fn remove_sender(&self, _: &str) -> crate::transport::Result<()> {
-        match *self {}
-    }
-    fn stop_transceiver(&self, _: &str) -> crate::transport::Result<()> {
-        match *self {}
-    }
-    fn close(&self) {
-        match *self {}
-    }
-}
-
-impl MediaEngine for NoMedia {
-    type Pc = NoPc;
-    async fn capability_offers(&self) -> Result<(String, String), TransportError> {
-        match *self {}
-    }
-    fn create_peer_connection(&self, _: &IceConfig) -> Result<NoPc, TransportError> {
-        match *self {}
-    }
-    fn open_source(&self, _: LocalSource) -> Result<(), TransportError> {
-        match *self {}
-    }
-    fn track_id(&self, _: &()) -> String {
-        match *self {}
-    }
-    fn set_source_enabled(&self, _: &str, _: bool) {
-        match *self {}
-    }
-    fn close_source(&self, _: &str) {
-        match *self {}
-    }
-    fn remote_track_added(&self, _: &str, _: &str, _: ()) {
-        match *self {}
-    }
-    fn remote_track_removed(&self, _: &str, _: &str) {
-        match *self {}
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct JoinOptions {
-    /// `dailyUrl`, e.g. `https://kumospace.daily.co/<id>`.
+    /// `dailyUrl`, e.g. `https://acme.daily.co/<id>`.
     pub url: String,
     /// `dailyToken`.
     pub token: String,
@@ -427,7 +296,7 @@ impl Connector for SignalConnector {
         &self,
         transport_id: String,
         dtls: DtlsParameters,
-    ) -> BoxFuture<'static, crate::transport::Result<()>> {
+    ) -> BoxFuture<'static, mediasoup_client_port::transport::Result<()>> {
         let signal = self.0.clone();
         Box::pin(async move {
             signal
@@ -933,7 +802,7 @@ impl<E: MediaEngine> CallTask<E> {
                     if let Err(e) = self.produce(&engine, source).await {
                         let _ = self.events.send(CallEvent::Error(format!(
                             "sending {}: {e}",
-                            source.media_tag()
+                            media_tag(source)
                         )));
                     }
                 }
@@ -1028,7 +897,7 @@ impl<E: MediaEngine> CallTask<E> {
                     encodings: (source == LocalSource::Camera)
                         .then(|| self.camera_encodings.clone())
                         .flatten(),
-                    codec_options: Some(source.codec_options()),
+                    codec_options: Some(codec_options(source)),
                     codec: None,
                 },
                 connector.as_ref(),
@@ -1047,7 +916,7 @@ impl<E: MediaEngine> CallTask<E> {
                     "rtpParameters": produced.rtp_parameters,
                     "paused": false,
                     "appData": {
-                        "mediaTag": source.media_tag(),
+                        "mediaTag": media_tag(source),
                         "is_owner": false,
                         "user_id": local.user_id.clone().unwrap_or_default(),
                         "user_name": local.name.clone().unwrap_or_default(),

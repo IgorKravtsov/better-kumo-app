@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
+use webrtc_engine::IceConfig;
 
 pub const GEO_LOOKUP_BASE: &str = "https://gs.daily.co";
 pub const DAILY_JS_VERSION: &str = "0.92.2";
@@ -62,58 +63,6 @@ pub struct Worker {
     pub wss_uri: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Urls {
-    One(String),
-    Many(Vec<String>),
-}
-
-impl Urls {
-    pub fn to_vec(&self) -> Vec<String> {
-        match self {
-            Urls::One(u) => vec![u.clone()],
-            Urls::Many(v) => v.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct IceServer {
-    pub urls: Urls,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub username: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credential: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IceConfig {
-    #[serde(default)]
-    pub ice_servers: Vec<IceServer>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ice_transport_policy: Option<String>,
-    /// Expiry, seconds since the epoch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exp: Option<f64>,
-}
-
-impl IceConfig {
-    /// daily-js's fallback when no ICE config is available.
-    pub fn google_stun() -> Self {
-        Self {
-            ice_servers: vec![IceServer {
-                urls: Urls::One("stun:stun.l.google.com:19302".into()),
-                username: None,
-                credential: None,
-            }],
-            ice_transport_policy: None,
-            exp: None,
-        }
-    }
 }
 
 /// The meeting token's claims as the lookup echoes them (`joinProps`).
@@ -287,13 +236,13 @@ mod tests {
     #[test]
     fn parses_room_urls() {
         assert_eq!(
-            RoomUrl::parse("https://kumospace.daily.co/AbC123").unwrap(),
+            RoomUrl::parse("https://acme.daily.co/AbC123").unwrap(),
             RoomUrl {
-                domain: "kumospace".into(),
+                domain: "acme".into(),
                 room: "AbC123".into()
             }
         );
-        assert!(RoomUrl::parse("https://kumospace.daily.co/").is_err());
+        assert!(RoomUrl::parse("https://acme.daily.co/").is_err());
         assert!(RoomUrl::parse("nonsense").is_err());
     }
 
@@ -305,8 +254,8 @@ mod tests {
             "joinProps": {"u": "Ada", "ud": "entity-1"}
         }))
         .unwrap();
-        let url = RoomUrl::parse("https://kumospace.daily.co/AbC123").unwrap();
-        assert_eq!(info.mtg_str(&url), "kumospace/AbC123");
+        let url = RoomUrl::parse("https://acme.daily.co/AbC123").unwrap();
+        assert_eq!(info.mtg_str(&url), "acme/AbC123");
         assert_eq!(info.join_props.unwrap().ud.as_deref(), Some("entity-1"));
         assert_eq!(
             alt_wss_uri("wss://eu.wss.daily.co/w-1"),

@@ -82,7 +82,7 @@ const track = (kind, id) => ({ kind, id, readyState: 'live', enabled: true, addE
   offers.push(input.sendOfferVideo);
   await sendTransport.produce({ track: track('video', 'track-cam'), codecOptions: input.videoCodecOptions, appData: { mediaTag: 'cam-video' }, stopTracks: false, zeroRtpOnPause: true });
   out.sendRemoteSdps = remoteSdps.splice(0);
-  // A simulcast camera with Kumospace's three layers (its `daily_simulcast` defaults), as
+  // A simulcast camera with three layers (a room's `daily_simulcast` settings), as
   // daily-js hands them to produce().
   offers.push(input.sendOfferVideoSimulcast);
   await sendTransport.produce({ track: track('video', 'track-cam-simulcast'), encodings: JSON.parse(JSON.stringify(input.cameraEncodings)), codecOptions: input.videoCodecOptions, appData: { mediaTag: 'cam-video' }, stopTracks: false, zeroRtpOnPause: true });

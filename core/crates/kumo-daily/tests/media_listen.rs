@@ -6,7 +6,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use kumo_daily::call::MediaEngine;
 use kumo_daily::media::WebRtcEngine;
 use kumo_daily::pcm::CHUNK;
 use libwebrtc::audio_frame::AudioFrame;
@@ -17,6 +16,7 @@ use libwebrtc::peer_connection::{AnswerOptions, OfferOptions, PeerConnection};
 use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use libwebrtc::peer_connection_factory::{PeerConnectionFactory, RtcConfiguration};
 use tokio::sync::mpsc;
+use webrtc_engine::MediaEngine;
 
 fn trickle(from: &PeerConnection, to: PeerConnection, rt: tokio::runtime::Handle) {
     from.on_ice_candidate(Some(Box::new(move |c| {

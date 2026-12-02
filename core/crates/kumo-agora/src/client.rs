@@ -13,14 +13,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use kumo_daily::call::MediaEngine;
-use kumo_daily::room::IceConfig;
-use kumo_daily::rtp::MediaKind;
-use kumo_daily::transport::{PeerConnection, SdpType};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use webrtc_engine::{IceConfig, MediaEngine, MediaKind, PeerConnection, SdpType};
 
 use crate::ap::{AccessPoints, ChooseServerRequest, Gateway};
 use crate::caps::audience_capabilities;
@@ -882,7 +879,7 @@ impl<E: MediaEngine> Live<'_, E> {
     /// The gateway's new description as an offer, our answer (`P2PConnection.receive` /
     /// `stopReceiving`); Opus in stereo in a new audio section.
     async fn renegotiate(&mut self, added: Option<(&str, Kind)>) -> Result<(), End> {
-        let r: kumo_daily::transport::Result<()> = async {
+        let r: webrtc_engine::Result<()> = async {
             self.pc
                 .set_remote_description(SdpType::Offer, self.remote.to_sdp())
                 .await?;

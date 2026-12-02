@@ -10,7 +10,7 @@
 use serde_json::{Value, json};
 
 use crate::caps::{Codec, Extension, Merged, RtpCapabilities};
-use kumo_daily::sdp;
+use webrtc_engine::sdp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

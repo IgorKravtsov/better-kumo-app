@@ -10,18 +10,17 @@ use std::sync::Mutex;
 
 use common::data;
 use futures_util::future::BoxFuture;
-use kumo_daily::call::{LocalSource, MediaEngine};
-use kumo_daily::device::{Device, local_rtp_capabilities};
 use kumo_daily::media::WebRtcEngine;
-use kumo_daily::room::IceConfig;
-use kumo_daily::rtp::{DtlsParameters, MediaKind, RtpCapabilities};
-use kumo_daily::sdp;
-use kumo_daily::sdp::remote::CodecOptions;
-use kumo_daily::transport::{
+use libwebrtc::media_stream_track::MediaStreamTrack;
+use mediasoup_client_port::device::{Device, local_rtp_capabilities};
+use mediasoup_client_port::rtp::{DtlsParameters, MediaKind, RtpCapabilities};
+use mediasoup_client_port::sdp;
+use mediasoup_client_port::sdp::remote::CodecOptions;
+use mediasoup_client_port::transport::{
     Connector, ConsumerParameters, ProduceOptions, RecvTransport, Result, SendTransport,
     TransportOptions,
 };
-use libwebrtc::media_stream_track::MediaStreamTrack;
+use webrtc_engine::{IceConfig, LocalSource, MediaEngine};
 
 #[derive(Default)]
 struct Connects(Mutex<Vec<DtlsParameters>>);
@@ -109,7 +108,7 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
             .map(|l| l.trim().to_string())
             .collect()
     };
-    let sent = kumo_daily::transport::PeerConnection::local_description(send.pc()).unwrap();
+    let sent = webrtc_engine::PeerConnection::local_description(send.pc()).unwrap();
     assert_eq!(directions(&sent), ["a=sendonly"], "{sent}");
 
     // Receive audio and video (plus the probator).
@@ -123,7 +122,7 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
     let v = recv.consume(&device, &video, &connects).await.unwrap();
     assert!(matches!(a.track, Some(MediaStreamTrack::Audio(_))));
     assert!(matches!(v.track, Some(MediaStreamTrack::Video(_))));
-    let received = kumo_daily::transport::PeerConnection::local_description(recv.pc()).unwrap();
+    let received = webrtc_engine::PeerConnection::local_description(recv.pc()).unwrap();
     assert!(
         directions(&received).iter().all(|d| d == "a=recvonly"),
         "{received}"
@@ -169,8 +168,7 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
         .map(|e| e.rid.clone().unwrap_or_default())
         .collect();
     assert_eq!(rids, ["r0", "r1", "r2"]);
-    let local =
-        kumo_daily::transport::PeerConnection::local_description(send.pc()).unwrap_or_default();
+    let local = webrtc_engine::PeerConnection::local_description(send.pc()).unwrap_or_default();
     assert!(
         local.contains("a=simulcast:send r0;r1;r2"),
         "libwebrtc's offer has no simulcast:\n{local}"

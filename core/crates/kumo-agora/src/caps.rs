@@ -7,9 +7,9 @@
 //!   (`RAISE_H264_BASELINE_PRIORITY`).
 //! - [`RtpCapabilities::merged`] is `aL`: `send` + `sendrecv`, `recv` + `sendrecv`.
 
-use kumo_daily::sdp::{self, MediaDescription};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use webrtc_engine::sdp::{self, MediaDescription};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

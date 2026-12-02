@@ -7,11 +7,11 @@
 use std::sync::Mutex;
 
 use futures_util::future::BoxFuture;
-use kumo_daily::device::{Device, local_rtp_capabilities};
-use kumo_daily::rtp::{DtlsParameters, MediaKind, RtpCapabilities};
-use kumo_daily::sdp;
-use kumo_daily::sdp::remote::CodecOptions;
-use kumo_daily::transport::{
+use mediasoup_client_port::device::{Device, local_rtp_capabilities};
+use mediasoup_client_port::rtp::{DtlsParameters, MediaKind, RtpCapabilities};
+use mediasoup_client_port::sdp;
+use mediasoup_client_port::sdp::remote::CodecOptions;
+use mediasoup_client_port::transport::{
     Connector, ConsumerParameters, ProduceOptions, RecvTransport, Result, SendTransport,
     TransportOptions,
 };
@@ -144,13 +144,13 @@ async fn matches_mediasoup_client() {
         expected["sendRemoteSdps"].as_array().unwrap().len()
     );
 
-    // A simulcast camera with Kumospace's layers, as kumo-daily sends its camera.
+    // A simulcast camera in three layers, as a Daily client sends its camera.
     {
         let mut pc = send.pc().0.lock().unwrap();
         pc.offers.clear();
         pc.offers.push_back(s(&input["sendOfferVideoSimulcast"]));
     }
-    let layers: Vec<kumo_daily::rtp::RtpEncodingParameters> =
+    let layers: Vec<mediasoup_client_port::rtp::RtpEncodingParameters> =
         serde_json::from_value(input["cameraEncodings"].clone()).unwrap();
     assert_eq!(
         layers,

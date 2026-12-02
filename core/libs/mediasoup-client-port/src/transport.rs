@@ -1,12 +1,12 @@
 //! mediasoup-client's send and receive transports with the Chrome111 (Unified Plan) handler,
-//! over any WebRTC engine that implements [`PeerConnection`].
+//! over any WebRTC engine that implements [`webrtc_engine::PeerConnection`].
 //! Ported from mediasoup-client 3.21.0 (ISC License, Copyright © 2015, Iñaki Baz Castillo).
 
 use std::collections::HashMap;
-use std::future::Future;
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use webrtc_engine::{PeerConnection, SdpType};
 
 use crate::device::{ABS_CAPTURE_TIME_URI, Device, local_rtp_capabilities};
 use crate::ortc;
@@ -22,8 +22,8 @@ use crate::sdp::{self};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
 pub enum TransportError {
-    #[error("webrtc: {0}")]
-    Engine(String),
+    #[error(transparent)]
+    Engine(#[from] webrtc_engine::Error),
     #[error("ortc: {0}")]
     Ortc(#[from] ortc::OrtcError),
     #[error("sdp: {0}")]
@@ -38,12 +38,6 @@ pub enum TransportError {
 
 pub type Result<T> = std::result::Result<T, TransportError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SdpType {
-    Offer,
-    Answer,
-}
-
 /// `transportOptions` from `create-transport`, plus our ICE servers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,67 +46,6 @@ pub struct TransportOptions {
     pub ice_parameters: IceParameters,
     pub ice_candidates: Vec<IceCandidate>,
     pub dtls_parameters: DtlsParameters,
-}
-
-/// The parts of `RTCPeerConnection` mediasoup-client's Chrome111 handler uses.
-/// Transceivers are addressed by the index `add_send_transceiver` returns, or by mid.
-pub trait PeerConnection: Send + Sync {
-    type Track: Clone + Send + Sync;
-    type RemoteTrack: Clone + Send + Sync;
-
-    fn add_send_transceiver(
-        &self,
-        track: &Self::Track,
-        stream_id: &str,
-        encodings: Option<&[RtpEncodingParameters]>,
-    ) -> Result<usize>;
-    /// `addTransceiver(kind, {direction: "recvonly"})`, for clients that offer to receive
-    /// (Agora's gateway); mediasoup's flow never needs it.
-    fn add_recv_transceiver(&self, kind: MediaKind) -> Result<()> {
-        let _ = kind;
-        Err(TransportError::Unsupported)
-    }
-    fn create_offer(&self) -> impl Future<Output = Result<String>> + Send;
-    fn create_answer(&self) -> impl Future<Output = Result<String>> + Send;
-    fn set_local_description(
-        &self,
-        kind: SdpType,
-        sdp: String,
-    ) -> impl Future<Output = Result<()>> + Send;
-    fn set_remote_description(
-        &self,
-        kind: SdpType,
-        sdp: String,
-    ) -> impl Future<Output = Result<()>> + Send;
-    fn local_description(&self) -> Option<String>;
-    fn transceiver_mid(&self, index: usize) -> Option<String>;
-    fn remote_track(&self, mid: &str) -> Option<Self::RemoteTrack>;
-    fn set_direction(&self, mid: &str, direction: Direction) -> Result<()>;
-    /// `sender.replaceTrack(null)` and `pc.removeTrack(sender)`.
-    fn remove_sender(&self, mid: &str) -> Result<()>;
-    fn stop_transceiver(&self, mid: &str) -> Result<()>;
-    fn close(&self);
-    /// The connection failed (ICE or DTLS gave up); `false` when the engine cannot tell.
-    fn failed(&self) -> bool {
-        false
-    }
-    /// RTP counters summed over the connection's streams (`getStats()`), for the network
-    /// quality; `None` when the engine has none.
-    fn packet_counts(&self) -> impl Future<Output = Option<PacketCounts>> + Send {
-        async { None }
-    }
-}
-
-/// Cumulative RTP counters of a connection (WebRTC's `inbound-rtp`, `outbound-rtp` and
-/// `remote-inbound-rtp` stats summed over its streams).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct PacketCounts {
-    pub received: u64,
-    /// Lost on the way to us (may go negative with duplicates, as in WebRTC).
-    pub lost: i64,
-    pub sent: u64,
-    /// Lost on the way from us, as the far end reports it.
-    pub remote_lost: i64,
 }
 
 /// `connect-transport`: sends our DTLS parameters to the SFU.
@@ -316,9 +249,10 @@ impl<P: PeerConnection> SendTransport<P> {
         let offer = self.pc.create_offer().await?;
         self.pc.set_local_description(SdpType::Offer, offer).await?;
         let answer = self.remote.get_sdp();
-        self.pc
+        Ok(self
+            .pc
             .set_remote_description(SdpType::Answer, answer)
-            .await
+            .await?)
     }
 
     /// `pauseSending`.
@@ -530,7 +464,10 @@ impl<P: PeerConnection> RecvTransport<P> {
             .set_remote_description(SdpType::Offer, offer)
             .await?;
         let answer = self.pc.create_answer().await?;
-        self.pc.set_local_description(SdpType::Answer, answer).await
+        Ok(self
+            .pc
+            .set_local_description(SdpType::Answer, answer)
+            .await?)
     }
 
     /// `pauseReceiving`.

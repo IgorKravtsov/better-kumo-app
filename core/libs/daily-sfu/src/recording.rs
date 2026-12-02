@@ -5,7 +5,7 @@
 //! `action`: `start-cloud-recording {recordingId, layout, startedBy, instanceId}` once it
 //! records, `stop-cloud-recording {instanceId}` when it stopped, and
 //! `cloud-recording-error {errorMsg, instanceId, recordingId}`. Whether a token may record is
-//! Daily's (`enable_recording` on the room or token); Kumospace's web client registers the
+//! Daily's (`enable_recording` on the room or token); an application may register the
 //! recording with its own API afterwards.
 
 use serde_json::{Value, json};
