@@ -437,6 +437,27 @@ async fn zone_mates_missing_from_daily_are_tiles_not_in_call() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn everyone_muted_in_the_call_is_listed_not_only_the_people_heard() {
+    let h = Harness::new();
+    h.app.join_office();
+    settle().await;
+    let sink = h.media.sink(1);
+    sink.joined();
+    let mut far = participant("p9", "stranger", false);
+    far.mic_on = false;
+    sink.participants(vec![
+        participant("p0", "me", true),
+        participant("p1", "amy", false),
+        far,
+    ]);
+    settle().await;
+    let view = h.view();
+    // You joined with the mic off; "stranger" is muted though not in your zone.
+    assert_eq!(view.muted, ["me", "stranger"]);
+    assert!(view.tiles.iter().all(|t| t.key != "stranger"));
+}
+
+#[tokio::test(start_paused = true)]
 async fn token_errors_back_off_one_two_three_seconds_then_fail() {
     let h = Harness::new();
     h.app.join_office();

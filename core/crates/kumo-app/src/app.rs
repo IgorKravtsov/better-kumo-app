@@ -871,7 +871,7 @@ fn call_marks(call: &kumo_core::call::CallView) -> (Vec<String>, Vec<String>) {
             .map(|t| t.key.clone())
             .collect()
     };
-    (keys(|t| t.speaking), keys(|t| t.in_call && !t.mic_on))
+    (keys(|t| t.speaking), call.muted.clone())
 }
 
 fn office_image_keys(m: &Main) -> Vec<ImageKey> {
@@ -4373,14 +4373,15 @@ mod tests {
                 tile("me", true, false, false),
                 tile("amy", true, true, true),
                 tile("bob", true, false, false),
-                // A room mate not in the call yet: unknown, so no badge.
                 tile("cat", false, false, false),
             ],
+            // Everyone muted in the call, also "dan" far away whom you don't hear.
+            muted: vec!["me".into(), "bob".into(), "dan".into()],
             ..CallView::idle()
         };
         let (speaking, mic_off) = call_marks(&call);
         assert_eq!(speaking, vec!["amy".to_string()]);
-        assert_eq!(mic_off, vec!["me".to_string(), "bob".to_string()]);
+        assert_eq!(mic_off, vec!["me", "bob", "dan"]);
         call.phase = CallPhase::Joining;
         assert_eq!(call_marks(&call), (vec![], vec![]));
     }

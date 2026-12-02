@@ -220,6 +220,15 @@ impl CallMachine {
             .active_speaker
             .clone()
             .filter(|key| tiles.iter().any(|t| &t.key == key));
+        let muted = match self.stage {
+            Stage::Joined => self
+                .participants
+                .iter()
+                .filter(|p| if p.is_local { !self.mic } else { !p.mic_on })
+                .map(|p| p.user_id.clone().unwrap_or_else(|| p.id.clone()))
+                .collect(),
+            _ => Vec::new(),
+        };
         CallView {
             phase,
             source: Some(self.source),
@@ -227,6 +236,7 @@ impl CallMachine {
             mic_on: self.mic,
             camera_on: self.camera,
             tiles,
+            muted,
             active_speaker,
             network: match self.stage {
                 Stage::Joined => self.network,

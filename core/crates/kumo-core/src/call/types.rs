@@ -48,6 +48,9 @@ pub struct CallView {
     pub mic_on: bool,
     pub camera_on: bool,
     pub tiles: Vec<CallTile>,
+    /// Everyone in the call with their microphone off (census keys), not only the people you
+    /// hear: the official app marks them all, from the call's presence.
+    pub muted: Vec<String>,
     pub active_speaker: Option<String>,
     /// Your connection, from the call's packet loss; `None` until measured.
     pub network: Option<NetworkQuality>,
@@ -62,6 +65,7 @@ impl CallView {
             mic_on: false,
             camera_on: false,
             tiles: Vec::new(),
+            muted: Vec::new(),
             active_speaker: None,
             network: None,
         }
