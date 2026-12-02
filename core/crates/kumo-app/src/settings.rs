@@ -90,6 +90,9 @@ pub struct Settings {
     /// Be in the Floor's call (hear people in earshot, talk with the mic on), as the official
     /// app always is. Off until turned on: colleagues see you in the call.
     pub join_calls: bool,
+    /// See and hear Broadcasts (Agora audience). On by default, as in the Kumospace app: viewers
+    /// are not shown to anyone, unlike being in the call.
+    pub watch_broadcasts: bool,
     /// Microphone and speakers by name (ids change between runs); none: the system's.
     pub mic_device: Option<String>,
     pub speaker_device: Option<String>,
@@ -128,6 +131,7 @@ impl Default for Settings {
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
             join_calls: false,
+            watch_broadcasts: true,
             mic_device: None,
             speaker_device: None,
             close_to_tray: true,

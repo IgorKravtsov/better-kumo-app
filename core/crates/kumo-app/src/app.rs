@@ -728,6 +728,7 @@ pub enum SettingKey {
     SoundDoors,
     SoundRange,
     SoundRecording,
+    Broadcasts,
 }
 
 fn office_image_keys(m: &Main) -> Vec<ImageKey> {
@@ -1926,9 +1927,13 @@ impl App {
                     SettingKey::SoundDoors => &mut s.sound_doors,
                     SettingKey::SoundRange => &mut s.sound_range,
                     SettingKey::SoundRecording => &mut s.sound_recording,
+                    SettingKey::Broadcasts => &mut s.watch_broadcasts,
                 };
                 *flag = !*flag;
                 s.save(&self.backend.data_dir);
+                if key == SettingKey::Broadcasts {
+                    self.sync_broadcasts();
+                }
                 if key == SettingKey::Calls {
                     if self.settings.join_calls {
                         self.join_call_when_ready();
@@ -2061,7 +2066,7 @@ impl App {
 
     /// Watches the Broadcasts there are now (see `crate::broadcast`), and no others.
     fn sync_broadcasts(&mut self) {
-        let allowed = crate::calls::AVAILABLE && self.settings.join_calls;
+        let allowed = crate::calls::AVAILABLE && self.settings.watch_broadcasts;
         let wanted = match &mut self.screen {
             Screen::Main(m) => {
                 let wanted = crate::broadcast::wanted(&m.office, allowed);

@@ -1185,6 +1185,13 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                         s.join_calls,
                         SettingKey::Calls,
                     )];
+                    rows.push(switch(
+                        "Watch Broadcasts",
+                        "See and hear someone's camera or screen Broadcast, as in the Kumospace \
+                     app. Nobody sees who watches.",
+                        s.watch_broadcasts,
+                        SettingKey::Broadcasts,
+                    ));
                     let (mics, speakers) = &app.audio_devices;
                     let pick = |list: &'a [String],
                                 chosen: &'a Option<String>,
