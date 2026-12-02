@@ -113,16 +113,13 @@ pub struct ActiveBroadcast {
 pub struct AgoraChannel {
     pub app_id: String,
     pub channel: String,
-    /// Never logged ([`Debug`] leaves it out).
+    /// Never logged ([`Debug`] leaves out all three).
     pub token: String,
 }
 
 impl std::fmt::Debug for AgoraChannel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgoraChannel")
-            .field("app_id", &self.app_id)
-            .field("channel", &self.channel)
-            .finish_non_exhaustive()
+        f.debug_struct("AgoraChannel").finish_non_exhaustive()
     }
 }
 

@@ -921,8 +921,9 @@ mod tests {
     }
 
     #[test]
-    fn options_never_show_the_token() {
-        let o = AudienceOptions::new("app", "chan", "SECRET", "census", "agora:camera:");
-        assert!(!format!("{o:?}").contains("SECRET"));
+    fn options_never_show_the_channel_or_token() {
+        let o = AudienceOptions::new("APPID", "CHAN", "SECRET", "census", "agora:camera:");
+        let shown = format!("{o:?}");
+        assert!(!shown.contains("SECRET") && !shown.contains("CHAN") && !shown.contains("APPID"));
     }
 }
