@@ -101,9 +101,12 @@ impl Composer {
     pub fn clear(&mut self) {
         *self = Self {
             emoji_group: self.emoji_group,
-            // Keeps the search count, so an answer still on its way is not taken for a new one.
+            // A search still on its way is not the latest any more.
             gifs: GifPicker {
-                latest: self.gifs.latest.clone(),
+                latest: {
+                    self.gifs.next_search();
+                    self.gifs.latest.clone()
+                },
                 ..GifPicker::default()
             },
             ..Self::default()
@@ -416,6 +419,14 @@ pub fn size_label(bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gif_search_on_its_way_is_dropped_after_a_clear() {
+        let mut c = Composer::default();
+        let search = c.gifs.next_search();
+        c.clear();
+        assert!(!c.gifs.is_latest(search));
+    }
 
     fn member(id: &str, name: &str) -> MemberRow {
         MemberRow {

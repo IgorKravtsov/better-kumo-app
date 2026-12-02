@@ -367,14 +367,22 @@ fn gif_picker<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         let col = std::mem::replace(&mut shortest.1, column![]);
         shortest.1 = col.push(cell);
     }
-    let grid = row(columns.into_iter().map(|(_, c)| c.into())).spacing(6);
-    let status: Option<Element<_>> = if let Some(e) = &g.error {
-        Some(
+    let error = || {
+        g.error.as_ref().map(|e| {
             text(format!("GIFs are not available: {e}"))
                 .size(theme::TEXT_SM)
                 .color(theme::t().destructive)
-                .into(),
-        )
+        })
+    };
+    let mut grid = column![row(columns.into_iter().map(|(_, c)| c.into())).spacing(6)].spacing(8);
+    // A later page that failed: the GIFs already here stay, and scrolling down tries again.
+    if !g.found.is_empty()
+        && let Some(e) = error()
+    {
+        grid = grid.push(e);
+    }
+    let status: Option<Element<_>> = if let Some(e) = error().filter(|_| g.found.is_empty()) {
+        Some(e.into())
     } else if g.loading && g.found.is_empty() {
         Some(subtle("Loading GIFs…").into())
     } else if g.found.is_empty() {
@@ -389,7 +397,6 @@ fn gif_picker<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             ..iced::Padding::ZERO
         }))
         .height(Length::Fixed(300.0))
-        // The next page comes when the end scrolls into view.
         .on_scroll(|v| {
             let left = v.content_bounds().height - v.bounds().height - v.absolute_offset().y;
             if left < 200.0 {
