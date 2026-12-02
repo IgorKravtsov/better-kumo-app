@@ -894,6 +894,22 @@ fn map_view<'a>(
                 .into(),
         );
     }
+    if let Some(card) = crate::ui::build::sound_settings(m) {
+        // A modal: a click beside it cancels.
+        layers.push(
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                .on_press(Message::Build(crate::build::Msg::CloseSound))
+                .into(),
+        );
+        layers.push(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into(),
+        );
+    }
     if m.gallery && app.call.phase == kumo_core::call::CallPhase::Joined {
         layers.push(
             container(gallery(app, m))

@@ -318,6 +318,16 @@ impl Edit {
         }
     }
 
+    /// New settings (a sound effect's action and range): the whole `behavior` is sent.
+    pub fn behavior(f: &Furniture, behavior: Value) -> Self {
+        Self {
+            action: EditAction::Update,
+            furniture_id: f.id.clone(),
+            undo: json!({"behavior": {"type": f.behavior, "data": f.data}}),
+            redo: json!({"behavior": behavior}),
+        }
+    }
+
     pub fn deleted(f: &Furniture) -> Self {
         Self {
             action: EditAction::Delete,
@@ -558,6 +568,12 @@ pub fn apply_local(
             }
             if let Some(y) = body["y"].as_f64() {
                 f.y = y;
+            }
+            if let Some(behavior) = body.get("behavior") {
+                if let Some(kind) = behavior["type"].as_str() {
+                    f.behavior = kind.to_string();
+                }
+                f.data = behavior["data"].clone();
             }
             if let Some(r) = body["rotation"].as_i64() {
                 f.rotation = r;
@@ -879,6 +895,23 @@ mod tests {
             "",
         );
         assert!(map.furniture_by_id("n1").is_none());
+
+        let cat = Furniture {
+            behavior: "soundEffect".into(),
+            data: json!({"url": "cat.mp3", "action": "playSound"}),
+            ..item("f1")
+        };
+        let set = Edit::behavior(
+            &cat,
+            json!({"type": "soundEffect", "data": {"url": "cat.mp3", "action": "none"}}),
+        );
+        apply_local(&mut map, &catalog, &set.request(), "");
+        assert_eq!(map.furniture_by_id("f1").unwrap().data["action"], "none");
+        apply_local(&mut map, &catalog, &set.undo_request(), "");
+        assert_eq!(
+            map.furniture_by_id("f1").unwrap().data["action"],
+            "playSound"
+        );
 
         Arc::make_mut(&mut map.zones).insert(
             "z1".into(),

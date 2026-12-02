@@ -50,6 +50,103 @@ const PICTURES: [&str; 4] = ["customImage", "pictureFrame", "gif", "giphy"];
 const GIF_MIN_SIDE: f32 = 16.0;
 /// The most a Floor GIF's frames are shrunk below the still sprite's texture.
 const GIF_MAX_DIVISOR: u32 = 8;
+/// Interactive furniture's highlight (white at 40 % with a white edge, 12 px corners) fades in
+/// and out over this: the web client's `transition: … background-color 0.1s ease-in-out`.
+const HOVER_FADE: Duration = Duration::from_millis(100);
+const HOVER_ALPHA: f32 = 0.4;
+/// A Door under the cursor flashes white: up to half over this (`Sine.Out`), then back
+/// down as long again (`yoyo`); not again while it flashes (web client, 2026-12-02).
+const DOOR_FLASH: Duration = Duration::from_millis(500);
+const DOOR_FLASH_ALPHA: f32 = 0.5;
+/// Moving to another area (a room, the common area), the old fog fades out while the new one
+/// fades in over this, `Sine.InOut` (web client's fog manager).
+const FOG_FADE: Duration = Duration::from_millis(250);
+
+fn sine_out(t: f32) -> f32 {
+    (t.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin()
+}
+
+fn sine_in_out(t: f32) -> f32 {
+    (1.0 - (t.clamp(0.0, 1.0) * std::f32::consts::PI).cos()) / 2.0
+}
+
+/// How far along a transition of `length` started at `since` is: done at once when the
+/// system asks for less motion.
+fn progress(since: Instant, now: Instant, length: Duration) -> f32 {
+    if crate::anim::reduced() {
+        return 1.0;
+    }
+    now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()
+}
+
+/// One furniture highlight fading in (`on`) or out, from `from` at `since`.
+#[derive(Debug, Clone, PartialEq)]
+struct Glow {
+    id: String,
+    on: bool,
+    from: f32,
+    since: Instant,
+}
+
+impl Glow {
+    fn level(&self, now: Instant) -> f32 {
+        let t =
+            crate::anim::cubic_bezier(0.42, 0.0, 0.58, 1.0, progress(self.since, now, HOVER_FADE));
+        if self.on {
+            self.from + (1.0 - self.from) * t
+        } else {
+            self.from * (1.0 - t)
+        }
+    }
+
+    fn settled(&self, now: Instant) -> bool {
+        progress(self.since, now, HOVER_FADE) >= 1.0
+    }
+}
+
+/// The hovered furniture is now `lit`: its highlight fades in from where it is, the others
+/// fade out from where they are, and those faded out go.
+fn relight(glows: &mut Vec<Glow>, lit: Option<&str>, now: Instant) {
+    for g in glows.iter_mut() {
+        let on = Some(g.id.as_str()) == lit;
+        if g.on != on {
+            *g = Glow {
+                id: std::mem::take(&mut g.id),
+                on,
+                from: g.level(now),
+                since: now,
+            };
+        }
+    }
+    glows.retain(|g| g.on || !g.settled(now));
+    if let Some(id) = lit
+        && !glows.iter().any(|g| g.id == id)
+    {
+        glows.push(Glow {
+            id: id.to_string(),
+            on: true,
+            from: 0.0,
+            since: now,
+        });
+    }
+}
+
+/// A Door's flash `elapsed` after it started: up and back down, 0 once over.
+fn door_flash(elapsed: Duration) -> f32 {
+    let t = elapsed.as_secs_f32() / DOOR_FLASH.as_secs_f32();
+    let up = if t <= 1.0 { t } else { 2.0 - t };
+    if up <= 0.0 {
+        0.0
+    } else {
+        DOOR_FLASH_ALPHA * sine_out(up)
+    }
+}
+
+/// Whether two fogs cover the same area: the circle around you moves with you without a
+/// fade; anything else changing (another room, the common area) crossfades.
+fn same_area(a: &Fog, b: &Fog) -> bool {
+    matches!((a, b), (Fog::Earshot { .. }, Fog::Earshot { .. })) || a == b
+}
 
 /// 1 at `full` and above, 0 at `gone` and below, linear between.
 pub fn fade(value: f32, full: f32, gone: f32) -> f32 {
@@ -193,6 +290,8 @@ pub enum MapEvent {
     },
     /// A click on interactive furniture.
     Furniture(String),
+    /// A right-click on a sound effect: its settings.
+    FurnitureSettings(String),
     /// A click on the drink in your hand: a sip.
     Drink,
     /// Build mode.
@@ -472,6 +571,13 @@ pub struct Interaction {
     hovered_door: Option<(String, String)>,
     /// Interactive furniture (or, in build mode, any furniture) under the cursor.
     hovered_furniture: Option<String>,
+    /// Furniture highlights fading in or out.
+    glows: Vec<Glow>,
+    /// The Door flashing, and since when.
+    flash: Option<((String, String), Instant)>,
+    /// The fog drawn last, and the one fading out with when it began to.
+    fog: Option<Fog>,
+    fog_before: Option<(Fog, Instant)>,
     /// Where the cursor is, for build mode's preview.
     cursor: Option<Point>,
     /// Build mode: what the press holds, and where it started (world).
@@ -569,25 +675,44 @@ impl<'a> FloorView<'a> {
     /// The web client's fog: black at 30 % over what you cannot hear. One path, wound so
     /// that the non-zero rule leaves the clear part out: the Floor clockwise, the clear
     /// circle the other way, rooms clockwise again.
-    fn draw_fog(&self, frame: &mut Frame, size: Size) {
+    fn current_fog(&self) -> Fog {
         let me = self
             .map
             .me()
             .map(|a| self.position(a))
             .map(|p| (f64::from(p.x), f64::from(p.y)));
-        let fog = self.map.fog(me);
+        self.map.fog(me)
+    }
+
+    /// The fog now, and while you change area the one before fading out under it.
+    fn draw_fogs(&self, frame: &mut Frame, size: Size, state: &Interaction) {
+        let now = Instant::now();
+        let t = state
+            .fog_before
+            .as_ref()
+            .map_or(1.0, |(_, at)| progress(*at, now, FOG_FADE).min(1.0));
+        if let Some((before, _)) = state.fog_before.as_ref().filter(|_| t < 1.0) {
+            self.draw_fog(frame, size, before, 1.0 - sine_in_out(t));
+        }
+        self.draw_fog(frame, size, &self.current_fog(), sine_in_out(t));
+    }
+
+    fn draw_fog(&self, frame: &mut Frame, size: Size, fog: &Fog, level: f32) {
         let Some(floor) = self.map.current_floor() else {
             return;
         };
+        if level <= 0.0 {
+            return;
+        }
         let cam = self.camera;
         let screen_rect =
             |x: f64, y: f64, w: f64, h: f64| cam.rect(size, x + w / 2.0, y + h / 2.0, w, h);
         let color = Color {
-            a: kumo_core::space::floor::FOG_ALPHA,
-            ..Color::BLACK
+            a: kumo_core::space::floor::FOG_ALPHA * level,
+            ..theme::MAP_FOG
         };
         let floor_rect = screen_rect(0.0, 0.0, floor.width, floor.height);
-        let path = match fog {
+        let path = match *fog {
             Fog::Clear => return,
             Fog::OutsideRoom { x, y, w, h } => Path::new(|p| {
                 clockwise(p, floor_rect);
@@ -635,7 +760,6 @@ impl<'a> FloorView<'a> {
     /// Hover on interactive furniture (the web client's white overlay), and in build mode the
     /// selection, the drag in progress and the item in hand.
     fn draw_furniture_marks(&self, frame: &mut Frame, size: Size, state: &Interaction) {
-        let white = Stroke::default().with_width(3.0).with_color(Color::WHITE);
         let primary = Stroke::default()
             .with_width(2.5)
             .with_color(theme::t().primary);
@@ -644,21 +768,28 @@ impl<'a> FloorView<'a> {
             .as_deref()
             .and_then(|id| self.map.furniture_by_id(id));
         let Some(build) = &self.build else {
-            if let Some(f) = hovered {
+            let now = Instant::now();
+            for g in &state.glows {
+                let (Some(f), level) = (self.map.furniture_by_id(&g.id), g.level(now)) else {
+                    continue;
+                };
+                if level <= 0.0 {
+                    continue;
+                }
                 let r = self.footprint(size, f, 0.0, 0.0);
-                let path = Path::rounded_rectangle(
-                    r.position(),
-                    r.size(),
-                    (12.0 * self.camera.zoom).into(),
-                );
-                frame.fill(
+                let zoom = self.camera.zoom;
+                let path = Path::rounded_rectangle(r.position(), r.size(), (12.0 * zoom).into());
+                let tint = |a: f32| Color {
+                    a: a * level,
+                    ..theme::MAP_HOVER
+                };
+                frame.fill(&path, tint(HOVER_ALPHA));
+                frame.stroke(
                     &path,
-                    Color {
-                        a: 0.4,
-                        ..Color::WHITE
-                    },
+                    Stroke::default()
+                        .with_width((4.0 * zoom).max(1.5))
+                        .with_color(tint(1.0)),
                 );
-                frame.stroke(&path, white);
             }
             return;
         };
@@ -926,40 +1057,39 @@ impl<'a> FloorView<'a> {
         }
     }
 
-    /// A closed Door gets the official app's closed-door glyph; the hovered Door a ring.
-    fn draw_doors(&self, frame: &mut Frame, size: Size, hovered: Option<&(String, String)>) {
-        let cam = self.camera;
-        let full = Rectangle::new(Point::ORIGIN, size);
-        for z in self.map.zones.values() {
-            for w in z.walls.iter().filter(|w| w.door) {
-                let r = cam.rect(size, w.x, w.y, w.width, w.height);
-                if r.intersection(&full).is_none() {
-                    continue;
-                }
-                if hovered.is_some_and(|(hz, hw)| *hz == z.id && *hw == w.id) {
-                    frame.stroke(
-                        &Path::rounded_rectangle(r.position(), r.size(), 4.0.into()),
-                        Stroke::default()
-                            .with_width(2.0)
-                            .with_color(theme::t().primary),
-                    );
-                }
-                if z.open {
-                    continue;
-                }
-                let side = (56.0 * cam.zoom).clamp(16.0, 30.0);
-                let at = r.center();
-                frame.fill(&Path::circle(at, side / 2.0 + 1.5), Color::WHITE);
-                frame.fill(&Path::circle(at, side / 2.0), theme::ROOM_LABEL_BG);
-                let icon = side * 0.6;
-                frame.draw_svg(
-                    Rectangle::new(
-                        Point::new(at.x - icon / 2.0, at.y - icon / 2.0),
-                        Size::new(icon, icon),
-                    ),
-                    iced::advanced::svg::Svg::new(Icon::DoorClosed.handle()).color(Color::WHITE),
-                );
+    /// The Door under the cursor flashes white, as in the official app, which draws nothing
+    /// else on Doors: open or closed they are just their wall sprite.
+    fn draw_door_flash(&self, frame: &mut Frame, size: Size, state: &Interaction) {
+        let Some(((zone, wall), since)) = &state.flash else {
+            return;
+        };
+        let level = if crate::anim::reduced() {
+            // No flash with less motion: a steady highlight while it is under the cursor.
+            if state.hovered_door.as_ref() == Some(&(zone.clone(), wall.clone())) {
+                DOOR_FLASH_ALPHA
+            } else {
+                0.0
             }
+        } else {
+            door_flash(Instant::now().saturating_duration_since(*since))
+        };
+        let Some(w) = self
+            .map
+            .zones
+            .get(zone)
+            .and_then(|z| z.walls.iter().find(|w| w.id == *wall))
+        else {
+            return;
+        };
+        if level > 0.0 {
+            let r = self.camera.rect(size, w.x, w.y, w.width, w.height);
+            frame.fill(
+                &Path::rectangle(r.position(), r.size()),
+                Color {
+                    a: level,
+                    ..theme::MAP_HOVER
+                },
+            );
         }
     }
 
@@ -1111,6 +1241,34 @@ impl<'a> FloorView<'a> {
             return None;
         }
         gif_image(images, f, self.camera.zoom)
+    }
+
+    /// Before each redraw: notices a change of area for the fog's crossfade, drops finished
+    /// fades, and asks for the next frame while a fade or a Door's flash runs.
+    fn transitions(&self, state: &mut Interaction, now: Instant) -> Option<Action<MapEvent>> {
+        let fog = self.current_fog();
+        if let Some(old) = state.fog.take()
+            && !same_area(&old, &fog)
+        {
+            state.fog_before = Some((old, now));
+        }
+        state.fog = Some(fog);
+        if state
+            .fog_before
+            .as_ref()
+            .is_some_and(|(_, at)| progress(*at, now, FOG_FADE) >= 1.0)
+        {
+            state.fog_before = None;
+        }
+        state.glows.retain(|g| g.on || !g.settled(now));
+        let flashing = !crate::anim::reduced()
+            && state
+                .flash
+                .as_ref()
+                .is_some_and(|(_, at)| now.saturating_duration_since(*at) < 2 * DOOR_FLASH);
+        let moving =
+            state.fog_before.is_some() || state.glows.iter().any(|g| !g.settled(now)) || flashing;
+        moving.then(Action::request_redraw)
     }
 
     /// When the next frame of a GIF on screen in this layer is due: the layer asks for a
@@ -1836,6 +1994,9 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         if self.layer != Layer::Labels {
             return None;
         }
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
+            return self.transitions(state, *now);
+        }
         if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = event {
             state.modifiers = *m;
             return None;
@@ -1873,6 +2034,14 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 state.dragging = false;
                 Some(Action::capture())
             }
+            // The web client opens a sound effect's settings on a right-click.
+            mouse::Event::ButtonPressed(mouse::Button::Right) => {
+                let at = cursor.position_in(bounds)?;
+                let f = self
+                    .furniture_under(size, at)
+                    .filter(|f| f.behavior == "soundEffect")?;
+                Some(Action::publish(MapEvent::FurnitureSettings(f.id.clone())).and_capture())
+            }
             mouse::Event::CursorMoved { .. } => {
                 let at = cursor.position_in(bounds);
                 if let (Some(from), Some(at)) = (state.pressed, at) {
@@ -1894,6 +2063,21 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                     (None, None, Some(p)) => self.furniture_under(size, p).map(|f| f.id.clone()),
                     _ => None,
                 };
+                let now = Instant::now();
+                if door != state.hovered_door
+                    && let Some(d) = &door
+                {
+                    let flashing = state
+                        .flash
+                        .as_ref()
+                        .is_some_and(|(_, at)| now.saturating_duration_since(*at) < 2 * DOOR_FLASH);
+                    if crate::anim::reduced() || !flashing {
+                        state.flash = Some((d.clone(), now));
+                    }
+                }
+                if furniture != state.hovered_furniture {
+                    relight(&mut state.glows, furniture.as_deref(), now);
+                }
                 if hovered != state.hovered
                     || door != state.hovered_door
                     || furniture != state.hovered_furniture
@@ -1990,12 +2174,13 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
             }
             Layer::Labels => {
                 let mut frame = Frame::new(renderer, size);
-                if self.build.is_none() {
-                    self.draw_fog(&mut frame, size);
-                }
+                // Highlights under the fog, as in the official app.
+                self.draw_door_flash(&mut frame, size, state);
                 self.draw_furniture_marks(&mut frame, size, state);
+                if self.build.is_none() {
+                    self.draw_fogs(&mut frame, size, state);
+                }
                 self.draw_room_names(&mut frame, size);
-                self.draw_doors(&mut frame, size, state.hovered_door.as_ref());
                 self.draw_labels(&mut frame, size);
                 if let Some(a) = state
                     .hovered
@@ -2023,13 +2208,15 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         }
         if let Some(build) = &self.build {
             return match cursor.position_in(bounds) {
-                Some(_) if build.tool => mouse::Interaction::Crosshair,
+                // The official app's hand with an item in hand, and its move cursor over
+                // furniture.
+                Some(_) if build.tool => mouse::Interaction::Pointer,
                 Some(p)
                     if build.tab == Tab::Rooms && self.handle_under(bounds.size(), p).is_some() =>
                 {
                     mouse::Interaction::ResizingDiagonallyDown
                 }
-                Some(_) if state.hovered_furniture.is_some() => mouse::Interaction::Grab,
+                Some(_) if state.hovered_furniture.is_some() => mouse::Interaction::Move,
                 Some(_) => mouse::Interaction::default(),
                 None => mouse::Interaction::default(),
             };
@@ -2225,6 +2412,67 @@ mod tests {
             panic!("cmd + wheel zooms");
         };
         assert!(f < 1.0);
+    }
+
+    #[test]
+    fn hover_highlights_fade_in_and_out_from_where_they_are() {
+        if crate::anim::reduced() {
+            return;
+        }
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut glows = Vec::new();
+        relight(&mut glows, Some("cat"), t0);
+        assert_eq!(glows[0].level(t0), 0.0);
+        assert!((glows[0].level(at(50)) - 0.5).abs() < 0.01, "half way");
+        assert_eq!(glows[0].level(at(100)), 1.0);
+        // Off half way in: it fades out from one half.
+        let mut glows = Vec::new();
+        relight(&mut glows, Some("cat"), t0);
+        relight(&mut glows, Some("dog"), at(50));
+        assert_eq!(glows.len(), 2);
+        assert!((glows[0].level(at(50)) - 0.5).abs() < 0.01);
+        assert!(glows[0].level(at(75)) < 0.5 && glows[0].level(at(150)) == 0.0);
+        relight(&mut glows, None, at(200));
+        assert_eq!(glows.len(), 1, "the faded-out cat goes, the dog fades out");
+        assert!(!glows[0].on);
+    }
+
+    #[test]
+    fn a_door_flashes_up_and_back_down() {
+        assert_eq!(door_flash(Duration::ZERO), 0.0);
+        assert!((door_flash(DOOR_FLASH) - DOOR_FLASH_ALPHA).abs() < 1e-4);
+        assert!(
+            door_flash(DOOR_FLASH / 2) > DOOR_FLASH_ALPHA / 2.0,
+            "sine out: quick up"
+        );
+        assert!((door_flash(DOOR_FLASH * 3 / 2) - door_flash(DOOR_FLASH / 2)).abs() < 1e-3);
+        assert_eq!(door_flash(DOOR_FLASH * 2), 0.0);
+        assert_eq!(door_flash(DOOR_FLASH * 3), 0.0);
+    }
+
+    #[test]
+    fn the_fog_crossfades_only_when_the_area_changes() {
+        let earshot = |x| Fog::Earshot {
+            x,
+            y: 0.0,
+            r: 400.0,
+        };
+        let room = |x| Fog::OutsideRoom {
+            x,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+        };
+        assert!(
+            same_area(&earshot(1.0), &earshot(50.0)),
+            "the circle follows you"
+        );
+        assert!(same_area(&room(1.0), &room(1.0)));
+        assert!(!same_area(&room(1.0), &room(2.0)), "another room");
+        assert!(!same_area(&earshot(1.0), &room(1.0)));
+        assert!(!same_area(&Fog::Rooms, &Fog::Clear));
+        assert!(sine_in_out(0.5) - 0.5 < 1e-6 && sine_in_out(1.0) == 1.0);
     }
 
     #[test]

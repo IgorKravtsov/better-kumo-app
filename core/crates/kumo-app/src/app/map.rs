@@ -49,6 +49,9 @@ impl App {
                 MapEvent::Furniture(id) => {
                     return self.update(Message::Build(crate::build::Msg::Interact(id)));
                 }
+                MapEvent::FurnitureSettings(id) => {
+                    return self.update(Message::Build(crate::build::Msg::SoundSettings(id)));
+                }
                 MapEvent::Build(action) => {
                     return self.update(Message::Build(crate::build::Msg::Map(action)));
                 }

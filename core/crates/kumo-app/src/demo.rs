@@ -106,7 +106,7 @@ fn builtin(name: &str) -> Value {
     match name {
         "spaceConfig.json" => json!({"uid": "demo", "rooms": [{
             "id": "demo-floor", "displayName": "Demo floor", "width": 2400, "height": 1600,
-            "audioRange": 400
+            "audioRange": 400, "features": {"fog": true}
         }]}),
         "zones.json" => {
             let rooms = [

@@ -240,10 +240,89 @@ pub fn can_push(f: &Furniture) -> bool {
         && matches!(interaction(f), Interaction::Link { .. })
 }
 
+/// What a click on a sound effect does (`behavior.data.action`), with the web client's labels,
+/// in its order (its sound effect settings, `SpacePage`, 2026-12-02).
+pub const SOUND_ACTIONS: [(&str, &str); 3] = [
+    ("playSound", "Play sound"),
+    ("showConfetti", "Show confetti"),
+    ("none", "Do nothing"),
+];
+
+/// Who hears a sound effect played (`behavior.data.audioRange`), with the web client's labels.
+pub const SOUND_RANGES: [(&str, &str); 2] = [
+    ("nearby", "Only those nearby"),
+    ("room", "Everyone on the current Floor"),
+];
+
+/// A sound effect's settings, as its settings window (a right-click on it) shows and changes
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundSettings {
+    pub action: String,
+    pub audio_range: String,
+}
+
+impl SoundSettings {
+    /// `None` for furniture that is not a sound effect. The web client's defaults: play the
+    /// sound; to those nearby (Kumo's choice when the data has no range).
+    pub fn of(f: &Furniture) -> Option<Self> {
+        if f.behavior != "soundEffect" {
+            return None;
+        }
+        let field = |key: &str, default: &str| {
+            f.data[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default)
+                .to_string()
+        };
+        Some(Self {
+            action: field("action", "playSound"),
+            audio_range: field("audioRange", "nearby"),
+        })
+    }
+
+    /// The furniture's new `behavior`, for `PUT …/furniture/{id} {behavior}`. The web client
+    /// sends `{...behavior, data: {audioRange, action}}`, leaving the rest of `data` (the
+    /// sound's `url`) to the server; Kumo keeps it in, so nothing can be lost.
+    pub fn behavior(&self, f: &Furniture) -> Value {
+        let mut data = match &f.data {
+            Value::Object(m) => m.clone(),
+            _ => serde_json::Map::new(),
+        };
+        data.insert("action".into(), Value::String(self.action.clone()));
+        data.insert("audioRange".into(), Value::String(self.audio_range.clone()));
+        serde_json::json!({"type": f.behavior, "data": data})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sound_effect_settings_read_and_write_its_data() {
+        assert_eq!(SoundSettings::of(&item("drink", json!({}))), None);
+        let cat = item(
+            "soundEffect",
+            json!({"url": "https://assets.kumospace.com/audio/cat.mp3", "audioRange": "room"}),
+        );
+        let s = SoundSettings::of(&cat).unwrap();
+        assert_eq!(
+            (s.action.as_str(), s.audio_range.as_str()),
+            ("playSound", "room")
+        );
+        let changed = SoundSettings {
+            action: "showConfetti".into(),
+            audio_range: "nearby".into(),
+        };
+        assert_eq!(
+            changed.behavior(&cat),
+            json!({"type": "soundEffect", "data": {"url": "https://assets.kumospace.com/audio/cat.mp3",
+                "action": "showConfetti", "audioRange": "nearby"}})
+        );
+    }
 
     fn item(behavior: &str, data: Value) -> Furniture {
         Furniture {

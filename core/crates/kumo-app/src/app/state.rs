@@ -489,6 +489,7 @@ impl Main {
             self.status_menu.go_mut(false, now);
         }
         self.map_menu = None;
+        self.build.sound = None;
         self.share_picker = None;
         self.present.menu = None;
         self.status_note = None;
