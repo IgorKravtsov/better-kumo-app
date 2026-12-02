@@ -50,13 +50,38 @@ pub fn notify(title: &str, body: &str) {
     }
 }
 
-/// Plays a sound file from `url` at `volume` (0–1); false if the page could not start it.
-pub fn play_url(url: &str, volume: f32) -> bool {
+/// Plays a sound file from `url` at `volume` (0–1). `fallback` runs instead when the file
+/// cannot be played: it fails to load (an `error` event) or `play()`'s promise is rejected.
+pub fn play_url(url: &str, volume: f32, fallback: impl FnOnce() + 'static) {
+    type Once = std::rc::Rc<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
+    let once: Once = std::rc::Rc::new(std::cell::Cell::new(Some(Box::new(fallback))));
+    let fail = |once: &Once| {
+        if let Some(f) = once.take() {
+            f();
+        }
+    };
     let Ok(audio) = web_sys::HtmlAudioElement::new_with_src(url) else {
-        return false;
+        return fail(&once);
     };
     audio.set_volume(f64::from(volume.clamp(0.0, 1.0)));
-    audio.play().is_ok()
+    let on_error = {
+        let once = once.clone();
+        Closure::once_into_js(move || fail(&once))
+    };
+    if audio
+        .add_event_listener_with_callback("error", on_error.unchecked_ref())
+        .is_err()
+    {
+        return fail(&once);
+    }
+    match audio.play() {
+        Ok(promise) => wasm_bindgen_futures::spawn_local(async move {
+            if wasm_bindgen_futures::JsFuture::from(promise).await.is_err() {
+                fail(&once);
+            }
+        }),
+        Err(_) => fail(&once),
+    }
 }
 
 /// Plays mono samples at `rate` Hz.

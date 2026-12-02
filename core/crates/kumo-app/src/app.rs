@@ -718,6 +718,7 @@ pub enum Message {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SoundFilePicked(Sound, Result<Option<PathBuf>, String>),
     SoundVolume(u8),
+    SoundVolumeSet(u8),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SoundsFetched,
     Send,
@@ -1238,7 +1239,6 @@ impl App {
         }
     }
 
-    /// Plays `sound` as Settings → Sounds says.
     fn play_sound(&self, sound: Sound) {
         sound::play(
             sound,
@@ -1297,7 +1297,6 @@ impl App {
         }
     }
 
-    /// Where the official sounds are kept once fetched.
     fn sounds_dir(&self) -> PathBuf {
         self.backend.data_dir.join("sounds")
     }
@@ -1375,6 +1374,9 @@ impl App {
             for member in c.members.iter().filter(|x| x.user_id != m.self_id).take(1) {
                 keys.push(ui::map::avatar_key(&member.profile_url));
             }
+        }
+        if !m.composer.gifs.open {
+            self.images.drop_shape(ui::chat::GIF_PREVIEW);
         }
         if m.composer.gifs.open {
             keys.extend(m.composer.gifs.found.iter().map(|g| ImageKey {
@@ -2086,9 +2088,17 @@ impl App {
             },
             Message::SoundsFetched => {}
             Message::SoundVolume(v) => {
+                // Saved once the slider rests, not at every step of a drag.
                 self.settings.sound_volume = v.min(100);
+                let v = self.settings.sound_volume;
+                return Task::perform(crate::os::sleep(Duration::from_millis(400)), move |_| {
+                    Message::SoundVolumeSet(v)
+                });
+            }
+            Message::SoundVolumeSet(v) if v == self.settings.sound_volume => {
                 self.settings.save(&self.backend.data_dir);
             }
+            Message::SoundVolumeSet(_) => {}
             message => return self.update_main(message),
         }
         Task::none()
@@ -2836,8 +2846,8 @@ impl App {
                     iced::time::every(Duration::from_secs(5)).map(|_| Message::BetterKumoCheck),
                 );
             }
-            if self.images.animating(now) {
-                // 25 frames a second, GIF's usual pace; nothing ticks once no GIF is on screen.
+            // GIFs' usual 25 fps, while the window has focus and a moving GIF was drawn lately.
+            if self.focused && self.images.animating(now) {
                 subs.push(iced::time::every(Duration::from_millis(40)).map(|_| Message::GifTick));
             }
             if self.wants_video() {

@@ -550,7 +550,11 @@ async fn a_conversation_in_earshot_records_itself_and_stops_when_they_leave() {
     rig.second(&[BOB, ME]).await;
     rig.second(&[ANNA, ME]).await;
     rig.second(&[ANNA, BOB]).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The announcement is posted from a task: wait for it, up to a deadline.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while rig.call.announced.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert_eq!(
         rig.call.announced.lock().unwrap().as_slice(),
         [ANNOUNCEMENT],
