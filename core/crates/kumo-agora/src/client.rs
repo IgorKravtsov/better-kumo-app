@@ -8,7 +8,7 @@
 //! `<peer_prefix><uid>` and the tags `cam-audio` / `cam-video`: frames and playout through the
 //! one audio device module work as for Daily's tracks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -378,6 +378,9 @@ struct Live<'a, E: MediaEngine> {
     signal: Signal,
     remote: RemoteSdp,
     users: BTreeMap<String, User>,
+    /// What the engine was handed, as `(peer id, tag)`: a user is out of `users` while it is
+    /// synced, and leaving can cancel that.
+    handed: BTreeSet<(String, &'static str)>,
     events: &'a mpsc::UnboundedSender<AudienceEvent>,
     last_tracks: Vec<RemoteTrack>,
 }
@@ -545,6 +548,7 @@ where
         signal,
         remote,
         users: BTreeMap::new(),
+        handed: BTreeSet::new(),
         events,
         last_tracks: Vec::new(),
     };
@@ -562,6 +566,9 @@ where
             _ = retry.tick() => None,
             cmd = cmds.recv() => match cmd { Some(Cmd::Leave) | None => break End::Left },
         };
+        if live.pc.failed() {
+            break End::Lost("media connection failed".into());
+        }
         if work.is_none() && !live.retry_due() {
             continue;
         }
@@ -702,6 +709,12 @@ impl<E: MediaEngine> Live<'_, E> {
             }
             Event::TokenDidExpire => return Some(End::Fatal("the token expired".into())),
             Event::Banned { code } => return Some(End::Fatal(format!("banned ({code:?})"))),
+            // `_handleP2PLost`: `requestReconnect` when it is ours.
+            Event::P2pLost { p2p_id } => {
+                if p2p_id.is_none_or(|p| p == u64::from(proto::P2P_ID)) {
+                    return Some(End::Lost("the gateway lost the media path".into()));
+                }
+            }
             Event::Notification { .. } | Event::Other(_) => {}
         }
         self.sync_all().await
@@ -743,6 +756,7 @@ impl<E: MediaEngine> Live<'_, E> {
             let peer = self.peer_id(&u.uid);
             for (kind, _, _) in &gone {
                 self.engine.remote_track_removed(&peer, tag(*kind));
+                self.handed.remove(&(peer.clone(), tag(*kind)));
                 u.stream(*kind).mid = None;
             }
             let mids: Vec<String> = gone.iter().map(|(_, m, _)| m.clone()).collect();
@@ -820,6 +834,20 @@ impl<E: MediaEngine> Live<'_, E> {
             u.stream(kind).refused = SUBSCRIBE_TRIES;
             return Ok(());
         }
+        if s.refused > 0 {
+            // `tryUnsubBeforeResub`: the gateway may still hold the unanswered one.
+            match self
+                .signal
+                .request(
+                    types::UNSUBSCRIBE,
+                    Some(proto::unsubscribe_message(&u.uid, &[(kind, ssrc)])),
+                )
+                .await
+            {
+                Ok(_) | Err(SignalError::Refused { .. }) | Err(SignalError::Timeout(_)) => {}
+                Err(e) => return Err(lost(e)),
+            }
+        }
         let mid = self.remote.send(kind, &specs, &mslabel, attrs);
         self.renegotiate(Some((&mid, kind))).await?;
         match self
@@ -844,8 +872,9 @@ impl<E: MediaEngine> Live<'_, E> {
         }
         u.stream(kind).mid = Some((mid.clone(), ssrc));
         if let Some(track) = self.pc.remote_track(&mid) {
-            self.engine
-                .remote_track_added(&self.peer_id(&u.uid), tag(kind), track);
+            let peer = self.peer_id(&u.uid);
+            self.engine.remote_track_added(&peer, tag(kind), track);
+            self.handed.insert((peer, tag(kind)));
         }
         Ok(())
     }
@@ -895,8 +924,8 @@ impl<E: MediaEngine> Live<'_, E> {
 
     /// The tracks go and the PeerConnection closes; the socket stays for a `leave`.
     fn teardown(&mut self) {
-        for t in self.tracks() {
-            self.engine.remote_track_removed(&t.peer_id, t.media_tag);
+        for (peer, tag) in std::mem::take(&mut self.handed) {
+            self.engine.remote_track_removed(&peer, tag);
         }
         if !self.last_tracks.is_empty() {
             self.last_tracks.clear();
