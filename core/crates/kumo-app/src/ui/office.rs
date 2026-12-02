@@ -534,6 +534,7 @@ fn map_view<'a>(
             sips: &m.sips,
             double_click_to_walk: app.settings.double_click_to_walk,
             layer,
+            animate: app.focused(),
             host,
             build: m.build.on.then(|| crate::ui::map::BuildView {
                 tab: m.build.tab,
@@ -888,6 +889,22 @@ fn map_view<'a>(
                     bottom: 96.0,
                     ..Padding::ZERO
                 })
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into(),
+        );
+    }
+    if let Some(card) = crate::ui::build::sound_settings(m) {
+        // A modal: a click beside it cancels.
+        layers.push(
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                .on_press(Message::Build(crate::build::Msg::CloseSound))
+                .into(),
+        );
+        layers.push(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
                 .center_x(Length::Fill)
                 .center_y(Length::Fill)
                 .into(),

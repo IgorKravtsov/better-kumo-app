@@ -116,6 +116,11 @@ pub struct App {
 }
 
 impl App {
+    /// The window has focus: the Floor's GIFs move only then, as the chat's do.
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
     pub fn boot() -> (Self, Task<Message>) {
         let data_dir = crate::paths::data_dir();
         let backend = Backend::new(data_dir.clone()).expect("start the network runtime");
@@ -493,6 +498,10 @@ impl App {
             // GIFs' usual 25 fps, while the window has focus and a moving GIF was drawn lately.
             if self.focused && self.images.animating(now) {
                 subs.push(iced::time::every(Duration::from_millis(40)).map(|_| Message::GifTick));
+            } else if self.focused && self.images.floor_animating(now) {
+                // The Floor redraws its GIFs itself at each frame's own time; this only loads
+                // stopped ones again and follows the zoom.
+                subs.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::GifTick));
             }
             if self.wants_video() {
                 // About 15 pictures a second: enough for faces in avatar circles.

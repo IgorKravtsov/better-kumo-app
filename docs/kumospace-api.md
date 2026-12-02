@@ -498,6 +498,34 @@ the avatar's mouth for 0.9 s, and a click on your own sends `consumeItem`.
 you cannot hear with black at 30 %: in a room, everything outside it (the room cut at the Floor's edge); in the
 common area with a numeric `audioRange`, everything outside the circle of that radius around you, and every room; with
 `audioRange: "room"`, every room. In build mode the fog instead dims the rooms you may not edit (none for admins).
+A change of mode, room or range crossfades: the old fog tweens its alpha to 0 and the new one from 0 to 1, both over
+250 ms `Sine.InOut`; within one mode (the circle following you) it is redrawn at once. The circle's edge is hard.
+
+### Hover, Doors, cursors, GIFs and sound effect settings (web client, read 2026-12-02)
+
+Read from `SpacePage-BqaQev5S.js` and the live page's CSS and DOM; nothing was clicked or sent.
+
+- **Hover on furniture.** Phaser furniture with input (`chess, instrument, drink, jstris, horsepaste, soundEffect`)
+  shows a Graphics over its footprint: white fill at 0.4, 4 px white stroke, 12 px corners, above furniture and
+  under avatars, shown and hidden at once (hidden in build mode). DOM furniture (links, texts, pictures with a
+  link, …) gets the same look from CSS, its background fading in over `0.1s ease-in-out`. No glow, FX or tint.
+  When furniture comes into range the same overlay pulses once (alpha 0 → 1 → 0, 500 ms `Sine.Out`, yoyo).
+- **Doors** draw only their wall segment's `textureUrl`: no icon, open or closed. On hover a white-tinted copy of
+  the Door sprite flashes (alpha 0 → 0.5 → 0, 500 ms `Sine.Out`, yoyo), not again while it runs; the same flash
+  when you come near a Door of your room. Doors have `cursor: pointer`.
+- **Cursors:** the arrow over the floor; `grabbing` while panning; `pointer` over furniture with input, Doors,
+  avatars and your own drink; in build mode `pointer` with a catalog item in hand and `move` over furniture. No
+  crosshair on the map.
+- **GIFs** (`giphy`, and `customImage` except `.jpg/.jpeg/.png` on `assets.kumospace.com`) are DOM `<img>`
+  elements the browser animates; the client has no frame or delay handling.
+- **Sound effect settings.** A right-click on `soundEffect` furniture (outside build mode) opens a modal titled
+  with the furniture's title: "What should happen when this Furniture is clicked?" — "Play sound" (`playSound`),
+  "Show confetti" (`showConfetti`), "Do nothing" (`none`), default `data.action ?? "playSound"`; and, for
+  `playSound` only, "Who should hear this sound effect when played?" — " Only those nearby" (`nearby`) and
+  "Everyone on the current Floor" (`room`). Cancel / Save; Save sends `PUT …/furniture/{id}
+  {behavior: {...behavior, data: {audioRange, action}}}` (so without `url`). The client checks no permission
+  (**inferred:** the server does). **Kumo** offers it to those who may use build mode and keeps the rest of `data`
+  in the body.
 
 ### Ops the client HANDLES (`useHandleWebSocketMessages`, L1725475–1725640)
 | op | Handling |

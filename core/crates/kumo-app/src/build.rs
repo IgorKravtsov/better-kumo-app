@@ -10,7 +10,7 @@ use kumo_core::ClientOp;
 use kumo_core::space::build::{
     self, Edit, EditHistory, FurnitureRequest, StockFurniture, StockWall, StockZone, ZoneRequest,
 };
-use kumo_core::space::furniture::{self, Interaction};
+use kumo_core::space::furniture::{self, Interaction, SoundSettings};
 use kumo_core::ws::FurnitureRef;
 
 use crate::app::{App, Main, Message, Screen};
@@ -74,6 +74,9 @@ pub struct Build {
     pub history: EditHistory,
     /// Requests on their way.
     pub pending: usize,
+    /// A sound effect's settings window (a right-click on it): its id and the settings as
+    /// chosen so far.
+    pub sound: Option<(String, SoundSettings)>,
 }
 
 impl Build {
@@ -215,6 +218,12 @@ pub enum Msg {
     Push(String),
     OpenLink(String),
     CloseShown,
+    /// A right-click on a sound effect: its settings window, for those who may build.
+    SoundSettings(String),
+    SoundAction(String),
+    SoundRange(String),
+    SaveSound,
+    CloseSound,
 }
 
 #[derive(Debug, Clone)]
@@ -434,6 +443,39 @@ impl App {
                 crate::web_link::open(&url);
             }
             Msg::CloseShown => m.shown = None,
+            // The web client opens it for anyone and leaves the rest to the server; Kumo
+            // keeps it to those who may edit the Floor.
+            Msg::SoundSettings(id) if can_build => {
+                b.sound = m
+                    .office
+                    .map
+                    .furniture_by_id(&id)
+                    .and_then(SoundSettings::of)
+                    .map(|s| (id, s));
+            }
+            Msg::SoundSettings(_) => {}
+            Msg::SoundAction(action) => {
+                if let Some((_, s)) = &mut b.sound {
+                    s.action = action;
+                }
+            }
+            Msg::SoundRange(range) => {
+                if let Some((_, s)) = &mut b.sound {
+                    s.audio_range = range;
+                }
+            }
+            Msg::CloseSound => b.sound = None,
+            Msg::SaveSound => {
+                let Some((id, s)) = b.sound.take() else {
+                    return Task::none();
+                };
+                if let (Some(floor), Some(f)) = (floor_of(m), m.office.map.furniture_by_id(&id))
+                    && SoundSettings::of(f).as_ref() != Some(&s)
+                {
+                    let edit = Edit::behavior(f, s.behavior(f));
+                    return self.request_furniture(floor, edit);
+                }
+            }
         }
         Task::none()
     }
@@ -644,8 +686,17 @@ impl App {
 }
 
 /// `KUMO_DEMO_SHOW` for screenshots: `build` (with `rooms`, `place`, `selected`) opens build
-/// mode, `note` shows the first note or text on the Floor.
+/// mode, `note` shows the first note or text on the Floor, `catsound` the first sound
+/// effect's settings.
 pub fn demo_show(m: &mut Main, show: &str) {
+    if show.contains("catsound") {
+        m.build.sound = m
+            .office
+            .map
+            .furniture
+            .iter()
+            .find_map(|f| Some((f.id.clone(), SoundSettings::of(f)?)));
+    }
     if show.contains("build") {
         let c = crate::demo::catalogs(&m.office);
         let b = &mut m.build;

@@ -72,6 +72,11 @@ struct Animation {
 /// Frames one animation may keep; beyond it every other frame goes (each shown twice as long).
 const ANIMATION_BYTES: usize = 16 << 20;
 const ANIMATION_FRAMES: usize = 24;
+/// A Floor picture over [`ANIMATION_BYTES`] gets smaller by this much at a time, down to this
+/// longer side, before it loses frames: a GIF a little blurred still moves as it should, one
+/// with frames dropped plays like a slideshow.
+const SHRINK_STEP: (u32, u32) = (3, 4);
+const MIN_SHRUNK_SIDE: u32 = 64;
 /// Picker previews (at most this many pixels across) keep fewer: a page holds dozens.
 const PREVIEW_SIDE: u32 = 200;
 const PREVIEW_FRAMES: usize = 10;
@@ -86,6 +91,11 @@ const MAX_GIF_CANVAS: u64 = 4096 * 4096;
 const MAX_GIF_PIXELS: u64 = 160 << 20;
 /// Browsers show GIF frames with no or a tiny delay for this long.
 const DEFAULT_FRAME_MS: u32 = 100;
+
+fn recent(at: &Cell<Option<Instant>>, now: Instant) -> bool {
+    at.get()
+        .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1))
+}
 
 /// Every animation runs on one clock, so a GIF shown twice plays in step.
 fn animation_clock() -> Instant {
@@ -112,6 +122,24 @@ impl Loaded {
     /// What to draw now: the current frame of an animation, the picture otherwise.
     fn frame(&self) -> &Handle {
         self.frame_at(Instant::now())
+    }
+
+    /// When the frame on show next changes, for a redraw just then; `None` for a still.
+    pub fn next_change(&self, now: Instant) -> Option<Instant> {
+        let a = self
+            .anim
+            .as_deref()
+            .filter(|a| a.total_ms > 0 && a.frames.len() > 1)?;
+        let t = now.saturating_duration_since(animation_clock()).as_millis() as u64 % a.total_ms;
+        let mut end = 0;
+        for (_, ms) in &a.frames {
+            end += u64::from(*ms);
+            if t < end {
+                break;
+            }
+        }
+        // `t` is rounded down, so this is at or just after the change.
+        Some(now + Duration::from_millis(end.max(t + 1) - t))
     }
 
     fn frame_at(&self, now: Instant) -> &Handle {
@@ -166,6 +194,9 @@ pub struct Images {
     loader: Loader,
     /// When an animation was last drawn or loaded: while recent, the app redraws for it.
     animated: Cell<Option<Instant>>,
+    /// When a Floor animation was last drawn: the Floor redraws for it by itself, at its
+    /// frames' own pace; the app only looks after its frames now and then.
+    floor_animated: Cell<Option<Instant>>,
     /// A stopped animation was drawn moving: [`Images::missing`] loads its frames again.
     reload: Cell<bool>,
     /// `KUMO_MEM_LOG` is set.
@@ -196,6 +227,7 @@ impl Images {
             avatar_corner: crate::look::AvatarLook::official().resolve().corner_pct(),
             retired_corners: Vec::new(),
             animated: Cell::new(None),
+            floor_animated: Cell::new(None),
             reload: Cell::new(false),
             loader: Loader {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -241,10 +273,21 @@ impl Images {
     /// animation's current frame, which keeps the GIF tick going ([`Images::animating`]).
     /// A stopped animation keeps the tick going too, so the next tick asks for its frames.
     pub fn moving<'a>(&self, l: &'a Loaded) -> &'a Handle {
+        self.drawn_moving(l, &self.animated)
+    }
+
+    /// As [`Images::moving`], for the Floor, which schedules its own redraws
+    /// ([`Loaded::next_change`]): it keeps only the slow tick going
+    /// ([`Images::floor_animating`]).
+    pub fn moving_on_floor<'a>(&self, l: &'a Loaded) -> &'a Handle {
+        self.drawn_moving(l, &self.floor_animated)
+    }
+
+    fn drawn_moving<'a>(&self, l: &'a Loaded, mark: &Cell<Option<Instant>>) -> &'a Handle {
         if l.is_animated() || l.stopped.is_some() {
             let now = Instant::now();
             l.drawn.set(now);
-            self.animated.set(Some(now));
+            mark.set(Some(now));
             if l.stopped.is_some() && l.over_budget.is_none() {
                 self.reload.set(true);
             }
@@ -265,9 +308,13 @@ impl Images {
 
     /// Whether an animation was on screen lately, so frames should keep coming.
     pub fn animating(&self, now: Instant) -> bool {
-        self.animated
-            .get()
-            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1))
+        recent(&self.animated, now)
+    }
+
+    /// Whether a Floor animation was on screen lately: its frames are looked after (loaded
+    /// again, or at another size after a zoom), though the Floor redraws by itself.
+    pub fn floor_animating(&self, now: Instant) -> bool {
+        recent(&self.floor_animated, now)
     }
 
     /// Keys not requested yet (or failed a while ago), now marked as loading. The caller turns
@@ -977,8 +1024,9 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
         Shape::Avatar { size, .. } => (size, size),
     };
     let keep = match shape {
-        Shape::Animated { w, h } if w.max(h) <= PREVIEW_SIDE => Some(PREVIEW_FRAMES),
-        Shape::Animated { .. } | Shape::Picture { .. } => Some(ANIMATION_FRAMES),
+        Shape::Animated { w, h } if w.max(h) <= PREVIEW_SIDE => Some(Keep::Frames(PREVIEW_FRAMES)),
+        Shape::Animated { .. } => Some(Keep::Frames(ANIMATION_FRAMES)),
+        Shape::Picture { .. } => Some(Keep::Every),
         Shape::Fit { .. } | Shape::Avatar { .. } | Shape::Video { .. } => None,
     };
     if let Some(keep) = keep
@@ -1049,10 +1097,27 @@ fn fit(img: image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
     }
 }
 
+/// How much of an animation is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// At most this many frames' worth at the drawn size: beyond it every other frame goes.
+    Frames(usize),
+    /// Every frame within [`ANIMATION_BYTES`]: the frames get smaller first (to
+    /// [`MIN_SHRUNK_SIDE`]), and only then does every other frame go.
+    Every,
+}
+
+/// The next smaller size for [`Keep::Every`], if it may still shrink.
+fn smaller((w, h): (u32, u32)) -> Option<(u32, u32)> {
+    let (n, d) = SHRINK_STEP;
+    let (sw, sh) = ((w * n / d).max(1), (h * n / d).max(1));
+    (sw.max(sh) >= MIN_SHRUNK_SIDE && (sw, sh) != (w, h)).then_some((sw, sh))
+}
+
 /// An animated GIF's frames, each shrunk as soon as it is decoded so the full-size frames never
-/// pile up, at most `keep` frames' worth. `None` for a single frame (drawn as a plain picture)
-/// or a broken file.
-fn animation(bytes: &[u8], w: u32, h: u32, keep: usize) -> Option<Loaded> {
+/// pile up, as much as `keep` allows. `None` for a single frame (drawn as a plain picture) or a
+/// broken file.
+fn animation(bytes: &[u8], w: u32, h: u32, keep: Keep) -> Option<Loaded> {
     use image::AnimationDecoder;
     use image::ImageDecoder;
     let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
@@ -1061,7 +1126,10 @@ fn animation(bytes: &[u8], w: u32, h: u32, keep: usize) -> Option<Loaded> {
     if canvas > MAX_GIF_CANVAS {
         return None;
     }
-    let cap = (w as usize * h as usize * 4 * keep).min(ANIMATION_BYTES);
+    let cap = match keep {
+        Keep::Frames(n) => (w as usize * h as usize * 4 * n).min(ANIMATION_BYTES),
+        Keep::Every => ANIMATION_BYTES,
+    };
     let mut frames: Vec<(image::RgbaImage, u32)> = Vec::new();
     let (mut bytes_kept, mut step, mut seen) = (0usize, 1usize, 0usize);
     let mut carried = 0u32;
@@ -1082,19 +1150,39 @@ fn animation(bytes: &[u8], w: u32, h: u32, keep: usize) -> Option<Loaded> {
             }
             continue;
         }
-        let img = fit(frame.into_buffer(), w, h);
+        let img = match frames.first().map(|(f, _)| f.dimensions()) {
+            // Once shrunk, later frames take the first one's size.
+            Some((fw, fh)) => {
+                let img = frame.into_buffer();
+                if img.dimensions() == (fw, fh) {
+                    img
+                } else {
+                    image::imageops::thumbnail(&img, fw, fh)
+                }
+            }
+            None => fit(frame.into_buffer(), w, h),
+        };
         bytes_kept += img.len();
         frames.push((img, ms.saturating_add(std::mem::take(&mut carried))));
-        if bytes_kept > cap && frames.len() > 1 {
-            let mut halved = Vec::with_capacity(frames.len() / 2 + 1);
-            let mut it = frames.into_iter();
-            while let Some((img, ms)) = it.next() {
-                let extra = it.next().map_or(0, |(_, m)| m);
-                halved.push((img, ms.saturating_add(extra)));
+        while bytes_kept > cap && frames.len() > 1 {
+            match smaller(frames[0].0.dimensions()).filter(|_| keep == Keep::Every) {
+                Some((sw, sh)) => {
+                    for (img, _) in &mut frames {
+                        *img = image::imageops::thumbnail(img, sw, sh);
+                    }
+                }
+                None => {
+                    let mut halved = Vec::with_capacity(frames.len() / 2 + 1);
+                    let mut it = frames.into_iter();
+                    while let Some((img, ms)) = it.next() {
+                        let extra = it.next().map_or(0, |(_, m)| m);
+                        halved.push((img, ms.saturating_add(extra)));
+                    }
+                    frames = halved;
+                    step *= 2;
+                }
             }
-            frames = halved;
             bytes_kept = frames.iter().map(|(i, _)| i.len()).sum();
-            step *= 2;
         }
     }
     if frames.len() < 2 {
@@ -1822,13 +1910,37 @@ mod tests {
     }
 
     #[test]
+    fn long_floor_gifs_keep_every_frame_smaller_rather_than_drop_frames() {
+        // 400 × 400 × 4 = 640 KB a frame: 60 frames are 38 MB, over the 16 MB cap.
+        let picture = prepare(&gif(400, 400, 60, 3), Shape::Picture { w: 400, h: 400 }).unwrap();
+        let (w, h) = picture.size();
+        let a = picture.anim.unwrap();
+        assert_eq!(a.frames.len(), 60, "every frame");
+        assert!(a.bytes <= ANIMATION_BYTES, "{} bytes", a.bytes);
+        assert!(w < 400 && w == h && w >= MIN_SHRUNK_SIDE, "{w} × {h}");
+        assert_eq!(a.total_ms, 60 * 30, "each at its own delay");
+    }
+
+    #[test]
+    fn the_floor_redraws_when_the_frame_changes() {
+        let moving = prepare(&gif(8, 8, 3, 5), Shape::Picture { w: 8, h: 8 }).unwrap();
+        let start = animation_clock();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(moving.next_change(at(10)), Some(at(50)));
+        assert_eq!(moving.next_change(at(50)), Some(at(100)));
+        assert_eq!(moving.next_change(at(149)), Some(at(150)), "then it loops");
+        let still = prepare(&png(8, 8), Shape::Picture { w: 8, h: 8 }).unwrap();
+        assert_eq!(still.next_change(at(10)), None);
+    }
+
+    #[test]
     fn huge_gif_canvases_are_not_composited() {
         // A header for a 5000 × 5000 canvas, no colour table, then the trailer.
         let mut bytes = b"GIF89a".to_vec();
         bytes.extend_from_slice(&5000u16.to_le_bytes());
         bytes.extend_from_slice(&5000u16.to_le_bytes());
         bytes.extend_from_slice(&[0, 0, 0, 0x3b]);
-        assert!(animation(&bytes, 480, 360, ANIMATION_FRAMES).is_none());
+        assert!(animation(&bytes, 480, 360, Keep::Frames(ANIMATION_FRAMES)).is_none());
     }
 
     fn file_at(dir: &std::path::Path, name: &str, len: usize, secs: u64) {

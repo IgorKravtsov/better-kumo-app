@@ -258,6 +258,11 @@ pub const ZONE_FILL: Color = color!(0xece8e1);
 pub const ZONE_EDGE: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.16);
 pub const ROOM_LABEL_BG: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.62);
 pub const INK: Color = color!(0x18181b);
+/// What lights up under the cursor on the Floor (furniture, Doors): the official app's white,
+/// laid over at a fraction.
+pub const MAP_HOVER: Color = Color::WHITE;
+/// The fog over what you cannot hear (the official app's black, at `FOG_ALPHA`).
+pub const MAP_FOG: Color = Color::BLACK;
 
 // ----- Geometry -----
 
