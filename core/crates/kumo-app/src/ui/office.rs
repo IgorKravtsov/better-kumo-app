@@ -1751,7 +1751,7 @@ pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
 }
 
 /// The shortcuts Kumo has, laid out like the official app's "Keyboard shortcuts" window.
-pub const SHORTCUTS: [(&str, &str); 16] = [
+pub const SHORTCUTS: [(&str, &str); 18] = [
     ("W A S D / arrows", "Walk"),
     ("+ / −", "Zoom in / out"),
     ("Scroll / two fingers", "Move the map"),
