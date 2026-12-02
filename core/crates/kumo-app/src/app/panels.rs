@@ -20,8 +20,9 @@ impl App {
                 let open = !m.people_panel.value();
                 m.people_panel.go_mut(open, Instant::now());
             }
-            Message::ToggleSection(section) if !m.collapsed.remove(&section) => {
-                m.collapsed.insert(section);
+            Message::ToggleSection(section) => {
+                self.settings.sidebar_collapsed.toggle(section);
+                self.settings.save(&backend.data_dir);
             }
             Message::ToggleStatus(anchor) => {
                 let open = !m.status_open() || m.status_anchor != anchor;

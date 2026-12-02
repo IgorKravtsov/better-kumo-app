@@ -182,6 +182,9 @@ pub struct Toast {
 pub enum Section {
     Channels,
     Direct,
+    /// Direct messages with people online now, inside `Direct`.
+    Online,
+    Offline,
 }
 
 pub use crate::chat_state::Thread;
@@ -278,7 +281,6 @@ pub struct Main {
     pub edit: Option<crate::composer::InlineEdit>,
     pub people_panel: Animation<bool>,
     pub thread_panel: Animation<bool>,
-    pub collapsed: HashSet<Section>,
     /// Where the camera glides to after a button press (zoom, center on me).
     pub camera_goal: Option<Camera>,
     // Chat
@@ -372,7 +374,6 @@ impl Main {
             status_note: None,
             people_panel: anim::toggle(false, anim::PANEL),
             thread_panel: anim::toggle(false, anim::PANEL),
-            collapsed: HashSet::new(),
             camera_goal: None,
             self_id: String::new(),
             connection: ConnectionState::Offline,

@@ -126,6 +126,8 @@ pub struct Settings {
     /// The newest reactions first (see `kumo_core::chat::emoji::remember`): the reaction
     /// picker's "Recently used".
     pub recent_reactions: Vec<String>,
+    /// The sidebar's groups you closed.
+    pub sidebar_collapsed: SidebarCollapsed,
 }
 
 impl Default for Settings {
@@ -171,7 +173,50 @@ impl Default for Settings {
             chat_width: crate::chat_state::DEFAULT_WIDTH,
             thread_width: crate::chat_state::DEFAULT_WIDTH,
             recent_reactions: Vec::new(),
+            sidebar_collapsed: SidebarCollapsed::default(),
             avatar: crate::look::AvatarLook::official(),
+        }
+    }
+}
+
+/// Which of the sidebar's conversation groups are closed; all open by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarCollapsed {
+    pub channels: bool,
+    pub direct: bool,
+    /// Direct messages with people online now.
+    pub online: bool,
+    pub offline: bool,
+}
+
+impl SidebarCollapsed {
+    pub fn get(&self, section: crate::app::Section) -> bool {
+        *self.slot(section)
+    }
+
+    pub fn toggle(&mut self, section: crate::app::Section) {
+        let slot = self.slot_mut(section);
+        *slot = !*slot;
+    }
+
+    fn slot(&self, section: crate::app::Section) -> &bool {
+        use crate::app::Section;
+        match section {
+            Section::Channels => &self.channels,
+            Section::Direct => &self.direct,
+            Section::Online => &self.online,
+            Section::Offline => &self.offline,
+        }
+    }
+
+    fn slot_mut(&mut self, section: crate::app::Section) -> &mut bool {
+        use crate::app::Section;
+        match section {
+            Section::Channels => &mut self.channels,
+            Section::Direct => &mut self.direct,
+            Section::Online => &mut self.online,
+            Section::Offline => &mut self.offline,
         }
     }
 }

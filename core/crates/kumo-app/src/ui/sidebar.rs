@@ -1,14 +1,19 @@
 //! The sidebar, after T3 Code's: the space on top, search, navigation, the conversation list in
 //! collapsible groups (T3's threads grouped by project), and you at the bottom.
 
+use std::collections::HashMap;
+
 use iced::widget::{Space, button, column, container, row, scrollable, svg, text, text_input};
 use iced::{Alignment, Color, Element, Length, Radians};
 use kumo_core::chat::{ChannelCategory, ChannelRow};
+use kumo_core::space::Person;
 use kumo_core::ws::Availability;
 
 use crate::app::{Anchor, App, Main, Message, Section};
 use crate::icons::{Icon, icon};
+use crate::settings::SidebarCollapsed;
 use crate::theme;
+use crate::ui::motion::{fade, reveal};
 use crate::ui::widgets::{avatar, avatar_with_status, badge, dot, hline, muted, subtle};
 
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
@@ -63,20 +68,31 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         .into_iter()
         .partition(|c| c.category() == ChannelCategory::Channel);
 
+    let shut = &app.settings.sidebar_collapsed;
     let mut list = column![].spacing(1).padding([0, 8]);
-    list = list.push(group(m, Section::Channels, "Channels", rooms.len()));
-    if !m.collapsed.contains(&Section::Channels) {
-        for c in rooms {
-            list = list.push(conversation(app, m, c));
-        }
-    }
+    list = list.push(group(
+        shut,
+        Section::Channels,
+        "Channels".into(),
+        Some(rooms.len()),
+    ));
+    list = list.push(reveal(
+        !shut.get(Section::Channels),
+        column(
+            rooms
+                .into_iter()
+                .map(|c| conversation(app, m, c, None, false)),
+        )
+        .spacing(1),
+    ));
     list = list.push(Space::new().height(8));
-    list = list.push(group(m, Section::Direct, "Direct messages", people.len()));
-    if !m.collapsed.contains(&Section::Direct) {
-        for c in people {
-            list = list.push(conversation(app, m, c));
-        }
-    }
+    list = list.push(group(
+        shut,
+        Section::Direct,
+        "Direct messages".into(),
+        Some(people.len()),
+    ));
+    list = list.push(reveal(!shut.get(Section::Direct), direct(app, m, people)));
 
     column![
         header,
@@ -94,8 +110,87 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     .into()
 }
 
-fn group<'a>(m: &Main, section: Section, title: &'a str, count: usize) -> Element<'a, Message> {
-    let open = !m.collapsed.contains(&section);
+/// The direct and group messages: people online now first, then the rest, faded; each in its
+/// own group. While the census is unknown (the office not connected), one list as before.
+fn direct<'a>(app: &'a App, m: &'a Main, people: Vec<&'a ChannelRow>) -> Element<'a, Message> {
+    let shut = &app.settings.sidebar_collapsed;
+    let known = m.office.connected;
+    let census: HashMap<&str, &Person> = m
+        .office
+        .people
+        .values()
+        .filter(|p| !p.pending && !p.uid.is_empty())
+        .map(|p| (p.uid.as_str(), p))
+        .collect();
+    let (here, gone) = by_presence(people, &m.self_id, |id| !known || census.contains_key(id));
+    let availability = |c: &ChannelRow| {
+        if !known || c.category() != ChannelCategory::Direct {
+            return None;
+        }
+        let id = c
+            .members
+            .iter()
+            .find(|x| x.user_id != m.self_id)
+            .map_or(m.self_id.as_str(), |x| x.user_id.as_str());
+        census.get(id).map(|p| p.availability.as_str())
+    };
+    let header = |section, title: &str, count: usize| -> Element<'a, Message> {
+        if known {
+            group(shut, section, format!("{title} · {count}"), None)
+        } else {
+            Space::new().into()
+        }
+    };
+    let gone_count = gone.len();
+    column![
+        header(Section::Online, "Online", here.len()),
+        reveal(
+            !known || !shut.get(Section::Online),
+            column(
+                here.into_iter()
+                    .map(|c| conversation(app, m, c, availability(c), false))
+            )
+            .spacing(1),
+        ),
+        header(Section::Offline, "Offline", gone_count),
+        reveal(
+            known && !shut.get(Section::Offline),
+            column(
+                gone.into_iter()
+                    .map(|c| conversation(app, m, c, None, true))
+            )
+            .spacing(1),
+        ),
+    ]
+    .spacing(1)
+    .into()
+}
+
+/// Splits direct and group messages into those with someone online now (`online` says who is,
+/// by user id) and the rest, each in the order given. A group is online when any other member
+/// is; your own notes (only you in it) always are.
+fn by_presence<'a>(
+    rows: Vec<&'a ChannelRow>,
+    self_id: &str,
+    online: impl Fn(&str) -> bool,
+) -> (Vec<&'a ChannelRow>, Vec<&'a ChannelRow>) {
+    rows.into_iter().partition(|c| {
+        let mut others = c.members.iter().filter(|x| x.user_id != self_id).peekable();
+        match others.peek() {
+            None => c.members.iter().any(|x| x.user_id == self_id),
+            Some(_) => others.any(|x| online(&x.user_id)),
+        }
+    })
+}
+
+/// A group's header with its chevron; `count` on the right when given.
+fn group<'a>(
+    shut: &SidebarCollapsed,
+    section: Section,
+    title: String,
+    count: Option<usize>,
+) -> Element<'a, Message> {
+    let open = !shut.get(section);
     button(
         row![
             svg(Icon::ChevronDown.handle())
@@ -112,8 +207,8 @@ fn group<'a>(m: &Main, section: Section, title: &'a str, count: usize) -> Elemen
                 .font(theme::MEDIUM)
                 .color(theme::t().subtle)
                 .width(Length::Fill),
-            subtle(count.to_string()),
         ]
+        .push(count.map(|n| subtle(n.to_string())))
         .spacing(6)
         .align_y(Alignment::Center),
     )
@@ -124,8 +219,39 @@ fn group<'a>(m: &Main, section: Section, title: &'a str, count: usize) -> Elemen
     .into()
 }
 
-fn conversation<'a>(app: &'a App, m: &'a Main, c: &'a ChannelRow) -> Element<'a, Message> {
+/// A conversation's row; `availability` adds a status dot to the avatar, `offline` fades the
+/// avatar and name (not the unread badge).
+fn conversation<'a>(
+    app: &'a App,
+    m: &'a Main,
+    c: &'a ChannelRow,
+    availability: Option<&str>,
+    offline: bool,
+) -> Element<'a, Message> {
     let selected = m.conversation.value() && m.open.as_deref() == Some(c.url.as_str());
+    let a = if offline { theme::OFFLINE_OPACITY } else { 1.0 };
+    let (lead, name) = theme::with_fade(a, || lead_and_name(app, m, c, availability, selected));
+    let mut r = row![fade(a, lead), fade(a, name)]
+        .spacing(10)
+        .align_y(Alignment::Center);
+    if c.unread > 0 {
+        r = r.push(badge(c.unread, c.mentions > 0));
+    }
+    button(r)
+        .width(Length::Fill)
+        .padding([6, 10])
+        .style(theme::row(selected))
+        .on_press(Message::OpenChannel(c.url.clone()))
+        .into()
+}
+
+fn lead_and_name<'a>(
+    app: &'a App,
+    m: &'a Main,
+    c: &'a ChannelRow,
+    availability: Option<&str>,
+    selected: bool,
+) -> (Element<'a, Message>, Element<'a, Message>) {
     let unread = c.unread > 0;
     let lead: Element<_> = match c.category() {
         ChannelCategory::Channel => container(icon(
@@ -142,12 +268,11 @@ fn conversation<'a>(app: &'a App, m: &'a Main, c: &'a ChannelRow) -> Element<'a,
         .into(),
         _ => {
             let other = c.members.iter().find(|x| x.user_id != m.self_id);
-            avatar(
-                &app.images,
-                other.map_or("", |o| o.profile_url.as_str()),
-                &c.title,
-                20.0,
-            )
+            let url = other.map_or("", |o| o.profile_url.as_str());
+            match availability {
+                Some(a) => avatar_with_status(&app.images, url, &c.title, a, 20.0, theme::t().card),
+                None => avatar(&app.images, url, &c.title, 20.0),
+            }
         }
     };
     let name = text(&c.title)
@@ -160,16 +285,7 @@ fn conversation<'a>(app: &'a App, m: &'a Main, c: &'a ChannelRow) -> Element<'a,
         })
         .width(Length::Fill)
         .wrapping(text::Wrapping::None);
-    let mut r = row![lead, name].spacing(10).align_y(Alignment::Center);
-    if unread {
-        r = r.push(badge(c.unread, c.mentions > 0));
-    }
-    button(r)
-        .width(Length::Fill)
-        .padding([6, 10])
-        .style(theme::row(selected))
-        .on_press(Message::OpenChannel(c.url.clone()))
-        .into()
+    (lead, name.into())
 }
 
 fn footer<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
@@ -354,4 +470,69 @@ pub fn search_field<'a>(
         ..container::Style::default()
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use kumo_core::chat::MemberRow;
+
+    use super::*;
+
+    fn dm(url: &str, kind: &str, members: &[&str]) -> ChannelRow {
+        ChannelRow {
+            url: url.into(),
+            custom_type: kind.into(),
+            raw_name: String::new(),
+            title: url.into(),
+            cover_url: String::new(),
+            member_count: members.len() as u64,
+            unread: 0,
+            mentions: 0,
+            frozen: false,
+            last_message_id: 0,
+            last_message_at: 0,
+            last_message_text: String::new(),
+            last_sender_name: String::new(),
+            members: members
+                .iter()
+                .map(|id| MemberRow {
+                    user_id: (*id).into(),
+                    nickname: (*id).into(),
+                    profile_url: String::new(),
+                    is_online: false,
+                })
+                .collect(),
+        }
+    }
+
+    fn urls(rows: &[&ChannelRow]) -> Vec<String> {
+        rows.iter().map(|c| c.url.clone()).collect()
+    }
+
+    #[test]
+    fn online_first_in_their_order_offline_after() {
+        let rows = [
+            dm("ann", "user", &["me", "ann"]),
+            dm("bo", "user", &["me", "bo"]),
+            dm("cy", "user", &["me", "cy"]),
+            dm("dee", "user", &["me", "dee"]),
+        ];
+        let (on, off) = by_presence(rows.iter().collect(), "me", |id| id == "cy" || id == "ann");
+        assert_eq!(urls(&on), ["ann", "cy"]);
+        assert_eq!(urls(&off), ["bo", "dee"]);
+    }
+
+    #[test]
+    fn a_group_is_online_when_anyone_else_is_and_your_notes_always_are() {
+        let rows = [
+            dm("group-on", "group_dms", &["me", "bo", "cy"]),
+            dm("group-off", "group_dms", &["me", "bo", "dee"]),
+            dm("notes", "user", &["me"]),
+            dm("unknown", "user", &[]),
+        ];
+        // You being online does not make a group with others in it online.
+        let (on, off) = by_presence(rows.iter().collect(), "me", |id| id == "cy" || id == "me");
+        assert_eq!(urls(&on), ["group-on", "notes"]);
+        assert_eq!(urls(&off), ["group-off", "unknown"]);
+    }
 }

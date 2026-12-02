@@ -33,6 +33,9 @@ pub const TEXT_SM: f32 = 12.0;
 pub const TEXT_XS: f32 = 11.0;
 pub const TITLE: f32 = 14.0;
 
+/// How opaque rows of people who are offline are (the sidebar's direct messages).
+pub const OFFLINE_OPACITY: f32 = 0.45;
+
 // ----- Palettes -----
 
 #[derive(Debug, Clone, Copy, PartialEq)]
