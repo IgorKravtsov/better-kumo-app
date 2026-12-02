@@ -44,6 +44,14 @@ fn walk_log() -> bool {
     *ON
 }
 
+/// `KUMO_START_FLOOR=<Floor name>`: enter that Floor instead of the home spot (for test copies
+/// of Kumo kept away from colleagues).
+fn start_floor() -> Option<String> {
+    std::env::var("KUMO_START_FLOOR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
 /// The longest a Floor waits for its pictures before it shows anyway.
 const FLOOR_WAIT: Duration = Duration::from_secs(4);
 const TOAST_TTL: Duration = Duration::from_secs(6);
@@ -2754,8 +2762,17 @@ impl App {
                     // Enter the office as the web client does: the last Floor after a
                     // reconnect, else the home spot, else the first Floor.
                     let uid = m.office.self_uid.clone().unwrap_or_default();
-                    let target = match &m.last_floor {
-                        Some(f) if m.office.map.floors.iter().any(|x| &x.id == f) => {
+                    let start = start_floor().and_then(|name| {
+                        m.office
+                            .map
+                            .floors
+                            .iter()
+                            .find(|f| f.name.eq_ignore_ascii_case(&name))
+                            .map(|f| f.id.clone())
+                    });
+                    let target = match (&m.last_floor, start) {
+                        (_, Some(f)) => Some((f, None)),
+                        (Some(f), None) if m.office.map.floors.iter().any(|x| &x.id == f) => {
                             Some((f.clone(), None))
                         }
                         _ => m.office.map.entry_point(&uid),
