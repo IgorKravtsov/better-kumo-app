@@ -12,6 +12,7 @@
 //!   ([`WebRtcEngine::push_camera_frame`]).
 //! - Screen: libwebrtc's desktop capturer.
 //! - Audio taps: remote audio as PCM while someone asks ([`AudioTap`]).
+//! - Audio levels: the microphone's and each remote track's, from libwebrtc's stats.
 
 mod tap;
 
@@ -19,7 +20,7 @@ pub use tap::AudioTap;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -29,7 +30,7 @@ use libwebrtc::desktop_capturer::{
 };
 use libwebrtc::media_stream_track::MediaStreamTrack;
 use libwebrtc::peer_connection::{
-    AnswerOptions, OfferOptions, PeerConnection as RtcPeerConnection,
+    AnswerOptions, OfferOptions, PeerConnection as RtcPeerConnection, PeerConnectionState,
 };
 use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use libwebrtc::peer_connection_factory::{
@@ -47,8 +48,8 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
 use webrtc_engine::{
-    Direction, Error, IceConfig, LocalSource, MediaEngine, MediaKind, PacketCounts, PeerConnection,
-    Result, RtpEncodingParameters, SdpType,
+    AudioLevels, Direction, Error, IceConfig, LocalSource, MediaEngine, MediaKind, PacketCounts,
+    PeerConnection, RemoteAudioLevel, Result, RtpEncodingParameters, SdpType,
 };
 
 fn engine_err(e: impl std::fmt::Debug) -> Error {
@@ -164,6 +165,9 @@ pub struct WebRtcEngine {
     /// Remote audio tracks by `(peer, media tag)`, to turn people up or down.
     remote_audio: Mutex<HashMap<(String, String), RtcAudioTrack>>,
     audio_rules: Mutex<AudioRules>,
+    /// The connections made here, for their audio levels; each lives while its [`WebRtcPc`]
+    /// holds the token.
+    pcs: Mutex<Vec<(Weak<()>, RtcPeerConnection)>>,
 }
 
 /// Whom you hear among the people you are subscribed to.
@@ -213,6 +217,7 @@ impl WebRtcEngine {
             screen_choice: Mutex::default(),
             remote_audio: Mutex::default(),
             audio_rules: Mutex::default(),
+            pcs: Mutex::default(),
         })
     }
 
@@ -587,10 +592,16 @@ impl MediaEngine for WebRtcEngine {
             .factory
             .create_peer_connection(config)
             .map_err(engine_err)?;
+        let alive = Arc::new(());
+        self.pcs
+            .lock()
+            .expect("pcs")
+            .push((Arc::downgrade(&alive), pc.clone()));
         Ok(WebRtcPc {
             pc,
             senders: Mutex::default(),
             local: Mutex::default(),
+            _alive: alive,
         })
     }
 
@@ -720,6 +731,42 @@ impl MediaEngine for WebRtcEngine {
             v.task.abort();
         }
     }
+
+    async fn audio_levels(&self) -> Option<AudioLevels> {
+        let microphones: HashSet<String> = self
+            .local
+            .lock()
+            .expect("local")
+            .iter()
+            .filter(|(_, t)| t.source == LocalSource::Microphone && t.enabled)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let remote: Vec<((String, String), String)> = self
+            .remote_audio
+            .lock()
+            .expect("remote audio")
+            .iter()
+            .map(|(key, track)| (key.clone(), track.id()))
+            .collect();
+        let pcs: Vec<RtcPeerConnection> = {
+            let mut pcs = self.pcs.lock().expect("pcs");
+            pcs.retain(|(alive, pc)| {
+                alive.strong_count() > 0 && pc.connection_state() != PeerConnectionState::Closed
+            });
+            pcs.iter().map(|(_, pc)| pc.clone()).collect()
+        };
+        let mut stats = Vec::new();
+        // Nothing to hear and the microphone off: no need to collect every connection's stats.
+        if !microphones.is_empty() || !remote.is_empty() {
+            for pc in pcs {
+                if let Ok(s) = pc.get_stats().await {
+                    stats.extend(s);
+                }
+            }
+        }
+        let rules = self.audio_rules.lock().expect("audio rules").clone();
+        Some(levels_of(&stats, &microphones, &remote, &rules))
+    }
 }
 
 /// One mediasoup transport's RTCPeerConnection.
@@ -729,6 +776,8 @@ pub struct WebRtcPc {
     /// The last description we set: this binding only exposes the *current* local
     /// description, which is empty while an offer is pending.
     local: Mutex<Option<String>>,
+    /// Keeps the connection in the engine's list ([`MediaEngine::audio_levels`]).
+    _alive: Arc<()>,
 }
 
 fn rtc_sdp_type(kind: SdpType) -> RtcSdpType {
@@ -919,6 +968,49 @@ fn sum_packets(stats: &[RtcStats]) -> PacketCounts {
     c
 }
 
+/// The microphone's level (its `media-source`, while one of `microphones` is on) and each
+/// remote audio track's (`inbound-rtp` by track id); 0 for tracks the rules keep silent.
+fn levels_of(
+    stats: &[RtcStats],
+    microphones: &HashSet<String>,
+    remote: &[((String, String), String)],
+    rules: &AudioRules,
+) -> AudioLevels {
+    let mut microphone = 0f64;
+    let mut inbound: HashMap<&str, f64> = HashMap::new();
+    for s in stats {
+        match s {
+            RtcStats::MediaSource(s)
+                if s.source.kind == "audio" && microphones.contains(&s.source.track_identifier) =>
+            {
+                microphone = microphone.max(s.audio.audio_level);
+            }
+            RtcStats::InboundRtp(s) => {
+                let level = inbound
+                    .entry(s.inbound.track_identifier.as_str())
+                    .or_default();
+                *level = level.max(s.inbound.audio_level);
+            }
+            _ => {}
+        }
+    }
+    AudioLevels {
+        microphone: microphone as f32,
+        remote: remote
+            .iter()
+            .map(|((peer, tag), track)| RemoteAudioLevel {
+                peer_id: peer.clone(),
+                media_tag: tag.clone(),
+                level: if rules.audible(peer) {
+                    inbound.get(track.as_str()).copied().unwrap_or_default() as f32
+                } else {
+                    0.0
+                },
+            })
+            .collect(),
+    }
+}
+
 /// `MediaKind` of a libwebrtc track.
 pub fn track_kind(track: &MediaStreamTrack) -> MediaKind {
     match track {
@@ -930,7 +1022,9 @@ pub fn track_kind(track: &MediaStreamTrack) -> MediaKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libwebrtc::stats::{InboundRtpStats, OutboundRtpStats, RemoteInboundRtpStats};
+    use libwebrtc::stats::{
+        InboundRtpStats, MediaSourceStats, OutboundRtpStats, RemoteInboundRtpStats,
+    };
 
     #[test]
     fn packet_counts_add_up_every_stream() {
@@ -970,5 +1064,56 @@ mod tests {
         rules.muted_groups.insert("agora:camera:".into());
         assert!(!rules.audible("agora:camera:42"));
         assert!(rules.audible("agora:screen:42") && rules.audible("daily-peer"));
+    }
+
+    #[test]
+    fn levels_come_from_the_microphone_on_and_the_tracks_heard() {
+        let inbound = |track: &str, level: f64| {
+            let mut s = InboundRtpStats::default();
+            s.inbound.track_identifier = track.into();
+            s.inbound.audio_level = level;
+            RtcStats::InboundRtp(s)
+        };
+        let source = |track: &str, level: f64| {
+            let mut s = MediaSourceStats::default();
+            s.source.track_identifier = track.into();
+            s.source.kind = "audio".into();
+            s.audio.audio_level = level;
+            RtcStats::MediaSource(s)
+        };
+        let stats = vec![
+            inbound("t1", 0.3),
+            inbound("t2", 0.4),
+            source("microphone-0", 0.5),
+            source("microphone-1", 0.9),
+        ];
+        let remote = vec![
+            (
+                ("amy".to_string(), "cam-audio".to_string()),
+                "t1".to_string(),
+            ),
+            (
+                ("bo".to_string(), "cam-audio".to_string()),
+                "t2".to_string(),
+            ),
+            (
+                ("cy".to_string(), "cam-audio".to_string()),
+                "t3".to_string(),
+            ),
+        ];
+        let mut rules = AudioRules::default();
+        rules.silenced.insert("bo".into());
+        let microphones = HashSet::from(["microphone-0".to_string()]);
+        let levels = levels_of(&stats, &microphones, &remote, &rules);
+        assert_eq!(levels.microphone, 0.5);
+        let heard: Vec<(&str, f32)> = levels
+            .remote
+            .iter()
+            .map(|l| (l.peer_id.as_str(), l.level))
+            .collect();
+        assert_eq!(heard, [("amy", 0.3), ("bo", 0.0), ("cy", 0.0)]);
+        // A microphone that is off reads silent.
+        let off = levels_of(&stats, &HashSet::new(), &remote, &rules);
+        assert_eq!(off.microphone, 0.0);
     }
 }

@@ -92,6 +92,24 @@ pub struct PacketCounts {
     pub remote_lost: i64,
 }
 
+/// How loud the audio is now (WebRTC's `audioLevel` stats: 0..1, linear, the peak of the
+/// last moments), for showing who speaks without decoding anything twice.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioLevels {
+    /// The microphone, while an open microphone track is on; 0 otherwise.
+    pub microphone: f32,
+    /// Each remote audio track, as [`MediaEngine::remote_track_added`] named it. Tracks the
+    /// engine plays silently (turned down to nothing) read 0.
+    pub remote: Vec<RemoteAudioLevel>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteAudioLevel {
+    pub peer_id: String,
+    pub media_tag: String,
+    pub level: f32,
+}
+
 /// A local media source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum LocalSource {
@@ -132,6 +150,11 @@ pub trait MediaEngine: Send + Sync + 'static {
         track: <Self::Pc as PeerConnection>::RemoteTrack,
     );
     fn remote_track_removed(&self, peer_id: &str, media_tag: &str);
+    /// The audio levels of every connection on the engine; `None` when the engine cannot
+    /// measure them.
+    fn audio_levels(&self) -> impl Future<Output = Option<AudioLevels>> + Send {
+        async { None }
+    }
 }
 
 /// Placeholder engine for signalling-only calls.

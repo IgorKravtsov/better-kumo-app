@@ -262,7 +262,9 @@ milestone is usable on its own.
 - [x] Volume by distance outside rooms (the web client's is all or nothing: full volume in earshot, none while
       Sound is off or for a camera Broadcast's presenters); mute on room enter (`muteOnEnter`, done by the server
       with `hostMute`; Kumo turns the mic off and says which room did it).
-- [x] Video in avatars (yours and others', 160 px squares), a ring on whoever speaks.
+- [x] Video in avatars (yours and others', 160 px squares), a ring on whoever speaks: everyone we hear and
+      ourselves with the mic on, at once, from libwebrtc's audio levels (`kumo_core::call::Speech`; Daily's
+      server-side active speaker only where levels are not measured).
 - [x] A call bar: the official app's Picture-in-Picture as the dock's Pop-out (an always-on-top window with the
       call's tiles, Camera, Mic and Sound). Gallery in the dock.
 - [x] Pinned users: first in the gallery, larger, in pin order (local, as in the web client).

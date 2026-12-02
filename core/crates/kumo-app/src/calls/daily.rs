@@ -1,6 +1,6 @@
 //! [`kumo_core::call::MediaPort`] over the Daily client ([`DailyCall`]): what the call state
 //! machine drives. Kumospace's settings go in here (simulcast layers, the recording layout) and
-//! the call's raw stats come out as the official client's network quality.
+//! the call's raw stats come out as the official client's network quality and as who speaks.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -11,10 +11,12 @@ use daily_sfu::roster::Participant;
 use daily_sfu::signal::proto::tags;
 use kumo_core::call::{
     AudioLevel, MediaJoin, MediaParticipant, MediaPort, MediaSink, NETWORK_SAMPLE_EVERY,
-    NetworkMeter, NetworkQuality, PacketCounts,
+    NetworkMeter, NetworkQuality, PacketCounts, SPEECH_SAMPLE_EVERY, Speech,
 };
 use tokio::runtime::Handle;
-use webrtc_engine::{MediaEngine, RtpEncodingParameters};
+use tokio::time::MissedTickBehavior;
+use web_time::Instant;
+use webrtc_engine::{AudioLevels, MediaEngine, RtpEncodingParameters};
 
 #[derive(Default)]
 struct Slot {
@@ -98,6 +100,26 @@ impl Network {
     }
 }
 
+/// Each participant's level as we hear them: the microphone for us, the camera's audio for
+/// the others (only those we are subscribed to have a track, i.e. the people in earshot).
+fn heard_levels(levels: &AudioLevels, local: Option<&str>, ids: &[String]) -> Vec<(String, f32)> {
+    let mut heard: HashMap<&str, f32> = HashMap::new();
+    for l in levels
+        .remote
+        .iter()
+        .filter(|l| l.media_tag == tags::CAM_AUDIO)
+    {
+        let level = heard.entry(l.peer_id.as_str()).or_default();
+        *level = level.max(l.level);
+    }
+    if let Some(local) = local {
+        heard.insert(local, levels.microphone);
+    }
+    ids.iter()
+        .filter_map(|id| heard.get(id.as_str()).map(|l| (id.clone(), *l)))
+        .collect()
+}
+
 impl<E: MediaEngine> DailyMedia<E> {
     /// `engine: None` joins signalling and the SFU without media (participants only).
     pub fn new(runtime: Handle, http: reqwest::Client, engine: Option<Arc<E>>) -> Self {
@@ -175,7 +197,7 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
         let (engine, http, slots) = (self.engine.clone(), self.http.clone(), self.slots.clone());
         let recordings = self.recordings.clone();
         self.runtime.spawn(async move {
-            let (call, mut events) = match DailyCall::join(options, engine, http).await {
+            let (call, mut events) = match DailyCall::join(options, engine.clone(), http).await {
                 Ok(joined) => joined,
                 Err(e) => {
                     slots.lock().expect("slots").remove(&attempt);
@@ -199,14 +221,40 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
                 slot.call = Some(call);
             }
             let mut ids: Vec<String> = Vec::new();
+            let mut local: Option<String> = None;
             let mut network = Network::default();
-            while let Some(event) = events.recv().await {
+            let mut speech = Speech::default();
+            // Daily's active speaker (one person, late) stands in until levels are measured here.
+            let mut measured = false;
+            let mut sample = tokio::time::interval(SPEECH_SAMPLE_EVERY);
+            sample.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                let event = tokio::select! {
+                    event = events.recv() => match event {
+                        Some(event) => event,
+                        None => break,
+                    },
+                    _ = sample.tick(), if engine.is_some() => {
+                        let Some(engine) = &engine else { continue };
+                        let Some(levels) = engine.audio_levels().await else {
+                            continue;
+                        };
+                        measured = true;
+                        let heard = heard_levels(&levels, local.as_deref(), &ids);
+                        if let Some(changed) = speech.sample(heard, Instant::now()) {
+                            sink.audio_levels(changed);
+                        }
+                        continue;
+                    }
+                };
                 match event {
                     CallEvent::Joined { .. } => sink.joined(),
                     CallEvent::Participants(ps) => {
                         ids = ps.iter().map(|p| p.id.clone()).collect();
+                        local = ps.iter().find(|p| p.is_local).map(|p| p.id.clone());
                         sink.participants(ps.iter().map(media_participant).collect());
                     }
+                    CallEvent::ActiveSpeaker { .. } if measured => {}
                     CallEvent::ActiveSpeaker { peer_id, volume } => sink.audio_levels(
                         ids.iter()
                             .map(|id| AudioLevel {
@@ -298,6 +346,33 @@ mod tests {
         assert_eq!(n.sample(counts(384, 16), 0), Some(NetworkQuality::VeryLow));
         // New transports count from zero: a baseline, not a drop of every packet.
         assert_eq!(n.sample(counts(0, 0), 1), Some(NetworkQuality::Good));
+    }
+
+    #[test]
+    fn levels_are_the_microphone_for_us_and_the_camera_audio_for_others_in_the_call() {
+        let remote = |peer: &str, tag: &str, level| webrtc_engine::RemoteAudioLevel {
+            peer_id: peer.into(),
+            media_tag: tag.into(),
+            level,
+        };
+        let levels = AudioLevels {
+            microphone: 0.4,
+            remote: vec![
+                remote("amy", tags::CAM_AUDIO, 0.3),
+                remote("amy", tags::SCREEN_AUDIO, 0.9),
+                remote("bo", tags::SCREEN_AUDIO, 0.9),
+                remote("agora:camera:7", tags::CAM_AUDIO, 0.9),
+            ],
+        };
+        let ids: Vec<String> = ["me", "amy", "bo", "cy"].map(String::from).to_vec();
+        assert_eq!(
+            heard_levels(&levels, Some("me"), &ids),
+            [("me".to_string(), 0.4), ("amy".to_string(), 0.3)]
+        );
+        assert_eq!(
+            heard_levels(&levels, None, &ids),
+            [("amy".to_string(), 0.3)]
+        );
     }
 
     #[test]

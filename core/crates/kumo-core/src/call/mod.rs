@@ -3,6 +3,7 @@ mod network;
 mod ports;
 mod relay_source;
 mod session;
+mod speech;
 mod types;
 
 pub use machine::{
@@ -13,6 +14,7 @@ pub use network::{NETWORK_SAMPLE_EVERY, NetworkMeter, NetworkQuality, PacketCoun
 pub use ports::{CallChanges, CallPorts, MediaPort, MediaSink, OfficeCallSource, RelayCalls};
 pub use relay_source::RelayCallSource;
 pub use session::CallSession;
+pub use speech::{SPEECH_HOLD, SPEECH_KEEP, SPEECH_SAMPLE_EVERY, SPEECH_START, Speech};
 pub use types::{
     AudioLevel, CallFailure, CallPhase, CallSource, CallTile, CallView, CallZone, Credentials,
     Grant, HandoffFailure, Mate, MediaEvent, MediaParticipant, RenewOutcome, is_token_problem,
