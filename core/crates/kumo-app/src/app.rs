@@ -269,6 +269,9 @@ pub struct Main {
     pub settings_dialog: Animation<bool>,
     pub status_anchor: Anchor,
     pub map_menu: Option<MapMenu>,
+    /// The reactions menu's emoji search and group (see `ui::reactions`).
+    pub emote_query: String,
+    pub emote_group: usize,
     // Office
     pub office: SpaceState,
     pub camera: Camera,
@@ -359,6 +362,8 @@ impl Main {
             settings_dialog: anim::toggle(false, anim::QUICK),
             status_anchor: Anchor::Sidebar,
             map_menu: None,
+            emote_query: String::new(),
+            emote_group: 0,
             office: SpaceState::default(),
             camera: Camera {
                 zoom,
@@ -519,6 +524,23 @@ impl Main {
         self.status_menu.value()
     }
 
+    /// A popover of the map is open: the status menu over the dock, the floors list, the
+    /// reactions menu or the screen-share picker. A click anywhere else closes it.
+    pub fn map_popover_open(&self) -> bool {
+        self.map_menu.is_some()
+            || (self.status_open() && self.status_anchor == Anchor::Dock)
+            || self.share_picker.is_some()
+    }
+
+    /// Closes every popover (a click outside, or Escape).
+    pub fn close_menus(&mut self, now: Instant) {
+        if self.status_open() {
+            self.status_menu.go_mut(false, now);
+        }
+        self.map_menu = None;
+        self.share_picker = None;
+    }
+
     pub fn unread_total(&self) -> u64 {
         self.channels.iter().map(|c| c.unread).sum()
     }
@@ -672,6 +694,10 @@ pub enum Message {
     SetStatus(Availability),
     StatusNote(String),
     Emote(String),
+    EmoteQuery(String),
+    EmoteGroup(usize),
+    /// A click outside the open popover.
+    CloseMenus,
     Side(SideTab),
     SessionDraft(String),
     SessionPublic(bool),
@@ -763,6 +789,7 @@ pub enum SettingKey {
     DoubleClickWalk,
     Shortcuts,
     MiniMap,
+    PlaceCard,
     Sounds,
     SoundDirect,
     SoundMentions,
@@ -991,6 +1018,12 @@ impl App {
                 self.settings.show_minimap = true;
             }
             main.shortcuts_open = show.contains("shortcuts");
+            if show.contains("reactions") {
+                main.map_menu = Some(MapMenu::Reactions);
+            }
+            if show.contains("whereabouts") {
+                self.settings.show_place = true;
+            }
             if show.contains("password") {
                 main.password = Some(PasswordPrompt {
                     floor: String::new(),
@@ -2071,6 +2104,7 @@ impl App {
                     SettingKey::DoubleClickWalk => &mut s.double_click_to_walk,
                     SettingKey::Shortcuts => &mut s.keyboard_shortcuts,
                     SettingKey::MiniMap => &mut s.show_minimap,
+                    SettingKey::PlaceCard => &mut s.show_place,
                     SettingKey::Sounds => &mut s.sounds,
                     SettingKey::SoundDirect => &mut s.sound_direct,
                     SettingKey::SoundMentions => &mut s.sound_mentions,
@@ -2790,11 +2824,7 @@ impl App {
                     m.selected_person = None;
                     m.shown = None;
                     m.shortcuts_open = false;
-                    let now = Instant::now();
-                    if m.status_open() {
-                        m.status_menu.go_mut(false, now);
-                    }
-                    m.map_menu = None;
+                    m.close_menus(Instant::now());
                     return Task::none();
                 }
                 if let Some(d) = direction(&key)
@@ -3236,6 +3266,9 @@ impl App {
                 } else {
                     Some(menu)
                 };
+                if m.map_menu == Some(MapMenu::Reactions) {
+                    m.emote_query.clear();
+                }
             }
             Message::StatusNote(s) => m.status_message = s,
             Message::SetStatus(availability) => {
@@ -3247,6 +3280,12 @@ impl App {
                 m.status_menu.go_mut(false, Instant::now());
             }
             Message::Emote(emoji) => backend.send(ClientOp::Emote { emoji }),
+            Message::EmoteQuery(q) => m.emote_query = q,
+            Message::EmoteGroup(i) => {
+                m.emote_group = i;
+                m.emote_query.clear();
+            }
+            Message::CloseMenus => m.close_menus(Instant::now()),
             Message::Side(side) => m.side = side,
             Message::SessionDraft(s) => m.session_draft = s,
             Message::SessionPublic(public) => m.session_public = public,
@@ -3744,6 +3783,40 @@ fn search_gifs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_outside_or_escape_closes_every_popover() {
+        let space = SpaceRef {
+            name: "acme".into(),
+            uid: "u1".into(),
+            display_name: "Acme".into(),
+            guest: None,
+        };
+        let mut m = Main::new(space, 0.5);
+        assert!(!m.map_popover_open());
+        let now = Instant::now();
+        for open in [
+            |m: &mut Main, _| m.map_menu = Some(MapMenu::Reactions),
+            |m: &mut Main, _| m.map_menu = Some(MapMenu::Floors),
+            |m: &mut Main, _| m.share_picker = Some(Vec::new()),
+            |m: &mut Main, now| {
+                m.status_anchor = Anchor::Dock;
+                m.status_menu.go_mut(true, now);
+            },
+        ] as [fn(&mut Main, Instant); 4]
+        {
+            open(&mut m, now);
+            assert!(m.map_popover_open());
+            m.close_menus(now);
+            assert!(!m.map_popover_open() && !m.status_open());
+        }
+        // The sidebar's status menu has its own scrim; closing it is the same call.
+        m.status_anchor = Anchor::Sidebar;
+        m.status_menu.go_mut(true, now);
+        assert!(!m.map_popover_open());
+        m.close_menus(now);
+        assert!(!m.status_open());
+    }
 
     #[test]
     fn mic_badges_only_for_people_in_the_call() {

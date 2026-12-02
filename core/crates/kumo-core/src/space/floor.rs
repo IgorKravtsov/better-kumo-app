@@ -848,7 +848,10 @@ mod tests {
         ])));
         assert!(map.me().unwrap().hand_raised);
         map.apply_entities(&entities(json!([{"id": "me", "x": 5, "y": 5}])));
-        assert!(map.me().unwrap().hand_raised, "a frame without the field keeps it");
+        assert!(
+            map.me().unwrap().hand_raised,
+            "a frame without the field keeps it"
+        );
         map.apply_entities(&entities(json!([
             {"id": "me", "handRaisedTimestamp": null, "emoji": null}
         ])));
@@ -872,7 +875,9 @@ mod tests {
         // The server's echo of the raise, then "Lower hand".
         map.apply_entities(&entities(json!([{"id": "me", "handRaisedTimestamp": 5.0}])));
         assert_eq!(map.toggle_my_hand(), Some(false));
-        map.apply_entities(&entities(json!([{"id": "me", "handRaisedTimestamp": null}])));
+        map.apply_entities(&entities(
+            json!([{"id": "me", "handRaisedTimestamp": null}]),
+        ));
         assert!(!map.me().unwrap().hand_raised);
         assert_eq!(map.toggle_my_hand(), Some(true));
     }

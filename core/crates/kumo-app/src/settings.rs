@@ -81,6 +81,9 @@ pub struct Settings {
     pub keyboard_shortcuts: bool,
     /// The mini-map in the map's bottom right corner (`M`).
     pub show_minimap: bool,
+    /// The card in the map's top left corner: Floor, room and how many are online. Off by
+    /// default; while the office connects it shows anyway.
+    pub show_place: bool,
     pub zoom: f32,
     /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
     pub theme: String,
@@ -130,6 +133,7 @@ impl Default for Settings {
             double_click_to_walk: true,
             keyboard_shortcuts: true,
             show_minimap: false,
+            show_place: false,
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
@@ -224,6 +228,7 @@ mod tests {
         assert!(loaded.notify_messages);
         assert!(loaded.double_click_to_walk && loaded.keyboard_shortcuts);
         assert!(!loaded.show_minimap);
+        assert!(!loaded.show_place, "the place card is hidden by default");
         assert!(loaded.sounds && loaded.sound_knocks);
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.away_when_idle_minutes, 10);

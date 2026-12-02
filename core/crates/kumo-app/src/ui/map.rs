@@ -1248,7 +1248,10 @@ fn faded_name_plate(
     let font = (look.size * s)
         .min((max_w - pad) / (chars * 0.56))
         .max(MIN_PLATE_FONT);
-    let name = ellipsize(name, ((max_w - pad) / (font * 0.56)).floor().max(1.0) as usize);
+    let name = ellipsize(
+        name,
+        ((max_w - pad) / (font * 0.56)).floor().max(1.0) as usize,
+    );
     let chars = name.chars().count().max(1) as f32;
     let h = (font * 1.15 + 18.0 * s).max(font + 8.0);
     let w = (chars * font * 0.56 + pad).max(h).min(max_w);
@@ -1708,7 +1711,11 @@ mod tests {
             ..Avatar::default()
         };
         assert_eq!(badge_for(&a, false), Some(Badge::Away));
-        assert_eq!(badge_for(&a, true), Some(Badge::MicOff), "in the call, the mic first");
+        assert_eq!(
+            badge_for(&a, true),
+            Some(Badge::MicOff),
+            "in the call, the mic first"
+        );
         a.hand_raised = true;
         assert_eq!(badge_for(&a, true), Some(Badge::Hand));
         a.deafened = true;
