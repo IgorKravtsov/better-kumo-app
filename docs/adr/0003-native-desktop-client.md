@@ -88,7 +88,7 @@ phones; `kumo-app` is UI and glue.
     through `WebRtcEngine::set_audio_rules`, alert sounds silent too), and not the presenters of a camera Broadcast.
     Present lists screens and windows from libwebrtc's `DesktopCapturer` (on macOS also the system picker). Network
     quality is packet loss from libwebrtc's stats every 2 s, sent as `setNetworkThreshold`. Broadcasts are Agora
-    media: Kumo shows that one is on, but cannot play or start one.
+    media, watched with Kumo's own Agora client (below); Kumo cannot start one.
   - **Pop-out (the official app's Picture-in-Picture)**: a second, always-on-top window with the call's tiles and
     its camera, microphone and Sound buttons. Kumo is an `iced::daemon` for it: `App::boot` opens the main window,
     `view`/`title` take the window id, and focus events from the pop-out leave the main window's state alone.
@@ -103,32 +103,45 @@ phones; `kumo-app` is UI and glue.
 - **Guests** join with an invite link from the sign-in or spaces screen: an anonymous Firebase account when nobody
   is signed in, the invitation's token on the socket and every `join`; a guest session is signed out at the next
   launch instead of being kept.
-- **Broadcasts (Agora): research, not built (2026-12-01).** The web client plays and starts Broadcasts with the
-  AgoraRTC Web SDK 4.19.2; `broadcastStarted` hands every client the channel's `appId`, `channel` and `token`, and
-  viewers join as `audience` in `live` mode with VP8. Playing one natively from Rust would mean:
-  - *Agora's native SDK.* There is no official Rust SDK. Agora ships the RTC Native SDK as closed object code: C++
-    for Windows, Objective-C/C++ frameworks for macOS, and a Linux SDK (the "Linux C"/server SDK, distributed on
-    request). Community Rust bindings exist (`agorartc-sys` via bindgen; a yanked 3.1.2, a 3.1.3, and the
-    `agora-rtsa-rs` RTSA wrapper) but are old (SDK 3.x), unofficial and not cross-platform; Kumo would write its own
-    bindgen layer over the C++ API (`IRtcEngine`: `joinChannel` with the token, `setClientRole(AUDIENCE)`,
-    video frame observers to get decoded frames into iced, audio through the SDK's own device module).
-  - *Licensing.* Agora's SDK License Agreement grants a non-exclusive, non-transferable licence to use the object
-    code libraries under the agreement, forbids modifying them, and treats the SDK and the agreement as
-    confidential; redistribution inside an app is the normal use, but the licensee is whoever accepts the
-    agreement, and Kumo would be joining **Kumospace's** Agora project with tokens Kumospace issues for its own
-    clients. Kumospace's App ID is in every `broadcastStarted`, but using it from a third-party client is outside
-    any agreement Kumo has; it needs Kumospace's consent (or Kumospace shipping it).
-  - *Size.* **Not measured (estimate):** the full native SDK with its extensions is tens of MB per platform; a
-    voice-only or minimal video build is smaller. It comes on top of libwebrtc. A second
-    WebRTC-like stack in the process, with its own audio device module, would also fight libwebrtc for the
-    microphone and speakers.
-  - *Alternatives.* (a) Re-implement Agora's web protocol (its gateway signalling plus WebRTC, like the AgoraRTC
-    Web SDK does) on libwebrtc, as kumo-daily did for Daily: no closed binaries, but undocumented, versioned by
-    Agora, and the same consent question. (b) Play Broadcasts in a small system WebView running the official web
-    client's AgoraRTC: smallest effort, but the browser engine this ADR rejects. (c) Leave Broadcasts to the
-    official app (today's choice): Kumo shows that one is on and who presents.
-  Decision: not built. Revisit only with Kumospace's agreement to use their Agora project from Kumo, then prefer
-  bindings over Agora's C++ SDK behind the `calls` feature.
+- **Broadcasts (Agora): watched with Kumo's own audience client (decided and built 2026-12-02; not yet tried
+  against a live Broadcast).** The web client plays and starts Broadcasts with the AgoraRTC Web SDK 4.19.2;
+  `broadcastStarted` hands every client the channel's `appId`, `channel` and `token`, and viewers join as
+  `audience` in `live` mode with VP8, with their census id as a string uid. Of the alternatives researched on
+  2026-12-01 — (a) re-implement Agora's web protocol on the libwebrtc Kumo ships, (b) a WebView running the official
+  SDK, (c) leave Broadcasts to the official app, or bindings over Agora's closed native SDK (no official Rust SDK;
+  old unofficial `agorartc-sys`; tens of MB per platform; a second audio device module fighting libwebrtc's; its
+  licence binds whoever accepts it) — the user chose **(a)**.
+  - **`kumo-agora`** (new crate) re-implements what the SDK does as audience (`docs/kumospace-api.md`, "Agora
+    audience protocol"): the string-uid and choose-server access points, the gateway WebSocket (`join_v3` with
+    ORTC-like parameters, `subscribe`/`unsubscribe`, `ping`/`ping_back`, `leave`), and the gateway-side SDP the SDK
+    synthesises (the gateway is ICE-lite and never sends SDP). No Agora binaries.
+  - **A separate crate on kumo-daily's engine**, not a module of kumo-daily: Agora's protocol shares nothing with
+    Daily's but the WebRTC plumbing, and that is shared through kumo-daily's `MediaEngine`/`PeerConnection` traits,
+    so one `WebRtcEngine` serves both: one libwebrtc factory and **one audio device module** (Broadcast audio is
+    mixed and echo-cancelled with the call's), frames by `(peer, tag)` and the meetings' PCM taps. Broadcast tracks
+    are peers `agora:camera:<census id>` / `agora:screen:<census id>` with the tags `cam-video`/`cam-audio`.
+    kumo-daily gained a recvonly transceiver (`add_recv_transceiver`), offers that keep recvonly directions
+    (LiveKit's `OfferOptions::default()` sets the legacy `offerToReceive*: false`, which made them `inactive`), and
+    group muting (`set_group_muted`).
+  - **Deviations from the SDK**, each forced or harmless for an audience: capabilities come from the PeerConnection
+    in use, not a throwaway one (LiveKit's libwebrtc numbers header extensions per PeerConnection, and a reassigned
+    id fails the answer); no cloud-proxy/TURN fallback, no `rejoin_v3` (a lost socket joins again from the access
+    points, backing off 1–30 s, at most 8 tries in a row), no `traffic_stats`, config or event reports; `browser`
+    names Kumo instead of a browser.
+  - **In Kumo** (`broadcast.rs`, `ui/broadcast.rs`, `calls.rs`): with the "Join calls" setting on, while you are on
+    a Floor, the first Broadcast of each type is joined (as the web client: one client per type) and left when it
+    ends, on sign-out, and on a Floor change for Floor-wide (`range: "room"`) ones. A draggable window over the map
+    shows the presenter's picture, "Broadcasting now" / "Presenting now" and a 0–100 volume slider; Sound off or 0
+    mutes it. **Limitation:** libwebrtc's binding has no per-track volume, so any volume above 0 plays at full
+    volume. The browser build keeps the banner.
+  - **Verified offline only**: unit tests from the SDK's code, a whole session against a fake access point and
+    gateway (`tests/audience_mock.rs`), and libwebrtc accepting every synthesised description including recycled
+    sections (`tests/media_libwebrtc.rs`, `--features media`). No Agora server was contacted.
+  - **Consent**: the question stands. Kumo uses Kumospace's Agora project with the tokens Kumospace hands every
+    client for exactly this; it is still a third-party client of it.
+  - **TODO**: meetings recording drops Broadcast audio (its chunks match Daily tiles only); mapping
+    `agora:<kind>:<census id>` peers to presenters in `meetings.rs` would include them. Presenting (`set_client_role`
+    host, `publish`) is not built.
 - **Composer.** An iced `text_editor`: Enter sends, Shift+Enter breaks the line. `@` opens a list of the
   conversation's members, then the rest of the space (`@here` / `@channel` in channels); the editor shows `@Name` and
   the message carries `@mention(type=user&id=…&name=…)`, as the official composer writes it (`kumo_core::chat::markdown::mention_markup`).

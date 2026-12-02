@@ -199,9 +199,9 @@ sent. Kumo implements each rule below; the ops' JSON is pinned by `kumo-core`'s 
   on others' avatars from `networkThreshold`. Kumo has no daily-js; it measures packet loss from libwebrtc's stats
   every 2 s (`kumo-core::call::NetworkMeter`).
 - **Broadcasts**: `broadcastStarted {id, type, hostUserId, presenterIds, range}` / `broadcastEnded {broadcastId}`;
-  the media is **Agora's**, not Daily's (the bundle embeds AgoraRTC: `user-published`, `RemoteAudioTrack.setVolume`),
-  so a client without an Agora stack can show that a Broadcast is on but cannot play or start one. A screen share
-  started while a camera Broadcast is on is added to it as a custom video track.
+  the media is **Agora's**, not Daily's (the bundle embeds AgoraRTC: `user-published`, `RemoteAudioTrack.setVolume`).
+  `broadcastStarted` also carries the Agora `appId`, `channel` and `token`. Kumo watches them with its own Agora
+  audience client ("Broadcasts' media" and "Agora audience protocol" below); it does not start them.
 - **Present** (dialog `Vj`): sources `camera`, `screen`, `window` and files, plus "Pop out participant videos", which
   starts Picture-in-Picture.
 - **Picture-in-Picture** (`uj`): in Electron an `alwaysOnTop` window (`window.open(…, "alwaysOnTop=true")`, about
@@ -283,12 +283,100 @@ every `join`. Signed-out visitors become Firebase anonymous users (`userType: an
 credentials) and may pass `name` on the socket (`firstname`/`lastname` from the link). Guests have a time limit
 (`timeLimit.remainingMs`, banner under 10 minutes; `guestTimeLimitReached`, `GUEST_TIME_LIMIT_REACHED`).
 
-### Broadcasts' media (read 2026-12-01)
+### Broadcasts' media (read 2026-12-01, again 2026-12-02)
 
-`SpacePage` embeds AgoraRTC Web SDK 4.19.2 (`createClient({mode: "live", codec: "vp8"})`). The Broadcast object
-from `broadcastStarted` carries `appId`, `channel` and `token`; every viewer joins that channel as `audience`
-(`setClientRole("audience")`, `join(appId, channel, token, <uid>)`), presenters switch to host and publish; leaving
-calls `unpublish`, `setClientRole("audience")`, `leave`. See ADR 0003 for what playing one natively would take.
+`SpacePage` embeds AgoraRTC Web SDK 4.19.2 (`createClient({mode: "live", codec: "vp8"})`; the bundle's version string
+is `v4.19.2-0-g791c0f00`). The Broadcast object from `broadcastStarted` carries `appId`, `channel` and `token`
+(`broadcasts.broadcasts[id]` in the store, cleared with the space). The hook `jk(type)` runs one Agora client per
+Broadcast type (`camera`, `screen`), for the first Broadcast of that type (`f_`):
+
+- **Join** when that Broadcast exists, your census id is known (`users.censusSelf.id`) and you are on a Floor
+  (`space.roomConfig`): `setClientRole("audience")`, then `join(appId, channel, token, censusSelf.id)`. The uid is the
+  **census id, a string**, so the SDK first maps it to a uint uid (below).
+- **Subscribe** on every `user-published` whose uid is not your census id, while it `hasAudio`/`hasVideo`;
+  `user-unpublished` only drops the track from the hook's state (no unsubscribe).
+- **Leave** when the Broadcast is gone or you are off a Floor: `leave()`, `setClientRole("audience")`.
+- **Volume** (`Nk`): every remote audio track of both clients gets `setVolume(soundEnabled ? volume : 0)`, `volume`
+  being the window's slider (0–100, default 100). A presenter's own camera audio track gets 100 or 0 the same way.
+- **Presenting**: `startBroadcast` sends `startBroadcast {type, range}` on the office socket; once its own Broadcast
+  arrives, the client switches to `setClientRole("host")` and publishes its tracks; `endBroadcast {broadcastId}`
+  ends it. Broadcasting from Present starts the camera Broadcast with the microphone and camera (360×360) and, when
+  you share your screen, a `screen` Broadcast on the other client whose tracks are `createCustomVideoTrack` /
+  `createCustomAudioTrack` over Daily's screen-share tracks (a video file uses its `captureStream()`): to viewers it
+  is just another channel. Kumo does not present (the seam: `kumo_agora` would need `set_client_role` and
+  `publish`, the SDK's `publish {state: "offer", ortc, mode, extend, twcc, rtx}`).
+
+Kumo watches them natively with its own client (`kumo-agora`, ADR 0003), whose protocol follows.
+
+### Agora audience protocol (read 2026-12-02 from AgoraRTC 4.19.2; nothing sent)
+
+Derived from the SDK (`agora-rtc-sdk-ng@4.19.2`, `AgoraRTC_N-production.js` and its ESM build, the same code as in
+`SpacePage`). **Verified** below means read in the SDK's code and reproduced by `kumo-agora`'s offline tests (a fake
+access point and gateway, and libwebrtc accepting every description); **nothing has been checked against Agora's
+servers**: no request went to Agora. **Inferred** marks what the code leaves open.
+
+1. **String uid → uint uid** (`xR`/`getUserAccount`): `POST https://sua-ap-web-1.agora.io/api/v1?action=stringuid`
+   (then `sua-web-2.ap.sd-rtn.com`, `sua-ap-web-3.agora.io`), headers `X-Packet-Service-Type: 0`,
+   `X-Packet-URI: 72`, JSON `{sid, opid: 10, appid, string_uid}` → `{code: 0, uid}` with `0 < uid < 2^32`. `sid` is a
+   session id: 32 random uppercase hex digits.
+2. **Choose server** (`PR` + `jR`/`AR`): `POST https://webrtc2-ap-web-1.agora.io/api/v2/transpond/webrtc?v=2` (raced
+   with `webrtc2-2.ap.sd-rtn.com`; backups `webrtc2-ap-web-3.agora.io`, `webrtc2-4.ap.sd-rtn.com` after 1 s), a
+   `multipart/form-data` body with one field `request`:
+   `{appid, client_ts, opid: <random>, sid, request_bodies: [{uri: 22, buffer: {cname: channel,
+   detail: {6: string uid, 11: "CN,GLOBAL", 22: "CN,GLOBAL"}, key: token, service_ids: [11, 26], uid}}]}`
+   (11 choose server, 26 the cloud-proxy fallback; the area is `AREAS` = `CHINA,GLOBAL` mapped). The answer's
+   `response_body[]` entry whose `buffer.flag` is 4096 holds `{code, uid, cid, cname, cert, detail, edges_services:
+   [{ip, port} | {domain_prefix, port}]}`; `detail[18]` lists IPv6 addresses (`;`-separated), `detail[8]` the vid.
+3. **Gateway**: `wss://<ip with dashes>.edge.agora.io:<port>` (edges alternate `edge.agora.io`/`edge.sd-rtn.com`;
+   each URL is also tried under the other domain). Text frames of JSON: request `{"_id": <6 hex>, "_type", "_message"}`,
+   answer `{"_id", "_result": "success" | …, "_message"}`, event `{"_type", "_message"}`. Errors carry
+   `error_code`/`code` and `error_str`.
+4. **One PeerConnection, opened first** (`P2PConnection.establish`): two recvonly transceivers (video, then audio),
+   `createOffer`; its ICE ufrag/pwd and fingerprints go into the join. RTP capabilities are the SDK's own SDP
+   objects (`{payloadType, rtpMap: {encodingName, clockRate, encodingParameters?}, rtcpFeedbacks: [{type,
+   parameter?}], fmtp?: {parameters}}`, extensions `{entry, extensionName}`) split into `send`/`recv`/`sendrecv`,
+   without RTX and video FEC, H.264 baseline (`42001f`) first.
+5. **`join_v3`** (`getJoinMessage`): `{p2p_id: 1, session_id, app_id, channel_key: token, channel_name,
+   sdk_version: "4.19.2", browser: navigator.userAgent, process_id: "process-<uuid-ish>", mode: "live",
+   codec: "vp8", role: "audience", has_changed_gateway: false, ap_response: <the choose-server buffer without
+   edges, plus ticket: cert>, extend: "", details: {6: string uid}, features: {rejoin: true},
+   attributes: {userAttributes: {enablePublishedUserList: true, maxSubscription: 50, …}}, join_ts, string_uid,
+   ortc: {iceParameters: {iceUfrag, icePwd}, dtlsParameters: {fingerprints: [{hashFunction, fingerprint}]},
+   rtpCapabilities: {send, recv, sendrecv}, version: "2"}}`. The answer has `uid`, `rejoin_token` and
+   `ortc: {iceParameters: {iceUfrag, icePwd, candidates}, dtlsParameters: {fingerprints: [{algorithm,
+   fingerprint}], role}, rtpCapabilities, cname}`. Join refusals the SDK quits on: 2003, 2012, 2027, licence
+   codes; token errors are 109/110/118–120 **(inferred: what Kumo gives up on)**.
+6. **The gateway never sends SDP**: the client writes the gateway's description itself (`RemoteSDP`):
+   `s=AgoraGateway`, `a=ice-lite`, BUNDLE, `a=setup` from the DTLS role (`server` → `passive`), one candidate
+   `udpcandidate 1 udp 2103266323 <edge ip> <edge port> typ host` (the edge's address from the access point, same
+   port as the socket; the answer's candidates only without one), and sendonly video (mid 0) and audio (mid 1) with
+   the gateway's `send` codecs (Opus forced to stereo). Our offer (Opus stereo too) is set as local, that as the
+   answer.
+7. **Publishers**: `on_user_online {uid, uint_id}`, `on_add_video_stream`/`on_add_audio_stream {uid, uint_id,
+   ssrcId, rtxSsrcId?, cname?, ortc?}`, `on_published_user_list {users: [{stream_id, string_id, stream_type (bits:
+   1 audio, 2 low video, 4 video), audio_ssrc, video_ssrc, video_rtx}]}`, `mute_audio`/`unmute_*`,
+   `enable_local_*`/`disable_local_*`, `on_remove_stream {uid}`, `on_user_offline {uid, reason}`. With string uids
+   the events' `uid` is the publisher's string uid (their census id in Kumospace) **(inferred from the SDK's
+   "StringUID is Mixed with UintUID" check)**.
+8. **Subscribe**: the client first adds the publisher's SSRC to the gateway's description (reusing an idle
+   section of that kind, else a new mid, recycling a closed section, even of the other kind) with `a=ssrc` lines
+   `label`, `mslabel` (the uint id), `msid`, `cname`; sets it as a remote **offer** and answers it; then requests
+   `subscribe {stream_id: uid, stream_type: "audio"|"video", mode: "live", codec: "vp8", p2p_id: 1, twcc: false,
+   rtx: false, extend: "", ssrcId}`. A mute changes nothing on the connection.
+9. **Unsubscribe** (on `on_remove_stream`): the sections lose their SSRCs (mid 0 stays open, others close with
+   port 0), offer/answer again, then `unsubscribe {p2p_id: 1, ortc: [{stream_type, ssrcId}], stream_id}`.
+10. **Keepalive**: once joined, `ping` (no `_message`) every 3 s and `ping_back {pingpongElapse: ms}` after each
+    answer; 10 unanswered pings with 10 s of silence mean the connection is lost. The SDK also asks
+    `traffic_stats` every 3 s (Kumo does not). Token: `on_token_privilege_will_expire` (Kumospace does not renew),
+    `on_token_privilege_did_expire` ends the session. **Leave**: `leave` (no `_message`), waited for at most 3 s,
+    then the socket closes. A lost socket is joined again from step 1 (the SDK first tries `rejoin_v3` with the
+    `rejoin_token` on the same PeerConnection; Kumo does not).
+
+Where Kumo differs: it offers its capabilities from the PeerConnection it uses (Chrome numbers header extensions
+alike in every PeerConnection, LiveKit's libwebrtc does not, and a reassigned id fails the answer), with identical
+send and receive sets; it skips the cloud-proxy/TURN fallback (service 26), the config-distribute and event-report
+requests, `traffic_stats` and `rejoin_v3`; `browser` is `Kumo/<version> (<os>; libwebrtc) AgoraWebSDK-compatible/4.19.2`
+rather than a browser's user agent.
 
 ### The Floor over the web protocol (verified 2026-12-01, `WebSocketProvider-BEBMJbmZ.js`, `SpacePage-BqaQev5S.js`)
 
