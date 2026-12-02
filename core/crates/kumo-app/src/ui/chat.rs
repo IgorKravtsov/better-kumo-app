@@ -34,7 +34,10 @@ pub const COMPOSER: Id = Id::new("composer");
 pub fn to_newest<T>() -> iced::Task<T> {
     iced::widget::operation::snap_to(MESSAGES, iced::widget::scrollable::RelativeOffset::START)
 }
-pub const PHOTO: Shape = Shape::Fit { w: 480, h: 360 };
+/// Chat pictures; GIFs move.
+pub const PHOTO: Shape = Shape::Animated { w: 480, h: 360 };
+/// The GIF picker's previews (two columns, drawn about 150 wide).
+pub const GIF_PREVIEW: Shape = Shape::Animated { w: 300, h: 300 };
 const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 /// Messages from the same person within this many ms share one header.
 const GROUP_MS: i64 = 5 * 60 * 1000;
@@ -150,6 +153,8 @@ fn conversation<'a>(
         Some(mention_list(app, &suggestions, m.composer.highlight))
     } else if m.composer.emoji_open && !frozen {
         Some(emoji_picker(m))
+    } else if m.composer.gifs.open && !frozen {
+        Some(gif_picker(app, m))
     } else {
         None
     };
@@ -317,6 +322,105 @@ fn emoji_picker<'a>(m: &'a Main) -> Element<'a, Message> {
     .into()
 }
 
+/// GIF picker columns and their width.
+const GIF_COLUMNS: usize = 2;
+const GIF_WIDTH: f32 = 150.0;
+
+/// Giphy's trending GIFs or a search; a click sends one. Two columns, each GIF placed in the
+/// shorter one, as the official picker lays them out.
+fn gif_picker<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    let g = &m.composer.gifs;
+    let mut columns: Vec<(f32, iced::widget::Column<'a, Message>)> = (0..GIF_COLUMNS)
+        .map(|_| (0.0, column![].spacing(6)))
+        .collect();
+    for (i, gif) in g.found.iter().enumerate() {
+        let h = GIF_WIDTH * gif.preview_height.max(1) as f32 / gif.preview_width.max(1) as f32;
+        let cell: Element<_> = match app.images.get(&gif.preview_url, GIF_PREVIEW) {
+            Some(img) => image(img.frame().clone())
+                .width(GIF_WIDTH)
+                .height(h)
+                .content_fit(iced::ContentFit::Cover)
+                .into(),
+            None => container(Space::new())
+                .width(GIF_WIDTH)
+                .height(h)
+                .style(theme::floating)
+                .into(),
+        };
+        let cell = tip(
+            button(cell)
+                .padding(0)
+                .style(theme::ghost)
+                .on_press(Message::SendGif(i)),
+            if gif.title.is_empty() {
+                "GIF"
+            } else {
+                &gif.title
+            },
+            iced::widget::tooltip::Position::Top,
+        );
+        let shortest = columns
+            .iter_mut()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("GIF_COLUMNS > 0");
+        shortest.0 += h + 6.0;
+        let col = std::mem::replace(&mut shortest.1, column![]);
+        shortest.1 = col.push(cell);
+    }
+    let grid = row(columns.into_iter().map(|(_, c)| c.into())).spacing(6);
+    let status: Option<Element<_>> = if let Some(e) = &g.error {
+        Some(
+            text(format!("GIFs are not available: {e}"))
+                .size(theme::TEXT_SM)
+                .color(theme::t().destructive)
+                .into(),
+        )
+    } else if g.loading && g.found.is_empty() {
+        Some(subtle("Loading GIFs…").into())
+    } else if g.found.is_empty() {
+        Some(subtle("No GIFs found").into())
+    } else {
+        None
+    };
+    let body: Element<_> = match status {
+        Some(s) => container(s).center_x(Length::Fill).padding(20).into(),
+        None => scrollable(container(grid).padding(iced::Padding {
+            right: 12.0,
+            ..iced::Padding::ZERO
+        }))
+        .height(Length::Fixed(300.0))
+        // The next page comes when the end scrolls into view.
+        .on_scroll(|v| {
+            let left = v.content_bounds().height - v.bounds().height - v.absolute_offset().y;
+            if left < 200.0 {
+                Message::MoreGifs
+            } else {
+                Message::GifTick
+            }
+        })
+        .style(theme::scrollbar)
+        .into(),
+    };
+    container(
+        column![
+            text_input("Search GIPHY", &g.query)
+                .on_input(Message::GifQuery)
+                .size(theme::TEXT)
+                .padding([6, 10])
+                .style(theme::input),
+            body,
+            subtle("Powered by GIPHY").size(theme::TEXT_XS),
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Fixed(
+        GIF_WIDTH * GIF_COLUMNS as f32 + 6.0 + 12.0 + 20.0,
+    ))
+    .style(theme::popover(1.0))
+    .into()
+}
+
 fn attachment_chips<'a>(m: &'a Main) -> Element<'a, Message> {
     row(m.composer.files.iter().enumerate().map(|(i, f)| {
         container(
@@ -400,6 +504,27 @@ fn composer_card<'a>(
             .spacing(6)
             .align_y(Alignment::Center)
             .width(Length::Fill),
+            tip(
+                button(
+                    container(
+                        text("GIF")
+                            .size(theme::TEXT_XS)
+                            .font(theme::SEMIBOLD)
+                            .color(if m.composer.gifs.open {
+                                theme::t().primary_hover
+                            } else {
+                                theme::t().muted
+                            })
+                    )
+                    .center_x(30)
+                    .center_y(30)
+                )
+                .padding(0)
+                .style(theme::ghost)
+                .on_press(Message::ToggleGifs),
+                "GIF",
+                iced::widget::tooltip::Position::Top,
+            ),
             tip(
                 button(
                     container(icon(
@@ -593,7 +718,7 @@ fn photo<'a>(images: &'a Images, url: &str) -> Option<Element<'a, Message>> {
         .min(360.0)
         .min(w as f32 * 280.0 / h.max(1) as f32);
     Some(
-        container(image(img.handle.clone()).width(w))
+        container(image(img.frame().clone()).width(w))
             .padding([4, 0])
             .into(),
     )

@@ -6,7 +6,9 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use iced::widget::image::Handle;
 use image::ImageEncoder;
@@ -18,6 +20,8 @@ use tokio::sync::Semaphore;
 pub enum Shape {
     /// Fit within `w × h` pixels, keeping the aspect ratio.
     Fit { w: u32, h: u32 },
+    /// As `Fit`, and an animated GIF keeps all its frames (chat; the Floor's sprites stay still).
+    Animated { w: u32, h: u32 },
     /// A square `size` pixels across with corners rounded by a quarter of the side: the
     /// official app's avatar (160 world px, 40 px radius).
     Avatar { size: u32, corner: u8 },
@@ -32,15 +36,67 @@ pub struct Key {
 #[derive(Debug, Clone)]
 pub struct Loaded {
     /// Backed by the PNG below, not by raw pixels: the GPU copy is the only full-size one.
+    /// An animation's first frame.
     pub handle: Handle,
     png: bytes::Bytes,
     pub width: u32,
     pub height: u32,
+    /// An animated GIF's frames, already shrunk.
+    anim: Option<Arc<Animation>>,
+}
+
+/// An animated GIF's frames at the drawn size, each with how long it shows. Raw pixels: a frame
+/// changes many times a second, and a PNG would be decoded again each time.
+#[derive(Debug)]
+struct Animation {
+    frames: Vec<(Handle, u32)>,
+    total_ms: u64,
+    bytes: usize,
+}
+
+/// Frames an animation may keep; beyond it every other frame goes (each shown twice as long).
+const ANIMATION_BYTES: usize = 24 << 20;
+/// Browsers show GIF frames with no or a tiny delay for this long.
+const DEFAULT_FRAME_MS: u32 = 100;
+
+/// Every animation runs on one clock, so a GIF shown twice plays in step.
+fn animation_clock() -> Instant {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(Instant::now)
 }
 
 impl Loaded {
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    pub fn is_animated(&self) -> bool {
+        self.anim.is_some()
+    }
+
+    /// What to draw now: the current frame of an animation, the picture otherwise.
+    pub fn frame(&self) -> &Handle {
+        self.frame_at(Instant::now())
+    }
+
+    fn frame_at(&self, now: Instant) -> &Handle {
+        let Some(a) = self.anim.as_deref().filter(|a| a.total_ms > 0) else {
+            return &self.handle;
+        };
+        let mut t =
+            now.saturating_duration_since(animation_clock()).as_millis() as u64 % a.total_ms;
+        for (handle, ms) in &a.frames {
+            if t < u64::from(*ms) {
+                return handle;
+            }
+            t -= u64::from(*ms);
+        }
+        &self.handle
+    }
+
+    /// Pixels it holds in memory.
+    fn cost(&self) -> usize {
+        self.width as usize * self.height as usize * 4 + self.anim.as_ref().map_or(0, |a| a.bytes)
     }
 }
 
@@ -62,6 +118,8 @@ const RETRY_FAILED: Duration = Duration::from_secs(60);
 pub struct Images {
     entries: HashMap<Key, Entry>,
     loader: Loader,
+    /// When an animation was last drawn or loaded: while recent, the app redraws for it.
+    animated: Cell<Option<Instant>>,
     /// `KUMO_MEM_LOG` is set.
     mem_log: bool,
 }
@@ -80,6 +138,7 @@ impl Images {
     pub fn new(http: HttpClient, dir: PathBuf) -> Self {
         Self {
             entries: HashMap::new(),
+            animated: Cell::new(None),
             loader: Loader {
                 http,
                 dir,
@@ -96,11 +155,22 @@ impl Images {
             shape,
         }) {
             Some(Entry::Ready(l, used)) => {
-                used.set(Instant::now());
+                let now = Instant::now();
+                used.set(now);
+                if l.is_animated() {
+                    self.animated.set(Some(now));
+                }
                 Some(l)
             }
             _ => None,
         }
+    }
+
+    /// Whether an animation was on screen lately, so frames should keep coming.
+    pub fn animating(&self, now: Instant) -> bool {
+        self.animated
+            .get()
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1))
     }
 
     /// Keys not requested yet (or failed a while ago), now marked as loading. The caller turns
@@ -134,7 +204,7 @@ impl Images {
     /// Drops the least recently used images while their pixels exceed [`BUDGET_BYTES`],
     /// never one used in the last [`KEEP_USED`]; they load again (from disk) when asked for.
     fn evict(&mut self, now: Instant) {
-        let cost = |l: &Loaded| l.width as usize * l.height as usize * 4;
+        let cost = Loaded::cost;
         let mut total: usize = self
             .entries
             .values()
@@ -170,7 +240,7 @@ impl Images {
     pub fn keep_avatars(&mut self, corner: u8) {
         self.entries.retain(|k, _| match k.shape {
             Shape::Avatar { corner: c, .. } => c == corner,
-            Shape::Fit { .. } => true,
+            Shape::Fit { .. } | Shape::Animated { .. } => true,
         });
     }
 
@@ -180,7 +250,12 @@ impl Images {
 
     pub fn finish(&mut self, key: Key, result: Result<Loaded, String>) {
         let entry = match result {
-            Ok(l) => Entry::Ready(l, Cell::new(Instant::now())),
+            Ok(l) => {
+                if l.is_animated() {
+                    self.animated.set(Some(Instant::now()));
+                }
+                Entry::Ready(l, Cell::new(Instant::now()))
+            }
             Err(_) => Entry::Failed(Instant::now()),
         };
         self.entries.insert(key, entry);
@@ -202,13 +277,13 @@ impl Images {
         for (k, e) in &self.entries {
             match e {
                 Entry::Ready(l, _) => {
-                    let b = l.png.len();
+                    let b = l.png.len() + l.anim.as_ref().map_or(0, |a| a.bytes);
                     match k.shape {
                         Shape::Avatar { .. } => {
                             avatars += 1;
                             avatar_bytes += b;
                         }
-                        Shape::Fit { .. } => {
+                        Shape::Fit { .. } | Shape::Animated { .. } => {
                             fits += 1;
                             fit_bytes += b;
                         }
@@ -246,7 +321,10 @@ impl Loader {
         let _decode = self.decoders.acquire().await.map_err(|e| e.to_string())?;
         let shape = key.shape;
         let loaded = crate::os::blocking(move || prepare(&bytes, shape)).await??;
-        cache_write(&self.dir, &prepared, &loaded.png).await;
+        // A prepared PNG holds one frame: animations are prepared from the download each time.
+        if !loaded.is_animated() {
+            cache_write(&self.dir, &prepared, &loaded.png).await;
+        }
         Ok(loaded)
     }
 
@@ -322,24 +400,20 @@ fn fnv1a(s: &str) -> u64 {
 pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
     use image::imageops;
     let want = match shape {
-        Shape::Fit { w, h } => (w, h),
+        Shape::Fit { w, h } | Shape::Animated { w, h } => (w, h),
         Shape::Avatar { size, .. } => (size, size),
     };
+    if let Shape::Animated { w, h } = shape
+        && image::guess_format(bytes).ok() == Some(image::ImageFormat::Gif)
+        && let Some(loaded) = animation(bytes, w, h)
+    {
+        return Ok(loaded);
+    }
     let img = decode_scaled(bytes, want)?;
-    let (iw, ih) = img.dimensions();
     let rgba = match shape {
-        Shape::Fit { w, h } => {
-            let (w, h) = (w.max(1), h.max(1));
-            if iw > w || ih > h {
-                let scale = (f64::from(w) / f64::from(iw)).min(f64::from(h) / f64::from(ih));
-                let tw = ((f64::from(iw) * scale).round() as u32).max(1);
-                let th = ((f64::from(ih) * scale).round() as u32).max(1);
-                imageops::thumbnail(&img, tw, th)
-            } else {
-                img
-            }
-        }
+        Shape::Fit { w, h } | Shape::Animated { w, h } => fit(img, w, h),
         Shape::Avatar { size, corner } => {
+            let (iw, ih) = img.dimensions();
             let size = size.max(2);
             let side = iw.min(ih).max(1);
             let square = imageops::crop_imm(&img, (iw - side) / 2, (ih - side) / 2, side, side);
@@ -367,6 +441,85 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
         png,
         width,
         height,
+        anim: None,
+    })
+}
+
+/// Shrinks to fit within `w × h`, keeping the aspect ratio; never enlarges.
+fn fit(img: image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
+    let (iw, ih) = img.dimensions();
+    let (w, h) = (w.max(1), h.max(1));
+    if iw > w || ih > h {
+        let scale = (f64::from(w) / f64::from(iw)).min(f64::from(h) / f64::from(ih));
+        let tw = ((f64::from(iw) * scale).round() as u32).max(1);
+        let th = ((f64::from(ih) * scale).round() as u32).max(1);
+        image::imageops::thumbnail(&img, tw, th)
+    } else {
+        img
+    }
+}
+
+/// An animated GIF's frames, each shrunk as soon as it is decoded so the full-size frames never
+/// pile up. `None` for a single frame (drawn as a plain picture) or a broken file.
+fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
+    use image::AnimationDecoder;
+    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut frames: Vec<(image::RgbaImage, u32)> = Vec::new();
+    let (mut bytes_kept, mut step, mut seen) = (0usize, 1usize, 0usize);
+    let mut carried = 0u32;
+    for frame in decoder.into_frames() {
+        let frame = frame.ok()?;
+        let (n, d) = frame.delay().numer_denom_ms();
+        let ms = n.checked_div(d).unwrap_or(0);
+        let ms = if ms < 20 { DEFAULT_FRAME_MS } else { ms };
+        seen += 1;
+        if (seen - 1) % step != 0 {
+            // A dropped frame's time goes to the one kept before it.
+            if let Some(last) = frames.last_mut() {
+                last.1 += ms;
+            } else {
+                carried += ms;
+            }
+            continue;
+        }
+        let img = fit(frame.into_buffer(), w, h);
+        bytes_kept += img.len();
+        frames.push((img, ms + std::mem::take(&mut carried)));
+        if bytes_kept > ANIMATION_BYTES && frames.len() > 1 {
+            // Halve: keep every other frame, each showing for the pair's time.
+            let mut halved = Vec::with_capacity(frames.len() / 2 + 1);
+            let mut it = frames.into_iter();
+            while let Some((img, ms)) = it.next() {
+                let extra = it.next().map_or(0, |(_, m)| m);
+                halved.push((img, ms + extra));
+            }
+            frames = halved;
+            bytes_kept = frames.iter().map(|(i, _)| i.len()).sum();
+            step *= 2;
+        }
+    }
+    if frames.len() < 2 {
+        return None;
+    }
+    let (width, height) = frames[0].0.dimensions();
+    let total_ms = frames.iter().map(|(_, ms)| u64::from(*ms)).sum();
+    let frames: Vec<(Handle, u32)> = frames
+        .into_iter()
+        .map(|(img, ms)| {
+            let (fw, fh) = img.dimensions();
+            (Handle::from_rgba(fw, fh, img.into_raw()), ms)
+        })
+        .collect();
+    Some(Loaded {
+        handle: frames[0].0.clone(),
+        png: bytes::Bytes::new(),
+        width,
+        height,
+        anim: Some(Arc::new(Animation {
+            frames,
+            total_ms,
+            bytes: bytes_kept,
+        })),
     })
 }
 
@@ -383,6 +536,7 @@ fn from_png(png: Vec<u8>) -> Option<Loaded> {
         png,
         width,
         height,
+        anim: None,
     })
 }
 
@@ -453,6 +607,71 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    /// A `w × h` GIF of `frames` frames, each shown `delay_cs` hundredths of a second.
+    fn gif(w: u16, h: u16, frames: u8, delay_cs: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+            for i in 0..frames {
+                let px = image::RgbaImage::from_pixel(
+                    u32::from(w),
+                    u32::from(h),
+                    image::Rgba([i.wrapping_mul(40), 0, 0, 255]),
+                );
+                let delay = image::Delay::from_numer_denom_ms(u32::from(delay_cs) * 10, 1);
+                enc.encode_frame(image::Frame::from_parts(px, 0, 0, delay))
+                    .unwrap();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn chat_gifs_move_and_floor_gifs_stay_still() {
+        let bytes = gif(64, 32, 3, 5);
+        let moving = prepare(&bytes, Shape::Animated { w: 32, h: 32 }).unwrap();
+        assert!(moving.is_animated());
+        assert_eq!(moving.size(), (32, 16), "frames are shrunk to fit");
+        let a = moving.anim.as_ref().unwrap();
+        assert_eq!(a.frames.len(), 3);
+        assert_eq!(a.total_ms, 150);
+        // The frame on show follows the clock.
+        let start = animation_clock();
+        let at = |ms| moving.frame_at(start + Duration::from_millis(ms)).id();
+        assert_eq!(at(10), a.frames[0].0.id());
+        assert_eq!(at(60), a.frames[1].0.id());
+        assert_eq!(at(110), a.frames[2].0.id());
+        assert_eq!(at(160), a.frames[0].0.id(), "it loops");
+
+        let still = prepare(&bytes, Shape::Fit { w: 32, h: 32 }).unwrap();
+        assert!(!still.is_animated());
+        let single = prepare(&gif(8, 8, 1, 5), Shape::Animated { w: 32, h: 32 }).unwrap();
+        assert!(!single.is_animated(), "one frame is a plain picture");
+    }
+
+    #[test]
+    fn gifs_without_a_delay_play_at_the_browsers_pace() {
+        let moving = prepare(&gif(8, 8, 2, 0), Shape::Animated { w: 8, h: 8 }).unwrap();
+        assert_eq!(
+            moving.anim.unwrap().total_ms,
+            2 * u64::from(DEFAULT_FRAME_MS)
+        );
+    }
+
+    #[test]
+    fn long_gifs_keep_every_other_frame_within_the_cap() {
+        // 480 × 360 × 4 = 691 KB a frame: 60 frames are 41 MB, over the 24 MB cap.
+        let moving = prepare(&gif(480, 360, 60, 4), Shape::Animated { w: 480, h: 360 }).unwrap();
+        let a = moving.anim.unwrap();
+        assert!(a.bytes <= ANIMATION_BYTES, "{} bytes", a.bytes);
+        assert!(
+            a.frames.len() < 60 && a.frames.len() >= 30,
+            "{} frames",
+            a.frames.len()
+        );
+        assert_eq!(a.total_ms, 60 * 40, "the GIF lasts as long as before");
     }
 
     #[test]
@@ -534,6 +753,7 @@ mod tests {
                 png: bytes::Bytes::new(),
                 width: 2048,
                 height: 2048,
+                anim: None,
             };
             (key(n), l)
         };

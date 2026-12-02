@@ -652,6 +652,15 @@ pub enum Message {
     MentionMove(i32),
     MentionDismiss,
     ToggleEmoji,
+    /// The next frame of the GIFs on screen.
+    GifTick,
+    ToggleGifs,
+    GifQuery(String),
+    /// A page of the GIF picker: the search it answers (stale ones are dropped), and where it
+    /// starts.
+    GifsFound(u64, u32, Result<kumo_core::chat::gifs::GifPage, String>),
+    MoreGifs,
+    SendGif(usize),
     EmojiQuery(String),
     EmojiGroup(usize),
     InsertEmoji(String),
@@ -1192,6 +1201,12 @@ impl App {
                 keys.push(ui::map::avatar_key(&member.profile_url));
             }
         }
+        if m.composer.gifs.open {
+            keys.extend(m.composer.gifs.found.iter().map(|g| ImageKey {
+                url: g.preview_url.clone(),
+                shape: ui::chat::GIF_PREVIEW,
+            }));
+        }
         let rows = m
             .messages
             .iter()
@@ -1563,6 +1578,8 @@ impl App {
                 self.update_videos();
                 self.update_presentation_frame();
             }
+            // Only redraws: each GIF picks its frame from the clock.
+            Message::GifTick => {}
             Message::ToggleGallery => {
                 if let Screen::Main(m) = &mut self.screen {
                     m.gallery = !m.gallery;
@@ -2470,6 +2487,10 @@ impl App {
                 iced::time::every(Duration::from_secs(kumo_core::calendar::CURRENT_EVENT_SECS))
                     .map(|_| Message::Account(crate::account::Msg::CalendarTick)),
             );
+            if self.images.animating(now) {
+                // 25 frames a second, GIF's usual pace; nothing ticks once no GIF is on screen.
+                subs.push(iced::time::every(Duration::from_millis(40)).map(|_| Message::GifTick));
+            }
             if self.wants_video() {
                 // About 15 pictures a second: enough for faces in avatar circles.
                 subs.push(iced::time::every(Duration::from_millis(66)).map(|_| Message::VideoTick));
@@ -2903,7 +2924,81 @@ impl App {
                     m.composer.dismissed = Some((line, at));
                 }
             }
+            Message::ToggleGifs => {
+                let g = &mut m.composer.gifs;
+                g.open = !g.open;
+                m.composer.emoji_open = false;
+                if g.open && g.found.is_empty() && !g.loading {
+                    return search_gifs(&backend, g, 0, false);
+                }
+                if !g.open {
+                    return iced::widget::operation::focus(ui::chat::COMPOSER);
+                }
+            }
+            Message::GifQuery(q) => {
+                let g = &mut m.composer.gifs;
+                g.query = q;
+                return search_gifs(&backend, g, 0, true);
+            }
+            Message::MoreGifs => {
+                let g = &mut m.composer.gifs;
+                if !g.loading && !g.reached_end {
+                    let offset = g.next_offset;
+                    return search_gifs(&backend, g, offset, false);
+                }
+            }
+            Message::GifsFound(search, offset, result) => {
+                let g = &mut m.composer.gifs;
+                if !g.is_latest(search) {
+                    return Task::none();
+                }
+                g.loading = false;
+                match result {
+                    Ok(page) => {
+                        if offset == 0 {
+                            g.found = page.gifs;
+                        } else {
+                            g.found.extend(page.gifs);
+                        }
+                        g.next_offset = page.next_offset;
+                        g.reached_end = page.reached_end;
+                        g.error = None;
+                    }
+                    Err(e) => g.error = Some(e),
+                }
+                return self.want_chat_images();
+            }
+            Message::SendGif(i) => {
+                let Some(gif) = m.composer.gifs.found.get(i) else {
+                    return Task::none();
+                };
+                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                    return Task::none();
+                };
+                // On its own, as the official composer sends it: the GIF as a Markdown image.
+                let text = gif.markdown();
+                m.composer.gifs.open = false;
+                return Task::batch([
+                    Task::perform(
+                        backend.run(async move {
+                            engine
+                                .send(OutgoingMessage {
+                                    channel_url: url,
+                                    text,
+                                    files: Vec::new(),
+                                    parent_id: None,
+                                })
+                                .await
+                                .map_err(|e| e.to_string())
+                        }),
+                        Message::ChatDone,
+                    ),
+                    ui::chat::to_newest(),
+                    iced::widget::operation::focus(ui::chat::COMPOSER),
+                ]);
+            }
             Message::ToggleEmoji => {
+                m.composer.gifs.open = false;
                 m.composer.emoji_open = !m.composer.emoji_open;
                 m.composer.emoji_query.clear();
                 if !m.composer.emoji_open {
@@ -3189,6 +3284,36 @@ pub fn shortcut(key: &Key) -> Option<Message> {
         "-" => Message::ZoomBy(1.0 / 1.25),
         _ => return None,
     })
+}
+
+/// Asks Giphy for a page of GIFs: trending with no query. `wait` gives typing a moment to stop
+/// first, so a word typed letter by letter is one search.
+fn search_gifs(
+    backend: &Arc<Backend>,
+    g: &mut composer::GifPicker,
+    offset: u32,
+    wait: bool,
+) -> Task<Message> {
+    let search = g.next_search();
+    g.loading = true;
+    let latest = g.latest.clone();
+    let giphy = backend.giphy.clone();
+    let query = g.query.clone();
+    Task::perform(
+        backend.run(async move {
+            if wait {
+                kumo_core::platform::time::sleep(Duration::from_millis(300)).await;
+                if latest.load(std::sync::atomic::Ordering::SeqCst) != search {
+                    return Err(String::new());
+                }
+            }
+            giphy
+                .search(&query, offset)
+                .await
+                .map_err(|e| e.to_string())
+        }),
+        move |r| Message::GifsFound(search, offset, r),
+    )
 }
 
 #[cfg(test)]

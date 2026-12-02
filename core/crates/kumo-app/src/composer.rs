@@ -58,6 +58,35 @@ pub struct Composer {
     pub emoji_open: bool,
     pub emoji_query: String,
     pub emoji_group: usize,
+    pub gifs: GifPicker,
+}
+
+/// The GIF picker: Giphy's trending GIFs, or a search, as the official composer has it.
+#[derive(Default)]
+pub struct GifPicker {
+    pub open: bool,
+    pub query: String,
+    pub found: Vec<kumo_core::chat::gifs::Gif>,
+    pub next_offset: u32,
+    pub reached_end: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// The newest search; a slower answer to an older one is dropped, and a search waits a
+    /// moment for typing to stop.
+    pub latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl GifPicker {
+    /// A new search (or the next page of this one); returns its number.
+    pub fn next_search(&self) -> u64 {
+        self.latest
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    pub fn is_latest(&self, search: u64) -> bool {
+        self.latest.load(std::sync::atomic::Ordering::SeqCst) == search
+    }
 }
 
 impl Composer {
@@ -72,6 +101,11 @@ impl Composer {
     pub fn clear(&mut self) {
         *self = Self {
             emoji_group: self.emoji_group,
+            // Keeps the search count, so an answer still on its way is not taken for a new one.
+            gifs: GifPicker {
+                latest: self.gifs.latest.clone(),
+                ..GifPicker::default()
+            },
             ..Self::default()
         };
     }

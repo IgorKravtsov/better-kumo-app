@@ -87,6 +87,8 @@ pub struct Backend {
     pub nearby: Arc<crate::bridge::NearbyLog>,
     /// The Floor's call (see `calls`).
     pub calls: Arc<crate::calls::Calls>,
+    /// GIF search for the composer, with the official app's Giphy key.
+    pub giphy: Arc<kumo_core::chat::gifs::Giphy>,
 }
 
 impl Backend {
@@ -107,6 +109,7 @@ impl Backend {
         if let Ok(mut slot) = EVENTS.lock() {
             *slot = Some(rx);
         }
+        let giphy = Arc::new(kumo_core::chat::gifs::Giphy::new(http.clone()));
         Ok(Arc::new(Self {
             #[cfg(not(target_arch = "wasm32"))]
             rt,
@@ -123,6 +126,7 @@ impl Backend {
             bundled: Arc::new(crate::bundled::Bundled::default()),
             nearby: Arc::new(crate::bridge::NearbyLog::default()),
             calls: Arc::default(),
+            giphy,
         }))
     }
 
