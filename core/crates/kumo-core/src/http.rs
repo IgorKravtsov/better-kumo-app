@@ -9,10 +9,18 @@ pub const USER_AGENT: &str = concat!("kumowatch/", env!("CARGO_PKG_VERSION"));
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn build_http_client() -> Result<reqwest::Client> {
+    build_http_client_with(|b| b)
+}
+
+/// The same client with more settings (a redirect policy, a resolver) on top.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_http_client_with(
+    configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+) -> Result<reqwest::Client> {
     let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()
         .filter_map(|der| reqwest::Certificate::from_der(der.as_ref()).ok());
-    reqwest::Client::builder()
+    configure(reqwest::Client::builder())
         .tls_certs_only(roots)
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(10))

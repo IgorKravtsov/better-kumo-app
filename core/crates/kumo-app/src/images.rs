@@ -158,6 +158,9 @@ impl Images {
             entries: HashMap::new(),
             animated: Cell::new(None),
             loader: Loader {
+                #[cfg(not(target_arch = "wasm32"))]
+                http: media_client().unwrap_or(http),
+                #[cfg(target_arch = "wasm32")]
                 http,
                 dir,
                 // A Floor is a couple of hundred sprites: on a first visit they are all fetched
@@ -381,10 +384,10 @@ impl Loader {
         {
             return Ok(loaded);
         }
-        let bytes = {
-            let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
-            self.bytes(&key.url).await?
-        };
+        // Held until the decode ends, so at most as many downloaded originals as permits wait
+        // for a decoder, whatever the number of loads asked for.
+        let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
+        let bytes = self.bytes(&key.url).await?;
         let _decode = self.decoders.acquire().await.map_err(|e| e.to_string())?;
         let shape = key.shape;
         let loaded = crate::os::blocking(move || prepare(&bytes, shape)).await??;
@@ -476,11 +479,9 @@ impl Loader {
 
 /// The prepared PNG's file name. Only still pictures are written, so `Animated` shares
 /// `Fit`'s name (and the photos prepared before chat GIFs moved are still found).
+/// Each shape has its own prepared files. `Animated` must not reuse `Fit`'s: chat pictures were
+/// `Fit` before GIFs moved, and a GIF's still first frame kept under that name would never move.
 fn prepared_name(url: &str, shape: Shape) -> String {
-    let shape = match shape {
-        Shape::Animated { w, h } => Shape::Fit { w, h },
-        s => s,
-    };
     format!(
         "p{:016x}",
         fnv1a(&format!("{}|{:?}", cache_key(url), shape))
@@ -494,14 +495,72 @@ const MAX_IMAGE_BYTES: usize = 32 << 20;
 /// fetched as soon as the message shows, so only https to a named or public host (a name that
 /// resolves to a private address is not caught here).
 fn fetchable(url: &str) -> bool {
-    use std::net::IpAddr;
-    let Ok(u) = url::Url::parse(url) else {
-        return false;
-    };
+    url::Url::parse(url).is_ok_and(|u| fetchable_url(&u))
+}
+
+fn fetchable_url(u: &url::Url) -> bool {
     if u.scheme() != "https" {
         return false;
     }
-    let public = |ip: IpAddr| match ip {
+    match u.host() {
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d != "localhost" && !d.ends_with(".localhost") && !d.ends_with(".local")
+        }
+        Some(url::Host::Ipv4(ip)) => public_ip(ip.into()),
+        Some(url::Host::Ipv6(ip)) => public_ip(ip.into()),
+        None => false,
+    }
+}
+
+/// Redirects a picture or video link may take: as many as a browser would, each one to where
+/// the link itself could have pointed (a public https host).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const MAX_REDIRECTS: usize = 5;
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn may_follow(to: &url::Url, redirects_so_far: usize) -> bool {
+    redirects_so_far < MAX_REDIRECTS && fetchable_url(to)
+}
+
+/// The client pictures and videos are fetched with: a link in a message must not reach this
+/// computer or its network, by an address, a redirect, or a name that resolves there.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn media_client() -> Result<HttpClient, String> {
+    struct PublicOnly;
+    impl reqwest::dns::Resolve for PublicOnly {
+        fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            let host = name.as_str().to_string();
+            Box::pin(async move {
+                let addrs = tokio::task::spawn_blocking(move || {
+                    use std::net::ToSocketAddrs;
+                    (host.as_str(), 0).to_socket_addrs()
+                })
+                .await??;
+                let public: Vec<_> = addrs.filter(|a| public_ip(a.ip())).collect();
+                if public.is_empty() {
+                    return Err("the host is on this computer or its network".into());
+                }
+                Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+            })
+        }
+    }
+    kumo_core::http::build_http_client_with(|b| {
+        b.dns_resolver(std::sync::Arc::new(PublicOnly))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if may_follow(attempt.url(), attempt.previous().len()) {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
         IpAddr::V4(v4) => {
             !(v4.is_private()
                 || v4.is_loopback()
@@ -519,15 +578,6 @@ fn fetchable(url: &str) -> bool {
                     || v6.segments()[0] & 0xffc0 == 0xfe80)
             }
         },
-    };
-    match u.host() {
-        Some(url::Host::Domain(d)) => {
-            let d = d.trim_end_matches('.').to_ascii_lowercase();
-            d != "localhost" && !d.ends_with(".localhost") && !d.ends_with(".local")
-        }
-        Some(url::Host::Ipv4(ip)) => public(ip.into()),
-        Some(url::Host::Ipv6(ip)) => public(ip.into()),
-        None => false,
     }
 }
 
@@ -1053,11 +1103,40 @@ mod tests {
     }
 
     #[test]
-    fn prepared_photos_keep_their_name_when_they_may_move() {
-        let url = "https://x/a.png?auth=k";
-        assert_eq!(
+    fn redirects_only_go_where_a_link_could() {
+        let url = |s: &str| url::Url::parse(s).unwrap();
+        assert!(may_follow(&url("https://cdn.example.com/a.gif"), 0));
+        for to in [
+            "http://cdn.example.com/a.gif",
+            "https://127.0.0.1/a.gif",
+            "https://192.168.1.10/a.gif",
+            "https://[::1]/a.gif",
+            "https://[::ffff:10.0.0.1]/a.gif",
+            "https://router.local/a.gif",
+            "https://localhost/a.gif",
+        ] {
+            assert!(!may_follow(&url(to), 0), "{to}");
+        }
+        assert!(!may_follow(
+            &url("https://cdn.example.com/a.gif"),
+            MAX_REDIRECTS
+        ));
+    }
+
+    #[test]
+    fn moving_pictures_do_not_take_still_ones_prepared_before() {
+        let url = "https://x/a.gif?auth=k";
+        assert_ne!(
             prepared_name(url, Shape::Animated { w: 480, h: 360 }),
             prepared_name(url, Shape::Fit { w: 480, h: 360 })
+        );
+        assert_eq!(
+            prepared_name(url, Shape::Animated { w: 480, h: 360 }),
+            prepared_name(
+                "https://x/a.gif?auth=other",
+                Shape::Animated { w: 480, h: 360 }
+            ),
+            "the session key is not part of the name"
         );
         assert_ne!(
             prepared_name(url, Shape::Video { w: 480, h: 360 }),

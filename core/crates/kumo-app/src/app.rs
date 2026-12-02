@@ -493,7 +493,9 @@ impl Main {
             || self
                 .walk_target
                 .is_some_and(|(_, at)| at.elapsed() < RIPPLE)
-            || !self.floor_ready
+            // The wait for a Floor's pictures is at most FLOOR_WAIT; with no Floor yet there is
+            // nothing to time.
+            || (!self.floor_ready && self.office.map.current_floor().is_some())
             || self.camera_goal.is_some()
             || self.status_menu.is_animating(now)
             || self.chat_panel.is_animating(now)
