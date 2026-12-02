@@ -231,6 +231,23 @@ pub enum Edit {
     Badges(bool),
 }
 
+impl Edit {
+    /// One step of a change that comes in many (a slider drag, typing a colour): its work
+    /// waits until the value settles (see `App::settle_look`).
+    pub fn is_continuous(&self) -> bool {
+        matches!(
+            self,
+            Edit::Corner(_)
+                | Edit::Scale(_)
+                | Edit::Size(_)
+                | Edit::Text(_)
+                | Edit::Plate(_)
+                | Edit::PlateOpacity(_)
+                | Edit::PlateRadius(_)
+        )
+    }
+}
+
 impl AvatarLook {
     pub fn apply(&mut self, edit: Edit) {
         match edit {
@@ -268,6 +285,16 @@ mod tests {
             Color::from_rgb8(0xfa, 0xf9, 0xf5),
             "bad colour falls back"
         );
+    }
+
+    #[test]
+    fn drags_and_typing_settle_later_picks_at_once() {
+        assert!(Edit::Corner(0.3).is_continuous());
+        assert!(Edit::Size(15.0).is_continuous());
+        assert!(Edit::Text("#fff".into()).is_continuous());
+        assert!(!Edit::Preset(Preset::Round).is_continuous());
+        assert!(!Edit::Font(NameFont::Mono).is_continuous());
+        assert!(!Edit::Badges(false).is_continuous());
     }
 
     #[test]

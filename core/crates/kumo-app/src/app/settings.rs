@@ -2,7 +2,12 @@
 
 use iced::Task;
 
+use std::time::Duration;
+
 use super::{App, Message, Screen, SettingKey, ThemeDraft};
+
+/// A drag or typing that pauses this long has settled, even before the slider is let go.
+const LOOK_SETTLES: Duration = Duration::from_millis(300);
 
 impl App {
     pub(super) fn apply_theme(&self) {
@@ -21,22 +26,43 @@ impl App {
         }
     }
 
+    /// Saves the look and masks avatars with its corner, once per settled change rather
+    /// than for every step of a drag: the textures are prepared again (from the disk cache)
+    /// for each corner, the old ones drawn meanwhile.
+    fn settle_look(&mut self) -> Task<Message> {
+        if !std::mem::take(&mut self.look_unsettled) {
+            return Task::none();
+        }
+        self.settings.save(&self.backend.data_dir);
+        if self
+            .images
+            .set_avatar_corner(crate::look::get().corner_pct())
+        {
+            return Task::batch([self.want_office_images(), self.want_chat_images()]);
+        }
+        Task::none()
+    }
+
     pub(super) fn on_settings_msg(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Look(change) => {
-                let before = crate::look::get().corner_pct();
+                let continuous = change.is_continuous();
                 self.settings.avatar.apply(change);
+                // The map's people and labels are drawn every frame from the live look.
                 crate::look::set(&self.settings.avatar);
-                self.settings.save(&self.backend.data_dir);
-                let corner = crate::look::get().corner_pct();
-                if let Screen::Main(m) = &self.screen {
-                    m.redraw_map();
+                self.look_unsettled = true;
+                if continuous {
+                    self.look_edits += 1;
+                    let n = self.look_edits;
+                    return Task::perform(crate::os::sleep(LOOK_SETTLES), move |_| {
+                        Message::LookSettled(Some(n))
+                    });
                 }
-                if corner != before {
-                    // Avatar textures are pre-masked: drop the old corner, load the new one
-                    // (from the disk cache).
-                    self.images.keep_avatars(corner);
-                    return Task::batch([self.want_office_images(), self.want_chat_images()]);
+                return self.settle_look();
+            }
+            Message::LookSettled(n) => {
+                if n.is_none_or(|n| n == self.look_edits) {
+                    return self.settle_look();
                 }
             }
             Message::SelectTheme(id) => {

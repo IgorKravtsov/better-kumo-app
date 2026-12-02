@@ -21,8 +21,8 @@ pub enum Shape {
     Fit { w: u32, h: u32 },
     /// As `Fit`, and an animated GIF keeps all its frames (chat; the Floor's sprites stay still).
     Animated { w: u32, h: u32 },
-    /// A square `size` pixels across with corners rounded by a quarter of the side: the
-    /// official app's avatar (160 world px, 40 px radius).
+    /// A square `size` pixels across with corners rounded by `corner` percent of the side
+    /// (25: the official app's avatar, 160 world px with a 40 px radius).
     Avatar { size: u32, corner: u8 },
     /// A video's first frame, fit within `w × h` (`video_preview`).
     Video { w: u32, h: u32 },
@@ -143,9 +143,16 @@ const BUDGET_BYTES: usize = 128 << 20;
 const KEEP_USED: Duration = Duration::from_secs(60);
 /// A failed image is fetched again when asked for this long after.
 const RETRY_FAILED: Duration = Duration::from_secs(60);
+/// Earlier avatar corners whose textures are kept as stand-ins (see [`Images::avatar`]).
+const RETIRED_CORNERS: usize = 2;
 
 pub struct Images {
     entries: HashMap<Key, Entry>,
+    /// The corner avatar textures are masked with (they are masked when prepared).
+    avatar_corner: u8,
+    /// Corners avatars were masked with before, the newest last: their textures are drawn
+    /// until the current corner's load, so changing the corner never leaves a gap.
+    retired_corners: Vec<u8>,
     loader: Loader,
     /// When an animation was last drawn or loaded: while recent, the app redraws for it.
     animated: Cell<Option<Instant>>,
@@ -176,6 +183,8 @@ impl Images {
     pub fn new(http: reqwest::Client, dir: PathBuf) -> Self {
         Self {
             entries: HashMap::new(),
+            avatar_corner: crate::look::AvatarLook::official().resolve().corner_pct(),
+            retired_corners: Vec::new(),
             animated: Cell::new(None),
             reload: Cell::new(false),
             loader: Loader {
@@ -373,12 +382,84 @@ impl Images {
         }
     }
 
-    /// Drops avatar textures masked with another corner radius than `corner`.
-    pub fn keep_avatars(&mut self, corner: u8) {
-        self.entries.retain(|k, _| match k.shape {
-            Shape::Avatar { corner: c, .. } => c == corner,
-            Shape::Fit { .. } | Shape::Animated { .. } | Shape::Video { .. } => true,
-        });
+    /// The key of an avatar's texture, masked with the current corner.
+    pub fn avatar_key(&self, url: &str, size: u32) -> Key {
+        Key {
+            url: url.to_string(),
+            shape: Shape::Avatar {
+                size,
+                corner: self.avatar_corner,
+            },
+        }
+    }
+
+    /// An avatar's texture and the corner it is masked with: the current corner's, or while
+    /// that one loads, the newest earlier one's.
+    pub fn avatar(&self, url: &str, size: u32) -> Option<(&Loaded, u8)> {
+        std::iter::once(self.avatar_corner)
+            .chain(self.retired_corners.iter().rev().copied())
+            .find_map(|corner| {
+                self.get(url, Shape::Avatar { size, corner })
+                    .map(|l| (l, corner))
+            })
+    }
+
+    /// Masks avatars with `corner` from now on; true when it changed. The textures masked
+    /// with the corner before stay, drawn until the new ones load ([`Images::finish`] drops
+    /// them then); only the last [`RETIRED_CORNERS`] corners' stay.
+    pub fn set_avatar_corner(&mut self, corner: u8) -> bool {
+        let old = self.avatar_corner;
+        if corner == old {
+            return false;
+        }
+        self.avatar_corner = corner;
+        self.retired_corners.retain(|&c| c != corner && c != old);
+        self.retired_corners.push(old);
+        while self.retired_corners.len() > RETIRED_CORNERS {
+            let gone = self.retired_corners.remove(0);
+            self.entries
+                .retain(|k, _| !matches!(k.shape, Shape::Avatar { corner: c, .. } if c == gone));
+        }
+        let left: std::collections::HashSet<u8> = self
+            .entries
+            .keys()
+            .filter_map(|k| match k.shape {
+                Shape::Avatar { corner: c, .. } => Some(c),
+                _ => None,
+            })
+            .collect();
+        self.retired_corners.retain(|c| left.contains(c));
+        true
+    }
+
+    /// Whether an avatar texture that finished loading is kept: the current corner's always;
+    /// an earlier corner's only as a stand-in, while the current one is not ready. A current
+    /// one makes the stand-ins for its picture go.
+    fn keep_avatar(&mut self, key: &Key, ok: bool) -> bool {
+        let Shape::Avatar { size, corner } = key.shape else {
+            return true;
+        };
+        let at = |corner| Key {
+            url: key.url.clone(),
+            shape: Shape::Avatar { size, corner },
+        };
+        if corner == self.avatar_corner {
+            if ok {
+                for c in self.retired_corners.clone() {
+                    self.entries.remove(&at(c));
+                }
+            }
+            return true;
+        }
+        let current_ready = matches!(
+            self.entries.get(&at(self.avatar_corner)),
+            Some(Entry::Ready(..))
+        );
+        if !ok || current_ready || !self.retired_corners.contains(&corner) {
+            self.entries.remove(key);
+            return false;
+        }
+        true
     }
 
     pub fn loader(&self) -> Loader {
@@ -386,6 +467,9 @@ impl Images {
     }
 
     pub fn finish(&mut self, key: Key, result: Result<Loaded, String>) {
+        if !self.keep_avatar(&key, result.is_ok()) {
+            return;
+        }
         let now = Instant::now();
         let entry = match result {
             Ok(l) => {
@@ -1252,6 +1336,113 @@ mod tests {
         assert_eq!(images.entries.len(), 8);
         assert!(!images.entries.contains_key(&key(0)) && !images.entries.contains_key(&key(1)));
         assert!(images.entries.contains_key(&key(9)));
+    }
+
+    fn tiny() -> Loaded {
+        Loaded {
+            handle: Handle::from_rgba(1, 1, vec![0; 4]),
+            png: bytes::Bytes::new(),
+            width: 1,
+            height: 1,
+            anim: None,
+            drawn: Cell::new(Instant::now()),
+            stopped: None,
+            over_budget: None,
+            reserved: None,
+        }
+    }
+
+    const FACE: &str = "https://x/face.png";
+
+    fn corner_of(images: &Images) -> Option<u8> {
+        images.avatar(FACE, 256).map(|(_, c)| c)
+    }
+
+    #[test]
+    fn a_new_avatar_corner_draws_the_old_texture_until_the_new_one_is_in() {
+        let mut images = images();
+        let first = images.avatar_key(FACE, 256);
+        assert_eq!(
+            images.missing([first.clone()]),
+            std::slice::from_ref(&first)
+        );
+        images.finish(first, Ok(tiny()));
+        assert_eq!(corner_of(&images), Some(25));
+
+        assert!(images.set_avatar_corner(50));
+        assert!(
+            !images.set_avatar_corner(50),
+            "the same corner changes nothing"
+        );
+        let second = images.avatar_key(FACE, 256);
+        assert_eq!(
+            images.missing([second.clone()]),
+            std::slice::from_ref(&second)
+        );
+        assert_eq!(corner_of(&images), Some(25), "no gap while it loads");
+
+        images.finish(second, Ok(tiny()));
+        assert_eq!(corner_of(&images), Some(50));
+        assert_eq!(images.entries.len(), 1, "the stand-in went");
+    }
+
+    #[test]
+    fn a_texture_for_an_earlier_corner_that_loads_late_is_not_kept() {
+        let mut images = images();
+        let old = images.avatar_key(FACE, 256);
+        images.missing([old.clone()]);
+        images.set_avatar_corner(40);
+        let new = images.avatar_key(FACE, 256);
+        images.missing([new.clone()]);
+        images.finish(new, Ok(tiny()));
+        images.finish(old, Ok(tiny()));
+        assert_eq!(corner_of(&images), Some(40));
+        assert_eq!(images.entries.len(), 1);
+        // Still loading the new one: the late old one stands in.
+        images.set_avatar_corner(10);
+        let newer = images.avatar_key(FACE, 256);
+        images.missing([newer.clone()]);
+        images.finish(
+            Key {
+                url: FACE.into(),
+                shape: Shape::Avatar {
+                    size: 256,
+                    corner: 40,
+                },
+            },
+            Ok(tiny()),
+        );
+        assert_eq!(corner_of(&images), Some(40));
+        images.finish(newer.clone(), Err("HTTP 503".into()));
+        assert_eq!(
+            corner_of(&images),
+            Some(40),
+            "a failed load keeps the stand-in"
+        );
+    }
+
+    #[test]
+    fn only_the_last_corners_stand_in() {
+        let mut images = images();
+        for corner in [25, 30, 35, 40] {
+            images.set_avatar_corner(corner);
+            let k = images.avatar_key(FACE, 256);
+            images
+                .entries
+                .insert(k, Entry::Ready(tiny(), Cell::new(Instant::now())));
+        }
+        images.set_avatar_corner(45);
+        assert_eq!(images.retired_corners, [35, 40]);
+        assert_eq!(images.entries.len(), 2, "25 and 30 went");
+        assert_eq!(corner_of(&images), Some(40));
+        // Back to a corner that is still there: it is current again, and ready.
+        images.set_avatar_corner(35);
+        assert_eq!(corner_of(&images), Some(35));
+        assert_eq!(
+            images.retired_corners,
+            [40],
+            "45 had no textures to stand in with"
+        );
     }
 
     #[test]

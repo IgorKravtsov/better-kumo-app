@@ -421,6 +421,7 @@ fn slider_row<'a>(
     row![
         text(title).size(theme::TEXT).font(theme::MEDIUM).width(130),
         slider(range, value, move |v| Message::Look(on_change(v)))
+            .on_release(Message::LookSettled(None))
             .step(step)
             .width(Length::Fill),
         text(shown)
