@@ -1,0 +1,561 @@
+//! Message cards: the official app's notification at the top right when someone writes to you,
+//! with the sender, a one-line preview, Reply and Go to. The state machine lives here, apart
+//! from the view, so it can be tested without a window.
+
+use std::time::Duration;
+
+use iced::animation::Animation;
+use iced::widget::text_editor;
+use kumo_core::chat::MessageRow;
+use kumo_core::space::SessionChat;
+use web_time::Instant;
+
+use crate::anim;
+
+/// How long a card stays when left alone.
+pub const TTL: Duration = Duration::from_secs(8);
+/// At most this many cards at once; the oldest leaves for a new one.
+pub const MAX: usize = 3;
+/// The longest preview, in characters.
+const PREVIEW_CHARS: usize = 160;
+
+/// Where a card's message was written, and where Reply sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A direct message, group or channel (Sendbird), and the thread when it is a reply in one.
+    Chat {
+        channel_url: String,
+        parent_id: Option<i64>,
+    },
+    /// The Floor's Public or Nearby chat.
+    Floor(SessionChat),
+}
+
+/// What a new card shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub target: Target,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub avatar_url: String,
+    /// The conversation's name, for a group or channel; `None` for a direct message.
+    pub place: Option<String>,
+    pub preview: String,
+}
+
+pub struct Card {
+    pub id: u64,
+    pub note: Note,
+    /// When the card was shown, or last left by the pointer; it leaves `TTL` after.
+    pub since: Instant,
+    pub anim: Animation<bool>,
+    pub hovered: bool,
+    /// The reply being typed: the card stays open while there is one.
+    pub reply: Option<text_editor::Content>,
+}
+
+impl Card {
+    pub fn open(&self) -> bool {
+        self.anim.value()
+    }
+
+    fn held(&self) -> bool {
+        self.hovered || self.reply.is_some()
+    }
+}
+
+/// What the card's buttons and fields ask for.
+#[derive(Debug, Clone)]
+pub enum Msg {
+    /// The card's body: opens the conversation.
+    Open(u64),
+    Dismiss(u64),
+    Hover(u64, bool),
+    /// Opens the reply field.
+    Reply(u64),
+    Edit(u64, text_editor::Action),
+    /// Enter in the reply field.
+    Send(u64),
+    /// Escape in the reply field.
+    Cancel(u64),
+    GoTo(u64),
+}
+
+/// Whether "Go to" can walk to the sender: they are on a Floor of this office (not you).
+pub fn can_go_to(office: &kumo_core::space::SpaceState, sender_id: &str) -> bool {
+    !sender_id.is_empty()
+        && office
+            .join_person_op(sender_id, office.map.current_floor_id())
+            .is_some()
+}
+
+/// Floor chat has no thread or channel to answer in privately, so a private line gets no Reply.
+pub fn can_reply(target: &Target) -> bool {
+    !matches!(target, Target::Floor(SessionChat::Private))
+}
+
+/// A reply to send, taken from a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub target: Target,
+    pub text: String,
+}
+
+#[derive(Default)]
+pub struct Cards {
+    /// Newest first.
+    pub list: Vec<Card>,
+    next: u64,
+}
+
+impl Cards {
+    /// Shows a card on top. A new message in a conversation that already has a card replaces
+    /// that card's text, unless a reply is being typed in it.
+    pub fn push(&mut self, note: Note, now: Instant) -> u64 {
+        if let Some(i) = self
+            .list
+            .iter()
+            .position(|c| c.open() && c.reply.is_none() && c.note.target == note.target)
+        {
+            let mut card = self.list.remove(i);
+            card.note = note;
+            card.since = now;
+            let id = card.id;
+            self.list.insert(0, card);
+            return id;
+        }
+        self.next += 1;
+        self.list.insert(
+            0,
+            Card {
+                id: self.next,
+                note,
+                since: now,
+                anim: anim::toggle(false, anim::QUICK).go(true, now),
+                hovered: false,
+                reply: None,
+            },
+        );
+        // Too many: the oldest ones not being replied to leave.
+        let mut open = 0;
+        for card in &mut self.list {
+            if !card.open() {
+                continue;
+            }
+            open += 1;
+            if open > MAX && card.reply.is_none() {
+                card.anim.go_mut(false, now);
+            }
+        }
+        self.next
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Card> {
+        self.list.iter().find(|c| c.id == id)
+    }
+
+    fn get_mut(&mut self, id: u64) -> Option<&mut Card> {
+        self.list.iter_mut().find(|c| c.id == id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Cards left alone for `TTL` start to leave.
+    pub fn tick(&mut self, now: Instant) {
+        for card in &mut self.list {
+            if card.open() && !card.held() && now.saturating_duration_since(card.since) >= TTL {
+                card.anim.go_mut(false, now);
+            }
+        }
+    }
+
+    /// Drops the cards that finished leaving.
+    pub fn sweep(&mut self, now: Instant) {
+        self.list.retain(|c| c.open() || c.anim.is_animating(now));
+    }
+
+    pub fn animating(&self, now: Instant) -> bool {
+        self.list.iter().any(|c| c.anim.is_animating(now))
+    }
+
+    /// The pointer over a card holds it; once it leaves, the card gets its full time again.
+    pub fn hover(&mut self, id: u64, hovered: bool, now: Instant) {
+        if let Some(card) = self.get_mut(id) {
+            if card.hovered && !hovered {
+                card.since = now;
+            }
+            card.hovered = hovered;
+        }
+    }
+
+    pub fn dismiss(&mut self, id: u64, now: Instant) {
+        if let Some(card) = self.get_mut(id) {
+            card.reply = None;
+            card.anim.go_mut(false, now);
+        }
+    }
+
+    /// Opens the reply field (once).
+    pub fn start_reply(&mut self, id: u64) -> bool {
+        match self.get_mut(id) {
+            Some(card) if card.open() => {
+                card.reply.get_or_insert_with(text_editor::Content::new);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn edit_reply(&mut self, id: u64, action: text_editor::Action) {
+        if let Some(reply) = self.get_mut(id).and_then(|c| c.reply.as_mut()) {
+            reply.perform(action);
+        }
+    }
+
+    /// Escape: closes the reply field and the card.
+    pub fn cancel_reply(&mut self, id: u64, now: Instant) {
+        self.dismiss(id, now);
+    }
+
+    /// Enter: the reply to send, and the card closes. Nothing for an empty reply.
+    pub fn submit(&mut self, id: u64, now: Instant) -> Option<Reply> {
+        let card = self.get_mut(id)?;
+        let text = card.reply.as_ref()?.text().trim().to_string();
+        if text.is_empty() {
+            return None;
+        }
+        let target = card.note.target.clone();
+        self.dismiss(id, now);
+        Some(Reply { target, text })
+    }
+
+    /// The card whose reply field is open, newest first: Escape and Enter go to it.
+    pub fn replying(&self) -> Option<u64> {
+        self.list
+            .iter()
+            .find(|c| c.open() && c.reply.is_some())
+            .map(|c| c.id)
+    }
+
+    /// Closes the cards of a conversation you just opened.
+    pub fn seen(&mut self, target: &Target, now: Instant) {
+        for card in &mut self.list {
+            let same = match (&card.note.target, target) {
+                (Target::Chat { channel_url: a, .. }, Target::Chat { channel_url: b, .. }) => {
+                    a == b
+                }
+                (a, b) => a == b,
+            };
+            if same && card.open() && card.reply.is_none() {
+                card.anim.go_mut(false, now);
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.list.clear();
+    }
+}
+
+/// One line of readable text from a message: mentions as `@Name`, Markdown without its marks,
+/// GIFs as "GIF", files as "📎 name", whitespace folded, long text cut with "…".
+pub fn preview(
+    text: &str,
+    file: Option<&MessageRow>,
+    name_of: impl Fn(&str) -> Option<String>,
+) -> String {
+    let text = kumo_core::chat::mention_text(text, name_of);
+    let parsed = kumo_core::chat::markdown::parse(&text);
+    let mut plain = String::new();
+    for inline in &parsed.inlines {
+        match inline {
+            kumo_core::chat::markdown::Inline::Text { text, .. }
+            | kumo_core::chat::markdown::Inline::Link { text, .. } => plain.push_str(text),
+            kumo_core::chat::markdown::Inline::Mention { kind, .. } => {
+                plain.push('@');
+                plain.push_str(kind);
+            }
+        }
+    }
+    let mut line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        line = match file {
+            Some(f) if f.file_type == "image/gif" => "GIF".into(),
+            Some(f) if f.file_type.starts_with("image/") => "📷 Photo".into(),
+            Some(f) if f.file_type.starts_with("video/") => "🎬 Video".into(),
+            Some(f) if !f.file_name.is_empty() => format!("📎 {}", f.file_name),
+            _ => "📎 File".into(),
+        };
+    }
+    if line.chars().count() > PREVIEW_CHARS {
+        line = line
+            .chars()
+            .take(PREVIEW_CHARS - 1)
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        line.push('…');
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(url: &str, text: &str) -> Note {
+        Note {
+            target: Target::Chat {
+                channel_url: url.into(),
+                parent_id: None,
+            },
+            sender_id: "a".into(),
+            sender_name: "Avery".into(),
+            avatar_url: String::new(),
+            place: None,
+            preview: text.into(),
+        }
+    }
+
+    fn type_reply(cards: &mut Cards, id: u64, text: &str) {
+        if let Some(card) = cards.get_mut(id) {
+            card.reply = Some(text_editor::Content::with_text(text));
+        }
+    }
+
+    fn open_ids(cards: &Cards) -> Vec<u64> {
+        cards
+            .list
+            .iter()
+            .filter(|c| c.open())
+            .map(|c| c.id)
+            .collect()
+    }
+
+    #[test]
+    fn newest_is_on_top_and_at_most_three_stay() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        let ids: Vec<u64> = (0..4)
+            .map(|i| cards.push(note(&format!("c{i}"), "hi"), now))
+            .collect();
+        assert_eq!(open_ids(&cards), vec![ids[3], ids[2], ids[1]]);
+        // The fourth from the top is leaving, then gone.
+        assert!(!cards.get(ids[0]).unwrap().open());
+        cards.sweep(now + Duration::from_secs(1));
+        assert!(cards.get(ids[0]).is_none());
+    }
+
+    #[test]
+    fn a_new_message_in_the_same_conversation_updates_its_card() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        let first = cards.push(note("dm", "one"), now);
+        cards.push(note("other", "x"), now);
+        let again = cards.push(note("dm", "two"), now + Duration::from_secs(3));
+        assert_eq!(first, again);
+        assert_eq!(open_ids(&cards)[0], first);
+        assert_eq!(cards.get(first).unwrap().note.preview, "two");
+        assert_eq!(cards.list.len(), 2);
+    }
+
+    #[test]
+    fn cards_leave_after_a_while_unless_hovered_or_replying() {
+        let t0 = Instant::now();
+        let mut cards = Cards::default();
+        let idle = cards.push(note("a", "x"), t0);
+        let hovered = cards.push(note("b", "x"), t0);
+        let replying = cards.push(note("c", "x"), t0);
+        cards.hover(hovered, true, t0);
+        assert!(cards.start_reply(replying));
+        cards.tick(t0 + TTL - Duration::from_millis(1));
+        assert_eq!(open_ids(&cards).len(), 3);
+        let late = t0 + TTL + Duration::from_secs(5);
+        cards.tick(late);
+        assert!(!cards.get(idle).unwrap().open());
+        assert!(cards.get(hovered).unwrap().open());
+        assert!(cards.get(replying).unwrap().open());
+        // Leaving the card restarts its time.
+        cards.hover(hovered, false, late);
+        cards.tick(late + TTL - Duration::from_millis(1));
+        assert!(cards.get(hovered).unwrap().open());
+        cards.tick(late + TTL);
+        assert!(!cards.get(hovered).unwrap().open());
+        assert!(cards.get(replying).unwrap().open());
+    }
+
+    #[test]
+    fn submitting_a_reply_hands_it_over_and_closes_the_card() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        let id = cards.push(
+            Note {
+                target: Target::Chat {
+                    channel_url: "group".into(),
+                    parent_id: Some(7),
+                },
+                ..note("", "")
+            },
+            now,
+        );
+        assert_eq!(cards.submit(id, now), None, "no reply field yet");
+        cards.start_reply(id);
+        assert_eq!(cards.replying(), Some(id));
+        type_reply(&mut cards, id, "   ");
+        assert_eq!(cards.submit(id, now), None, "an empty reply is not sent");
+        assert!(cards.get(id).unwrap().open());
+        type_reply(&mut cards, id, "  on my way \n");
+        assert_eq!(
+            cards.submit(id, now),
+            Some(Reply {
+                target: Target::Chat {
+                    channel_url: "group".into(),
+                    parent_id: Some(7),
+                },
+                text: "on my way".into(),
+            })
+        );
+        assert!(!cards.get(id).unwrap().open());
+        assert_eq!(cards.replying(), None);
+        assert_eq!(cards.submit(id, now), None, "sent once");
+    }
+
+    #[test]
+    fn escape_cancels_the_reply_and_closes_the_card() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        let id = cards.push(note("dm", "x"), now);
+        cards.start_reply(id);
+        cards.edit_reply(
+            id,
+            text_editor::Action::Edit(text_editor::Edit::Insert('d')),
+        );
+        assert_eq!(cards.get(id).unwrap().reply.as_ref().unwrap().text(), "d");
+        cards.cancel_reply(id, now);
+        assert!(!cards.get(id).unwrap().open());
+        assert_eq!(cards.replying(), None);
+    }
+
+    #[test]
+    fn a_card_being_replied_to_is_not_pushed_out_or_replaced() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        let id = cards.push(note("dm", "one"), now);
+        cards.start_reply(id);
+        let newer = cards.push(note("dm", "two"), now);
+        assert_ne!(id, newer);
+        for i in 0..4 {
+            cards.push(note(&format!("x{i}"), "x"), now);
+        }
+        assert!(cards.get(id).unwrap().open());
+        assert_eq!(cards.get(id).unwrap().note.preview, "one");
+    }
+
+    #[test]
+    fn opening_the_conversation_closes_its_cards() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        let thread = cards.push(
+            Note {
+                target: Target::Chat {
+                    channel_url: "dm".into(),
+                    parent_id: Some(3),
+                },
+                ..note("", "")
+            },
+            now,
+        );
+        let other = cards.push(note("other", "x"), now);
+        cards.seen(
+            &Target::Chat {
+                channel_url: "dm".into(),
+                parent_id: None,
+            },
+            now,
+        );
+        assert!(!cards.get(thread).unwrap().open());
+        assert!(cards.get(other).unwrap().open());
+    }
+
+    #[test]
+    fn go_to_is_offered_only_for_people_on_a_floor() {
+        let office = crate::demo::load(std::path::Path::new(crate::demo::BUILTIN));
+        assert!(can_go_to(&office, "amy"));
+        assert!(!can_go_to(&office, crate::demo::SELF_ID), "not yourself");
+        assert!(!can_go_to(&office, "someone-not-here"));
+        assert!(!can_go_to(&office, ""));
+    }
+
+    #[test]
+    fn private_floor_lines_get_no_reply() {
+        assert!(can_reply(&Target::Floor(SessionChat::Public)));
+        assert!(can_reply(&Target::Floor(SessionChat::Nearby)));
+        assert!(!can_reply(&Target::Floor(SessionChat::Private)));
+        assert!(can_reply(&note("dm", "").target));
+    }
+
+    fn file(kind: &str, name: &str) -> MessageRow {
+        MessageRow {
+            channel_url: String::new(),
+            id: 1,
+            state: kumo_core::chat::MessageState::Sent,
+            kind: "FILE".into(),
+            created_at: 0,
+            updated_at: 0,
+            sender_id: String::new(),
+            sender_name: String::new(),
+            sender_avatar: String::new(),
+            text: String::new(),
+            parent_id: 0,
+            reply_count: 0,
+            reactions: Vec::new(),
+            file_url: String::new(),
+            file_name: name.into(),
+            file_type: kind.into(),
+        }
+    }
+
+    #[test]
+    fn previews_read_as_plain_text() {
+        let none = |_: &str| None;
+        assert_eq!(
+            preview("**Ship** it _today_,\n`cargo` ~~now~~", None, none),
+            "Ship it today, cargo now"
+        );
+        assert_eq!(
+            preview(
+                "hey @mention(type=user&id=u1&name=Sam%20Okafor) look",
+                None,
+                |id: &str| (id == "u1").then(|| "Sam O.".to_string())
+            ),
+            "hey @Sam O. look"
+        );
+        assert_eq!(
+            preview("@mention(type=here) standup", None, none),
+            "@here standup"
+        );
+        assert_eq!(
+            preview("![party](https://media.giphy.com/x.gif)", None, none),
+            "GIF"
+        );
+        assert_eq!(
+            preview("see [the doc](https://example.com/d)", None, none),
+            "see the doc"
+        );
+        assert_eq!(preview("", Some(&file("image/gif", "a.gif")), none), "GIF");
+        assert_eq!(
+            preview("", Some(&file("image/png", "a.png")), none),
+            "📷 Photo"
+        );
+        assert_eq!(
+            preview("", Some(&file("application/pdf", "Plan.pdf")), none),
+            "📎 Plan.pdf"
+        );
+        assert_eq!(preview("  ", None, none), "📎 File");
+        let long = preview(&"word ".repeat(100), None, none);
+        assert!(long.ends_with('…'));
+        assert_eq!(long.chars().count(), PREVIEW_CHARS);
+    }
+}

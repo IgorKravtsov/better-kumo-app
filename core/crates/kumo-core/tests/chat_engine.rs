@@ -1058,3 +1058,94 @@ async fn adding_a_reaction_that_is_already_mine_keeps_it() {
     assert_eq!(row.reactions.len(), 1);
     assert_eq!(row.reactions[0].key, "🎉");
 }
+
+/// What the app relies on for a message card and the conversation list: a live message shows
+/// up in the conversation and its unread count, an open conversation gets it without
+/// reopening and stays read, and a reply from a card goes out through `send` (into the thread
+/// when the message was in one).
+#[tokio::test]
+async fn live_messages_reach_the_list_and_the_open_conversation_and_a_reply_is_sent() {
+    let mut h = Harness::new(ChatStore::in_memory().unwrap(), remote_with_dm());
+    h.start_online().await;
+    let socket = h.remote.socket(0);
+
+    socket
+        .send(live(
+            r#"MESG{"msg_id":20,"channel_url":"sp_amy_me","message":"first","ts":900,"user":{"user_id":"amy","nickname":"Amy"}}"#,
+        ))
+        .await
+        .unwrap();
+    let incoming = h
+        .wait_for(|e| match e {
+            ChatEvent::Incoming(m) => Some(m),
+            _ => None,
+        })
+        .await;
+    assert!(!incoming.channel_is_open);
+    let channel = &h.engine.channels().unwrap()[0];
+    assert_eq!((channel.unread, channel.last_message_id), (1, 20));
+    assert_eq!(
+        h.engine.messages(DM, 50).unwrap().last().unwrap().text,
+        "first"
+    );
+
+    h.engine.open(DM);
+    socket
+        .send(live(
+            r#"MESG{"msg_id":21,"channel_url":"sp_amy_me","message":"second","ts":910,"user":{"user_id":"amy","nickname":"Amy"}}"#,
+        ))
+        .await
+        .unwrap();
+    h.wait_for(|e| {
+        (e == ChatEvent::MessagesChanged {
+            channel_url: DM.into(),
+        })
+        .then_some(())
+    })
+    .await;
+    let incoming = h
+        .wait_for(|e| match e {
+            ChatEvent::Incoming(m) => Some(m),
+            _ => None,
+        })
+        .await;
+    assert!(incoming.channel_is_open);
+    let texts: Vec<String> = h
+        .engine
+        .messages(DM, 50)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(texts, ["first", "second"]);
+    // Opening it marks it read (in the background).
+    tokio::time::timeout(WAIT, async {
+        while h.engine.channels().unwrap()[0].unread != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the open conversation is read");
+
+    h.engine
+        .send(OutgoingMessage {
+            channel_url: DM.into(),
+            text: "on my way".into(),
+            files: Vec::new(),
+            parent_id: Some(21),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        h.remote.with(|r| r.sent.clone()),
+        [text("on my way", Some(21))]
+    );
+    let reply = h
+        .engine
+        .thread(DM, 21)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.text == "on my way")
+        .unwrap();
+    assert_eq!((reply.state, reply.parent_id), (MessageState::Sent, 21));
+}
