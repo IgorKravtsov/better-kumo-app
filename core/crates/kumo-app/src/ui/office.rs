@@ -1762,6 +1762,8 @@ pub const SHORTCUTS: [(&str, &str); 16] = [
     ("C", "Show or hide Chat"),
     ("F", "Find people"),
     (":", "Reactions"),
+    ("1", "Turn the camera on or off"),
+    ("2", "Turn the microphone on or off"),
     ("3", "Set status to Available"),
     ("4", "Set status to Away"),
     ("5", "Set status to Focusing"),

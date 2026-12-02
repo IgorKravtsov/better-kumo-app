@@ -96,6 +96,8 @@ pub fn shortcut(key: &Key) -> Option<Message> {
         "c" => Message::ToggleChat,
         "f" => Message::FindPeople,
         "?" | "/" => Message::ToggleShortcuts,
+        "1" => Message::ToggleCamera,
+        "2" => Message::ToggleMic,
         "3" => quick_status(Availability::Available),
         "4" => quick_status(Availability::Away),
         "5" => quick_status(Availability::Focusing),
@@ -126,6 +128,8 @@ mod tests {
                 note: true
             })
         ));
+        assert!(matches!(shortcut(&key("1")), Some(Message::ToggleCamera)));
+        assert!(matches!(shortcut(&key("2")), Some(Message::ToggleMic)));
         assert!(shortcut(&key("w")).is_none(), "WASD walks");
         assert!(shortcut(&Key::Named(Named::Enter)).is_none());
     }
