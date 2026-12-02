@@ -16,7 +16,6 @@ use crate::anim;
 pub const TTL: Duration = Duration::from_secs(8);
 /// At most this many cards at once; the oldest leaves for a new one.
 pub const MAX: usize = 3;
-/// The longest preview, in characters.
 const PREVIEW_CHARS: usize = 160;
 
 /// Where a card's message was written, and where Reply sends.
@@ -27,11 +26,17 @@ pub enum Target {
         channel_url: String,
         parent_id: Option<i64>,
     },
-    /// The Floor's Public or Nearby chat.
-    Floor(SessionChat),
+    /// The Floor's Public or Nearby chat, and where you were when it arrived: Floor chat goes
+    /// to whoever is around you when you send, so a reply is only sent from the same place.
+    Floor {
+        chat: SessionChat,
+        space: String,
+        floor: Option<String>,
+        /// Who wrote it (census key): a Nearby reply needs them still in earshot.
+        sender: String,
+    },
 }
 
-/// What a new card shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
     pub target: Target,
@@ -67,11 +72,9 @@ impl Card {
 /// What the card's buttons and fields ask for.
 #[derive(Debug, Clone)]
 pub enum Msg {
-    /// The card's body: opens the conversation.
     Open(u64),
     Dismiss(u64),
     Hover(u64, bool),
-    /// Opens the reply field.
     Reply(u64),
     Edit(u64, text_editor::Action),
     /// Enter in the reply field.
@@ -91,10 +94,15 @@ pub fn can_go_to(office: &kumo_core::space::SpaceState, sender_id: &str) -> bool
 
 /// Floor chat has no thread or channel to answer in privately, so a private line gets no Reply.
 pub fn can_reply(target: &Target) -> bool {
-    !matches!(target, Target::Floor(SessionChat::Private))
+    !matches!(
+        target,
+        Target::Floor {
+            chat: SessionChat::Private,
+            ..
+        }
+    )
 }
 
-/// A reply to send, taken from a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     pub target: Target,
@@ -197,15 +205,20 @@ impl Cards {
         }
     }
 
-    /// Opens the reply field (once).
+    /// One reply at a time: the field closes on any other card, so at most one card is held
+    /// open past [`MAX`].
     pub fn start_reply(&mut self, id: u64) -> bool {
-        match self.get_mut(id) {
-            Some(card) if card.open() => {
-                card.reply.get_or_insert_with(text_editor::Content::new);
-                true
-            }
-            _ => false,
+        if !self.get(id).is_some_and(Card::open) {
+            return false;
         }
+        for card in &mut self.list {
+            if card.id == id {
+                card.reply.get_or_insert_with(text_editor::Content::new);
+            } else {
+                card.reply = None;
+            }
+        }
+        true
     }
 
     pub fn edit_reply(&mut self, id: u64, action: text_editor::Action) {
@@ -242,7 +255,8 @@ impl Cards {
                 (Target::Chat { channel_url: a, .. }, Target::Chat { channel_url: b, .. }) => {
                     a == b
                 }
-                (a, b) => a == b,
+                (Target::Floor { chat: a, .. }, Target::Floor { chat: b, .. }) => a == b,
+                _ => false,
             };
             if same && card.open() && card.reply.is_none() {
                 card.anim.go_mut(false, now);
@@ -300,6 +314,15 @@ pub fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn floor_target(chat: SessionChat) -> Target {
+        Target::Floor {
+            chat,
+            space: "acme".into(),
+            floor: Some("f1".into()),
+            sender: "c-amy".into(),
+        }
+    }
 
     fn note(url: &str, text: &str) -> Note {
         Note {
@@ -380,6 +403,45 @@ mod tests {
         cards.tick(late + TTL);
         assert!(!cards.get(hovered).unwrap().open());
         assert!(cards.get(replying).unwrap().open());
+    }
+
+    #[test]
+    fn one_reply_at_a_time_keeps_the_stack_bounded() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        let ids: Vec<u64> = (0..MAX)
+            .map(|n| {
+                cards.push(
+                    Note {
+                        target: Target::Chat {
+                            channel_url: format!("c{n}"),
+                            parent_id: None,
+                        },
+                        ..note("", "")
+                    },
+                    now,
+                )
+            })
+            .collect();
+        for id in &ids {
+            assert!(cards.start_reply(*id));
+        }
+        assert_eq!(
+            cards.list.iter().filter(|c| c.reply.is_some()).count(),
+            1,
+            "starting a reply closes the others"
+        );
+        cards.push(
+            Note {
+                target: Target::Chat {
+                    channel_url: "new".into(),
+                    parent_id: None,
+                },
+                ..note("", "")
+            },
+            now,
+        );
+        assert!(cards.list.iter().filter(|c| c.open()).count() <= MAX);
     }
 
     #[test]
@@ -486,9 +548,9 @@ mod tests {
 
     #[test]
     fn private_floor_lines_get_no_reply() {
-        assert!(can_reply(&Target::Floor(SessionChat::Public)));
-        assert!(can_reply(&Target::Floor(SessionChat::Nearby)));
-        assert!(!can_reply(&Target::Floor(SessionChat::Private)));
+        assert!(can_reply(&floor_target(SessionChat::Public)));
+        assert!(can_reply(&floor_target(SessionChat::Nearby)));
+        assert!(!can_reply(&floor_target(SessionChat::Private)));
         assert!(can_reply(&note("dm", "").target));
     }
 

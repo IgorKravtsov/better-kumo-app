@@ -467,7 +467,6 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         );
     }
 
-    // Kumospace's cloud recording.
     let (lines, act): (Vec<Element<_>>, Option<Element<_>>) = match (&p.recording, ready) {
         (Some(r), _) => (
             vec![

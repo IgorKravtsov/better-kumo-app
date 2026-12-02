@@ -50,22 +50,24 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
             })
     };
     if frame.compact {
+        // One clipped label, the state while there is one, so the buttons always fit.
+        let label = match state {
+            Some(s) => text(s).color(t().mention),
+            None => text(title(shown.kind)),
+        };
         let mut bar = row![
             icon(Icon::Presentation, 15.0, t().primary),
             container(
-                text(title(shown.kind))
+                label
                     .size(theme::TEXT_XS)
                     .wrapping(iced::widget::text::Wrapping::None)
             )
             .width(Length::Fill)
             .clip(true),
+            mute,
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        if let Some(s) = state {
-            bar = bar.push(text(s).size(theme::TEXT_XS).color(t().mention));
-        }
-        bar = bar.push(mute);
         if ended {
             bar = bar.push(icon_button(
                 Icon::RotateCw,

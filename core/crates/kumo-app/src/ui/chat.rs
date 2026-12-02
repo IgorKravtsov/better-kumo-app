@@ -652,7 +652,6 @@ fn in_thread_panel(m: &Main, id: i64) -> bool {
     })
 }
 
-/// The thread's reply box.
 fn thread_reply<'a>(t: &'a Thread) -> Element<'a, Message> {
     container(
         text_input("Reply in thread…", &t.draft)
@@ -667,7 +666,6 @@ fn thread_reply<'a>(t: &'a Thread) -> Element<'a, Message> {
     .into()
 }
 
-/// A small text button with an icon, as under a thread.
 fn text_action<'a>(glyph: Icon, label: &'a str, msg: Message) -> Element<'a, Message> {
     button(
         row![
@@ -983,10 +981,15 @@ fn moving(m: &Main, msg: &MessageRow) -> bool {
                 .take(MOVING_ROWS)
                 .any(|r| std::ptr::eq(r, msg))
     };
+    // An inline thread scrolls with the conversation it sits in; the side panel has its own.
     newest(&m.messages, m.reading_older)
-        || m.thread
-            .as_ref()
-            .is_some_and(|t| newest(&t.messages, t.reading_older))
+        || m.thread.as_ref().is_some_and(|t| {
+            let older = match t.mode {
+                crate::chat_state::ThreadMode::Inline => m.reading_older,
+                crate::chat_state::ThreadMode::Panel => t.reading_older,
+            };
+            newest(&t.messages, older)
+        })
 }
 
 fn message<'a>(

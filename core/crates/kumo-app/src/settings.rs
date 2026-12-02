@@ -91,8 +91,8 @@ pub struct Settings {
     /// How avatars and name plates look (Settings → Avatars).
     pub avatar: crate::look::AvatarLook,
     /// Be in the Floor's call (hear people in earshot, talk with the mic on), as the official
-    /// app always is: on for new installs (colleagues see you in the call); a value already in
-    /// settings.json is kept.
+    /// app always is: on by default, and turned on once for older installs (see
+    /// `calls_on_by_default`); colleagues see you in the call.
     pub join_calls: bool,
     /// Calls became the default after installs had saved them off: those are turned on once
     /// (the user's decision, 2026-12-02); turning them off afterwards sticks.

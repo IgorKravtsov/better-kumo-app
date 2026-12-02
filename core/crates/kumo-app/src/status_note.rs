@@ -1,11 +1,8 @@
-//! The status message typed right after a status shortcut (`3`, `4`, `5`): the status changes
-//! at once with its message kept, then a small input opens with the keyboard in it. Enter
-//! saves the message with that status (`setUserStatus {availability, message}`), Escape closes
-//! it and changes nothing more.
+//! The status message typed right after a status shortcut (`3`, `4`, `5`); the status itself
+//! has changed already, keeping its message.
 
 use kumo_core::ws::{Availability, UserStatusChange};
 
-/// The input's widget id, for focus.
 pub const INPUT: &str = "status-note";
 
 /// The open input: the status just chosen and the message being typed.
@@ -16,7 +13,6 @@ pub struct StatusNote {
 }
 
 impl StatusNote {
-    /// What Enter sends.
     pub fn change(&self) -> UserStatusChange {
         user_change(self.availability, &self.draft)
     }

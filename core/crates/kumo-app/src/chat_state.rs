@@ -20,7 +20,6 @@ pub fn clamp_width(w: f32) -> f32 {
     }
 }
 
-/// The panel being resized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
     Conversation,
@@ -69,11 +68,10 @@ impl Thread {
 /// What opening a thread did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadChange {
-    /// A thread was opened: its replies are to be loaded.
+    /// Its replies are to be loaded.
     Opened,
-    /// The same thread moved between inline and the panel; its replies are kept.
+    /// Between inline and the panel; its replies are kept.
     Moved,
-    /// The inline thread was collapsed.
     Collapsed,
 }
 
@@ -87,6 +85,8 @@ pub fn toggle_inline(slot: &mut Option<Thread>, parent_id: i64) -> ThreadChange 
         }
         Some(t) if t.parent_id == parent_id => {
             t.mode = ThreadMode::Inline;
+            // The other list's scroll position means nothing here.
+            t.reading_older = false;
             ThreadChange::Moved
         }
         _ => {
@@ -96,11 +96,12 @@ pub fn toggle_inline(slot: &mut Option<Thread>, parent_id: i64) -> ThreadChange 
     }
 }
 
-/// "Open in side panel".
 pub fn open_panel(slot: &mut Option<Thread>, parent_id: i64) -> ThreadChange {
     match slot {
         Some(t) if t.parent_id == parent_id => {
             t.mode = ThreadMode::Panel;
+            // The other list's scroll position means nothing here.
+            t.reading_older = false;
             ThreadChange::Moved
         }
         _ => {

@@ -52,6 +52,17 @@ fn start_floor() -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+/// While a panel's edge is dragged: the button released anywhere, the cursor leaving the
+/// window, or the window losing focus ends it.
+fn resize_end_events(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
+        | iced::Event::Mouse(iced::mouse::Event::CursorLeft)
+        | iced::Event::Window(window::Event::Unfocused) => Some(Message::ResizeEnd),
+        _ => None,
+    }
+}
+
 /// The longest a Floor waits for its pictures before it shows anyway.
 const FLOOR_WAIT: Duration = Duration::from_secs(4);
 const TOAST_TTL: Duration = Duration::from_secs(6);
@@ -1514,12 +1525,14 @@ impl App {
                         let open = self.update_main(Message::OpenChannel(channel_url));
                         return match parent_id {
                             Some(p) => {
-                                Task::batch([open, self.update_main(Message::OpenThread(p))])
+                                // In the side panel: its parent may be older than the loaded page,
+                                // where an inline thread would have no row to sit under.
+                                Task::batch([open, self.update_main(Message::OpenThreadPanel(p))])
                             }
                             None => open,
                         };
                     }
-                    Target::Floor(chat) => {
+                    Target::Floor { chat, .. } => {
                         if let Screen::Main(m) = &mut self.screen {
                             m.side = SideTab::Talk;
                             if !m.people_panel.value() {
@@ -1568,12 +1581,34 @@ impl App {
                     );
                 }
                 Some(Reply {
-                    target: Target::Floor(chat),
+                    target:
+                        Target::Floor {
+                            chat,
+                            space,
+                            floor,
+                            sender,
+                        },
                     text,
                 }) => {
                     let Screen::Main(m) = &mut self.screen else {
                         return Task::none();
                     };
+                    // Floor chat reaches whoever is around you now: only from where the message
+                    // came, and for Nearby only while its sender is still in earshot.
+                    let same_place = m.space.name == space
+                        && m.office.map.current_floor_id().map(str::to_owned) == floor;
+                    let sender_near = chat != SessionChat::Nearby
+                        || m.office.map.in_earshot().iter().any(|a| a.id == sender);
+                    if !same_place || !sender_near {
+                        m.session_draft = text;
+                        m.session_public = chat == SessionChat::Public;
+                        m.side = SideTab::Talk;
+                        self.toast(
+                            "Reply not sent",
+                            "You are not where the message reached you anymore: your reply is in the Floor chat to check before sending.",
+                        );
+                        return Task::none();
+                    }
                     // The Floor chat's own send, with the reply as its text; the draft and
                     // Public/Nearby choice you had stay.
                     let draft = std::mem::replace(&mut m.session_draft, text);
@@ -2970,13 +3005,16 @@ impl App {
                     SessionChat::Private => format!("{sender} (private)"),
                 };
                 if self.focused || self.backend.is_demo() {
-                    let avatar_url = match &self.screen {
-                        Screen::Main(m) => m
-                            .office
-                            .person(&sender_id)
-                            .map(|p| p.avatar_url.clone())
-                            .unwrap_or_default(),
-                        _ => String::new(),
+                    let (avatar_url, space, floor) = match &self.screen {
+                        Screen::Main(m) => (
+                            m.office
+                                .person(&sender_id)
+                                .map(|p| p.avatar_url.clone())
+                                .unwrap_or_default(),
+                            m.space.name.clone(),
+                            m.office.map.current_floor_id().map(str::to_owned),
+                        ),
+                        _ => Default::default(),
                     };
                     let place = match chat {
                         SessionChat::Public => "Public Chat",
@@ -2985,7 +3023,12 @@ impl App {
                     };
                     // Office avatars are loaded already.
                     let note = crate::cards::Note {
-                        target: crate::cards::Target::Floor(chat),
+                        target: crate::cards::Target::Floor {
+                            chat,
+                            space,
+                            floor,
+                            sender: sender_id.clone(),
+                        },
                         sender_id,
                         sender_name: sender,
                         avatar_url,
@@ -3309,6 +3352,10 @@ impl App {
             }
             if m.broadcast.dragging() {
                 subs.push(iced::event::listen_with(crate::ui::broadcast::drag_events));
+            }
+            if m.resizing.is_some() {
+                // A release outside the window, or leaving it, ends the drag too.
+                subs.push(iced::event::listen_with(resize_end_events));
             }
             // The local recorder (the bundled Relay's meetings): closely while Record's menu
             // is open or it records, else now and then for the dock's Record. The browser has

@@ -327,8 +327,11 @@ impl Overlay {
         at
     }
 
+    /// Unique for the whole run, not per window: a new office screen gets a new Overlay while an
+    /// old client may still be tearing down on the same engine.
     fn next_generation(&mut self) -> u64 {
-        self.generations += 1;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.generations = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.generations
     }
 
@@ -676,10 +679,10 @@ mod tests {
         assert_eq!(shown.video_peer, None);
         assert_eq!(title(shown.kind), "Broadcasting now");
 
-        o.on_event("b1", 1, ViewerEvent::Connected);
+        o.on_event("b1", generation(&o, "b1"), ViewerEvent::Connected);
         o.on_event(
             "b1",
-            1,
+            generation(&o, "b1"),
             ViewerEvent::Tracks(vec![
                 track("c-bob", true, true),
                 track("c-cid", true, false),
@@ -692,10 +695,10 @@ mod tests {
         assert_eq!(shown.presenter, "c-cid");
         assert_eq!(shown.video_peer.as_deref(), Some("agora:camera:c-cid"));
 
-        o.on_event("b1", 1, ViewerEvent::Reconnecting);
+        o.on_event("b1", generation(&o, "b1"), ViewerEvent::Reconnecting);
         assert_eq!(o.shown().unwrap().video_peer, None);
         // `Connecting` during a reconnect still says reconnecting.
-        o.on_event("b1", 1, ViewerEvent::Connecting);
+        o.on_event("b1", generation(&o, "b1"), ViewerEvent::Connecting);
         assert_eq!(o.shown().unwrap().status, Status::Reconnecting);
         o.on_event("other", 1, ViewerEvent::Connected);
 
@@ -704,7 +707,7 @@ mod tests {
             .push(broadcast("b9", BroadcastKind::Screen, "space", true));
         o.sync(&wanted(&s, true));
         assert_eq!(o.shown().unwrap().kind, BroadcastKind::Camera);
-        o.on_event("b9", 2, ViewerEvent::Connected);
+        o.on_event("b9", generation(&o, "b9"), ViewerEvent::Connected);
         assert_eq!(o.shown().unwrap().kind, BroadcastKind::Screen);
         assert_eq!(title(BroadcastKind::Screen), "Presenting now");
 
@@ -736,24 +739,36 @@ mod tests {
             ..track(user, false, false)
         };
         // Connecting, or not playable: they are heard in the call.
-        o.on_event("b1", 1, ViewerEvent::Tracks(vec![audio("c-amy")]));
+        o.on_event(
+            "b1",
+            generation(&o, "b1"),
+            ViewerEvent::Tracks(vec![audio("c-amy")]),
+        );
         assert!(o.voiced_presenters().is_empty());
-        o.on_event("b1", 1, ViewerEvent::Connected);
-        o.on_event("b2", 2, ViewerEvent::Connected);
+        o.on_event("b1", generation(&o, "b1"), ViewerEvent::Connected);
+        o.on_event("b2", generation(&o, "b2"), ViewerEvent::Connected);
         o.on_event(
             "b2",
-            2,
+            generation(&o, "b2"),
             ViewerEvent::Tracks(vec![audio("c-zoe"), track("c-zoe", true, false)]),
         );
         assert_eq!(o.voiced_presenters(), ["c-amy"], "camera Broadcasts only");
         o.on_event(
             "b1",
-            1,
+            generation(&o, "b1"),
             ViewerEvent::Tracks(vec![track("c-amy", true, false)]),
         );
         assert!(o.voiced_presenters().is_empty(), "no audio track for them");
-        o.on_event("b1", 1, ViewerEvent::Tracks(vec![audio("c-amy")]));
-        o.on_event("b1", 1, ViewerEvent::Ended("gave up".into()));
+        o.on_event(
+            "b1",
+            generation(&o, "b1"),
+            ViewerEvent::Tracks(vec![audio("c-amy")]),
+        );
+        o.on_event(
+            "b1",
+            generation(&o, "b1"),
+            ViewerEvent::Ended("gave up".into()),
+        );
         assert!(o.voiced_presenters().is_empty());
     }
 

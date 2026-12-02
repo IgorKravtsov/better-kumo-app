@@ -170,7 +170,14 @@ impl Images {
             reload: Cell::new(false),
             loader: Loader {
                 #[cfg(not(target_arch = "wasm32"))]
-                http: media_client().unwrap_or(http),
+                // Never the general client, which follows any redirect: without the media one, no
+                // redirects at all.
+                http: media_client().unwrap_or_else(|_| {
+                    kumo_core::http::build_http_client_with(|b| {
+                        b.redirect(reqwest::redirect::Policy::none())
+                    })
+                    .unwrap_or(http)
+                }),
                 #[cfg(target_arch = "wasm32")]
                 http,
                 dir,
