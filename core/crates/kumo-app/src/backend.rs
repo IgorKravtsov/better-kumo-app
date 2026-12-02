@@ -336,6 +336,13 @@ impl Backend {
         }
     }
 
+    /// Stops the bundled Relay only (Better Kumo takes the phones and agents over).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn stop_relay(&self) {
+        let _rt = self.enter();
+        self.bundled.stop();
+    }
+
     pub fn sign_out(
         self: &Arc<Self>,
     ) -> impl Future<Output = Result<(), String>> + MaybeSend + 'static + use<> {

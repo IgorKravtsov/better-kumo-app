@@ -93,6 +93,9 @@ pub struct Settings {
     /// See and hear Broadcasts (Agora audience). On by default, as in the Kumospace app: viewers
     /// are not shown to anyone, unlike being in the call.
     pub watch_broadcasts: bool,
+    /// "Keep both" when the Better Kumo tray app runs: no more asking. While it runs, it keeps
+    /// the phones and agents and Kumo's own Relay waits.
+    pub keep_better_kumo: bool,
     /// Microphone and speakers by name (ids change between runs); none: the system's.
     pub mic_device: Option<String>,
     pub speaker_device: Option<String>,
@@ -132,6 +135,7 @@ impl Default for Settings {
             custom_themes: Vec::new(),
             join_calls: false,
             watch_broadcasts: true,
+            keep_better_kumo: false,
             mic_device: None,
             speaker_device: None,
             close_to_tray: true,

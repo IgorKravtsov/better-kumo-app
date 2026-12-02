@@ -53,6 +53,9 @@ pub struct App {
     pub theme_editor: Option<ThemeDraft>,
     /// Better Kumo is running: Kumo asks before starting its own copy of the Relay.
     pub better_kumo_conflict: bool,
+    /// Kumo's Relay stopped (or never started) because Better Kumo runs; it starts once
+    /// Better Kumo quits.
+    relay_yielded: bool,
     pub start_at_login: bool,
     /// The Floor's call as the call machine sees it (see `calls`).
     pub call: kumo_core::call::CallView,
@@ -565,6 +568,9 @@ pub enum Message {
     SelectTheme(String),
     QuitBetterKumo,
     KeepBetterKumo,
+    /// Every few seconds: has the Better Kumo tray app started or quit?
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    BetterKumoCheck,
     BetterKumoGone,
     ToggleStartAtLogin,
     ToggleMic,
@@ -762,6 +768,7 @@ impl App {
             system_dark: true,
             theme_editor: None,
             better_kumo_conflict: false,
+            relay_yielded: false,
             start_at_login: crate::bundled::start_at_login(),
             call: Default::default(),
             audio_devices: Default::default(),
@@ -1119,11 +1126,45 @@ impl App {
             .unwrap_or_default();
         self.screen = Screen::Main(Box::new(main));
         if crate::bundled::better_kumo_running() {
-            self.better_kumo_conflict = true;
+            self.better_kumo_conflict = !self.settings.keep_better_kumo;
+            self.relay_yielded = true;
         } else {
             self.start_bundled();
         }
         self.want_chat_images()
+    }
+
+    /// Both apps cannot hold the Relay's port and relay.toml: while Better Kumo runs, it keeps
+    /// them and Kumo's Relay waits; once it quits, Kumo's starts again. Better Kumo retries its
+    /// Relay by itself, so it takes over within seconds when it starts after Kumo.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_better_kumo(&mut self) -> Task<Message> {
+        if !matches!(&self.screen, Screen::Main(m) if m.space.guest.is_none()) {
+            return Task::none();
+        }
+        let running = crate::bundled::better_kumo_running();
+        if running && !self.relay_yielded {
+            self.relay_yielded = true;
+            self.backend.stop_relay();
+            self.toast(
+                "Better Kumo is running",
+                "Phones and AI agents go through it while it runs; Kumo takes them back when it quits.",
+            );
+        } else if !running && self.relay_yielded {
+            self.relay_yielded = false;
+            self.better_kumo_conflict = false;
+            self.start_bundled();
+            self.toast(
+                "Better Kumo quit",
+                "Phones and AI agents go through Kumo again.",
+            );
+        }
+        Task::none()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn check_better_kumo(&mut self) -> Task<Message> {
+        Task::none()
     }
 
     /// Better Kumo's Relay in this process, for the space that is open. Not for a guest visit:
@@ -1662,6 +1703,7 @@ impl App {
                         "Quit it from its menu, then reopen Kumo.",
                     );
                 } else {
+                    self.relay_yielded = false;
                     self.start_bundled();
                     self.toast(
                         "Better Kumo closed",
@@ -1669,7 +1711,12 @@ impl App {
                     );
                 }
             }
-            Message::KeepBetterKumo => self.better_kumo_conflict = false,
+            Message::KeepBetterKumo => {
+                self.better_kumo_conflict = false;
+                self.settings.keep_better_kumo = true;
+                self.settings.save(&self.backend.data_dir);
+            }
+            Message::BetterKumoCheck => return self.check_better_kumo(),
             Message::ToggleMic | Message::ToggleCamera if !crate::calls::AVAILABLE => {
                 self.toast("Calls", crate::calls::UNAVAILABLE);
             }
@@ -2710,6 +2757,10 @@ impl App {
                 iced::time::every(Duration::from_secs(kumo_core::calendar::CURRENT_EVENT_SECS))
                     .map(|_| Message::Account(crate::account::Msg::CalendarTick)),
             );
+            // Better Kumo starting or quitting moves the phones and agents (see
+            // `check_better_kumo`); a process list read every few seconds costs ~1 ms.
+            #[cfg(not(target_arch = "wasm32"))]
+            subs.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::BetterKumoCheck));
             if self.images.animating(now) {
                 // 25 frames a second, GIF's usual pace; nothing ticks once no GIF is on screen.
                 subs.push(iced::time::every(Duration::from_millis(40)).map(|_| Message::GifTick));
