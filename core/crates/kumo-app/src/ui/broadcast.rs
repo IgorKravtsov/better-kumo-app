@@ -1,23 +1,30 @@
 //! The Broadcast window over the map (state in `crate::broadcast`): drag it by its header;
 //! the presenter's picture; the volume, 0 to 100.
 
-use iced::widget::{Space, column, container, image, mouse_area, opaque, row, slider, text};
+use iced::widget::{Space, column, container, image, mouse_area, opaque, row, slider, stack, text};
 use iced::{Alignment, ContentFit, Element, Length, Padding, mouse};
 
 use crate::app::{App, Main, Message};
 use crate::broadcast::{Status, title};
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
-use crate::ui::widgets::{muted, subtle};
+use crate::ui::widgets::{icon_button, muted, subtle};
 
-/// The window's size.
-pub const WIDTH: f32 = 340.0;
-const PICTURE: f32 = 191.0;
-const HEIGHT: f32 = PICTURE + 92.0;
+/// Around the picture: the padding, the header and the volume row.
+const CHROME: f32 = 92.0;
 
 /// The window placed over a map of `map` size, or nothing without a Broadcast to watch.
 pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a, Message>> {
     let shown = m.broadcast.shown()?;
+    // Never wider or taller than the map it is on.
+    let width = m
+        .broadcast
+        .width
+        .min(map.width - 32.0)
+        .min((map.height - 80.0 - CHROME) * 16.0 / 9.0 + 20.0)
+        .max(crate::broadcast::MIN_WIDTH);
+    let picture_height = (width - 20.0) * 9.0 / 16.0;
+    let height = picture_height + CHROME;
     let name = m
         .office
         .people
@@ -34,14 +41,27 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
         text(title(shown.kind))
             .size(theme::TEXT)
             .font(theme::MEDIUM),
-        subtle(name),
-        Space::new().width(Length::Fill),
+        // The name gives way (cut off) before the window's buttons do.
+        container(subtle(name).wrapping(iced::widget::text::Wrapping::None))
+            .width(Length::Fill)
+            .clip(true),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
     if let Some(s) = state {
         header = header.push(text(s).size(theme::TEXT_XS).color(t().mention));
     }
+    header = header
+        .push(icon_button(
+            Icon::Minus,
+            (width > crate::broadcast::MIN_WIDTH).then_some(Message::BroadcastZoom(false)),
+            "Smaller",
+        ))
+        .push(icon_button(
+            Icon::Plus,
+            (width < crate::broadcast::MAX_WIDTH).then_some(Message::BroadcastZoom(true)),
+            "Larger",
+        ));
     let header = mouse_area(container(header).width(Length::Fill))
         .on_press(Message::BroadcastDrag(DragMsg::Start))
         .interaction(if m.broadcast.dragging() {
@@ -54,7 +74,7 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
         (Some((handle, peer)), Some(want)) if peer == want => image(handle.clone())
             .content_fit(ContentFit::Contain)
             .width(Length::Fill)
-            .height(PICTURE)
+            .height(picture_height)
             .into(),
         _ => container(muted(match (&shown.status, &shown.video_peer) {
             (Status::Live, Some(_)) => "Waiting for the picture…",
@@ -63,7 +83,7 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
             _ => "",
         }))
         .center_x(Length::Fill)
-        .center_y(PICTURE)
+        .center_y(picture_height)
         .style(theme::map_bg)
         .into(),
     };
@@ -90,15 +110,20 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let body = opaque(
+    // The top left corner resizes it (its bottom right corner stays where it is).
+    let grip = mouse_area(Space::new().width(14).height(14))
+        .on_press(Message::BroadcastDrag(DragMsg::Resize))
+        .interaction(mouse::Interaction::ResizingDiagonallyDown);
+    let body = opaque(stack![
         container(column![header, picture, controls].spacing(8))
             .padding(10)
-            .width(WIDTH)
+            .width(width)
             .style(theme::popover(1.0)),
-    );
+        grip,
+    ]);
     let (x, y) = m.broadcast.place(
         (map.width, map.height),
-        (WIDTH, HEIGHT),
+        (width, height),
         16.0,
         (64.0, ABOVE_DOCK, TOOLBAR),
     );
@@ -124,6 +149,8 @@ const ABOVE_DOCK: f32 = 90.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DragMsg {
     Start,
+    /// By the top left corner.
+    Resize,
     /// The cursor, in window coordinates.
     Move(iced::Point),
     End,

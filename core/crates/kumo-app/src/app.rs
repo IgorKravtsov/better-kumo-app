@@ -661,6 +661,8 @@ pub enum Message {
     MentionMove(i32),
     MentionDismiss,
     ToggleEmoji,
+    /// The Broadcast window's − (false) or + (true).
+    BroadcastZoom(bool),
     /// The next frame of the GIFs on screen.
     GifTick,
     ToggleGifs,
@@ -1688,9 +1690,15 @@ impl App {
                 if let Screen::Main(m) = &mut self.screen {
                     match d {
                         DragMsg::Start => m.broadcast.drag_start(),
+                        DragMsg::Resize => m.broadcast.resize_start(),
                         DragMsg::Move(p) => m.broadcast.drag_to((p.x, p.y)),
                         DragMsg::End => m.broadcast.drag_end(),
                     }
+                }
+            }
+            Message::BroadcastZoom(grow) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.broadcast.zoom(grow);
                 }
             }
             // Only redraws: each GIF picks its frame from the clock.
@@ -2092,7 +2100,8 @@ impl App {
         if let Some((w, h, px)) = self
             .backend
             .calls
-            .broadcast_frame(&peer, crate::ui::broadcast::WIDTH as u32 * 2)
+            // Sharp at the window's size on a Retina screen.
+            .broadcast_frame(&peer, (m.broadcast.width * 2.0) as u32)
         {
             m.broadcast_frame = Some((iced::widget::image::Handle::from_rgba(w, h, px), peer));
         }

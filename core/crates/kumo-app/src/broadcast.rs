@@ -133,16 +133,27 @@ pub struct Overlay {
     pub viewers: Vec<Viewer>,
     /// 0–100, as the official slider (default 100).
     pub volume: u8,
-    /// How far it was dragged from its place (top right of the map), in pixels.
+    /// How far it was dragged from its place (bottom right of the map), in pixels.
     pub offset: (f32, f32),
+    /// Its width; the picture keeps 16:9 under it.
+    pub width: f32,
     drag: Option<Drag>,
 }
+
+/// The window's width: the default, and the smallest and largest it can be made.
+pub const WIDTH: f32 = 340.0;
+pub const MIN_WIDTH: f32 = 240.0;
+pub const MAX_WIDTH: f32 = 1280.0;
+/// One click on the window's − or +.
+const STEP: f32 = 1.25;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drag {
     /// The cursor where the drag started; known at the first move after the press.
     anchor: Option<(f32, f32)>,
     from: (f32, f32),
+    /// By its top left corner: it grows up and left, its bottom right corner staying put.
+    resize: Option<f32>,
 }
 
 impl Default for Overlay {
@@ -151,6 +162,7 @@ impl Default for Overlay {
             viewers: Vec::new(),
             volume: 100,
             offset: (0.0, 0.0),
+            width: WIDTH,
             drag: None,
         }
     }
@@ -250,7 +262,27 @@ impl Overlay {
         self.drag = Some(Drag {
             anchor: None,
             from: self.offset,
+            resize: None,
         });
+    }
+
+    /// Starts resizing by the top left corner.
+    pub fn resize_start(&mut self) {
+        self.drag = Some(Drag {
+            anchor: None,
+            from: self.offset,
+            resize: Some(self.width),
+        });
+    }
+
+    /// One step larger (`grow`) or smaller.
+    pub fn zoom(&mut self, grow: bool) {
+        let w = if grow {
+            self.width * STEP
+        } else {
+            self.width / STEP
+        };
+        self.width = w.clamp(MIN_WIDTH, MAX_WIDTH);
     }
 
     /// The cursor moved (window coordinates) while dragging.
@@ -258,9 +290,15 @@ impl Overlay {
         let Some(d) = self.drag.as_mut() else {
             return;
         };
-        match d.anchor {
-            None => d.anchor = Some(cursor),
-            Some(a) => {
+        match (d.anchor, d.resize) {
+            (None, _) => d.anchor = Some(cursor),
+            // Moving the corner left or up makes it larger, whichever way moved more.
+            (Some(a), Some(w)) => {
+                let (dx, dy) = (a.0 - cursor.0, (a.1 - cursor.1) * 16.0 / 9.0);
+                let grow = if dx.abs() >= dy.abs() { dx } else { dy };
+                self.width = (w + grow).clamp(MIN_WIDTH, MAX_WIDTH);
+            }
+            (Some(a), None) => {
                 self.offset = (d.from.0 + cursor.0 - a.0, d.from.1 + cursor.1 - a.1);
             }
         }
@@ -270,8 +308,8 @@ impl Overlay {
         self.drag = None;
     }
 
-    /// The window's place in a map of `map` size, for a window of `size`: centred above the
-    /// dock (`bottom` clear of the map's bottom), as the Kumospace app shows it, plus where it
+    /// The window's place in a map of `map` size, for a window of `size`: bottom right, above
+    /// the dock (`bottom` clear of the map's bottom), as the Kumospace app shows it, plus where it
     /// was dragged; kept inside the map with `margin` around, below `top` and left of `right`
     /// (the map's buttons). `(left, top)`.
     pub fn place(
@@ -283,7 +321,7 @@ impl Overlay {
     ) -> (f32, f32) {
         let max_x = (map.0 - size.0 - right).max(margin);
         let max_y = (map.1 - size.1 - margin).max(top);
-        let x = ((map.0 - size.0) / 2.0 + self.offset.0).clamp(margin, max_x);
+        let x = (max_x + self.offset.0).clamp(margin, max_x);
         let y = (map.1 - size.1 - bottom + self.offset.1).clamp(top, max_y);
         (x, y)
     }
@@ -436,13 +474,38 @@ mod tests {
     }
 
     #[test]
+    fn it_is_resized_by_its_corner_or_its_buttons() {
+        let mut o = Overlay::default();
+        assert_eq!(o.width, WIDTH);
+        o.resize_start();
+        o.drag_to((500.0, 500.0));
+        o.drag_to((400.0, 490.0));
+        assert_eq!(o.width, WIDTH + 100.0, "left and up: larger");
+        o.drag_to((550.0, 500.0));
+        assert_eq!(o.width, WIDTH - 50.0, "right: smaller");
+        o.drag_to((900.0, 900.0));
+        assert_eq!(o.width, MIN_WIDTH);
+        o.drag_end();
+        assert_eq!(o.offset, (0.0, 0.0), "resizing does not move it");
+        o.width = WIDTH;
+        o.zoom(true);
+        assert_eq!(o.width, WIDTH * 1.25);
+        o.zoom(false);
+        assert_eq!(o.width, WIDTH);
+        for _ in 0..20 {
+            o.zoom(true);
+        }
+        assert_eq!(o.width, MAX_WIDTH);
+    }
+
+    #[test]
     fn dragging_moves_it_and_it_stays_inside_the_map() {
         let mut o = Overlay::default();
         let edges = (56.0, 90.0, 58.0);
-        // Before any drag: centred above the dock.
+        // Before any drag: bottom right, above the dock and left of the map's buttons.
         assert_eq!(
             o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
-            (340.0, 450.0)
+            (622.0, 450.0)
         );
         o.drag_to((5.0, 5.0));
         assert_eq!(o.offset, (0.0, 0.0));
@@ -460,7 +523,7 @@ mod tests {
         assert!(!o.dragging());
         assert_eq!(
             o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
-            (230.0, 510.0)
+            (512.0, 510.0)
         );
         // Dragged far away: kept inside, and off the map's buttons.
         o.offset = (-5000.0, 5000.0);
