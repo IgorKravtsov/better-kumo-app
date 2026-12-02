@@ -3943,7 +3943,7 @@ impl App {
                     return Task::none();
                 };
                 // On its own, as the official composer sends it: the GIF as a Markdown image.
-                let text = gif.markdown();
+                let text = kumo_core::chat::gifs::GifMarkdown::markdown(gif);
                 m.composer.gifs.open = false;
                 return Task::batch([
                     Task::perform(

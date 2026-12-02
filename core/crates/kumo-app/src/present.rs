@@ -1,7 +1,7 @@
 //! The call's extras as the official app has them: pinned people in the gallery, watching
 //! someone's presentation with pointers, drawings and emoji stamps on it, and Kumospace's
 //! own recordings. The wire formats live in `kumo_core::{space::pointer, recording}` and
-//! `kumo_daily::recording`; this is the app's state and behaviour around them.
+//! `daily_sfu::recording`; this is the app's state and behaviour around them.
 
 use std::time::Duration;
 
@@ -30,7 +30,7 @@ pub const COLORS: [&str; 6] = [
 /// Emoji pointers offered (the web client opens a full picker).
 pub const EMOJI: [&str; 6] = ["👍", "❤️", "😂", "🎉", "👏", "🔥"];
 
-/// A cloud recording's news, from the call (`kumo_daily::recording::RecordingEvent`).
+/// A cloud recording's news, from the call (`daily_sfu::recording::RecordingEvent`).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(not(feature = "calls"), allow(dead_code))]
 pub enum RecordingNews {

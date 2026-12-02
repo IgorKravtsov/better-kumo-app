@@ -25,6 +25,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agora-audience"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+ "webrtc-engine",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1729,6 +1744,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "daily-sfu"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "mediasoup-client-port",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "uuid",
+ "webrtc-engine",
+]
+
+[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2704,6 +2736,18 @@ dependencies = [
  "libc",
  "system-deps",
  "winapi",
+]
+
+[[package]]
+name = "giphy-client"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "web-time",
 ]
 
 [[package]]
@@ -3953,24 +3997,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "kumo-agora"
-version = "0.2.30"
-dependencies = [
- "futures-util",
- "kumo-daily",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "uuid",
-]
-
-[[package]]
 name = "kumo-app"
 version = "0.2.30"
 dependencies = [
+ "agora-audience",
  "anyhow",
  "arboard",
  "auto-launch",
@@ -3978,6 +4008,8 @@ dependencies = [
  "block2 0.6.2",
  "bytes",
  "console_error_panic_hook",
+ "cpal",
+ "daily-sfu",
  "futures-util",
  "iana-time-zone",
  "iced",
@@ -3986,9 +4018,7 @@ dependencies = [
  "jpeg-decoder",
  "js-sys",
  "ksni",
- "kumo-agora",
  "kumo-core",
- "kumo-daily",
  "kumo-meetings",
  "kumo-relay",
  "libmimalloc-sys",
@@ -4014,6 +4044,8 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "webrtc-engine",
+ "webrtc-engine-libwebrtc",
  "winresource",
  "zbus 5.19.0",
 ]
@@ -4038,6 +4070,7 @@ version = "0.2.30"
 dependencies = [
  "firebase-auth-client",
  "futures-util",
+ "giphy-client",
  "jiff",
  "native-web-rt",
  "reqwest 0.13.5",
@@ -4056,25 +4089,6 @@ dependencies = [
  "web-sys",
  "web-time",
  "webpki-root-certs",
-]
-
-[[package]]
-name = "kumo-daily"
-version = "0.2.30"
-dependencies = [
- "cpal",
- "futures-util",
- "indexmap",
- "kumo-core",
- "libwebrtc",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "url",
- "uuid",
 ]
 
 [[package]]
@@ -4592,6 +4606,19 @@ checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
 dependencies = [
  "cfg-if 1.0.5",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "mediasoup-client-port"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "indexmap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "webrtc-engine",
 ]
 
 [[package]]
@@ -9205,6 +9232,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "webrtc-engine"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "webrtc-engine-libwebrtc"
+version = "0.1.0"
+dependencies = [
+ "agora-audience",
+ "futures-util",
+ "libwebrtc",
+ "mediasoup-client-port",
+ "serde_json",
+ "tokio",
+ "webrtc-engine",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 //! 2026-12-01; `docs/kumospace-api.md` "Recordings").
 //!
 //! A recording is a Daily **cloud recording** of the Floor's call: Record in the dock asks the
-//! SFU (`start-cloud-recording`, see `kumo-daily`) to record the people in earshot at
+//! SFU (`start-cloud-recording`, see `daily-sfu`) to record the people in earshot at
 //! 1920×1080, 30 fps, in a grid; Daily answers with a `recordingId`, which the client then
 //! registers with `POST /v1/recordings {id, spaceName, roomId, recordingGroupId?}`. Stopping
 //! sends `stop-cloud-recording {instanceId}` and `POST /v1/recordings/{id}/stop`. Kumospace

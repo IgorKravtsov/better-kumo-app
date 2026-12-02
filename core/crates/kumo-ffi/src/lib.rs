@@ -219,7 +219,7 @@ impl KumoApp {
                 ),
                 runtime,
                 config,
-                giphy: Arc::new(chat::gifs::Giphy::new(http.clone())),
+                giphy: Arc::new(chat::gifs::giphy(http.clone())),
                 http,
                 auth,
                 api,
@@ -739,7 +739,7 @@ impl KumoApp {
     pub async fn search_gifs(&self, query: String, offset: u32) -> Result<GifPage, KumoError> {
         let giphy = self.giphy.clone();
         let page = self
-            .spawn(async move { giphy.search(&query, offset).await })
+            .spawn(async move { Ok(giphy.search(&query, offset).await?) })
             .await?;
         Ok(GifPage {
             gifs: page.gifs.into_iter().map(GifItem::from).collect(),
@@ -1122,7 +1122,7 @@ pub struct GifPage {
 impl From<chat::gifs::Gif> for GifItem {
     fn from(gif: chat::gifs::Gif) -> Self {
         Self {
-            markdown: gif.markdown(),
+            markdown: chat::gifs::GifMarkdown::markdown(&gif),
             id: gif.id,
             title: gif.title,
             preview_url: gif.preview_url,

@@ -129,8 +129,7 @@ jobs:
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
       # The standalone crates that run in the browser too (ADR 0004).
-      # TODO(merge): add -p giphy-client once the Giphy branch is in.
-      - run: cargo clippy -p kumo-core -p kumo-app -p native-web-rt -p sendbird-chat -p firebase-auth-client --no-default-features --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy -p kumo-core -p kumo-app -p native-web-rt -p sendbird-chat -p firebase-auth-client -p giphy-client --no-default-features --target wasm32-unknown-unknown -- -D warnings
         working-directory: core
       - name: The browser platform and kumo-core's chat cache (in Node)
         run: |

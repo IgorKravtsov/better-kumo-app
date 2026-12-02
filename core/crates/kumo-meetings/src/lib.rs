@@ -5,6 +5,7 @@ mod list;
 pub mod model;
 pub mod module;
 pub mod page;
+pub mod pcm;
 pub mod recording;
 mod service;
 pub mod storage;

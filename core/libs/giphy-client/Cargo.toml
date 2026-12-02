@@ -1,0 +1,19 @@
+[package]
+name = "giphy-client"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Unofficial Giphy client: trending and search pages, with an API key that is refreshed once when Giphy refuses it"
+publish = false
+
+[dependencies]
+# No TLS backend: the application picks one (feature unification), so wasm builds work.
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query"] }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["sync"] }
+# std's Instant on native, the browser's clock on wasm32.
+web-time = "1.1.0"
+
+[dev-dependencies]
+serde_json = "1.0.154"

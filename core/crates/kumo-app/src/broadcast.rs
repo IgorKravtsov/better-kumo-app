@@ -1,5 +1,5 @@
 //! Broadcasts, watched as the official app does: while a Broadcast is on and you are on a
-//! Floor, its Agora channel is joined as audience (`kumo-agora`, in `calls.rs`) and a
+//! Floor, its Agora channel is joined as audience (`agora-audience`, in `calls.rs`) and a
 //! draggable window over the map shows the presenter, with a mute button.
 //!
 //! The rules, from the web client (`SpacePage`'s `jk`/`Nk`, `WebSocketProvider`'s `f_`):
@@ -155,7 +155,7 @@ pub struct TrackView {
     pub muted: bool,
 }
 
-/// What a viewer reports (kumo-agora's events, which the browser build does not have).
+/// What a viewer reports (agora-audience's events, which the browser build does not have).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(not(feature = "calls"), allow(dead_code))]
 pub enum ViewerEvent {
