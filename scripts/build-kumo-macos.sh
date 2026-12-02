@@ -17,6 +17,23 @@ case "$ARCH" in
   "") TARGET="" ;;
   *) echo "KUMO_ARCH must be arm64 or x64" >&2; exit 2 ;;
 esac
+# KUMO_URL_SCHEME=0 leaves kumospace:// links to the official app: for a Mac that runs both
+# while trying Kumo out (sign in with email and password, or paste the link).
+URL_TYPES=""
+if [ "${KUMO_URL_SCHEME:-1}" != 0 ]; then
+URL_TYPES="$(cat <<'TYPES'
+    <!-- kumospace:// links (the browser sign-in hand-off): Kumo receives them as Apple Events (macos.rs). -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>com.igorkravtsov.kumo.kumospace</string>
+            <key>CFBundleURLSchemes</key><array><string>kumospace</string></array>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+        </dict>
+    </array>
+TYPES
+)"
+fi
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app -p kumo-mcp --release ${TARGET:+--target "$TARGET"}
 # kumo-mcp sits next to kumo: the built-in Relay sets AI agents up with the one beside it.
@@ -42,16 +59,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSMicrophoneUsageDescription</key><string>Talk with people in your Kumospace office.</string>
     <key>NSCameraUsageDescription</key><string>Show your video to people in your Kumospace office.</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-    <!-- kumospace:// links (the browser sign-in hand-off): Kumo receives them as Apple Events (macos.rs). -->
-    <key>CFBundleURLTypes</key>
-    <array>
-        <dict>
-            <key>CFBundleURLName</key><string>com.igorkravtsov.kumo.kumospace</string>
-            <key>CFBundleURLSchemes</key><array><string>kumospace</string></array>
-            <key>CFBundleTypeRole</key><string>Viewer</string>
-        </dict>
-    </array>
-</dict>
+$URL_TYPES</dict>
 </plist>
 PLIST
 
