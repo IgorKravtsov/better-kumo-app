@@ -315,6 +315,19 @@ mod tests {
     }
 
     #[test]
+    fn a_capture_problem_reaches_the_service_in_or_out_of_a_call() {
+        for view in [joined(), CallView::idle()] {
+            let mut r = reading(view, "", 0, Vec::new());
+            r.error = Some("cannot hear your microphone: busy".into());
+            let t = parse_tick(tick(r)).unwrap();
+            assert_eq!(
+                t.error.as_deref(),
+                Some("cannot hear your microphone: busy")
+            );
+        }
+    }
+
+    #[test]
     fn out_of_a_call_nobody_is_heard() {
         let t = parse_tick(tick(reading(CallView::idle(), "Kitchen", 2, Vec::new()))).unwrap();
         assert!(!t.in_call && t.me.is_none() && t.earshot().is_empty());
@@ -344,9 +357,12 @@ mod tests {
             *self.0.lock().unwrap() += 1;
             let value = match ask(e) {
                 Some(Ask::Install) => Value::Bool(true),
-                Some(Ask::Tick { capture }) => {
-                    tick(reading(joined(), "Kitchen", usize::from(capture), Vec::new()))
-                }
+                Some(Ask::Tick { capture }) => tick(reading(
+                    joined(),
+                    "Kitchen",
+                    usize::from(capture),
+                    Vec::new(),
+                )),
                 None => Value::Null,
             };
             Box::pin(async move { Ok(value) })

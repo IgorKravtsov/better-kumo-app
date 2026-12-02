@@ -176,7 +176,11 @@ impl FakeCall {
 
     /// What the call plays during one second from `start_ms`: `talking` say their next words,
     /// everyone else in the call is silent. Nothing is captured while the taps are off.
-    fn play(&self, start_ms: i64, talking: &HashMap<&str, Vec<i16>>) -> Vec<(String, i64, Vec<i16>)> {
+    fn play(
+        &self,
+        start_ms: i64,
+        talking: &HashMap<&str, Vec<i16>>,
+    ) -> Vec<(String, i64, Vec<i16>)> {
         let mut s = self.state.lock().unwrap();
         if !s.taps {
             return Vec::new();
@@ -197,11 +201,11 @@ impl FakeCall {
                 .get(key.as_str())
                 .cloned()
                 .unwrap_or_else(|| vec![0; RATE]);
-            let heard = s
-                .tap
-                .entry(peer.clone())
-                .or_insert_with(Tap::new)
-                .hear(peer.as_deref(), start_ms, &samples);
+            let heard = s.tap.entry(peer.clone()).or_insert_with(Tap::new).hear(
+                peer.as_deref(),
+                start_ms,
+                &samples,
+            );
             fed.push((key, start_ms, samples));
             s.pending.extend(heard);
         }
@@ -436,7 +440,11 @@ impl Rig {
     }
 
     async fn get(&self, path: &str) -> Value {
-        let response = self.request(reqwest::Method::GET, path).send().await.unwrap();
+        let response = self
+            .request(reqwest::Method::GET, path)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), 200, "GET {path}");
         response.json().await.unwrap()
     }
@@ -453,14 +461,18 @@ impl Rig {
         };
         let recorded = RecordedMeeting {
             dir: meeting.to_path_buf(),
-            meeting: serde_json::from_str(&std::fs::read_to_string(run.join("meeting.json")).unwrap())
-                .unwrap(),
+            meeting: serde_json::from_str(
+                &std::fs::read_to_string(run.join("meeting.json")).unwrap(),
+            )
+            .unwrap(),
         };
         (lines("args"), recorded, lines("audio"))
     }
 
     fn runs(&self) -> usize {
-        std::fs::read_dir(&self.runs).map(|d| d.count()).unwrap_or(0)
+        std::fs::read_dir(&self.runs)
+            .map(|d| d.count())
+            .unwrap_or(0)
     }
 
     fn meeting_dirs(&self) -> Vec<PathBuf> {
@@ -561,7 +573,13 @@ async fn a_conversation_in_earshot_records_itself_and_stops_when_they_leave() {
     assert_eq!(rig.activity(), Activity::Listening);
     let transcript = rig.transcribed().await;
     let meeting = transcript.parent().unwrap().to_path_buf();
-    assert!(meeting.file_name().unwrap().to_string_lossy().ends_with(" Kitchen"));
+    assert!(
+        meeting
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(" Kitchen")
+    );
 
     let (args, recorded, audio) = rig.run_of(&meeting);
     let model = rig.dir.path().join("relay/models/ggml-tiny.en.bin");
@@ -583,7 +601,11 @@ async fn a_conversation_in_earshot_records_itself_and_stops_when_they_leave() {
         .collect();
     assert_eq!(
         names,
-        [("u-anna", "Anna", false), ("u-bob", "Bob", false), ("u-me", "Kim", true)],
+        [
+            ("u-anna", "Anna", false),
+            ("u-bob", "Bob", false),
+            ("u-me", "Kim", true)
+        ],
         "a track per voice, Dave (not in the call) has none"
     );
     assert_eq!(audio.len(), 3);
@@ -632,7 +654,10 @@ async fn a_recording_started_on_the_settings_page_outlives_the_call_until_stoppe
     let mut rig = Rig::start(call_with(&[ANNA]), config).await;
     rig.says(ANNA, voice(210.0, 4));
     rig.seconds(2, &[]).await;
-    assert!(rig.call.polls().is_empty(), "nothing is captured until asked");
+    assert!(
+        rig.call.polls().is_empty(),
+        "nothing is captured until asked"
+    );
     assert!(!rig.call.taps());
 
     let started = rig
@@ -661,7 +686,12 @@ async fn a_recording_started_on_the_settings_page_outlives_the_call_until_stoppe
     let transcript = rig.transcribed().await;
     let meeting = transcript.parent().unwrap();
     let (_, recorded, audio) = rig.run_of(meeting);
-    let ids: Vec<&str> = recorded.meeting.tracks.iter().map(|t| t.id.as_str()).collect();
+    let ids: Vec<&str> = recorded
+        .meeting
+        .tracks
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
     assert_eq!(ids, ["u-anna", "u-me"]);
     assert_eq!(audio.len(), 2);
     assert!(
@@ -697,7 +727,10 @@ async fn too_little_speech_is_dropped_and_silence_stops_a_recording() {
     assert_eq!(rig.meeting_dirs().len(), 1);
     rig.seconds(10, &[]).await;
     assert!(!rig.meetings.recording());
-    assert!(rig.meeting_dirs().is_empty(), "too little speech is not kept");
+    assert!(
+        rig.meeting_dirs().is_empty(),
+        "too little speech is not kept"
+    );
 
     // Talk again with the same people: it resumes, and with enough speech it is kept.
     rig.seconds(4, &[ANNA]).await;
@@ -776,7 +809,8 @@ async fn another_space_or_a_deaf_microphone_shows_and_a_recording_still_ends() {
     let mut rig = Rig::start(call_with(&[ANNA]), rules(true)).await;
     rig.says(ANNA, voice(210.0, 8));
     rig.meetings.step(rig.now_ms).await;
-    rig.call.state.lock().unwrap().error = Some("cannot hear your microphone: no microphone".into());
+    rig.call.state.lock().unwrap().error =
+        Some("cannot hear your microphone: no microphone".into());
     rig.seconds(6, &[ANNA]).await;
     assert!(matches!(rig.activity(), Activity::Recording { .. }));
     let problem = rig.meetings.status().problem.unwrap_or_default();
@@ -852,12 +886,8 @@ async fn whisper_transcribes_each_speaker() {
         "Daniel",
         "Fine, I will update the changelog tomorrow morning.",
     );
-    let mut rig = Rig::start_with(
-        call_with(&[ANNA, BOB]),
-        rules(true),
-        Some((binary, model)),
-    )
-    .await;
+    let mut rig =
+        Rig::start_with(call_with(&[ANNA, BOB]), rules(true), Some((binary, model))).await;
     let (a, b) = (anna.len().div_ceil(RATE), bob.len().div_ceil(RATE));
     rig.says(ANNA, anna);
     rig.says(BOB, bob);
@@ -876,5 +906,8 @@ async fn whisper_transcribes_each_speaker() {
     };
     assert!(line("Anna", "friday"), "{text}");
     assert!(line("Bob", "changelog"), "{text}");
-    assert!(!line("Anna", "changelog") && !line("Bob", "friday"), "{text}");
+    assert!(
+        !line("Anna", "changelog") && !line("Bob", "friday"),
+        "{text}"
+    );
 }

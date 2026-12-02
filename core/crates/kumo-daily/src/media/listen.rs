@@ -377,3 +377,48 @@ fn mic_stream(name: Option<&str>, shared: Arc<Shared>) -> Result<cpal::Stream, S
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(at_ms: i64) -> (i64, Vec<i16>) {
+        (at_ms, vec![1; crate::pcm::CHUNK])
+    }
+
+    #[tokio::test]
+    async fn audio_left_from_before_a_pause_in_polling_is_dropped() {
+        let listener = Listener::new(Handle::current());
+        listener.listen(true);
+        listener.shared.deliver(Some("p-anna"), vec![chunk(1_000)]);
+        listener.listen(true);
+        assert_eq!(listener.take().len(), 1, "polled in time: kept");
+
+        listener.shared.deliver(Some("p-anna"), vec![chunk(2_000)]);
+        // Nobody polled for longer than the taps wait (the Relay stopped, say).
+        listener
+            .shared
+            .polled_ms
+            .store(now_ms() - STALE_MS - 1, Ordering::Release);
+        assert_eq!(listener.capturing(), 0);
+        listener.listen(true);
+        assert!(listener.take().is_empty(), "stale audio is not handed out");
+    }
+
+    #[tokio::test]
+    async fn not_listening_drops_everything_and_a_microphone_error_is_told_once() {
+        let listener = Listener::new(Handle::current());
+        listener.listen(true);
+        listener.shared.deliver(None, vec![chunk(1_000)]);
+        listener.listen(false);
+        assert!(listener.take().is_empty());
+        assert_eq!(listener.capturing(), 0);
+
+        *listener.shared.error.lock().unwrap() = Some("cannot hear your microphone: x".into());
+        assert_eq!(
+            listener.take_error().as_deref(),
+            Some("cannot hear your microphone: x")
+        );
+        assert_eq!(listener.take_error(), None);
+    }
+}

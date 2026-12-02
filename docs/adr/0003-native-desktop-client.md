@@ -164,6 +164,14 @@ phones; `kumo-app` is UI and glue.
   - *Updates* as Better Kumo's updater does them (GitHub's `releases/latest` redirect, minisign signatures in the
     `release-files` prerelease, the file name bound in the trusted comment): macOS swaps Kumo.app and starts the new
     one with `--after-update <pid>`, Windows runs Setup with `/SILENT /relaunch=1`; Homebrew and APT get their command.
+  - *Meetings* (ADR 0002) record Kumo's own call: `meetings.rs` answers the meetings script's `tick(capture)` from
+    the call's tiles and kumo-daily's 16 kHz taps (each remote track, and the microphone opened a second time).
+    Verified offline only (`meetings_e2e.rs`): the Relay's meetings service and settings routes against a fake call
+    whose audio runs through kumo-daily's resampler and chunker; one ignored test runs the real Whisper transcriber
+    over `say` clips and gets each line under the right name. Differences from the official app: the people heard
+    are the call's tiles in earshot rather than Daily's subscribed audio tracks; a muted microphone sends no audio
+    (gaps become silence) rather than a silent track; the last chunks of someone who just left earshot are dropped.
+    Broadcast presenters (Agora) are not heard or recorded.
 
 ## Considered options
 
