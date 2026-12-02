@@ -2863,10 +2863,7 @@ impl App {
                 m.message_limit = MESSAGE_PAGE;
                 backend.with_chat(|c| c.open(&url));
                 self.reload_messages();
-                return Task::batch([
-                    self.want_chat_images(),
-                    iced::widget::operation::snap_to_end(ui::chat::MESSAGES),
-                ]);
+                return Task::batch([self.want_chat_images(), ui::chat::to_newest()]);
             }
             Message::Compose(action) => {
                 let edit = action.is_edit();
@@ -3018,7 +3015,7 @@ impl App {
                         }),
                         Message::ChatDone,
                     ),
-                    iced::widget::operation::snap_to_end(ui::chat::MESSAGES),
+                    ui::chat::to_newest(),
                 ]);
             }
             Message::ChatDone(Err(e)) => self.toast("Message not sent", e),

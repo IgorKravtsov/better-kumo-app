@@ -30,6 +30,25 @@ const EMOTES: [&str; 6] = ["👋", "👍", "❤️", "😂", "🎉", "☕"];
 /// Narrower maps get an icon-only dock.
 const COMPACT_BELOW: f32 = 860.0;
 
+/// Where the dock may start: right of the Chat button (14 margin, 70 card, 8 gap).
+const CHAT_BUTTON_EDGE: f32 = 92.0;
+
+/// The dock's height: icons only, or icons over labels.
+fn dock_height(compact: bool) -> f32 {
+    if compact { 46.0 } else { 62.0 }
+}
+
+/// How many of Present, Record, Gallery and Pop-out fit in the dock beside the Chat button;
+/// the first six items always show. Below the compact width each item is 40 wide.
+fn dock_extras(compact: bool, width: f32) -> usize {
+    if !compact {
+        return 4;
+    }
+    let room = width - CHAT_BUTTON_EDGE - 14.0;
+    let base = 6.0 + 6.0 * 40.0 + 5.0 * 2.0;
+    (((room - base) / 42.0).floor().max(0.0) as usize).min(4)
+}
+
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let t = anim::progress(&m.people_panel, Instant::now());
     let map =
@@ -53,6 +72,16 @@ fn view_button<'a>(
     hint: &'a str,
     selected: bool,
 ) -> Element<'a, Message> {
+    view_button_tip(glyph, msg, hint, selected, tooltip::Position::Left)
+}
+
+fn view_button_tip<'a>(
+    glyph: Icon,
+    msg: Option<Message>,
+    hint: &'a str,
+    selected: bool,
+    position: tooltip::Position,
+) -> Element<'a, Message> {
     let color = if msg.is_some() {
         t().foreground
     } else {
@@ -68,7 +97,7 @@ fn view_button<'a>(
         .style(theme::floating_button(selected))
         .on_press_maybe(msg),
         hint,
-        tooltip::Position::Left,
+        position,
     )
 }
 
@@ -538,11 +567,17 @@ fn map_view<'a>(
     let floors_open = m.map_menu == Some(MapMenu::Floors);
     let mut controls = column![].spacing(8).align_x(Alignment::End);
     if map.floors.len() > 1 {
-        controls = controls.push(card(view_button(
+        // The open list sits on the left, where the hint would cover it.
+        controls = controls.push(card(view_button_tip(
             Icon::Layers,
             Some(Message::ToggleMapMenu(MapMenu::Floors)),
             "Floors",
             floors_open,
+            if floors_open {
+                tooltip::Position::Bottom
+            } else {
+                tooltip::Position::Left
+            },
         )));
     }
     if let Some((zone, _)) = map.my_door() {
@@ -724,11 +759,17 @@ fn map_view<'a>(
                 }),
                 compact
             ),
-            present_item(app, compact),
-            crate::ui::present::record_item(app, m, compact),
-            gallery_item(app, m, compact),
-            pop_out_item(app, compact),
         ]
+        .extend(
+            [
+                present_item(app, compact),
+                crate::ui::present::record_item(app, m, compact),
+                gallery_item(app, m, compact),
+                pop_out_item(app, compact),
+            ]
+            .into_iter()
+            .take(dock_extras(compact, view_size.width)),
+        )
         .spacing(2),
     );
 
@@ -752,7 +793,14 @@ fn map_view<'a>(
         container(dock)
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(14)
+            .padding(Padding {
+                // Clear of the Chat button: beside it when narrow, centred between equal margins
+                // otherwise.
+                left: CHAT_BUTTON_EDGE,
+                right: if compact { 14.0 } else { CHAT_BUTTON_EDGE },
+                top: 14.0,
+                bottom: 14.0,
+            })
             .align_x(alignment::Horizontal::Center)
             .align_y(alignment::Vertical::Bottom)
             .into(),
@@ -771,7 +819,11 @@ fn map_view<'a>(
             container(card(mini))
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .padding(14)
+                // Above the dock, which spans the bottom when the map is narrow.
+                .padding(Padding {
+                    bottom: 14.0 + dock_height(compact) + 8.0,
+                    ..Padding::new(14.0)
+                })
                 .align_x(alignment::Horizontal::Right)
                 .align_y(alignment::Vertical::Bottom)
                 .into(),

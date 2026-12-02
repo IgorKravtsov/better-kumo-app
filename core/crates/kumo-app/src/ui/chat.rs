@@ -28,6 +28,12 @@ use crate::ui::widgets::{
 
 pub const MESSAGES: Id = Id::new("messages");
 pub const COMPOSER: Id = Id::new("composer");
+
+/// Scrolls the messages to the newest. They are anchored to the bottom, where iced counts the
+/// offset from: its `snap_to_end` would go to the oldest.
+pub fn to_newest<T>() -> iced::Task<T> {
+    iced::widget::operation::snap_to(MESSAGES, iced::widget::scrollable::RelativeOffset::START)
+}
 pub const PHOTO: Shape = Shape::Fit { w: 480, h: 360 };
 const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 /// Messages from the same person within this many ms share one header.
