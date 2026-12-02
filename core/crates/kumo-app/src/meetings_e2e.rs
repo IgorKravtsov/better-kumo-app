@@ -242,6 +242,7 @@ impl MeetingCall for FakeCall {
             capturing,
             heard: std::mem::take(&mut s.pending),
             error: s.error.take(),
+            names: Default::default(),
         })
     }
 
