@@ -534,6 +534,7 @@ fn map_view<'a>(
             sips: &m.sips,
             double_click_to_walk: app.settings.double_click_to_walk,
             layer,
+            animate: app.focused(),
             host,
             build: m.build.on.then(|| crate::ui::map::BuildView {
                 tab: m.build.tab,

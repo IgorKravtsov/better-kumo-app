@@ -441,6 +441,8 @@ pub struct FloorView<'a> {
     /// Off: one click walks (the official app's "double-click to move" setting).
     pub double_click_to_walk: bool,
     pub layer: Layer,
+    /// The Floor's GIFs move (the window has focus).
+    pub animate: bool,
     /// Hosts see kiosks.
     pub host: bool,
     /// Build mode is on.
@@ -1111,6 +1113,19 @@ impl<'a> FloorView<'a> {
         gif_image(images, f, self.camera.zoom)
     }
 
+    /// When the next frame of a GIF on screen in this layer is due: the layer asks for a
+    /// redraw just then, so each frame shows for its own delay and nothing ticks while no GIF
+    /// is in view.
+    fn next_gif_change(&self, size: Size, now: Instant) -> Option<Instant> {
+        let overhead = self.layer == Layer::Overhead;
+        self.map
+            .furniture
+            .iter()
+            .filter(|f| (f.elevation >= OVERHEAD_ELEVATION) == overhead && f.visible_to(self.host))
+            .filter_map(|f| self.moving_gif(size, f)?.next_change(now))
+            .min()
+    }
+
     /// The moving GIFs among `sprites` (back to front) at their current frames, with the still
     /// sprites in front of them drawn again over them. `None`, and no tick asked for, when
     /// none is on screen: the cached layers alone are drawn then.
@@ -1147,7 +1162,7 @@ impl<'a> FloorView<'a> {
         for i in over_moving(&order) {
             let (s, r, gif) = &sprites[i];
             let handle = match gif {
-                Some(l) => self.images.moving(l),
+                Some(l) => self.images.moving_on_floor(l),
                 None => {
                     let (url, _, _, w, h) = s.place();
                     match sprite_image(self.images, url, w, h) {
@@ -1809,6 +1824,15 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<MapEvent>> {
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event
+            && matches!(self.layer, Layer::Floor | Layer::Overhead)
+        {
+            return self
+                .animate
+                .then(|| self.next_gif_change(bounds.size(), *now))
+                .flatten()
+                .map(Action::request_redraw_at);
+        }
         if self.layer != Layer::Labels {
             return None;
         }
@@ -2015,8 +2039,9 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
             Some(p) if self.avatar_under(bounds.size(), p).is_some() => mouse::Interaction::Pointer,
             Some(_) if state.hovered_door.is_some() => mouse::Interaction::Pointer,
             Some(_) if state.hovered_furniture.is_some() => mouse::Interaction::Pointer,
-            Some(_) => mouse::Interaction::Crosshair,
-            None => mouse::Interaction::default(),
+            // The official app's arrow over the floor: a hand only over what a click does
+            // something to.
+            _ => mouse::Interaction::default(),
         }
     }
 }
