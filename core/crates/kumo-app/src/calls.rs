@@ -46,6 +46,9 @@ pub struct Calls {
     /// one leaves its channel.
     #[cfg(feature = "calls")]
     broadcasts: Mutex<std::collections::HashMap<String, kumo_agora::Audience>>,
+    /// Numbers the Agora clients started, so an old one's late events are told apart.
+    #[cfg(feature = "calls")]
+    broadcast_generation: std::sync::atomic::AtomicU64,
     screen: std::sync::atomic::AtomicBool,
     /// A phone took the call over (the Relay's handoff); Kumo stays out until it gives it back.
     handed_off: std::sync::atomic::AtomicBool,
@@ -484,13 +487,18 @@ impl Calls {
                 if open.contains_key(&w.key) {
                     continue;
                 }
-                let options = kumo_agora::AudienceOptions::new(
+                let mut options = kumo_agora::AudienceOptions::new(
                     &w.channel.app_id,
                     &w.channel.channel,
                     &w.channel.token,
                     &w.uid,
                     crate::broadcast::peer_prefix(w.kind),
                 );
+                options.access_points.http = backend.http.clone();
+                let generation = self
+                    .broadcast_generation
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1;
                 let engine = self.engine(backend);
                 let _rt = backend.handle().enter();
                 let (audience, mut events) = kumo_agora::Audience::join(engine, options);
@@ -502,6 +510,7 @@ impl Calls {
                         if let Some(event) = viewer_event(e) {
                             backend.notify(Event::Broadcast {
                                 key: key.clone(),
+                                generation,
                                 event,
                             });
                         }
@@ -514,6 +523,16 @@ impl Calls {
         let _ = (backend, wanted);
     }
 
+    /// Leaves one Broadcast, so the next [`Self::sync_broadcasts`] joins it again.
+    pub fn forget_broadcast(&self, key: &str) {
+        #[cfg(feature = "calls")]
+        if let Ok(mut open) = self.broadcasts.lock() {
+            open.remove(key);
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = key;
+    }
+
     /// Leaves every Broadcast (signing out).
     pub fn stop_broadcasts(&self) {
         #[cfg(feature = "calls")]
@@ -522,7 +541,7 @@ impl Calls {
         }
     }
 
-    /// Broadcasts' audio off (your sound off, or their volume at 0) or on.
+    /// Broadcasts' audio off (your sound off, or muted) or on.
     pub fn set_broadcast_muted(&self, muted: bool) {
         #[cfg(feature = "calls")]
         if let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) {

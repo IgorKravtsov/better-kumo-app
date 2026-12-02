@@ -211,7 +211,7 @@ impl MeetingCall for LiveCall {
             error: backend.calls.meeting_error(),
             zone: space
                 .as_ref()
-                .map(|s| crate::bridge::call_room_name(s))
+                .map(crate::bridge::call_room_name)
                 .unwrap_or_default(),
             view,
             heard,

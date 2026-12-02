@@ -1,28 +1,19 @@
 //! The Broadcast window over the map (state in `crate::broadcast`): drag it by its header;
-//! the presenter's picture; the volume, 0 to 100.
+//! the presenter's picture; mute.
 
-use iced::widget::{Space, column, container, image, mouse_area, opaque, row, slider, stack, text};
+use iced::widget::{Space, button, column, container, image, mouse_area, opaque, row, stack, text};
 use iced::{Alignment, ContentFit, Element, Length, Padding, mouse};
 
 use crate::app::{App, Main, Message};
-use crate::broadcast::{Status, title};
+use crate::broadcast::{CHROME, Status, title};
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
-use crate::ui::widgets::{icon_button, muted, subtle};
-
-/// Around the picture: the padding, the header and the volume row.
-const CHROME: f32 = 92.0;
+use crate::ui::widgets::{icon_button, icon_label, muted, subtle};
 
 /// The window placed over a map of `map` size, or nothing without a Broadcast to watch.
 pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a, Message>> {
     let shown = m.broadcast.shown()?;
-    // Never wider or taller than the map it is on.
-    let width = m
-        .broadcast
-        .width
-        .min(map.width - 32.0)
-        .min((map.height - 80.0 - CHROME) * 16.0 / 9.0 + 20.0)
-        .max(crate::broadcast::MIN_WIDTH);
+    let width = m.broadcast.drawn_width((map.width, map.height));
     let picture_height = (width - 20.0) * 9.0 / 16.0;
     let height = picture_height + CHROME;
     let name = m
@@ -59,7 +50,8 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
         ))
         .push(icon_button(
             Icon::Plus,
-            (width < crate::broadcast::MAX_WIDTH).then_some(Message::BroadcastZoom(true)),
+            (width < crate::broadcast::Overlay::fit((map.width, map.height)))
+                .then_some(Message::BroadcastZoom(true)),
             "Larger",
         ));
     let header = mouse_area(container(header).width(Length::Fill))
@@ -88,29 +80,40 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
         .into(),
     };
 
-    let volume = m.broadcast.volume;
     let sound_off = m.office.map.me().is_some_and(|a| a.deafened);
-    let speaker = if volume == 0 || sound_off {
-        Icon::VolumeX
-    } else {
-        Icon::VolumeTwo
-    };
-    let controls = row![
-        icon(speaker, 15.0, t().muted),
-        slider(0..=100u8, volume, Message::BroadcastVolume).width(Length::Fill),
+    let muted_now = m.broadcast.muted;
+    let mut controls = row![
+        icon_button(
+            if muted_now || sound_off {
+                Icon::VolumeX
+            } else {
+                Icon::VolumeTwo
+            },
+            Some(Message::BroadcastMute(!muted_now)),
+            if muted_now { "Unmute" } else { "Mute" },
+        ),
         text(if sound_off {
-            "Sound off".to_string()
+            "Sound off"
+        } else if muted_now {
+            "Muted"
         } else {
-            volume.to_string()
+            ""
         })
         .size(theme::TEXT_XS)
         .color(t().muted)
-        .width(56),
+        .width(Length::Fill),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+    if matches!(shown.status, Status::Ended(_)) {
+        controls = controls.push(
+            button(icon_label(Icon::RotateCw, "Try again", t().primary))
+                .style(theme::ghost)
+                .padding([4, 8])
+                .on_press(Message::BroadcastRetry(shown.key.clone())),
+        );
+    }
 
-    // The top left corner resizes it (its bottom right corner stays where it is).
     let grip = mouse_area(Space::new().width(14).height(14))
         .on_press(Message::BroadcastDrag(DragMsg::Resize))
         .interaction(mouse::Interaction::ResizingDiagonallyDown);

@@ -1,17 +1,19 @@
 //! Broadcasts, watched as the official app does: while a Broadcast is on and you are on a
 //! Floor, its Agora channel is joined as audience (`kumo-agora`, in `calls.rs`) and a
-//! draggable window over the map shows the presenter, "Broadcasting now" (camera) or
-//! "Presenting now" (screen), with a volume slider from 0 to 100.
+//! draggable window over the map shows the presenter, with a mute button.
 //!
 //! The rules, from the web client (`SpacePage`'s `jk`/`Nk`, `WebSocketProvider`'s `f_`):
 //! - one viewer per Broadcast type, for the first Broadcast of that type, joined with your
-//!   census id as the (string) uid, while you are on a Floor (`roomConfig`); left when the
-//!   Broadcast ends or you leave the Floor. Kumo also rejoins on a Floor change for Broadcasts
-//!   whose `range` is the Floor (`room`), and waits for the "Join calls" setting, as calls do.
-//! - every presenter's audio plays at `soundEnabled ? volume : 0`: nothing while your sound is
-//!   off. (libwebrtc's binding has no per-track volume, so above 0 it plays at full volume.)
-//!
-//! This module is the state, without iced, so it is tested without a window.
+//!   census id as the (string) uid, while you are on a Floor (`roomConfig`) and "Watch
+//!   Broadcasts" is on; left when the Broadcast ends or you leave the Floor. Kumo also rejoins
+//!   on a Floor change for Broadcasts whose `range` is the Floor (`room`).
+//! - presenters play at `soundEnabled ? volume : 0`. libwebrtc's binding has no per-track
+//!   volume, so Kumo has mute instead of the 0–100 slider.
+
+use std::cell::Cell;
+use std::time::Duration;
+
+use web_time::Instant;
 
 use kumo_core::space::{AgoraChannel, BroadcastKind, SpaceState};
 
@@ -41,7 +43,8 @@ pub fn peer_prefix(kind: BroadcastKind) -> &'static str {
 #[cfg_attr(not(feature = "calls"), allow(dead_code))]
 pub const PEER_PREFIX: &str = "agora:";
 
-/// Which Broadcasts to watch now. `allowed`: calls are built in and turned on.
+/// Which Broadcasts the office says to watch now. `allowed`: Kumo has calls and "Watch
+/// Broadcasts" is on. See [`Hold`] for reconnects.
 pub fn wanted(state: &SpaceState, allowed: bool) -> Vec<Wanted> {
     if !allowed || !state.connected {
         return Vec::new();
@@ -75,6 +78,57 @@ pub fn wanted(state: &SpaceState, allowed: bool) -> Vec<Wanted> {
         });
     }
     out
+}
+
+/// How long viewers outlast an office reconnect: the office's state is empty until it has sent
+/// it again.
+pub const GRACE: Duration = Duration::from_secs(20);
+
+/// Keeps watching through a short office reconnect instead of leaving and joining Agora again.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hold {
+    last: Vec<Wanted>,
+    /// When the office went away, or came back.
+    down_since: Option<Instant>,
+    up_since: Option<Instant>,
+}
+
+impl Hold {
+    /// What to watch: `fresh` ([`wanted`]), or while the office is away (at most [`GRACE`]) and
+    /// just after it is back, what was watched before for each type it has not resent yet.
+    pub fn next(&mut self, state: &SpaceState, allowed: bool, now: Instant) -> Vec<Wanted> {
+        if !allowed {
+            *self = Hold::default();
+            return Vec::new();
+        }
+        let fresh = wanted(state, allowed);
+        if !state.connected {
+            let since = *self.down_since.get_or_insert(now);
+            self.up_since = None;
+            if now.duration_since(since) > GRACE {
+                self.last.clear();
+            }
+            return self.last.clone();
+        }
+        if self.down_since.take().is_some() {
+            self.up_since = Some(now);
+        }
+        let settling = self
+            .up_since
+            .is_some_and(|t| now.duration_since(t) <= GRACE);
+        let mut out = fresh;
+        if settling {
+            for w in &self.last {
+                if !out.iter().any(|f| f.kind == w.kind) {
+                    out.push(w.clone());
+                }
+            }
+        } else {
+            self.up_since = None;
+        }
+        self.last = out.clone();
+        out
+    }
 }
 
 /// A track a viewer receives.
@@ -114,11 +168,14 @@ pub struct Viewer {
     pub host_id: String,
     pub status: Status,
     pub tracks: Vec<TrackView>,
+    /// The Agora client whose events it takes; an older one's late events are dropped.
+    generation: u64,
 }
 
 /// What the window shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
+    pub key: String,
     pub kind: BroadcastKind,
     /// The presenter shown (their census id).
     pub presenter: String,
@@ -127,25 +184,39 @@ pub struct Shown {
     pub status: Status,
 }
 
-/// The window: the viewers, its volume and where it was dragged.
+/// The window: the viewers, mute and where it was dragged.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Overlay {
     pub viewers: Vec<Viewer>,
-    /// 0–100, as the official slider (default 100).
-    pub volume: u8,
+    /// What the viewers were made for, to do nothing while it stays the same.
+    wanted: Vec<Wanted>,
+    hold: Hold,
+    pub muted: bool,
     /// How far it was dragged from its place (bottom right of the map), in pixels.
     pub offset: (f32, f32),
-    /// Its width; the picture keeps 16:9 under it.
+    /// Its width as chosen; the picture keeps 16:9 under it.
     pub width: f32,
     drag: Option<Drag>,
+    /// The last drawing: its width, and the offsets that kept it inside the map.
+    drawn: Cell<Option<Drawn>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Drawn {
+    width: f32,
+    x: (f32, f32),
+    y: (f32, f32),
 }
 
 /// The window's width: the default, and the smallest and largest it can be made.
 pub const WIDTH: f32 = 340.0;
 pub const MIN_WIDTH: f32 = 240.0;
 pub const MAX_WIDTH: f32 = 1280.0;
-/// One click on the window's − or +.
+/// The narrowest it gets on a map too small for [`MIN_WIDTH`].
+const SMALLEST: f32 = 120.0;
 const STEP: f32 = 1.25;
+/// Around the picture: the padding, the header and the controls row.
+pub const CHROME: f32 = 92.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drag {
@@ -160,10 +231,13 @@ impl Default for Overlay {
     fn default() -> Self {
         Overlay {
             viewers: Vec::new(),
-            volume: 100,
+            wanted: Vec::new(),
+            hold: Hold::default(),
+            muted: false,
             offset: (0.0, 0.0),
             width: WIDTH,
             drag: None,
+            drawn: Cell::new(None),
         }
     }
 }
@@ -176,8 +250,24 @@ pub fn title(kind: BroadcastKind) -> &'static str {
 }
 
 impl Overlay {
-    /// Keeps a viewer per wanted Broadcast: new ones start connecting, the others go.
-    pub fn sync(&mut self, wanted: &[Wanted]) {
+    /// Follows the office through [`Hold`]: what to watch, when that changed.
+    pub fn update(
+        &mut self,
+        state: &SpaceState,
+        allowed: bool,
+        now: Instant,
+    ) -> Option<Vec<Wanted>> {
+        let wanted = self.hold.next(state, allowed, now);
+        self.sync(&wanted).then_some(wanted)
+    }
+
+    /// Keeps a viewer per wanted Broadcast: new ones start connecting, the others go. False
+    /// when nothing changed.
+    pub fn sync(&mut self, wanted: &[Wanted]) -> bool {
+        if self.wanted == wanted {
+            return false;
+        }
+        self.wanted = wanted.to_vec();
         self.viewers
             .retain(|v| wanted.iter().any(|w| w.key == v.key));
         for w in wanted {
@@ -188,18 +278,35 @@ impl Overlay {
                     host_id: w.host_id.clone(),
                     status: Status::Connecting,
                     tracks: Vec::new(),
+                    generation: 0,
                 });
             }
         }
         if self.viewers.is_empty() {
             self.drag = None;
         }
+        true
     }
 
-    pub fn on_event(&mut self, key: &str, event: ViewerEvent) {
+    /// "Try again" on an ended viewer: connecting again, and the next [`Self::sync`] does
+    /// its work even with the same Broadcasts.
+    pub fn retry(&mut self, key: &str) {
+        if let Some(v) = self.viewers.iter_mut().find(|v| v.key == key) {
+            v.status = Status::Connecting;
+            v.tracks.clear();
+        }
+        self.wanted.clear();
+    }
+
+    /// News from the Agora client `generation` (they grow with each client started).
+    pub fn on_event(&mut self, key: &str, generation: u64, event: ViewerEvent) {
         let Some(v) = self.viewers.iter_mut().find(|v| v.key == key) else {
             return;
         };
+        if generation < v.generation {
+            return;
+        }
+        v.generation = generation;
         match event {
             ViewerEvent::Connecting => {
                 if v.status != Status::Reconnecting {
@@ -238,6 +345,7 @@ impl Overlay {
             .or_else(|| self.viewers.first())?;
         let video = v.tracks.iter().find(|t| t.video && !t.muted);
         Some(Shown {
+            key: v.key.clone(),
             kind: v.kind,
             presenter: video.map_or_else(|| v.host_id.clone(), |t| t.user.clone()),
             video_peer: video.map(|t| t.peer_id.clone()),
@@ -245,13 +353,32 @@ impl Overlay {
         })
     }
 
-    /// Whether the Broadcasts' audio is off: your sound is off, or the volume is 0.
+    /// Whether the Broadcasts' audio is off: your sound is off, or they are muted.
     pub fn audio_muted(&self, deafened: bool) -> bool {
-        deafened || self.volume == 0
+        deafened || self.muted
     }
 
-    pub fn set_volume(&mut self, volume: u8) {
-        self.volume = volume.min(100);
+    /// The camera presenters whose voice comes with a Broadcast now (its viewer is live with
+    /// their audio track): the ones silenced in the call, as the web client does.
+    pub fn voiced_presenters(&self) -> Vec<&str> {
+        self.viewers
+            .iter()
+            .filter(|v| v.kind == BroadcastKind::Camera && v.status == Status::Live)
+            .flat_map(|v| v.tracks.iter().filter(|t| !t.video))
+            .map(|t| t.user.as_str())
+            .collect()
+    }
+
+    /// The widest it can be drawn on a map of `map` size.
+    pub fn fit(map: (f32, f32)) -> f32 {
+        (map.0 - 32.0)
+            .min((map.1 - 80.0 - CHROME) * 16.0 / 9.0 + 20.0)
+            .clamp(SMALLEST, MAX_WIDTH)
+    }
+
+    /// The width it is drawn at on a map of `map` size: as chosen, but inside the map.
+    pub fn drawn_width(&self, map: (f32, f32)) -> f32 {
+        self.width.max(MIN_WIDTH).min(Self::fit(map))
     }
 
     pub fn dragging(&self) -> bool {
@@ -268,6 +395,9 @@ impl Overlay {
 
     /// Starts resizing by the top left corner.
     pub fn resize_start(&mut self) {
+        if let Some(d) = self.drawn.get() {
+            self.width = self.width.min(d.width);
+        }
         self.drag = Some(Drag {
             anchor: None,
             from: self.offset,
@@ -275,8 +405,11 @@ impl Overlay {
         });
     }
 
-    /// One step larger (`grow`) or smaller.
+    /// One step larger (`grow`) or smaller, from the width it is drawn at.
     pub fn zoom(&mut self, grow: bool) {
+        if let Some(d) = self.drawn.get() {
+            self.width = self.width.min(d.width);
+        }
         let w = if grow {
             self.width * STEP
         } else {
@@ -304,14 +437,20 @@ impl Overlay {
         }
     }
 
+    /// The drag ends where it is drawn, so the next one moves it at once.
     pub fn drag_end(&mut self) {
         self.drag = None;
+        if let Some(d) = self.drawn.get() {
+            self.offset = (
+                self.offset.0.clamp(d.x.0, d.x.1),
+                self.offset.1.clamp(d.y.0, d.y.1),
+            );
+        }
     }
 
-    /// The window's place in a map of `map` size, for a window of `size`: bottom right, above
-    /// the dock (`bottom` clear of the map's bottom), as the Kumospace app shows it, plus where it
-    /// was dragged; kept inside the map with `margin` around, below `top` and left of `right`
-    /// (the map's buttons). `(left, top)`.
+    /// Its `(left, top)` for a window of `size` on a map of `map` size: bottom right, `bottom`
+    /// above the map's bottom (the dock), moved by the drag, inside the map with `margin` around,
+    /// below `top` and left of `right` (the map's buttons).
     pub fn place(
         &self,
         map: (f32, f32),
@@ -321,8 +460,14 @@ impl Overlay {
     ) -> (f32, f32) {
         let max_x = (map.0 - size.0 - right).max(margin);
         let max_y = (map.1 - size.1 - margin).max(top);
+        let base_y = map.1 - size.1 - bottom;
+        self.drawn.set(Some(Drawn {
+            width: size.0,
+            x: (margin - max_x, 0.0),
+            y: (top - base_y, max_y - base_y),
+        }));
         let x = (max_x + self.offset.0).clamp(margin, max_x);
-        let y = (map.1 - size.1 - bottom + self.offset.1).clamp(top, max_y);
+        let y = (base_y + self.offset.1).clamp(top, max_y);
         (x, y)
     }
 }
@@ -425,9 +570,10 @@ mod tests {
         assert_eq!(shown.video_peer, None);
         assert_eq!(title(shown.kind), "Broadcasting now");
 
-        o.on_event("b1", ViewerEvent::Connected);
+        o.on_event("b1", 1, ViewerEvent::Connected);
         o.on_event(
             "b1",
+            1,
             ViewerEvent::Tracks(vec![
                 track("c-bob", true, true),
                 track("c-cid", true, false),
@@ -440,19 +586,19 @@ mod tests {
         assert_eq!(shown.presenter, "c-cid");
         assert_eq!(shown.video_peer.as_deref(), Some("agora:camera:c-cid"));
 
-        o.on_event("b1", ViewerEvent::Reconnecting);
+        o.on_event("b1", 1, ViewerEvent::Reconnecting);
         assert_eq!(o.shown().unwrap().video_peer, None);
         // `Connecting` during a reconnect still says reconnecting.
-        o.on_event("b1", ViewerEvent::Connecting);
+        o.on_event("b1", 1, ViewerEvent::Connecting);
         assert_eq!(o.shown().unwrap().status, Status::Reconnecting);
-        o.on_event("other", ViewerEvent::Connected);
+        o.on_event("other", 1, ViewerEvent::Connected);
 
         // A presentation takes the window once it is under way.
         s.broadcasts
             .push(broadcast("b9", BroadcastKind::Screen, "space", true));
         o.sync(&wanted(&s, true));
         assert_eq!(o.shown().unwrap().kind, BroadcastKind::Camera);
-        o.on_event("b9", ViewerEvent::Connected);
+        o.on_event("b9", 2, ViewerEvent::Connected);
         assert_eq!(o.shown().unwrap().kind, BroadcastKind::Screen);
         assert_eq!(title(BroadcastKind::Screen), "Presenting now");
 
@@ -462,15 +608,91 @@ mod tests {
     }
 
     #[test]
-    fn volume_and_sound() {
+    fn mute_and_sound() {
         let mut o = Overlay::default();
-        assert_eq!(o.volume, 100);
         assert!(!o.audio_muted(false));
         assert!(o.audio_muted(true));
-        o.set_volume(250);
-        assert_eq!(o.volume, 100);
-        o.set_volume(0);
+        o.muted = true;
         assert!(o.audio_muted(false));
+    }
+
+    #[test]
+    fn presenters_are_silenced_in_the_call_only_while_their_broadcast_plays() {
+        let mut s = on_floor("f1");
+        s.broadcasts = vec![
+            broadcast("b1", BroadcastKind::Camera, "space", true),
+            broadcast("b2", BroadcastKind::Screen, "space", true),
+        ];
+        let mut o = Overlay::default();
+        o.sync(&wanted(&s, true));
+        let audio = |user: &str| TrackView {
+            video: false,
+            ..track(user, false, false)
+        };
+        // Connecting, or not playable: they are heard in the call.
+        o.on_event("b1", 1, ViewerEvent::Tracks(vec![audio("c-amy")]));
+        assert!(o.voiced_presenters().is_empty());
+        o.on_event("b1", 1, ViewerEvent::Connected);
+        o.on_event("b2", 2, ViewerEvent::Connected);
+        o.on_event(
+            "b2",
+            2,
+            ViewerEvent::Tracks(vec![audio("c-zoe"), track("c-zoe", true, false)]),
+        );
+        assert_eq!(o.voiced_presenters(), ["c-amy"], "camera Broadcasts only");
+        o.on_event("b1", 1, ViewerEvent::Tracks(vec![track("c-amy", true, false)]));
+        assert!(o.voiced_presenters().is_empty(), "no audio track for them");
+        o.on_event("b1", 1, ViewerEvent::Tracks(vec![audio("c-amy")]));
+        o.on_event("b1", 1, ViewerEvent::Ended("gave up".into()));
+        assert!(o.voiced_presenters().is_empty());
+    }
+
+    #[test]
+    fn an_old_clients_late_news_does_not_reach_the_new_one() {
+        let mut s = on_floor("f1");
+        s.broadcasts = vec![broadcast("b1", BroadcastKind::Camera, "space", true)];
+        let mut o = Overlay::default();
+        assert!(o.sync(&wanted(&s, true)));
+        assert!(!o.sync(&wanted(&s, true)), "nothing changed");
+        o.on_event("b1", 3, ViewerEvent::Connected);
+        o.on_event("b1", 2, ViewerEvent::Ended("left".into()));
+        assert_eq!(o.shown().unwrap().status, Status::Live);
+        o.on_event("b1", 3, ViewerEvent::Ended("gave up".into()));
+        assert_eq!(o.shown().unwrap().status, Status::Ended("gave up".into()));
+        // Try again: connecting, and the next sync does its work.
+        o.retry("b1");
+        assert_eq!(o.shown().unwrap().status, Status::Connecting);
+        assert!(o.sync(&wanted(&s, true)));
+        o.on_event("b1", 4, ViewerEvent::Connected);
+        assert_eq!(o.shown().unwrap().status, Status::Live);
+    }
+
+    #[test]
+    fn viewers_outlast_a_short_office_reconnect() {
+        let mut s = on_floor("f1");
+        s.broadcasts = vec![broadcast("b1", BroadcastKind::Camera, "space", true)];
+        let mut hold = Hold::default();
+        let t0 = Instant::now();
+        let keys = |w: Vec<Wanted>| w.into_iter().map(|w| w.key).collect::<Vec<_>>();
+        assert_eq!(keys(hold.next(&s, true, t0)), ["b1"]);
+        // The office goes away, then comes back empty before resending its state.
+        let mut down = s.clone();
+        down.connected = false;
+        assert_eq!(keys(hold.next(&down, true, t0 + Duration::from_secs(5))), ["b1"]);
+        let fresh = on_floor("f1");
+        let mut empty = fresh.clone();
+        empty.map.avatars.clear();
+        let back = t0 + Duration::from_secs(8);
+        assert_eq!(keys(hold.next(&empty, true, back)), ["b1"]);
+        assert_eq!(keys(hold.next(&s, true, back + Duration::from_secs(1))), ["b1"]);
+        // Settled: an ended Broadcast goes.
+        assert!(hold.next(&fresh, true, back + GRACE + Duration::from_secs(1)).is_empty());
+        // Away too long, or the setting turned off: nothing.
+        hold.next(&s, true, back + GRACE * 2);
+        assert_eq!(keys(hold.next(&down, true, back + GRACE * 3)), ["b1"]);
+        assert!(hold.next(&down, true, back + GRACE * 5).is_empty());
+        assert_eq!(keys(hold.next(&s, true, back + GRACE * 6)), ["b1"]);
+        assert!(hold.next(&s, false, back + GRACE * 6).is_empty());
     }
 
     #[test]
@@ -496,6 +718,17 @@ mod tests {
             o.zoom(true);
         }
         assert_eq!(o.width, MAX_WIDTH);
+        // On a map too small for the width chosen, − and resizing start from what is drawn.
+        o.width = MAX_WIDTH;
+        let w = o.drawn_width((700.0, 900.0));
+        assert_eq!(w, 668.0);
+        o.place((700.0, 900.0), (w, 400.0), 16.0, (56.0, 90.0, 58.0));
+        o.zoom(false);
+        assert_eq!(o.width, 668.0 / 1.25);
+        // A map smaller than the smallest width: inside it all the same.
+        o.width = WIDTH;
+        assert_eq!(o.drawn_width((200.0, 900.0)), 168.0);
+        assert_eq!(o.drawn_width((80.0, 900.0)), 120.0);
     }
 
     #[test]
@@ -532,6 +765,14 @@ mod tests {
             (16.0, 524.0)
         );
         o.offset = (5000.0, -5000.0);
+        assert_eq!(
+            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            (622.0, 56.0)
+        );
+        // Released there: kept where it is drawn, so the next drag moves it at once.
+        o.drag_start();
+        o.drag_end();
+        assert_eq!(o.offset, (0.0, -394.0));
         assert_eq!(
             o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
             (622.0, 56.0)

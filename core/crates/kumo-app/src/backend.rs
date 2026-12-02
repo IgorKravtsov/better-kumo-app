@@ -41,6 +41,8 @@ pub enum Event {
     #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     Broadcast {
         key: String,
+        /// The Agora client it comes from (see `crate::broadcast::Overlay::on_event`).
+        generation: u64,
         event: crate::broadcast::ViewerEvent,
     },
 }
