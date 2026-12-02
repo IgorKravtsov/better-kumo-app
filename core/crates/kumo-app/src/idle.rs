@@ -40,6 +40,49 @@ pub enum Step {
     ComeBack,
 }
 
+/// What this computer's idle rule has done.
+#[derive(Debug, Default)]
+pub struct Idle {
+    /// Kumo set Away because nobody was at this computer.
+    pub away: bool,
+    /// This computer has already gone Away in its current stretch without input. Another device
+    /// of the user's (Kumo or the official app on a second computer) that sets Available again
+    /// wins until someone touches this one; otherwise the two take turns every few seconds.
+    spent: bool,
+}
+
+impl Idle {
+    /// What to do after a reading. `shown_idle`: the census shows an idle Away (`setBy: "idle"`).
+    pub fn step(
+        &mut self,
+        idle: Option<u64>,
+        minutes: u32,
+        availability: Option<Availability>,
+        shown_idle: bool,
+    ) -> Option<Step> {
+        // Set Available (or anything else) elsewhere: a later Away is not this rule's.
+        if availability != Some(Availability::Away) {
+            self.away = false;
+        }
+        let step = step(idle, minutes, availability, self.away || shown_idle)
+            .filter(|s| *s != Step::GoAway || !self.spent);
+        if let Some(idle) = idle
+            && idle < u64::from(minutes) * 60
+        {
+            self.spent = false;
+        }
+        match step {
+            Some(Step::GoAway) => {
+                self.away = true;
+                self.spent = true;
+            }
+            Some(Step::ComeBack) => self.away = false,
+            None => {}
+        }
+        step
+    }
+}
+
 /// What to do after a reading. `idle_away`: the current Away is an idle one.
 pub fn step(
     idle: Option<u64>,
@@ -126,6 +169,24 @@ mod tests {
         assert_eq!(step(Some(9999), 10, Some(Focusing), false), None);
         assert_eq!(step(Some(0), 10, Some(Away), false), None);
         assert_eq!(step(Some(9999), 10, Some(Away), true), None);
+    }
+
+    #[test]
+    fn another_device_setting_available_wins_until_this_computer_is_used() {
+        let mut idle = Idle::default();
+        assert_eq!(
+            idle.step(Some(700), 10, Some(Available), false),
+            Some(Step::GoAway)
+        );
+        // The user's other computer set Available; this one is still untouched.
+        assert_eq!(idle.step(Some(715), 10, Some(Available), false), None);
+        assert_eq!(idle.step(Some(9000), 10, Some(Available), false), None);
+        // Someone used this computer, then left it again: Away once more.
+        assert_eq!(idle.step(Some(2), 10, Some(Available), false), None);
+        assert_eq!(
+            idle.step(Some(600), 10, Some(Available), false),
+            Some(Step::GoAway)
+        );
     }
 
     #[test]

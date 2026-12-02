@@ -106,8 +106,8 @@ pub struct App {
     pub window_width: Option<f32>,
     /// Made once the window is open (macOS wants the event loop running).
     tray: Option<crate::tray::Tray>,
-    /// Kumo set Away because nobody was at the computer (see `idle`).
-    idle_away: bool,
+    /// Away while nobody is at the computer (see `idle`).
+    idle: crate::idle::Idle,
     pub update: crate::updater::UpdateState,
     /// How this copy of Kumo gets a newer version.
     pub update_way: crate::updater::Way,
@@ -926,7 +926,7 @@ impl App {
             pip: None,
             window_width: None,
             tray: None,
-            idle_away: false,
+            idle: Default::default(),
             update: Default::default(),
             update_way: crate::updater::Install::current().way(),
         };
@@ -1874,7 +1874,7 @@ impl App {
         | Message::StatusMenuSave = message
         {
             // The user's own choice; idle detection no longer owns the status.
-            self.idle_away = false;
+            self.idle.away = false;
         }
         match message {
             Message::Backend(event) => {
@@ -2603,18 +2603,17 @@ impl App {
         let availability = Availability::ALL
             .into_iter()
             .find(|a| a.as_str() == me.availability);
-        let step = crate::idle::step(
+        let step = self.idle.step(
             seconds,
             self.settings.away_when_idle_minutes,
             availability,
-            self.idle_away || me.idle,
+            me.idle,
         );
         let (availability, set_by) = match step {
             Some(Step::GoAway) => (Availability::Away, Some("idle".to_string())),
             Some(Step::ComeBack) => (Availability::Available, None),
             None => return Task::none(),
         };
-        self.idle_away = step == Some(Step::GoAway);
         self.backend.send(ClientOp::SetUserStatus(UserStatusChange {
             availability,
             // The status message stays.
