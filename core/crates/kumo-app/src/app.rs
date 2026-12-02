@@ -248,6 +248,8 @@ pub struct Thread {
     pub parent_id: i64,
     pub messages: Vec<MessageRow>,
     pub draft: String,
+    /// Scrolled away from its newest replies (their GIFs stand still).
+    pub reading_older: bool,
 }
 
 pub struct Main {
@@ -309,6 +311,8 @@ pub struct Main {
     pub chat_query: String,
     pub open: Option<String>,
     pub messages: Vec<MessageRow>,
+    /// The conversation is scrolled away from its newest messages (their GIFs stand still).
+    pub reading_older: bool,
     pub message_limit: u32,
     pub loading_older: bool,
     pub composer: Composer,
@@ -395,6 +399,7 @@ impl Main {
             drop_hover: false,
             editing: None,
             hovered_message: None,
+            reading_older: false,
             thread: None,
             typing: HashMap::new(),
             prompts: Vec::new(),
@@ -702,7 +707,16 @@ pub enum Message {
     /// A page of the GIF picker: the search it answers (stale ones are dropped), and where it
     /// starts.
     GifsFound(u64, u32, Result<kumo_core::chat::gifs::GifPage, String>),
-    MoreGifs,
+    /// The picker's list scrolled to `y`; `near_end` asks for the next page.
+    GifsScrolled {
+        y: f32,
+        near_end: bool,
+    },
+    /// The conversation (or the thread) scrolled to or away from its newest messages.
+    ChatScrolled {
+        thread: bool,
+        older: bool,
+    },
     SendGif(usize),
     EmojiQuery(String),
     EmojiGroup(usize),
@@ -934,6 +948,7 @@ impl App {
                     parent_id: parent.id,
                     messages: crate::demo::replies(&parent.channel_url, parent.id),
                     draft: String::new(),
+                    reading_older: false,
                 });
                 main.thread_panel.go_mut(true, now);
             }
@@ -1815,8 +1830,13 @@ impl App {
                     m.broadcast.zoom(grow);
                 }
             }
-            // Only redraws: each GIF picks its frame from the clock.
-            Message::GifTick => {}
+            // Redraws (each GIF picks its frame from the clock), and loads the frames of a
+            // stopped GIF drawn moving again.
+            Message::GifTick => {
+                if self.images.take_reload() {
+                    return self.want_chat_images();
+                }
+            }
             Message::ToggleGallery => {
                 if let Screen::Main(m) = &mut self.screen {
                     m.gallery = !m.gallery;
@@ -3265,6 +3285,7 @@ impl App {
                 m.thread_panel = anim::toggle(false, anim::PANEL);
                 m.editing = None;
                 m.composer.clear();
+                m.reading_older = false;
                 m.message_limit = MESSAGE_PAGE;
                 backend.with_chat(|c| c.open(&url));
                 self.reload_messages();
@@ -3311,6 +3332,7 @@ impl App {
             Message::ToggleGifs => {
                 let g = &mut m.composer.gifs;
                 g.open = !g.open;
+                g.scroll_y = 0.0;
                 m.composer.emoji_open = false;
                 if g.open && g.found.is_empty() && !g.loading {
                     return search_gifs(&backend, g, 0, false);
@@ -3324,9 +3346,15 @@ impl App {
                 g.query = q;
                 return search_gifs(&backend, g, 0, true);
             }
-            Message::MoreGifs => {
+            Message::ChatScrolled { thread, older } => match &mut m.thread {
+                Some(t) if thread => t.reading_older = older,
+                _ if !thread => m.reading_older = older,
+                _ => {}
+            },
+            Message::GifsScrolled { y, near_end } => {
                 let g = &mut m.composer.gifs;
-                if !g.loading && !g.reached_end {
+                g.scroll_y = y;
+                if near_end && !g.loading && !g.reached_end {
                     let offset = g.next_offset;
                     return search_gifs(&backend, g, offset, false);
                 }
@@ -3539,6 +3567,7 @@ impl App {
                         .with_chat(|c| c.thread(&url, parent_id).unwrap_or_default())
                         .unwrap_or_default(),
                     draft: String::new(),
+                    reading_older: false,
                 });
                 if let Some(engine) = backend.chat() {
                     return Task::perform(

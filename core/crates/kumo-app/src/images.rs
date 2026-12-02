@@ -45,6 +45,11 @@ pub struct Loaded {
     pub height: u32,
     /// An animated GIF's frames, already shrunk.
     anim: Option<Arc<Animation>>,
+    /// When it was loaded or last drawn moving: animations not drawn moving lately lose their
+    /// frames first ([`Images::limit_animations`]).
+    drawn: Cell<Instant>,
+    /// When an animation lost its frames: drawn moving after that, it is loaded again.
+    stopped: Option<Instant>,
 }
 
 /// An animated GIF's frames at the drawn size, each with how long it shows. Raw pixels: a frame
@@ -62,8 +67,11 @@ const ANIMATION_FRAMES: usize = 24;
 /// Picker previews (at most this many pixels across) keep fewer: a page holds dozens.
 const PREVIEW_SIDE: u32 = 200;
 const PREVIEW_FRAMES: usize = 10;
-/// All animations' frames together; over it the least recently drawn stand still.
+/// All animations' frames together; over it the least recently drawn moving stand still.
 const ANIMATIONS_BUDGET: usize = 64 << 20;
+/// An animation not drawn moving for this long (a chat row drawn still, a preview scrolled out
+/// of the picker) keeps only its first frame.
+const KEEP_STILL_FRAMES: Duration = Duration::from_secs(10);
 /// A GIF's frames are composited at its full canvas before shrinking: larger canvases, or more
 /// pixels composited than this, keep only what was decoded so far.
 const MAX_GIF_CANVAS: u64 = 4096 * 4096;
@@ -136,6 +144,8 @@ pub struct Images {
     loader: Loader,
     /// When an animation was last drawn or loaded: while recent, the app redraws for it.
     animated: Cell<Option<Instant>>,
+    /// A stopped animation was drawn moving: [`Images::missing`] loads its frames again.
+    reload: Cell<bool>,
     /// `KUMO_MEM_LOG` is set.
     mem_log: bool,
 }
@@ -157,6 +167,7 @@ impl Images {
         Self {
             entries: HashMap::new(),
             animated: Cell::new(None),
+            reload: Cell::new(false),
             loader: Loader {
                 #[cfg(not(target_arch = "wasm32"))]
                 http: media_client().unwrap_or(http),
@@ -198,11 +209,23 @@ impl Images {
 
     /// What to draw now for an image that moves where it is shown (others draw `handle`): an
     /// animation's current frame, which keeps the GIF tick going ([`Images::animating`]).
+    /// A stopped animation keeps the tick going too, so the next tick asks for its frames.
     pub fn moving<'a>(&self, l: &'a Loaded) -> &'a Handle {
-        if l.is_animated() {
-            self.animated.set(Some(Instant::now()));
+        if l.is_animated() || l.stopped.is_some() {
+            let now = Instant::now();
+            l.drawn.set(now);
+            self.animated.set(Some(now));
+            if l.stopped.is_some() {
+                self.reload.set(true);
+            }
         }
         l.frame()
+    }
+
+    /// Whether a stopped animation was drawn moving since the last call: then the app asks
+    /// for its images again ([`Images::missing`] reloads it).
+    pub fn take_reload(&self) -> bool {
+        self.reload.replace(false)
     }
 
     /// Drops every image prepared as `shape` (the GIF picker's previews once it closes).
@@ -229,9 +252,14 @@ impl Images {
             if key.url.is_empty() {
                 continue;
             }
-            match self.entries.get(&key) {
-                Some(Entry::Ready(_, used)) => {
+            match self.entries.get_mut(&key) {
+                Some(Entry::Ready(l, used)) => {
                     used.set(now);
+                    // Kept as a still picture until the frames are in.
+                    if l.stopped.is_some_and(|at| l.drawn.get() > at) {
+                        l.stopped = None;
+                        out.push(key);
+                    }
                     continue;
                 }
                 Some(Entry::Loading) => continue,
@@ -248,7 +276,7 @@ impl Images {
     /// Drops the least recently used images while their pixels exceed [`BUDGET_BYTES`],
     /// never one used in the last [`KEEP_USED`]; they load again (from disk) when asked for.
     fn evict(&mut self, now: Instant) {
-        self.limit_animations();
+        self.limit_animations(now);
         let cost = Loaded::cost;
         let mut total: usize = self
             .entries
@@ -281,28 +309,37 @@ impl Images {
         }
     }
 
-    /// Stops the least recently drawn animations while all frames exceed [`ANIMATIONS_BUDGET`]:
-    /// they keep their first frame.
-    fn limit_animations(&mut self) {
-        let mut animated: Vec<(Instant, &mut Loaded)> = self
-            .entries
-            .values_mut()
-            .filter_map(|e| match e {
-                Entry::Ready(l, used) if l.anim.is_some() => Some((used.get(), l)),
-                _ => None,
-            })
-            .collect();
-        let mut total: usize = animated.iter().map(|(_, l)| l.anim_bytes()).sum();
+    /// Stops the animations not drawn moving for [`KEEP_STILL_FRAMES`], then the least recently
+    /// drawn moving while all frames exceed [`ANIMATIONS_BUDGET`]: they keep their first frame.
+    fn limit_animations(&mut self, now: Instant) {
+        let stop = |l: &mut Loaded| {
+            l.anim = None;
+            l.stopped = Some(now);
+        };
+        let mut animated: Vec<&mut Loaded> = Vec::new();
+        for e in self.entries.values_mut() {
+            match e {
+                Entry::Ready(l, _) if l.anim.is_some() => {
+                    if now.saturating_duration_since(l.drawn.get()) >= KEEP_STILL_FRAMES {
+                        stop(l);
+                    } else {
+                        animated.push(l);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut total: usize = animated.iter().map(|l| l.anim_bytes()).sum();
         if total <= ANIMATIONS_BUDGET {
             return;
         }
-        animated.sort_by_key(|(used, _)| *used);
-        for (_, l) in animated {
+        animated.sort_by_key(|l| l.drawn.get());
+        for l in animated {
             if total <= ANIMATIONS_BUDGET {
                 break;
             }
             total -= l.anim_bytes();
-            l.anim = None;
+            stop(l);
         }
     }
 
@@ -319,12 +356,18 @@ impl Images {
     }
 
     pub fn finish(&mut self, key: Key, result: Result<Loaded, String>) {
+        let now = Instant::now();
         let entry = match result {
-            Ok(l) => Entry::Ready(l, Cell::new(Instant::now())),
-            Err(_) => Entry::Failed(Instant::now()),
+            Ok(l) => {
+                l.drawn.set(now);
+                Entry::Ready(l, Cell::new(now))
+            }
+            // A stopped animation whose frames did not load again stays a still picture.
+            Err(_) if matches!(self.entries.get(&key), Some(Entry::Ready(..))) => return,
+            Err(_) => Entry::Failed(now),
         };
         self.entries.insert(key, entry);
-        self.limit_animations();
+        self.limit_animations(now);
         if self.mem_log && self.pending() == 0 {
             eprintln!("{}", self.stats());
         }
@@ -477,9 +520,7 @@ impl Loader {
     }
 }
 
-/// The prepared PNG's file name. Only still pictures are written, so `Animated` shares
-/// `Fit`'s name (and the photos prepared before chat GIFs moved are still found).
-/// Each shape has its own prepared files. `Animated` must not reuse `Fit`'s: chat pictures were
+/// The prepared PNG's file name. Each shape has its own prepared files. `Animated` must not reuse `Fit`'s: chat pictures were
 /// `Fit` before GIFs moved, and a GIF's still first frame kept under that name would never move.
 fn prepared_name(url: &str, shape: Shape) -> String {
     format!(
@@ -581,8 +622,9 @@ fn public_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// The disk cache is kept under [`DISK_BUDGET`]: once a launch, the files written longest ago
-/// go (`.part` leftovers first) until it is down to three quarters of it.
+/// The disk cache is kept under [`DISK_BUDGET`]: once a launch, `.part` leftovers go, and when
+/// it is over the budget the files used longest ago go until it is down to three quarters of it
+/// (a read marks a file used).
 #[cfg(not(target_arch = "wasm32"))]
 const DISK_BUDGET: u64 = 512 << 20;
 
@@ -591,7 +633,7 @@ fn prune_once(dir: &std::path::Path) {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
         let dir = dir.to_path_buf();
-        std::thread::spawn(move || prune(&dir, DISK_BUDGET));
+        std::thread::spawn(move || prune(&dir, DISK_BUDGET, std::time::SystemTime::now()));
     }
 }
 
@@ -599,7 +641,12 @@ fn prune_once(dir: &std::path::Path) {
 fn prune_once(_: &std::path::Path) {}
 
 #[cfg(not(target_arch = "wasm32"))]
-fn prune(dir: &std::path::Path, budget: u64) {
+/// A `.part` this young may be a download being written now.
+#[cfg(not(target_arch = "wasm32"))]
+const PART_IN_USE: Duration = Duration::from_secs(60);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn prune(dir: &std::path::Path, budget: u64, now: std::time::SystemTime) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -613,14 +660,17 @@ fn prune(dir: &std::path::Path, budget: u64) {
         })
         .collect();
     let mut total: u64 = files.iter().map(|f| f.2).sum();
-    let partial = files.iter().any(|f| !f.0);
-    if total <= budget && !partial {
-        return;
-    }
+    let over = total > budget;
     files.sort();
-    for (kept, _, len, path) in files {
-        if kept && total <= budget / 4 * 3 {
+    for (kept, modified, len, path) in files {
+        if kept && (!over || total <= budget / 4 * 3) {
             break;
+        }
+        let in_use = now
+            .duration_since(modified)
+            .map_or(true, |age| age < PART_IN_USE);
+        if !kept && in_use {
+            continue;
         }
         if std::fs::remove_file(&path).is_ok() {
             total -= len;
@@ -628,11 +678,22 @@ fn prune(dir: &std::path::Path, budget: u64) {
     }
 }
 
+/// Marks a cached file used, so [`prune`] keeps it over ones not read for longer.
+#[cfg(not(target_arch = "wasm32"))]
+fn touch(path: &std::path::Path) {
+    if let Ok(f) = std::fs::File::options().write(true).open(path) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+}
+
 /// The disk cache. The browser has none here: it keeps the downloads in its own HTTP cache,
 /// and the prepared images live in memory for the page's lifetime.
 #[cfg(not(target_arch = "wasm32"))]
 async fn cache_read(path: &std::path::Path) -> Option<Vec<u8>> {
-    tokio::fs::read(path).await.ok()
+    let bytes = tokio::fs::read(path).await.ok()?;
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || touch(&path));
+    Some(bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -731,6 +792,8 @@ fn shrink(img: image::RgbaImage, shape: Shape) -> Result<Loaded, String> {
         width,
         height,
         anim: None,
+        drawn: Cell::new(Instant::now()),
+        stopped: None,
     })
 }
 
@@ -822,6 +885,8 @@ fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
             total_ms,
             bytes: bytes_kept,
         })),
+        drawn: Cell::new(Instant::now()),
+        stopped: None,
     })
 }
 
@@ -839,6 +904,8 @@ fn from_png(png: Vec<u8>) -> Option<Loaded> {
         width,
         height,
         anim: None,
+        drawn: Cell::new(Instant::now()),
+        stopped: None,
     })
 }
 
@@ -1057,6 +1124,8 @@ mod tests {
                 width: 2048,
                 height: 2048,
                 anim: None,
+                drawn: Cell::new(Instant::now()),
+                stopped: None,
             };
             (key(n), l)
         };
@@ -1144,6 +1213,7 @@ mod tests {
         );
     }
 
+    /// An 8 MB animation, used and drawn moving at `used`.
     fn animated(frames: usize, used: Instant) -> Entry {
         let bytes = 8 << 20;
         let a = Animation {
@@ -1158,28 +1228,88 @@ mod tests {
                 width: 1,
                 height: 1,
                 anim: Some(Arc::new(a)),
+                drawn: Cell::new(used),
+                stopped: None,
             },
             Cell::new(used),
         )
     }
 
+    fn is_moving(images: &Images, n: u32) -> bool {
+        match &images.entries[&key(n)] {
+            Entry::Ready(l, _) => l.is_animated(),
+            _ => unreachable!(),
+        }
+    }
+
     #[test]
-    fn animations_over_their_budget_stand_still_oldest_first() {
+    fn animations_over_their_budget_stand_still_least_recently_drawn_moving_first() {
         let mut images = images();
-        let t0 = Instant::now();
+        let t0 = Instant::now() - Duration::from_secs(1);
         // 8 MB each: ten are over the 64 MB, even though all were drawn just now.
         for n in 0..10u32 {
             let used = t0 + Duration::from_millis(n.into());
             images.entries.insert(key(n), animated(2, used));
         }
-        images.limit_animations();
-        let moving = |images: &Images, n| match &images.entries[&key(n)] {
-            Entry::Ready(l, _) => l.is_animated(),
-            _ => unreachable!(),
-        };
-        assert!(!moving(&images, 0) && !moving(&images, 1));
-        assert!((2..10).all(|n| moving(&images, n)));
+        // Building the view marks every row used; only 5 and 6 are drawn moving afterwards.
+        for n in 0..10u32 {
+            let l = images.get(&key(n).url, key(n).shape).unwrap();
+            if n == 5 || n == 6 {
+                let _ = images.moving(l);
+            }
+        }
+        images.limit_animations(Instant::now());
+        assert!(!is_moving(&images, 0) && !is_moving(&images, 1));
+        assert!((2..10).all(|n| is_moving(&images, n)));
         assert_eq!(images.entries.len(), 10, "their first frames stay");
+        let later = Instant::now() + Duration::from_millis(1);
+        for n in [2, 3, 4, 7, 8, 9] {
+            let Entry::Ready(l, _) = &images.entries[&key(n)] else {
+                unreachable!()
+            };
+            l.drawn.set(later - KEEP_STILL_FRAMES);
+        }
+        images.limit_animations(later);
+        assert!(is_moving(&images, 5) && is_moving(&images, 6));
+        assert!([2, 3, 4, 7, 8, 9].iter().all(|&n| !is_moving(&images, n)));
+    }
+
+    #[test]
+    fn rows_drawn_still_keep_no_frames_and_load_them_again_when_drawn_moving() {
+        let mut images = images();
+        let t0 = Instant::now() - KEEP_STILL_FRAMES;
+        images.entries.insert(key(1), animated(2, t0));
+        images.limit_animations(Instant::now());
+        assert!(!is_moving(&images, 1), "not drawn moving for a while");
+        assert!(images.missing_at([key(1)], Instant::now()).is_empty());
+        assert!(!images.take_reload());
+
+        let l = images.get(&key(1).url, key(1).shape).unwrap();
+        let _ = images.moving(l);
+        assert!(images.take_reload(), "drawn moving again");
+        assert!(images.animating(Instant::now()), "so the tick asks for it");
+        assert_eq!(images.missing_at([key(1)], Instant::now()), [key(1)]);
+        assert!(
+            images.get(&key(1).url, key(1).shape).is_some(),
+            "the still picture stays while the frames load"
+        );
+        assert!(
+            images.missing_at([key(1)], Instant::now()).is_empty(),
+            "asked once"
+        );
+        images.finish(key(1), Err("offline".into()));
+        assert!(
+            images.get(&key(1).url, key(1).shape).is_some(),
+            "a failed reload keeps it"
+        );
+        let Entry::Ready(_, used) = images.entries.remove(&key(1)).unwrap() else {
+            unreachable!()
+        };
+        let Entry::Ready(l, _) = animated(2, used.get()) else {
+            unreachable!()
+        };
+        images.finish(key(1), Ok(l));
+        assert!(is_moving(&images, 1));
     }
 
     #[test]
@@ -1229,32 +1359,58 @@ mod tests {
         assert!(animation(&bytes, 480, 360).is_none());
     }
 
-    #[test]
-    fn the_disk_cache_is_pruned_oldest_first() {
-        let dir = tempfile::tempdir().unwrap();
-        for n in 0..8 {
-            let path = dir.path().join(format!("f{n}"));
-            std::fs::write(&path, vec![0u8; 100]).unwrap();
-            let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + n);
-            std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_modified(at)
-                .unwrap();
-        }
-        std::fs::write(dir.path().join("f9.part"), b"x").unwrap();
-        prune(dir.path(), 400);
-        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+    fn file_at(dir: &std::path::Path, name: &str, len: usize, secs: u64) {
+        let path = dir.join(name);
+        std::fs::write(&path, vec![0u8; len]).unwrap();
+        let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    }
+
+    fn left(dir: &std::path::Path) -> Vec<String> {
+        let mut left: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
+        left
+    }
+
+    #[test]
+    fn the_disk_cache_is_pruned_least_recently_used_first() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..8 {
+            file_at(dir.path(), &format!("f{n}"), 100, 1_000_000 + n);
+        }
+        file_at(dir.path(), "old.part", 1, 1_000_000);
+        file_at(dir.path(), "young.part", 1, 1_000_000);
+        touch(&dir.path().join("young.part"));
+        // f0 was read: it is used now.
+        touch(&dir.path().join("f0"));
+        prune(dir.path(), 400, std::time::SystemTime::now());
         assert_eq!(
-            left,
-            ["f5", "f6", "f7"],
-            "down to three quarters, newest kept"
+            left(dir.path()),
+            ["f0", "f7", "young.part"],
+            "down to three quarters, the most recently used kept"
         );
+    }
+
+    #[test]
+    fn a_cache_under_its_budget_loses_only_old_part_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000);
+        for n in 0..4 {
+            file_at(dir.path(), &format!("f{n}"), 100, 1_000_000 + n);
+        }
+        file_at(dir.path(), "old.part", 1, 1_000_000);
+        file_at(dir.path(), "young.part", 1, 2_000_000 - 5);
+        // 402 bytes: over three quarters of 500, under 500.
+        prune(dir.path(), 500, now);
+        assert_eq!(left(dir.path()), ["f0", "f1", "f2", "f3", "young.part"]);
     }
 
     #[test]

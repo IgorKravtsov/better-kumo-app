@@ -199,7 +199,8 @@ impl KeyFrame {
     }
 }
 
-/// Why there is no key frame: `Never` is kept on disk so the file is not read again.
+/// Why there is no key frame: `Never` (what the file itself says) is kept on disk so the file
+/// is not read again; `Now` (the network, or an odd server answer) is tried again later.
 #[derive(Debug)]
 pub enum Miss {
     Never(String),
@@ -224,6 +225,7 @@ impl Source<'_> {
                 .and_then(|(at, len)| b.get(at..at.checked_add(len)?))
                 .map(<[u8]>::to_vec)
                 .ok_or_else(|| Miss::Never(DAMAGED.into())),
+            Source::Http { .. } if len == 0 => Ok(Vec::new()),
             Source::Http { http, url } => {
                 let res = http
                     .get(*url)
@@ -234,11 +236,15 @@ impl Source<'_> {
                 if res.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                     return Err(Miss::Now(format!("HTTP {}", res.status())));
                 }
+                if content_range(&res).map(|r| r.0) != Some(at) {
+                    return Err(odd_answer());
+                }
                 let cap = usize::try_from(len).unwrap_or(usize::MAX);
                 kumo_core::http::body_up_to(res, cap)
                     .await
                     .map_err(|e| Miss::Now(e.to_string()))?
-                    .ok_or_else(|| Miss::Never("the server sent more than was asked".into()))
+                    .filter(|b| b.len() == cap)
+                    .ok_or_else(odd_answer)
             }
         }
     }
@@ -248,10 +254,26 @@ fn range(at: u64, len: u64) -> String {
     format!("bytes={at}-{}", at + len.max(1) - 1)
 }
 
-/// `bytes 0-1048575/52428800` → 52428800.
-fn range_total(res: &reqwest::Response) -> Option<u64> {
+/// A Range answer that does not match the question: maybe a proxy or a server hiccup, so not
+/// remembered as the file having no frame.
+fn odd_answer() -> Miss {
+    Miss::Now("the server did not send the bytes asked for".into())
+}
+
+/// `bytes 0-1048575/52428800` → (0, 52428800); `None` for a `*` total.
+fn content_range(res: &reqwest::Response) -> Option<(u64, Option<u64>)> {
     let v = res.headers().get(reqwest::header::CONTENT_RANGE)?;
-    v.to_str().ok()?.rsplit('/').next()?.trim().parse().ok()
+    parse_content_range(v.to_str().ok()?)
+}
+
+fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
+    let (range, total) = v.trim().strip_prefix("bytes ")?.split_once('/')?;
+    let start = range.split_once('-')?.0.trim().parse().ok()?;
+    let total = match total.trim() {
+        "*" => None,
+        t => Some(t.parse().ok()?),
+    };
+    Some((start, total))
 }
 
 /// The first key frame of the video at `url`, read in pieces when the server takes Range
@@ -270,11 +292,14 @@ pub async fn fetch_key_frame(
         .map_err(now)?;
     match res.status() {
         reqwest::StatusCode::PARTIAL_CONTENT => {
-            let total = range_total(&res).ok_or_else(|| Miss::Never("no file size".into()))?;
+            let Some((0, Some(total))) = content_range(&res) else {
+                return Err(odd_answer());
+            };
             let head = kumo_core::http::body_up_to(res, HEAD_BYTES as usize)
                 .await
                 .map_err(now)?
-                .ok_or_else(|| Miss::Never("the server sent more than was asked".into()))?;
+                .filter(|h| h.len() as u64 == total.min(HEAD_BYTES))
+                .ok_or_else(odd_answer)?;
             key_frame(&Source::Http { http, url }, &head, total).await
         }
         s if s.is_success() => {
@@ -352,9 +377,8 @@ async fn moov(src: &Source<'_>, head: &[u8], total: u64) -> Result<Vec<u8>, Miss
     Err(never(NOT_H264))
 }
 
-/// Just enough of ISO BMFF (MP4) and QuickTime (MOV) to find the first H.264 key frame. Every
-/// count and offset comes from the file, so all arithmetic on them is checked and every loop
-/// is bounded by bytes the file really has.
+/// Just enough of ISO BMFF (MP4) and QuickTime (MOV) to find the first H.264 key frame; every
+/// count and offset comes from the file, so all arithmetic on them is checked.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod mp4 {
     pub struct Movie {
@@ -440,7 +464,6 @@ mod mp4 {
         ))
     }
 
-    /// A full box's table: its entry count and entries of `width` bytes each, all present.
     fn table(d: &[u8], width: usize) -> Option<(usize, &[u8])> {
         let n = usize::try_from(u32_at(d, 4)?).ok()?;
         let entries = d.get(8..n.checked_mul(width)?.checked_add(8)?)?;
@@ -627,7 +650,6 @@ mod tests {
         v
     }
 
-    /// A full box: version and flags (zero) before `body`.
     fn full(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
         bx(kind, &[&[0u8; 4][..], body].concat())
     }
@@ -636,7 +658,6 @@ mod tests {
         v.iter().flat_map(|n| n.to_be_bytes()).collect()
     }
 
-    /// `[count, entries…]`.
     fn counted(v: &[u32]) -> Vec<u8> {
         be(&[&[v.len() as u32][..], v].concat())
     }
@@ -837,8 +858,25 @@ mod tests {
         assert_eq!((img.dimensions(), ms), ((64, 48), Some(1000)));
     }
 
-    /// One HTTP/1.1 server on loopback for `answers` requests: honours Range when `ranges`.
+    /// How the test server answers a Range request.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ranges {
+        No,
+        Yes,
+        /// From one byte later than asked.
+        Shifted,
+        /// With `*` as the total.
+        NoTotal,
+        /// One byte short, after the first answer.
+        Short,
+    }
+
+    /// One HTTP/1.1 server on loopback: honours Range when `ranges`.
     fn serve(file: Vec<u8>, ranges: bool) -> (String, std::sync::mpsc::Receiver<u64>) {
+        serve_as(file, if ranges { Ranges::Yes } else { Ranges::No })
+    }
+
+    fn serve_as(file: Vec<u8>, mode: Ranges) -> (String, std::sync::mpsc::Receiver<u64>) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v.mp4", listener.local_addr().unwrap());
@@ -858,10 +896,19 @@ mod tests {
                         range = Some((a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
                     }
                 }
-                let (status, body, extra) = match range.filter(|_| ranges) {
+                let (status, body, extra) = match range.filter(|_| mode != Ranges::No) {
                     Some((a, b)) => {
-                        let b = b.min(file.len() - 1);
-                        let cr = format!("Content-Range: bytes {a}-{b}/{}\r\n", file.len());
+                        let a = a + usize::from(mode == Ranges::Shifted && a > 0);
+                        let mut b = b.min(file.len() - 1);
+                        if mode == Ranges::Short && a > 0 {
+                            b -= 1;
+                        }
+                        let total = if mode == Ranges::NoTotal {
+                            "*".to_string()
+                        } else {
+                            file.len().to_string()
+                        };
+                        let cr = format!("Content-Range: bytes {a}-{b}/{total}\r\n");
                         ("206 Partial Content", &file[a..=b], cr)
                     }
                     None => ("200 OK", &file[..], String::new()),
@@ -901,5 +948,27 @@ mod tests {
             run(fetch_key_frame(&http, &url)),
             Err(Miss::Never(_))
         ));
+    }
+
+    #[test]
+    fn odd_range_answers_are_tried_again_later() {
+        let http = kumo_core::http::HttpClient::new();
+        for mode in [Ranges::Shifted, Ranges::NoTotal, Ranges::Short] {
+            let (url, _) = serve_as(far_moov(), mode);
+            assert!(
+                matches!(run(fetch_key_frame(&http, &url)), Err(Miss::Now(_))),
+                "not remembered as having no frame"
+            );
+        }
+    }
+
+    #[test]
+    fn content_ranges_are_read() {
+        assert_eq!(
+            parse_content_range("bytes 0-1048575/52428800"),
+            Some((0, Some(52_428_800)))
+        );
+        assert_eq!(parse_content_range("bytes 5-9/*"), Some((5, None)));
+        assert_eq!(parse_content_range("bytes */100"), None);
     }
 }
