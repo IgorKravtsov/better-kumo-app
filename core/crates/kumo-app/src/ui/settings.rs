@@ -14,6 +14,8 @@ use crate::sound::{Sound, SoundChoice};
 use crate::theme::{self, DARK, LIGHT, Tokens, t};
 use crate::themes;
 use crate::ui::motion::{self, reveal};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::ui::popup::popup;
 use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle, tip};
 
 pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
@@ -378,12 +380,13 @@ fn editor(d: &ThemeDraft) -> Element<'_, Message> {
     .into()
 }
 
-/// A live sample of the avatar look: you, and a colleague without a photo who is away.
+/// A live sample of the avatar look: two made-up people without photos, one of them away.
+/// Never real people: Settings may be on a shared screen.
 struct AvatarPreview<'a> {
     images: &'a crate::images::Images,
-    me_url: String,
-    me_name: String,
 }
+
+const SAMPLE_PEOPLE: [&str; 2] = ["John Doe", "Jane Doe"];
 
 impl canvas::Program<Message> for AvatarPreview<'_> {
     type State = ();
@@ -401,15 +404,20 @@ impl canvas::Program<Message> for AvatarPreview<'_> {
         // Avatars first, then plates and badges in a second geometry: iced draws a
         // geometry's meshes before its images.
         let mut floor = canvas::Frame::new(renderer, bounds.size());
-        floor.fill_rectangle(iced::Point::ORIGIN, bounds.size(), color!(0xd8c3a0));
+        floor.fill_rectangle(
+            iced::Point::ORIGIN,
+            bounds.size(),
+            theme::alpha(color!(0xd8c3a0), theme::fade()),
+        );
         let d = (AVATAR_SIZE * 0.62 * look.scale).max(16.0);
         let me = iced::Point::new(bounds.width * 0.32, bounds.height * 0.46);
         let other = iced::Point::new(bounds.width * 0.68, bounds.height * 0.46);
-        draw_avatar(&mut floor, self.images, &self.me_url, &self.me_name, me, d);
-        draw_avatar(&mut floor, self.images, "", "Kirill Hryhorenko", other, d);
+        let [john, jane] = SAMPLE_PEOPLE;
+        draw_avatar(&mut floor, self.images, "", john, me, d);
+        draw_avatar(&mut floor, self.images, "", jane, other, d);
         let mut labels = canvas::Frame::new(renderer, bounds.size());
-        name_plate(&mut labels, &self.me_name, me, d, &look);
-        name_plate(&mut labels, "Kirill Hryhorenko", other, d, &look);
+        name_plate(&mut labels, john, me, d, &look);
+        name_plate(&mut labels, jane, other, d, &look);
         if look.badges {
             status_badge(
                 &mut labels,
@@ -754,96 +762,88 @@ fn name_font_row(app: &App) -> Element<'_, Message> {
     .width(220)
     .style(theme::outline)
     .on_press(Message::FontPicker(!open));
-    let head = row![
-        text("Name font")
-            .size(theme::TEXT)
-            .font(theme::MEDIUM)
-            .width(130),
-        toggle,
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
     // Built only while open: drawing the families loads their fonts.
-    let list: Element<_> = match &app.font_picker {
-        Some(query) => {
-            let item = |label: &'static str, font: iced::Font, on: bool, edit: Edit| {
-                button(text(label).size(theme::TEXT).font(font))
-                    .padding([5, 10])
-                    .width(Length::Fill)
-                    .style(theme::row(on))
-                    .on_press(Message::Look(edit))
-                    .into()
-            };
-            let mut items: Vec<Element<_>> = NameFont::ALL
-                .iter()
-                .filter(|f| !crate::fonts::matching(&[f.label()], query).is_empty())
-                .map(|f| {
-                    item(
-                        f.label(),
-                        f.font(),
-                        family.is_none() && *f == l.font,
-                        Edit::Font(*f),
-                    )
-                })
-                .collect();
-            let found = crate::fonts::matching(crate::fonts::families(), query);
-            let more = found.len().saturating_sub(FONTS_SHOWN);
-            items.extend(found.into_iter().take(FONTS_SHOWN).map(|f| {
+    let panel = app.font_picker.as_ref().map(|query| {
+        let item = |label: &'static str, font: iced::Font, on: bool, edit: Edit| {
+            button(text(label).size(theme::TEXT).font(font))
+                .padding([5, 10])
+                .width(Length::Fill)
+                .style(theme::row(on))
+                .on_press(Message::Look(edit))
+                .into()
+        };
+        let mut items: Vec<Element<_>> = NameFont::ALL
+            .iter()
+            .filter(|f| !crate::fonts::matching(&[f.label()], query).is_empty())
+            .map(|f| {
                 item(
-                    f,
-                    if crate::fonts::shows_own_name(f) {
-                        iced::Font::with_name(f)
-                    } else {
-                        theme::FONT
-                    },
-                    family == Some(f),
-                    Edit::Family(f.to_string()),
+                    f.label(),
+                    f.font(),
+                    family.is_none() && *f == l.font,
+                    Edit::Font(*f),
                 )
-            }));
-            let mut list = column(items).spacing(1);
-            if more > 0 {
-                list = list.push(
-                    container(muted(format!("{more} more: type to narrow the list")))
-                        .padding([6, 10]),
-                );
-            }
+            })
+            .collect();
+        let found = crate::fonts::matching(crate::fonts::families(), query);
+        let more = found.len().saturating_sub(FONTS_SHOWN);
+        items.extend(found.into_iter().take(FONTS_SHOWN).map(|f| {
+            item(
+                f,
+                if crate::fonts::shows_own_name(f) {
+                    iced::Font::with_name(f)
+                } else {
+                    theme::FONT
+                },
+                family == Some(f),
+                Edit::Family(f.to_string()),
+            )
+        }));
+        let mut list = column(items).spacing(1);
+        if more > 0 {
+            list = list.push(
+                container(muted(format!("{more} more: type to narrow the list"))).padding([6, 10]),
+            );
+        }
+        container(
             column![
                 text_input("Search fonts", query)
+                    .id(FONT_SEARCH)
                     .on_input(Message::FontQuery)
                     .size(theme::TEXT)
                     .padding([6, 10])
                     .style(theme::input),
-                container(
-                    scrollable(container(list).padding([2, 8]))
-                        .height(240)
-                        .style(theme::scrollbar)
-                )
-                .style(theme::track),
+                scrollable(container(list).padding([0, 4]))
+                    .height(Length::Fixed(240.0))
+                    .style(theme::scrollbar),
             ]
-            .spacing(8)
-            .padding(iced::Padding {
-                top: 10.0,
-                left: 142.0,
-                ..iced::Padding::ZERO
-            })
-            .into()
-        }
-        None => Space::new().into(),
-    };
-    column![head, reveal(open, list)].into()
+            .spacing(6),
+        )
+        .padding(6)
+        .style(theme::popover(1.0))
+        .into()
+    });
+    row![
+        text("Name font")
+            .size(theme::TEXT)
+            .font(theme::MEDIUM)
+            .width(130),
+        popup(toggle, panel, Message::FontPicker(false))
+            .width(280.0)
+            .max_height(300.0),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
 }
+
+/// The name font list's search field, focused when the list opens.
+pub const FONT_SEARCH: iced::widget::Id = iced::widget::Id::new("font-search");
 
 /// Settings → Avatars and names: everything about how people look on the map.
 fn avatar_section(app: &App) -> Element<'_, Message> {
     let l = &app.settings.avatar;
-    let me = match &app.screen {
-        crate::app::Screen::Main(m) => m.office.me(),
-        _ => None,
-    };
     let preview = Canvas::new(AvatarPreview {
         images: &app.images,
-        me_url: me.map(|p| p.avatar_url.clone()).unwrap_or_default(),
-        me_name: me.map_or("You".to_string(), |p| p.name.clone()),
     })
     .width(Length::Fill)
     .height(190);
@@ -998,8 +998,8 @@ fn appearance_section(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// The settings dialog; `a` is its entrance (0 → 1).
-pub fn dialog<'a>(app: &'a App, m: &'a Main, a: f32) -> Element<'a, Message> {
+/// The settings dialog (faded in and out as a whole by the shell).
+pub fn dialog<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     container(column![
         container(
             row![
@@ -1014,7 +1014,7 @@ pub fn dialog<'a>(app: &'a App, m: &'a Main, a: f32) -> Element<'a, Message> {
     ])
     .width(Length::Fixed(680.0))
     .max_height(760)
-    .style(theme::popover(a))
+    .style(theme::popover(1.0))
     .into()
 }
 

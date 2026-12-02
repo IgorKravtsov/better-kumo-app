@@ -150,6 +150,8 @@ impl App {
         let Some(id) = self.window else {
             return Task::none();
         };
+        #[cfg(target_os = "macos")]
+        crate::macos::activate();
         Task::batch([
             window::set_mode(id, window::Mode::Windowed),
             window::minimize(id, false),

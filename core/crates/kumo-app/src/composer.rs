@@ -115,15 +115,6 @@ impl Composer {
         };
     }
 
-    /// Puts a sent message back for editing: markup shown as `@Name`.
-    pub fn load(&mut self, text: &str, name_of: impl Fn(&str) -> Option<String>) {
-        self.clear();
-        let (shown, picked) = decode(text, name_of);
-        self.editor = text_editor::Content::with_text(&shown);
-        self.editor.perform(Action::Move(Motion::DocumentEnd));
-        self.picked = picked;
-    }
-
     /// The text to send, with picked mentions as markup.
     pub fn wire_text(&self) -> String {
         encode(self.text().trim(), &self.picked)
@@ -174,6 +165,45 @@ impl Composer {
             }
         }
         dropped
+    }
+}
+
+/// A sent message being edited in its own place in the conversation, as the official app
+/// does it: its text with mentions shown as `@Name`.
+pub struct InlineEdit {
+    pub id: i64,
+    pub editor: text_editor::Content,
+    picked: Vec<Picked>,
+}
+
+impl InlineEdit {
+    /// Starts editing message `id`, whose wire text is `text`, with the cursor at its end.
+    pub fn new(id: i64, text: &str, name_of: impl Fn(&str) -> Option<String>) -> Self {
+        let (shown, picked) = decode(text, name_of);
+        let mut editor = text_editor::Content::with_text(&shown);
+        editor.perform(Action::Move(Motion::DocumentEnd));
+        Self { id, editor, picked }
+    }
+
+    /// The text to save, with the mentions as markup again.
+    pub fn wire_text(&self) -> String {
+        encode(self.editor.text().trim(), &self.picked)
+    }
+}
+
+/// Whether a message can be edited: its text, not a file it carries (Sendbird keeps a file
+/// message's name in its text, and editing that only renames the file).
+pub fn editable(file_url: &str) -> bool {
+    file_url.is_empty()
+}
+
+/// A message's text worth showing: not a file message's own file name.
+pub fn caption<'a>(text: &'a str, file_url: &str, file_name: &str) -> &'a str {
+    let t = text.trim();
+    if !file_url.is_empty() && (t == file_name.trim() || t.is_empty()) {
+        ""
+    } else {
+        text
     }
 }
 
@@ -522,9 +552,26 @@ mod tests {
         assert_eq!(c.text(), "hey @Ann look");
         assert!(c.mention_query().is_none());
         assert_eq!(c.wire_text(), "hey @mention(type=user&id=u2&name=Ann) look");
-        c.load("again @mention(type=user&id=u2&name=Ann)", |_| None);
-        assert_eq!(c.text(), "again @Ann");
-        assert_eq!(c.wire_text(), "again @mention(type=user&id=u2&name=Ann)");
+    }
+
+    #[test]
+    fn an_edit_shows_names_and_saves_markup() {
+        let e = InlineEdit::new(7, "again @mention(type=user&id=u2&name=Ann) ", |_| None);
+        assert_eq!(e.editor.text(), "again @Ann ");
+        assert_eq!(e.wire_text(), "again @mention(type=user&id=u2&name=Ann)");
+    }
+
+    #[test]
+    fn a_file_message_shows_and_edits_no_file_name() {
+        assert_eq!(caption("clip.mp4", "https://f/clip.mp4", "clip.mp4"), "");
+        assert_eq!(caption("", "https://f/clip.mp4", "clip.mp4"), "");
+        assert_eq!(
+            caption("look at this", "https://f/a.png", "a.png"),
+            "look at this"
+        );
+        assert_eq!(caption("clip.mp4", "", ""), "clip.mp4");
+        assert!(editable(""));
+        assert!(!editable("https://f/clip.mp4"));
     }
 
     #[test]

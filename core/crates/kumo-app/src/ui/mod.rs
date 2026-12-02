@@ -8,6 +8,7 @@ pub mod map;
 pub mod minimap;
 pub mod motion;
 pub mod office;
+pub mod popup;
 pub mod present;
 pub mod reactions;
 pub mod settings;
@@ -125,6 +126,12 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     } else {
         screen.into()
     };
+    // Away or focusing: the status bar across the top pushes everything down.
+    let screen: Element<_> = column![
+        motion::reveal(m.banner_open, office::status_banner(m)),
+        screen
+    ]
+    .into();
     let mut layers = vec![screen];
     let status_t = anim::progress(&m.status_menu, now);
     if status_t > 0.001 && m.status_anchor == Anchor::Sidebar {
@@ -148,24 +155,25 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 .into(),
         );
     }
-    let settings_t = anim::progress(&m.settings_dialog, now);
+    // The dialog and its backdrop fade and scale in and out as one piece.
+    let settings_t = anim::gentle(&m.settings_dialog, now);
     if settings_t > 0.001 {
-        let scrim = mouse_area(
-            container(Space::new().width(Length::Fill).height(Length::Fill))
-                .style(theme::scrim(settings_t)),
-        )
-        .on_press(Message::CloseSettings);
-        let dialog = float(opaque(settings::dialog(app, m, settings_t)))
-            .translate(move |_, _| Vector::new(0.0, (1.0 - settings_t) * 10.0));
+        let dialog = theme::with_fade(settings_t, || settings::dialog(app, m));
+        let dialog = float(motion::fade(settings_t, opaque(dialog)))
+            .scale(0.97 + 0.03 * settings_t)
+            .translate(move |_, _| Vector::new(0.0, (1.0 - settings_t) * 6.0));
         layers.push(modal(
-            stack![scrim, container(dialog).center(Length::Fill).padding(40)].into(),
+            stack![
+                scrim(settings_t, Some(Message::CloseSettings)),
+                container(dialog).center(Length::Fill).padding(40)
+            ]
+            .into(),
         ));
     }
     if let Some(crop) = &m.account.crop {
         layers.push(modal(
             stack![
-                container(Space::new().width(Length::Fill).height(Length::Fill))
-                    .style(theme::scrim(1.0)),
+                scrim(1.0, None),
                 container(opaque(account::crop_dialog(crop)))
                     .center(Length::Fill)
                     .padding(40)
@@ -179,14 +187,9 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         _ => None,
     };
     if let Some((dialog, close)) = floor_dialog {
-        let scrim = mouse_area(
-            container(Space::new().width(Length::Fill).height(Length::Fill))
-                .style(theme::scrim(1.0)),
-        )
-        .on_press(close);
         layers.push(modal(
             stack![
-                scrim,
+                scrim(1.0, Some(close)),
                 container(opaque(dialog)).center(Length::Fill).padding(40)
             ]
             .into(),
@@ -195,8 +198,7 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     if app.better_kumo_conflict {
         layers.push(modal(
             stack![
-                container(Space::new().width(Length::Fill).height(Length::Fill))
-                    .style(theme::scrim(1.0)),
+                scrim(1.0, None),
                 container(opaque(better_kumo_dialog()))
                     .center(Length::Fill)
                     .padding(40)
@@ -264,6 +266,20 @@ fn better_kumo_dialog<'a>() -> Element<'a, Message> {
     .padding(20)
     .style(theme::popover(1.0))
     .into()
+}
+
+/// A modal's backdrop. It keeps the pointer from everything under it (no hover effects,
+/// toolbars or clicks there): a layer with an interaction lifts the cursor off the layers
+/// below it.
+fn scrim<'a>(a: f32, close: Option<Message>) -> Element<'a, Message> {
+    let area = mouse_area(
+        container(Space::new().width(Length::Fill).height(Length::Fill)).style(theme::scrim(a)),
+    )
+    .interaction(iced::mouse::Interaction::Idle);
+    match close {
+        Some(close) => area.on_press(close).into(),
+        None => area.into(),
+    }
 }
 
 /// A full-window overlay drawn above everything. iced merges consecutive layers with the same

@@ -70,7 +70,7 @@ impl App {
                 m.thread = None;
                 m.thread_panel = anim::toggle(false, anim::PANEL);
                 m.reaction_picker = None;
-                m.editing = None;
+                m.edit = None;
                 m.composer.clear();
                 m.reading_older = false;
                 m.message_limit = MESSAGE_PAGE;
@@ -281,19 +281,58 @@ impl App {
             }
             Message::Hover(id) => m.hovered_message = id,
             Message::Edit(id) => {
-                if let Some(row) = m.messages.iter().find(|r| r.id == id) {
+                let row = m
+                    .messages
+                    .iter()
+                    .chain(m.thread.iter().flat_map(|t| t.messages.iter()))
+                    .find(|r| r.id == id && crate::composer::editable(&r.file_url));
+                if let Some(row) = row {
                     let engine = backend.chat();
-                    m.composer.load(&row.text, |uid| {
+                    m.edit = Some(crate::composer::InlineEdit::new(id, &row.text, |uid| {
                         engine.as_ref().and_then(|e| e.user_name(uid))
-                    });
-                    m.editing = Some(id);
-                    return iced::widget::operation::focus(ui::chat::COMPOSER);
+                    }));
+                    m.hovered_message = None;
+                    return iced::widget::operation::focus(ui::chat::EDIT_INPUT);
                 }
             }
-            Message::CancelEdit => {
-                m.editing = None;
-                m.composer.clear();
+            Message::EditAction(action) => {
+                if let Some(e) = &mut m.edit {
+                    e.editor.perform(action);
+                }
             }
+            Message::SaveEdit => {
+                let Some(e) = m.edit.take() else {
+                    return Task::none();
+                };
+                let text = e.wire_text();
+                let unchanged = m
+                    .messages
+                    .iter()
+                    .chain(m.thread.iter().flat_map(|t| t.messages.iter()))
+                    .any(|r| r.id == e.id && r.text.trim() == text);
+                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                    return Task::none();
+                };
+                if text.is_empty() {
+                    // Nothing left to save: keep editing (Delete removes a message).
+                    m.edit = Some(e);
+                    return Task::none();
+                }
+                if unchanged {
+                    return Task::none();
+                }
+                let id = e.id;
+                return Task::perform(
+                    backend.run(async move {
+                        engine
+                            .edit_message(&url, id, &text)
+                            .await
+                            .map_err(|e| e.to_string())
+                    }),
+                    Message::ChatDone,
+                );
+            }
+            Message::CancelEdit => m.edit = None,
             Message::Delete(id) => {
                 let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
                     return Task::none();

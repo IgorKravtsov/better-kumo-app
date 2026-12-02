@@ -62,7 +62,11 @@ pub fn profile_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let d = &m.account.profile;
     let me = m.office.me();
     let photo: Element<'a, Message> = match &m.account.photo {
-        Some(h) => image(h.clone()).width(56).height(56).into(),
+        Some(h) => image(h.clone())
+            .width(56)
+            .height(56)
+            .opacity(crate::theme::fade())
+            .into(),
         None => avatar(
             &app.images,
             me.map(|p| p.avatar_url.as_str()).unwrap_or_default(),

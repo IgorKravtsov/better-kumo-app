@@ -129,9 +129,29 @@ pub fn set_tokens(tokens: Tokens) {
     }
 }
 
-/// The active palette (a small `Copy` value).
+/// The active palette (a small `Copy` value), faded while [`with_fade`] runs.
 pub fn t() -> Tokens {
-    CURRENT.read().map(|c| *c).unwrap_or(DARK)
+    let tokens = CURRENT.read().map(|c| *c).unwrap_or(DARK);
+    let a = fade();
+    if a < 1.0 { tokens.faded(a) } else { tokens }
+}
+
+thread_local! {
+    static FADE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// How opaque what is being built or drawn now is (see [`with_fade`]).
+pub fn fade() -> f32 {
+    FADE.get()
+}
+
+/// Runs `f` with every token at `a` of its opacity: a dialog built and drawn inside fades in
+/// and out as one piece (iced has no group opacity). Nested calls multiply.
+pub fn with_fade<R>(a: f32, f: impl FnOnce() -> R) -> R {
+    let outer = FADE.replace(FADE.get() * a.clamp(0.0, 1.0));
+    let r = f();
+    FADE.set(outer);
+    r
 }
 
 /// The colours a theme is made of; every other token is derived from them.
@@ -232,6 +252,36 @@ impl Tokens {
     }
 
     /// The four colours this palette shows in a theme preview and starts an editor from.
+    /// Every colour at `a` of its opacity.
+    fn faded(self, a: f32) -> Tokens {
+        let f = |c: Color| alpha(c, a);
+        Tokens {
+            dark: self.dark,
+            background: f(self.background),
+            card: f(self.card),
+            popover: f(self.popover),
+            foreground: f(self.foreground),
+            muted: f(self.muted),
+            subtle: f(self.subtle),
+            primary: f(self.primary),
+            primary_hover: f(self.primary_hover),
+            on_primary: f(self.on_primary),
+            link: f(self.link),
+            destructive: f(self.destructive),
+            mention: f(self.mention),
+            border: f(self.border),
+            input: f(self.input),
+            hover: f(self.hover),
+            selected: f(self.selected),
+            field: f(self.field),
+            floating: f(self.floating),
+            map_bg: f(self.map_bg),
+            scrim: f(self.scrim),
+            shadow: f(self.shadow),
+            ink: f(self.ink),
+        }
+    }
+
     pub fn base(&self) -> Base {
         Base {
             dark: self.dark,
@@ -786,6 +836,31 @@ pub fn scrollbar(_: &Theme, status: scrollable::Status) -> scrollable::Style {
 
 pub fn icon_color(c: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_, _| svg::Style { color: Some(c) }
+}
+
+// ----- Status banner -----
+
+/// The official app's Away and Focusing colours (`--color-secondary-tangerine` and
+/// `-lavender`), behind its "You've been away since …" bar.
+pub const AWAY: Color = color!(0xdc8250);
+pub const FOCUSING: Color = color!(0xc37fed);
+
+/// The bar across the top while you are away (dark text) or focusing (white text).
+pub fn status_banner(away: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(if away { AWAY } else { FOCUSING }.into()),
+        text_color: Some(if away { INK } else { Color::WHITE }),
+        ..container::Style::default()
+    }
+}
+
+/// The bar's "Return to available": the official secondary button, white on the colour.
+pub fn banner_button(_: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered | button::Status::Pressed => Color::WHITE,
+        _ => alpha(Color::WHITE, 0.9),
+    };
+    base(Some(bg), INK, None, RADIUS)
 }
 
 #[cfg(test)]

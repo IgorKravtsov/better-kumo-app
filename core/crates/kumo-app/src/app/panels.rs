@@ -45,7 +45,11 @@ impl App {
                 m.conversation.go_mut(false, Instant::now());
                 m.thread_panel.go_mut(false, Instant::now());
             }
+            // Cmd+, while it is open: already there (opening again would drop unsaved edits).
+            Message::OpenSettings if m.settings_dialog.value() => {}
             Message::OpenSettings => {
+                // Nothing under the dialog stays hovered.
+                m.hovered_message = None;
                 if self.settings.join_calls && crate::calls::AVAILABLE {
                     self.audio_devices = self.backend.calls.devices(&self.backend);
                 }

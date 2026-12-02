@@ -73,6 +73,36 @@ impl App {
     }
 }
 
+/// Cmd+, (Ctrl+, elsewhere) opens Settings from anywhere, a text field with the keyboard
+/// included, as in every Mac app; by the key's place, whatever the layout.
+pub(super) fn settings_shortcut(
+    event: iced::Event,
+    _: iced::event::Status,
+    _: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            ..
+        }) if opens_settings(&key, physical_key, modifiers) => Some(Message::OpenSettings),
+        _ => None,
+    }
+}
+
+fn opens_settings(
+    key: &Key,
+    physical_key: keyboard::key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> bool {
+    modifiers.command()
+        && !modifiers.shift()
+        && !modifiers.alt()
+        && (key.to_latin(physical_key) == Some(',')
+            || physical_key == keyboard::key::Physical::Code(keyboard::key::Code::Comma))
+}
+
 /// A status shortcut: the status now, then its message input.
 fn quick_status(availability: Availability) -> Message {
     Message::QuickStatus {
@@ -132,5 +162,25 @@ mod tests {
         assert!(matches!(shortcut(&key("2")), Some(Message::ToggleMic)));
         assert!(shortcut(&key("w")).is_none(), "WASD walks");
         assert!(shortcut(&Key::Named(Named::Enter)).is_none());
+    }
+
+    #[test]
+    fn command_comma_opens_settings_on_any_layout() {
+        use keyboard::key::{Code, Physical};
+        let comma = Physical::Code(Code::Comma);
+        let cmd = keyboard::Modifiers::COMMAND;
+        assert!(opens_settings(&Key::Character(",".into()), comma, cmd));
+        // The Russian layout's key in the same place.
+        assert!(opens_settings(&Key::Character("б".into()), comma, cmd));
+        assert!(!opens_settings(
+            &Key::Character(",".into()),
+            comma,
+            keyboard::Modifiers::empty()
+        ));
+        assert!(!opens_settings(
+            &Key::Character("<".into()),
+            comma,
+            cmd | keyboard::Modifiers::SHIFT
+        ));
     }
 }

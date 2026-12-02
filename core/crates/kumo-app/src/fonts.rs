@@ -8,6 +8,9 @@ struct Face {
     /// The text engine can draw with it: one without horizontal metrics (some system fonts
     /// have none) makes it panic in a debug build.
     drawable: bool,
+    /// It can write plain Latin text (see [`BASIC_LATIN`]); fonts for other scripts and
+    /// symbol fonts draw names as boxes.
+    latin: bool,
     /// It has a glyph for every letter of its family's name (symbol and non-Latin fonts do
     /// not): the list can show the name in it.
     shows_name: bool,
@@ -70,25 +73,42 @@ fn system_faces() -> Vec<Face> {
                 .or(face.families.first())?
                 .0
                 .clone();
-            let (drawable, shows_name) = db
+            let (drawable, latin, shows_name) = db
                 .with_face_data(face.id, |data, index| {
                     let Ok(f) = ttf_parser::Face::parse(data, index) else {
-                        return (false, false);
+                        return (false, false, false);
                     };
                     let shows_name = family
                         .chars()
                         .filter(|c| !c.is_whitespace())
                         .all(|c| f.glyph_index(c).is_some());
-                    (f.tables().hhea.number_of_metrics > 0, shows_name)
+                    let latin = writes_latin(|c| {
+                        // Mapped to a glyph with an outline (or a bitmap): not an empty one.
+                        f.glyph_index(c).is_some_and(|g| {
+                            f.glyph_bounding_box(g).is_some()
+                                || f.glyph_raster_image(g, u16::MAX).is_some()
+                        })
+                    });
+                    (f.tables().hhea.number_of_metrics > 0, latin, shows_name)
                 })
-                .unwrap_or((false, false));
+                .unwrap_or((false, false, false));
             Some(Face {
                 family,
                 drawable,
+                latin,
                 shows_name,
             })
         })
         .collect()
+}
+
+/// What a name font must have: the letters and digits of plain English text.
+const BASIC_LATIN: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/// Whether a font with these glyphs (`has`) writes every character of [`BASIC_LATIN`].
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn writes_latin(has: impl Fn(char) -> bool) -> bool {
+    BASIC_LATIN.chars().all(has)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -98,7 +118,8 @@ fn system_faces() -> Vec<Face> {
 
 /// One entry per family, sorted ignoring case, with whether a face can write its name;
 /// without the system's hidden ones (`.SF NS`), Kumo's own Inter (the picker offers it first
-/// anyway) and families with a face that cannot be drawn.
+/// anyway), families with a face that cannot be drawn and families none of whose faces write
+/// plain Latin text.
 fn family_list(faces: impl IntoIterator<Item = Face>) -> Vec<(String, bool)> {
     let mut broken = std::collections::HashSet::new();
     let mut list: Vec<(String, bool)> = Vec::new();
@@ -106,7 +127,7 @@ fn family_list(faces: impl IntoIterator<Item = Face>) -> Vec<(String, bool)> {
         let name = face.family.trim().to_string();
         if !face.drawable {
             broken.insert(name);
-        } else if !name.is_empty() && !name.starts_with('.') && name != "Inter" {
+        } else if face.latin && !name.is_empty() && !name.starts_with('.') && name != "Inter" {
             list.push((name, face.shows_name));
         }
     }
@@ -143,6 +164,7 @@ mod tests {
         let face = |family: &str, drawable, shows_name| Face {
             family: family.into(),
             drawable,
+            latin: true,
             shows_name,
         };
         let faces = vec![
@@ -157,16 +179,34 @@ mod tests {
             face("Zapfino", true, true),
             face("Broken Sans", true, true),
             face("Broken Sans", false, true),
+            Face {
+                latin: false,
+                ..face("Al Bayan", true, true)
+            },
+            Face {
+                latin: false,
+                ..face("Mixed", true, true)
+            },
+            face("Mixed", true, true),
         ];
         assert_eq!(
             family_list(faces),
             [
                 ("arial".to_string(), true),
                 ("Helvetica".into(), true),
+                ("Mixed".into(), true),
                 ("Webdings".into(), false),
                 ("Zapfino".into(), true),
             ]
         );
+    }
+
+    #[test]
+    fn a_name_font_needs_every_latin_letter_and_digit() {
+        assert!(writes_latin(|c| c.is_ascii_alphanumeric()));
+        assert!(!writes_latin(|c| c.is_ascii_alphabetic()), "no digits");
+        assert!(!writes_latin(|c| "Al Bayan".contains(c)));
+        assert!(!writes_latin(|_| false));
     }
 
     #[test]

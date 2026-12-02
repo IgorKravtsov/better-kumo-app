@@ -209,15 +209,11 @@ impl App {
                     self.toast("Open a conversation to attach files", "");
                     return Task::none();
                 }
-                return Task::perform(
-                    async move {
-                        crate::os::blocking(move || composer::load_file(&path))
-                            .await
-                            .map_err(|e| e.to_string())?
-                    },
-                    Message::FileLoaded,
-                );
+                return load_files(vec![path]);
             }
+            Message::AttachFiles => return crate::pick::files().map(Message::FilesPicked),
+            Message::FilesPicked(Ok(paths)) => return load_files(paths),
+            Message::FilesPicked(Err(e)) => self.attach_errors(vec![e], 0),
             Message::FileLoaded(Ok(file)) => {
                 let left_out = m.composer.attach([file]);
                 self.attach_errors(Vec::new(), left_out);
@@ -234,29 +230,19 @@ impl App {
                 if m.composer.is_empty() {
                     return Task::none();
                 }
-                let editing = m.editing.take();
-                if editing.is_some() && text.is_empty() {
-                    m.editing = editing;
-                    return Task::none();
-                }
                 let files = std::mem::take(&mut m.composer.files);
                 m.composer.clear();
                 return Task::batch([
                     Task::perform(
                         backend.run(async move {
-                            let r = match editing {
-                                Some(id) => engine.edit_message(&url, id, &text).await,
-                                None => {
-                                    engine
-                                        .send(OutgoingMessage {
-                                            channel_url: url.clone(),
-                                            text,
-                                            files,
-                                            parent_id: None,
-                                        })
-                                        .await
-                                }
-                            };
+                            let r = engine
+                                .send(OutgoingMessage {
+                                    channel_url: url.clone(),
+                                    text,
+                                    files,
+                                    parent_id: None,
+                                })
+                                .await;
                             engine.set_typing(&url, false).await;
                             r.map_err(|e| e.to_string())
                         }),
@@ -269,6 +255,20 @@ impl App {
         }
         Task::none()
     }
+}
+
+/// Reads files to attach (as a drop does), each into the composer once read.
+fn load_files(paths: Vec<std::path::PathBuf>) -> Task<Message> {
+    Task::batch(paths.into_iter().map(|path| {
+        Task::perform(
+            async move {
+                crate::os::blocking(move || composer::load_file(&path))
+                    .await
+                    .map_err(|e| e.to_string())?
+            },
+            Message::FileLoaded,
+        )
+    }))
 }
 
 /// Asks Giphy for a page of GIFs: trending with no query. `wait` gives typing a moment to stop

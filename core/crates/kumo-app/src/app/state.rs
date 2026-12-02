@@ -186,6 +186,26 @@ pub enum Section {
 
 pub use crate::chat_state::Thread;
 
+/// The bar across the top while you are away or focusing (the official app's status banner).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusBanner {
+    /// Away; else focusing.
+    pub away: bool,
+    /// Since when (ms since the epoch), when known.
+    pub since: Option<i64>,
+}
+
+impl StatusBanner {
+    /// The banner for an availability: none while available (or offline).
+    pub fn of(availability: &str, since: Option<i64>) -> Option<Self> {
+        match availability {
+            "away" => Some(Self { away: true, since }),
+            "focusing" => Some(Self { away: false, since }),
+            _ => None,
+        }
+    }
+}
+
 pub struct Main {
     pub space: SpaceRef,
     /// The chat column (sidebar and conversation); the official app's Chat button.
@@ -244,6 +264,12 @@ pub struct Main {
     pub status_menu: Animation<bool>,
     /// The status message input a status shortcut opens (`status_note`).
     pub status_note: Option<crate::status_note::StatusNote>,
+    /// Your status banner: shown while `banner_open`, and kept as it was while it slides
+    /// away after you return.
+    pub status_banner: Option<StatusBanner>,
+    pub banner_open: bool,
+    /// The message being edited in its own place in the conversation.
+    pub edit: Option<crate::composer::InlineEdit>,
     pub people_panel: Animation<bool>,
     pub thread_panel: Animation<bool>,
     pub collapsed: HashSet<Section>,
@@ -263,7 +289,6 @@ pub struct Main {
     pub composer: Composer,
     /// Files are being dragged over the window.
     pub drop_hover: bool,
-    pub editing: Option<i64>,
     pub hovered_message: Option<i64>,
     pub thread: Option<Thread>,
     /// The panel whose edge is being dragged.
@@ -350,7 +375,9 @@ impl Main {
             loading_older: false,
             composer: Composer::default(),
             drop_hover: false,
-            editing: None,
+            edit: None,
+            status_banner: None,
+            banner_open: false,
             hovered_message: None,
             reading_older: false,
             thread: None,
@@ -467,6 +494,14 @@ impl Main {
             || self.settings_dialog.is_animating(now)
             || self.people_panel.is_animating(now)
             || self.thread_panel.is_animating(now)
+    }
+
+    /// A dialog covers the office: everything under it is inert.
+    pub fn modal_open(&self) -> bool {
+        self.settings_dialog.value()
+            || self.password.is_some()
+            || self.shortcuts_open
+            || self.account.crop.is_some()
     }
 
     pub fn status_open(&self) -> bool {

@@ -444,6 +444,9 @@ pub struct UserStatus {
     pub availability: Option<String>,
     pub message: Option<String>,
     pub set_by: Option<String>,
+    /// When the availability was last changed, in ms since the epoch (the official app's
+    /// "You've been away since …").
+    pub availability_updated_at: Option<f64>,
 }
 
 impl UserStatus {

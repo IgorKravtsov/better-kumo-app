@@ -66,6 +66,9 @@ impl App {
             }
             Message::FontPicker(open) => {
                 self.font_picker = open.then(String::new);
+                if open {
+                    return iced::widget::operation::focus(crate::ui::settings::FONT_SEARCH);
+                }
             }
             Message::FontQuery(query) => {
                 if let Some(q) = &mut self.font_picker {
