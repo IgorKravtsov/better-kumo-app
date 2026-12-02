@@ -78,6 +78,7 @@ pub enum Msg {
     StopLocal,
     LocalDone(Result<(), String>),
     /// Reads the local recorder's status again.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     LocalTick,
     Registered(Result<(), String>),
     ToggleRecordings,
@@ -178,6 +179,7 @@ impl LocalRecording {
     }
 
     /// Recording, about to start or transcribing: worth watching closely.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn busy(&self) -> bool {
         self.transcribing > 0
             || self.model_download.is_some()
@@ -272,6 +274,7 @@ impl Present {
     }
 
     /// The local recorder is read every second while Record's menu is open or it is busy.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn watching_local(&self) -> bool {
         self.menu == Some(DockMenu::Record) || self.local.as_ref().is_some_and(|l| l.busy())
     }

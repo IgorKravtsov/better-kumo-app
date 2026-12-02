@@ -25,6 +25,14 @@ use crate::chat_state::{HANDLE, Pane, ThreadMode, clamp_width};
 use crate::theme::{self, t};
 use widgets::{hline, muted, subtle, title, vline};
 
+/// What a panel leaves the map, at least.
+const MAP_ROOM: f32 = 160.0;
+
+/// A panel's width within `room`, down to the smallest it can be drawn.
+fn fit_width(width: f32, room: f32) -> f32 {
+    width.min(room).max(crate::chat_state::MIN_WIDTH.min(width))
+}
+
 pub fn view(app: &App) -> Element<'_, Message> {
     let content: Element<_> = match &app.screen {
         Screen::Loading => container(muted("Starting…")).center(Length::Fill).into(),
@@ -74,7 +82,11 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     ) {
         screen = screen.push(d);
     }
-    let chat_width = clamp_width(app.settings.chat_width);
+    // Never so wide that the map (and the other panel's handle) leaves the window.
+    let room = app
+        .window_width
+        .map_or(f32::INFINITY, |w| w - theme::SIDEBAR_WIDTH - 1.0 - MAP_ROOM);
+    let chat_width = fit_width(clamp_width(app.settings.chat_width), room);
     if m.open.is_some()
         && let Some(d) = drawer(
             row![
@@ -90,7 +102,14 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     {
         screen = screen.push(d);
     }
-    let thread_width = clamp_width(app.settings.thread_width);
+    let thread_width = fit_width(
+        clamp_width(app.settings.thread_width),
+        room - if m.open.is_some() {
+            chat_width + HANDLE
+        } else {
+            0.0
+        } - HANDLE,
+    );
     if let Some(thread) = m.thread.as_ref().filter(|t| t.mode == ThreadMode::Panel)
         && let Some(d) = drawer(
             row![

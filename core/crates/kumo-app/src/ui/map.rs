@@ -34,10 +34,10 @@ pub const MIN_ZOOM: f32 = 0.08;
 pub const MAX_ZOOM: f32 = 2.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// Name plates are solid down to this zoom and fade out towards `NAMES_GONE`, so at the
-/// farthest zoom (`MIN_ZOOM`) they are still half there. They used to vanish at 0.15.
+/// farthest zoom (`MIN_ZOOM`) they are still half there.
 const NAMES_FULL: f32 = 0.11;
 const NAMES_GONE: f32 = 0.05;
-/// Room names likewise (they used to vanish at 0.12).
+/// Room names likewise.
 const ROOMS_FULL: f32 = 0.10;
 const ROOMS_GONE: f32 = 0.04;
 /// Text on furniture (desk names, signs) fades between these screen sizes (it used to
@@ -124,11 +124,8 @@ impl Camera {
     }
 }
 
-/// What a wheel or trackpad scroll does on the map, as in the official app: a plain scroll
-/// (two fingers on a trackpad, a mouse wheel) pans; with Ctrl or Cmd it zooms. Browsers
-/// deliver a trackpad pinch as Ctrl + wheel, so on the web a pinch zooms too; on macOS winit
-/// sends pinches as their own event, which iced drops, so Kumo reads them from AppKit
-/// (`macos::pinches`).
+/// A plain scroll pans, with Ctrl or Cmd it zooms, as in the official app (macOS pinches come
+/// from AppKit, `macos::watch_pinches`, since iced drops them).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Wheel {
     /// Screen pixels to move the map's content by (the same sense as a drag).

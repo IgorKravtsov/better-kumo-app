@@ -494,8 +494,7 @@ impl FloorMap {
                 a.emoji = emoji.clone().filter(|s| !s.is_empty());
             }
             if let Some(t) = e.hand_raised_timestamp {
-                // Lowering comes as `null`: before it was read as "absent" and the hand
-                // stayed up, so "Lower hand" seemed to do nothing.
+                // `null` lowers the hand.
                 a.hand_raised = t.is_some_and(|t| t > 0.0);
             }
             if let Some(on) = e.sound_enabled {

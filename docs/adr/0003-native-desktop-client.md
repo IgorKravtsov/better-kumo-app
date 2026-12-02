@@ -120,9 +120,20 @@ phones; `kumo-app` is UI and glue.
   recording, or a local one by the bundled Relay's meetings service (Better Kumo's recorder and Whisper
   transcription), started and stopped in-process (`Relay::start_meeting_now`/`stop_meeting_now`, as its
   Settings → Meetings does) with its phase, time and automatic recording shown; without the meetings module it
-  links to the Relay's Meetings page. Calls are on for new installs (`join_calls`; a saved value is kept); with
-  them off, Present and Record offer to join the call in one click ("Colleagues will see you in the call").
+  links to the Relay's Meetings page. Calls are on by default (`join_calls`), as the official app is always in the Floor's
+  call with the microphone and camera off; installs that had saved them off are turned on once
+  (`calls_on_by_default`, the user's decision), and switching them off afterwards sticks. With them off, Present and Record offer to join the call in one click ("Colleagues will see you in the call").
   Camera simulcast sends Kumospace's three layers, checked against mediasoup-client and libwebrtc offline.
+- **Message cards** (`cards.rs`, `ui/cards.rs`): a direct or group message, a mention or a Floor chat line (per the
+  notification settings) shows a card at the top right, left of the map's buttons: sender, conversation, a one-line
+  preview, Reply (an inline field; Enter sends through `ChatEngine::send`, or the Floor chat's own send) and Go to.
+  At most three, one reply at a time; a card leaves after 8 s unless hovered or replied in. A Floor chat card keeps
+  the space and Floor it arrived on and its sender: Reply sends only from there and, for Nearby, while the sender
+  is still in earshot (Floor chat reaches whoever is around you when you send). In the background the system
+  notification stays; clicking it opens the conversation (macOS, Linux).
+- **Test switches**: `KUMO_START_FLOOR=<Floor name>` enters that Floor on the first entry instead of the home spot
+  (test copies kept away from colleagues); `KUMO_DEMO_SHOT=<png>` (after `KUMO_DEMO_SHOT_AFTER` seconds, 6 by
+  default) saves the demo's window as Kumo draws it, which needs no screen-recording permission.
 - **Status messages**: the status shortcuts (3, 4, 5) change the status at once, keeping its message, and open a
   small input with the keyboard in it: Enter sends `setUserStatus {availability, message}`, Escape closes it. The
   status menu edits the message too (Enter saves it). Everyone's message is shown under their name plate on the
@@ -234,7 +245,7 @@ phones; `kumo-app` is UI and glue.
   saved); the browser hand-off comes back through the `kumospace://` handler. On Windows Kumo's installer takes the
   scheme over from the Kumospace app for the user.
 - `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
-  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`inline` expands a thread under its message, `react` opens the reaction picker) (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture, `quickstatus` the status message input, `recordmenu` Record's choice with a local recording, `joinoffer` Present's offer to join the call, `reactions` the map's reactions menu, `whereabouts` the top-left place card; `gallery` with `pinned`, `present`, `recording`, `recordings` shows the
+  `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`inline` expands a thread under its message, `react` opens the reaction picker) (`avatars`, `desktop` scroll Settings there) (`emoji`, `mention`, `attach` put the composer in those states). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture, `quickstatus` the status message input, `recordmenu` Record's choice with a local recording, `joinoffer` Present's offer to join the call, `reactions` the map's reactions menu, `whereabouts` the top-left place card, `cards` plays four incoming messages as message cards (`cards-hold` keeps them, `cards-reply` opens Reply); `gallery` with `pinned`, `present`, `recording`, `recordings` shows the
 call extras; build-mode edits apply to the demo Floor.
 
 ## Addendum (2026-12): the same Kumo in a web browser

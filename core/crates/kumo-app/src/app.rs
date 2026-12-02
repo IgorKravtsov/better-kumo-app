@@ -103,6 +103,8 @@ pub struct App {
     window: Option<window::Id>,
     /// The call's pop-out window (the official app's Picture-in-Picture), while open.
     pub pip: Option<window::Id>,
+    /// The main window's width, for panel widths that leave the map some room.
+    pub window_width: Option<f32>,
     /// Made once the window is open (macOS wants the event loop running).
     tray: Option<crate::tray::Tray>,
     /// Kumo set Away because nobody was at the computer (see `idle`).
@@ -699,6 +701,7 @@ pub enum Message {
     CloseSettings,
     ToggleMapMenu(MapMenu),
     Key(keyboard::Event),
+    Resized(window::Id, f32),
     Unfocused(window::Id),
     Focused(window::Id),
     /// Opens or closes the call's pop-out window.
@@ -868,9 +871,7 @@ pub enum SettingKey {
     Broadcasts,
 }
 
-/// The call's speakers and the people in it with their microphone off, by census key. Only
-/// people actually in Kumo's call: Daily's presence is the only place Kumo learns whether a
-/// microphone is on, so people outside the call get no mic badge at all.
+/// The call's speakers and the people in it with their microphone off, by census key.
 fn call_marks(call: &kumo_core::call::CallView) -> (Vec<String>, Vec<String>) {
     if call.phase != kumo_core::call::CallPhase::Joined {
         return Default::default();
@@ -924,6 +925,7 @@ impl App {
             network_sent: None,
             window: None,
             pip: None,
+            window_width: None,
             tray: None,
             idle_away: false,
             update: Default::default(),
@@ -2395,6 +2397,11 @@ impl App {
                 self.apply_theme();
             }
             Message::Key(event) => return self.on_key(event),
+            Message::Resized(id, width) => {
+                if Some(id) == self.window {
+                    self.window_width = Some(width);
+                }
+            }
             Message::Unfocused(id) | Message::Focused(id) if Some(id) == self.pip => {}
             Message::Unfocused(_) => {
                 self.focused = false;
@@ -2805,9 +2812,10 @@ impl App {
                             .find(|f| f.name.eq_ignore_ascii_case(&name))
                             .map(|f| f.id.clone())
                     });
+                    // Only for the first entry: a reconnect keeps the Floor you walked to.
                     let target = match (&m.last_floor, start) {
-                        (_, Some(f)) => Some((f, None)),
-                        (Some(f), None) if m.office.map.floors.iter().any(|x| &x.id == f) => {
+                        (None, Some(f)) => Some((f, None)),
+                        (Some(f), _) if m.office.map.floors.iter().any(|x| &x.id == f) => {
                             Some((f.clone(), None))
                         }
                         _ => m.office.map.entry_point(&uid),
@@ -3305,6 +3313,9 @@ impl App {
             iced::event::listen_with(|event, _status, id| match event {
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
                 iced::Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
+                iced::Event::Window(window::Event::Resized(size)) => {
+                    Some(Message::Resized(id, size.width))
+                }
                 iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered),
                 iced::Event::Window(window::Event::FilesHoveredLeft) => {
                     Some(Message::FilesHoveredLeft)
@@ -3360,7 +3371,10 @@ impl App {
             // The local recorder (the bundled Relay's meetings): closely while Record's menu
             // is open or it records, else now and then for the dock's Record. The browser has
             // none: its read is always empty there.
-            if crate::demo::dir().is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::demo::dir().is_none()
+                && (m.present.watching_local() || self.backend.bundled.status().is_some())
+            {
                 subs.push(
                     iced::time::every(Duration::from_secs(if m.present.watching_local() {
                         1
@@ -3530,10 +3544,12 @@ impl App {
                     return self.update_main(Message::ToggleDoor(zone, wall));
                 }
             }
+            // The hand shows as the server echoes it: a flip in this copy of the office would be
+            // replaced by the next snapshot from the backend and flicker back until then.
             Message::ToggleHand => {
-                if let Some(raised) = m.office.map.toggle_my_hand() {
+                if let Some(me) = m.office.map.me() {
                     backend.send(ClientOp::SetHandRaised {
-                        is_hand_raised: raised,
+                        is_hand_raised: !me.hand_raised,
                     });
                 }
             }

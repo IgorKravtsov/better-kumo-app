@@ -50,6 +50,9 @@ pub struct Loaded {
     drawn: Cell<Instant>,
     /// When an animation lost its frames: drawn moving after that, it is loaded again.
     stopped: Option<Instant>,
+    /// Stopped for the budget, with the frames' bytes: loaded again only once they fit, or
+    /// reloading it would stop another, and that one this, without end.
+    over_budget: Option<usize>,
 }
 
 /// An animated GIF's frames at the drawn size, each with how long it shows. Raw pixels: a frame
@@ -222,7 +225,7 @@ impl Images {
             let now = Instant::now();
             l.drawn.set(now);
             self.animated.set(Some(now));
-            if l.stopped.is_some() {
+            if l.stopped.is_some() && l.over_budget.is_none() {
                 self.reload.set(true);
             }
         }
@@ -263,7 +266,7 @@ impl Images {
                 Some(Entry::Ready(l, used)) => {
                     used.set(now);
                     // Kept as a still picture until the frames are in.
-                    if l.stopped.is_some_and(|at| l.drawn.get() > at) {
+                    if l.over_budget.is_none() && l.stopped.is_some_and(|at| l.drawn.get() > at) {
                         l.stopped = None;
                         out.push(key);
                     }
@@ -319,34 +322,45 @@ impl Images {
     /// Stops the animations not drawn moving for [`KEEP_STILL_FRAMES`], then the least recently
     /// drawn moving while all frames exceed [`ANIMATIONS_BUDGET`]: they keep their first frame.
     fn limit_animations(&mut self, now: Instant) {
-        let stop = |l: &mut Loaded| {
-            l.anim = None;
-            l.stopped = Some(now);
-        };
         let mut animated: Vec<&mut Loaded> = Vec::new();
+        let mut waiting: Vec<&mut Loaded> = Vec::new();
         for e in self.entries.values_mut() {
-            match e {
-                Entry::Ready(l, _) if l.anim.is_some() => {
-                    if now.saturating_duration_since(l.drawn.get()) >= KEEP_STILL_FRAMES {
-                        stop(l);
-                    } else {
-                        animated.push(l);
-                    }
+            let Entry::Ready(l, _) = e else { continue };
+            if l.anim.is_some() {
+                if now.saturating_duration_since(l.drawn.get()) >= KEEP_STILL_FRAMES {
+                    l.anim = None;
+                    l.stopped = Some(now);
+                    l.over_budget = None;
+                } else {
+                    animated.push(l);
                 }
-                _ => {}
+            } else if l.over_budget.is_some() {
+                waiting.push(l);
             }
         }
         let mut total: usize = animated.iter().map(|l| l.anim_bytes()).sum();
-        if total <= ANIMATIONS_BUDGET {
+        if total > ANIMATIONS_BUDGET {
+            animated.sort_by_key(|l| l.drawn.get());
+            for l in animated {
+                if total <= ANIMATIONS_BUDGET {
+                    break;
+                }
+                let bytes = l.anim_bytes();
+                total -= bytes;
+                l.anim = None;
+                l.stopped = Some(now);
+                l.over_budget = Some(bytes);
+            }
             return;
         }
-        animated.sort_by_key(|l| l.drawn.get());
-        for l in animated {
-            if total <= ANIMATIONS_BUDGET {
-                break;
+        // Room again: the most recently drawn of those stopped for the budget may load again.
+        waiting.sort_by_key(|l| std::cmp::Reverse(l.drawn.get()));
+        for l in waiting {
+            let bytes = l.over_budget.unwrap_or(0);
+            if total + bytes <= ANIMATIONS_BUDGET {
+                total += bytes;
+                l.over_budget = None;
             }
-            total -= l.anim_bytes();
-            stop(l);
         }
     }
 
@@ -527,8 +541,7 @@ impl Loader {
     }
 }
 
-/// The prepared PNG's file name. Each shape has its own prepared files. `Animated` must not reuse `Fit`'s: chat pictures were
-/// `Fit` before GIFs moved, and a GIF's still first frame kept under that name would never move.
+/// Each shape has its own prepared file: a GIF's still kept under `Fit`'s name would never move.
 fn prepared_name(url: &str, shape: Shape) -> String {
     format!(
         "p{:016x}",
@@ -575,17 +588,22 @@ fn may_follow(to: &url::Url, redirects_so_far: usize) -> bool {
 /// computer or its network, by an address, a redirect, or a name that resolves there.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn media_client() -> Result<HttpClient, String> {
-    struct PublicOnly;
+    struct PublicOnly {
+        /// Proxies from the environment may be on the local network: through a proxy the
+        /// picture's own host is resolved by the proxy, so only the proxy is looked up here.
+        proxies: Vec<String>,
+    }
     impl reqwest::dns::Resolve for PublicOnly {
         fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
             let host = name.as_str().to_string();
+            let proxy = self.proxies.iter().any(|p| p.eq_ignore_ascii_case(&host));
             Box::pin(async move {
                 let addrs = tokio::task::spawn_blocking(move || {
                     use std::net::ToSocketAddrs;
                     (host.as_str(), 0).to_socket_addrs()
                 })
                 .await??;
-                let public: Vec<_> = addrs.filter(|a| public_ip(a.ip())).collect();
+                let public: Vec<_> = addrs.filter(|a| proxy || public_ip(a.ip())).collect();
                 if public.is_empty() {
                     return Err("the host is on this computer or its network".into());
                 }
@@ -594,20 +612,40 @@ pub fn media_client() -> Result<HttpClient, String> {
         }
     }
     kumo_core::http::build_http_client_with(|b| {
-        b.dns_resolver(std::sync::Arc::new(PublicOnly))
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if may_follow(attempt.url(), attempt.previous().len()) {
-                    attempt.follow()
-                } else {
-                    attempt.stop()
-                }
-            }))
+        b.dns_resolver(std::sync::Arc::new(PublicOnly {
+            proxies: env_proxy_hosts(),
+        }))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if may_follow(attempt.url(), attempt.previous().len()) {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
     })
     .map_err(|e| e.to_string())
 }
 
+/// The hosts of the proxies set in the environment (`HTTPS_PROXY`, `ALL_PROXY`, …).
+#[cfg(not(target_arch = "wasm32"))]
+fn env_proxy_hosts() -> Vec<String> {
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .filter_map(|v| std::env::var(v).ok())
+    .filter_map(|p| url::Url::parse(&p).ok())
+    .filter_map(|u| u.host_str().map(str::to_owned))
+    .collect()
+}
+
 fn public_ip(ip: std::net::IpAddr) -> bool {
-    use std::net::IpAddr;
+    use std::net::{IpAddr, Ipv4Addr};
     match ip {
         IpAddr::V4(v4) => {
             !(v4.is_private()
@@ -615,17 +653,44 @@ fn public_ip(ip: std::net::IpAddr) -> bool {
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
-                || v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64)
+                || v4.is_multicast()
+                // 100.64/10 (carrier NAT) and 240/4 (reserved).
+                || v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64
+                || v4.octets()[0] >= 240)
         }
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => public_ip(v4.into()),
-            None => {
-                !(v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.segments()[0] & 0xfe00 == 0xfc00
-                    || v6.segments()[0] & 0xffc0 == 0xfe80)
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) carry an IPv4 address inside.
+            let embedded = if s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
+                Some(Ipv4Addr::new(
+                    (s[6] >> 8) as u8,
+                    s[6] as u8,
+                    (s[7] >> 8) as u8,
+                    s[7] as u8,
+                ))
+            } else if s[0] == 0x2002 {
+                Some(Ipv4Addr::new(
+                    (s[1] >> 8) as u8,
+                    s[1] as u8,
+                    (s[2] >> 8) as u8,
+                    s[2] as u8,
+                ))
+            } else {
+                v6.to_ipv4_mapped()
+            };
+            match embedded {
+                Some(v4) => public_ip(v4.into()),
+                None => {
+                    !(v6.is_loopback()
+                        || v6.is_unspecified()
+                        || v6.is_multicast()
+                        || s[0] & 0xfe00 == 0xfc00
+                        || s[0] & 0xffc0 == 0xfe80
+                        // Site-local, long deprecated but still routed on some networks.
+                        || s[0] & 0xffc0 == 0xfec0)
+                }
             }
-        },
+        }
     }
 }
 
@@ -647,7 +712,6 @@ fn prune_once(dir: &std::path::Path) {
 #[cfg(target_arch = "wasm32")]
 fn prune_once(_: &std::path::Path) {}
 
-#[cfg(not(target_arch = "wasm32"))]
 /// A `.part` this young may be a download being written now.
 #[cfg(not(target_arch = "wasm32"))]
 const PART_IN_USE: Duration = Duration::from_secs(60);
@@ -801,6 +865,7 @@ fn shrink(img: image::RgbaImage, shape: Shape) -> Result<Loaded, String> {
         anim: None,
         drawn: Cell::new(Instant::now()),
         stopped: None,
+        over_budget: None,
     })
 }
 
@@ -894,6 +959,7 @@ fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
         })),
         drawn: Cell::new(Instant::now()),
         stopped: None,
+        over_budget: None,
     })
 }
 
@@ -913,6 +979,7 @@ fn from_png(png: Vec<u8>) -> Option<Loaded> {
         anim: None,
         drawn: Cell::new(Instant::now()),
         stopped: None,
+        over_budget: None,
     })
 }
 
@@ -1133,6 +1200,7 @@ mod tests {
                 anim: None,
                 drawn: Cell::new(Instant::now()),
                 stopped: None,
+                over_budget: None,
             };
             (key(n), l)
         };
@@ -1182,6 +1250,28 @@ mod tests {
             "not a url",
         ] {
             assert!(!fetchable(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn multicast_reserved_and_embedded_private_addresses_are_not_public() {
+        for ip in [
+            "224.0.0.1",
+            "240.0.0.1",
+            "ff02::1",
+            "fec0::1",
+            "64:ff9b::a00:1",
+            "2002:c0a8:101::1",
+        ] {
+            assert!(!public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "8.8.8.8",
+            "64:ff9b::808:808",
+            "2002:808:808::1",
+            "2606:4700::1111",
+        ] {
+            assert!(public_ip(ip.parse().unwrap()), "{ip}");
         }
     }
 
@@ -1244,6 +1334,7 @@ mod tests {
                 anim: Some(Arc::new(a)),
                 drawn: Cell::new(used),
                 stopped: None,
+                over_budget: None,
             },
             Cell::new(used),
         )
@@ -1286,6 +1377,40 @@ mod tests {
         images.limit_animations(later);
         assert!(is_moving(&images, 5) && is_moving(&images, 6));
         assert!([2, 3, 4, 7, 8, 9].iter().all(|&n| !is_moving(&images, n)));
+    }
+
+    #[test]
+    fn gifs_stopped_for_the_budget_wait_for_room_instead_of_taking_turns() {
+        let mut images = images();
+        let t0 = Instant::now();
+        // 8 MB each: ten drawn moving are over the 64 MB.
+        for n in 0..10u32 {
+            images.entries.insert(key(n), animated(2, t0));
+        }
+        images.limit_animations(Instant::now());
+        let stopped: Vec<u32> = (0..10).filter(|&n| !is_moving(&images, n)).collect();
+        assert_eq!(stopped.len(), 2);
+        // All are drawn moving again: the stopped ones are not reloaded while there is no room.
+        for n in 0..10u32 {
+            let l = images.get(&key(n).url, key(n).shape).unwrap();
+            let _ = images.moving(l);
+        }
+        assert!(!images.take_reload());
+        assert!(
+            images
+                .missing_at((0..10).map(key), Instant::now())
+                .is_empty()
+        );
+        // Room again (two others left): one stopped GIF may load once more.
+        for n in (0..10).filter(|n| !stopped.contains(n)).take(2) {
+            images.entries.remove(&key(n));
+        }
+        images.limit_animations(Instant::now());
+        let l = images
+            .get(&key(stopped[0]).url, key(stopped[0]).shape)
+            .unwrap();
+        let _ = images.moving(l);
+        assert!(images.take_reload());
     }
 
     #[test]

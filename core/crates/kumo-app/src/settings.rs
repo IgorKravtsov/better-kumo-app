@@ -94,9 +94,8 @@ pub struct Settings {
     /// app always is: on by default, and turned on once for older installs (see
     /// `calls_on_by_default`); colleagues see you in the call.
     pub join_calls: bool,
-    /// Calls became the default after installs had saved them off: those are turned on once
-    /// (the user's decision, 2026-12-02); turning them off afterwards sticks.
-    /// Missing in older settings.json, so `false` there (`true` only for new installs).
+    /// False in files saved before calls became the default: `load` turns calls on once and
+    /// sets it.
     #[serde(default)]
     pub calls_on_by_default: bool,
     /// See and hear Broadcasts (Agora audience). On by default, as in the Kumospace app: viewers
@@ -288,16 +287,24 @@ mod tests {
     }
 
     #[test]
-    fn calls_are_on_for_new_installs_and_kept_for_existing_ones() {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn loading_turns_saved_off_calls_on_once_and_saves_that() {
         assert!(
             Settings::default().join_calls,
             "the official app is always in the call"
         );
-        let new: Settings = serde_json::from_str("{}").unwrap();
-        assert!(new.join_calls);
-        let off: Settings = serde_json::from_str(r#"{"join_calls": false}"#).unwrap();
-        assert!(!off.join_calls, "a saved choice stays");
-        let on: Settings = serde_json::from_str(r#"{"join_calls": true}"#).unwrap();
-        assert!(on.join_calls);
+        let dir = std::env::temp_dir().join(format!("kumo-settings-calls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(Settings::path(&dir), r#"{"join_calls": false}"#).unwrap();
+        let loaded = Settings::load(&dir);
+        assert!(loaded.join_calls && loaded.calls_on_by_default);
+        let saved = std::fs::read_to_string(Settings::path(&dir)).unwrap();
+        assert!(saved.contains(r#""calls_on_by_default": true"#), "{saved}");
+        // Switched off afterwards: it stays off.
+        let mut off = loaded;
+        off.join_calls = false;
+        off.save(&dir);
+        assert!(!Settings::load(&dir).join_calls);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

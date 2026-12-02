@@ -13,7 +13,7 @@ use crate::app::{Main, Message};
 use crate::theme;
 use crate::ui::widgets::{subtle, tip};
 
-/// The quick row, as before the picker.
+/// The quick row.
 pub const QUICK: [&str; 6] = ["👋", "👍", "❤️", "😂", "🎉", "☕"];
 const COLUMNS: usize = 9;
 
