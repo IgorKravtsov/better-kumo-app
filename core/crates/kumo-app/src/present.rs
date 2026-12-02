@@ -131,6 +131,8 @@ impl DockMenu {
 
 /// Where the bundled Relay's meetings recorder is (Better Kumo's local recording).
 #[derive(Debug, Clone, PartialEq, Eq)]
+// The browser build has no Relay: only the desktop app reads these from it.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub enum LocalPhase {
     /// The meetings module is not installed; `Some` while it installs (percent).
     NoModule {

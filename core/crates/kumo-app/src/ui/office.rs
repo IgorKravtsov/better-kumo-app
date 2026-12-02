@@ -1228,15 +1228,22 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     .into()
 }
 
-/// Someone's status message in their card; nothing when they have none.
-fn status_message_line<'a>(message: &str, max_chars: usize) -> Element<'a, Message> {
-    match crate::status_note::short(message, max_chars) {
-        Some(note) => text(format!("“{note}”"))
-            .size(theme::TEXT)
-            .color(theme::t().foreground)
-            .into(),
-        None => Space::new().height(0).into(),
+/// Someone's status and place in their card, then their status message when they have one.
+fn status_lines<'a>(m: &Main, p: &Person) -> Element<'a, Message> {
+    let mut lines = column![muted(format!(
+        "{} · {}",
+        theme::availability_label(&p.availability),
+        place_name(m, p)
+    ))]
+    .spacing(4);
+    if let Some(note) = crate::status_note::short(&p.status_message, 200) {
+        lines = lines.push(
+            text(format!("“{note}”"))
+                .size(theme::TEXT)
+                .color(theme::t().foreground),
+        );
     }
+    lines.into()
 }
 
 fn group_title<'a>(title: impl text::IntoFragment<'a>, count: usize) -> Element<'a, Message> {
@@ -1459,12 +1466,7 @@ fn person_card<'a>(
     container(
         column![
             head,
-            muted(format!(
-                "{} · {}",
-                theme::availability_label(&p.availability),
-                place_name(m, p)
-            )),
-            status_message_line(&p.status_message, 200),
+            status_lines(m, p),
             row![
                 act(
                     Icon::MessageCircle,

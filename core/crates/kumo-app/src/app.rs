@@ -2935,8 +2935,8 @@ impl App {
                 subs.push(iced::event::listen_with(crate::ui::broadcast::drag_events));
             }
             // The local recorder (the bundled Relay's meetings): closely while Record's menu
-            // is open or it records, else now and then for the dock's Record.
-            #[cfg(not(target_arch = "wasm32"))]
+            // is open or it records, else now and then for the dock's Record. The browser has
+            // none: its read is always empty there.
             if crate::demo::dir().is_none() {
                 subs.push(
                     iced::time::every(Duration::from_secs(if m.present.watching_local() {
