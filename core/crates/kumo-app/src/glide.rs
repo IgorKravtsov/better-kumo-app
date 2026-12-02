@@ -1,7 +1,5 @@
-//! Avatars between the server's positions. The office server moves a walking avatar in steps
-//! (measured: every ~100 ms, 75 px each); easing toward each step made the walk surge and
-//! stall ten times a second. Each step is instead covered at an even pace over the time the
-//! server takes between steps, so a walk reads as one steady movement about one step behind.
+//! Avatars between the server's positions: the server moves a walker in steps (measured ~100 ms,
+//! 75 px), so each step is covered at an even pace over the server's own interval.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -9,7 +7,6 @@ use std::time::Duration;
 use iced::Point;
 use web_time::Instant;
 
-/// The server's step until one is measured, and the range a measurement is kept in.
 const STEP: f32 = 0.1;
 const MIN_STEP: f32 = 0.05;
 const MAX_STEP: f32 = 0.25;
@@ -59,7 +56,6 @@ impl Glides {
             let shown = g.at(now);
             let since = now.saturating_duration_since(g.start);
             if since < PAUSE {
-                // Mix in the gap just measured: it follows the server's own pace.
                 g.step = (g.step * 0.7 + since.as_secs_f32() * 0.3).clamp(MIN_STEP, MAX_STEP);
             }
             g.from = if shown.distance(target) > JUMP {

@@ -35,6 +35,14 @@ use crate::ui::map::{Camera, MapEvent};
 const MESSAGE_PAGE: u32 = 120;
 /// The ring drawn where you click to walk.
 pub const RIPPLE: Duration = Duration::from_millis(400);
+/// `KUMO_WALK_LOG`: prints when a walk was sent and each move the server makes of you (the
+/// step timing `glide` is built on), read once.
+fn walk_log() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("KUMO_WALK_LOG").is_some());
+    *ON
+}
+
 /// The longest a Floor waits for its pictures before it shows anyway.
 const FLOOR_WAIT: Duration = Duration::from_secs(4);
 const TOAST_TTL: Duration = Duration::from_secs(6);
@@ -278,8 +286,8 @@ pub struct Main {
     /// floor with the walls and furniture popping in.
     pub floor_ready: bool,
     floor_since: Instant,
-    /// `KUMO_WALK_LOG`: when the last walk was sent, and from where (to time the server).
-    pub walk_log: Option<(Instant, (f64, f64))>,
+    /// `KUMO_WALK_LOG`: when the last walk was sent and when the server last moved you.
+    pub walk_sent: Option<Instant>,
     pub walk_moved: Option<Instant>,
     last_frame: Option<Instant>,
     pub selected_person: Option<String>,
@@ -364,7 +372,7 @@ impl Main {
             glides: Default::default(),
             floor_ready: false,
             floor_since: Instant::now(),
-            walk_log: None,
+            walk_sent: None,
             walk_moved: None,
             last_frame: None,
             selected_person: None,
@@ -2325,11 +2333,11 @@ impl App {
                     || !std::sync::Arc::ptr_eq(&m.office.map.furniture, &snapshot.map.furniture)
                     || !std::sync::Arc::ptr_eq(&m.office.map.floors, &snapshot.map.floors);
                 let was_ready = m.office.connected && m.office.me().is_some();
-                if std::env::var_os("KUMO_WALK_LOG").is_some()
+                if walk_log()
                     && let (Some(before), Some(me)) = (m.office.map.me(), snapshot.map.me())
                     && (me.x, me.y) != (before.x, before.y)
                 {
-                    let since_walk = m.walk_log.map(|(sent, _)| sent.elapsed());
+                    let since_walk = m.walk_sent.map(|sent| sent.elapsed());
                     eprintln!(
                         "walk: server moved me {:.0} px, {:?} after the last move, {:?} after the click",
                         ((me.x - before.x).powi(2) + (me.y - before.y).powi(2)).sqrt(),
@@ -2337,7 +2345,7 @@ impl App {
                         since_walk,
                     );
                     m.walk_moved = Some(Instant::now());
-                    m.walk_log = None;
+                    m.walk_sent = None;
                 }
                 m.office = snapshot;
                 let ready = m.office.connected && m.office.me().is_some();
@@ -2855,7 +2863,7 @@ impl App {
                     .map(|_| Message::Account(crate::account::Msg::CalendarTick)),
             );
             // Better Kumo starting or quitting moves the phones and agents (see
-            // `check_better_kumo`); a process list read every few seconds costs ~1 ms.
+            // `check_better_kumo`).
             #[cfg(not(target_arch = "wasm32"))]
             if m.space.guest.is_none() {
                 subs.push(
@@ -2924,11 +2932,9 @@ impl App {
                 MapEvent::Walk(p) => {
                     if let Ok(pos) = Position::new(f64::from(p.x).round(), f64::from(p.y).round()) {
                         backend.send(ClientOp::Command(Command::Destination(pos)));
-                        if std::env::var_os("KUMO_WALK_LOG").is_some()
-                            && let Some(me) = m.office.map.me()
-                        {
+                        if walk_log() {
                             eprintln!("walk: destination sent");
-                            m.walk_log = Some((Instant::now(), (me.x, me.y)));
+                            m.walk_sent = Some(Instant::now());
                         }
                         m.walk_target = Some((p, Instant::now()));
                         m.follow_me = true;

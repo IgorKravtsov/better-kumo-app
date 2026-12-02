@@ -15,7 +15,10 @@ phones; `kumo-app` is UI and glue.
   geometry and wall segments), `furniture` (`{furniture: [...]}`) and entities with positions. `kumo_core::space::floor`
   turns these into a `FloorMap` (pure, unit-tested); `SpaceState.map` carries it. Walking is server-side: arrow keys
   and WASD send `command {action: north|south|east|west, isActive}` on key down and up, a double-click sends
-  `command destination`, and the server's pathfinding answers with entity frames.
+  `command destination`, and the server's pathfinding answers with entity frames. Those come every ~100 ms with
+  ~75 px steps (measured with `KUMO_WALK_LOG=1`, which prints each move of yours and the time since the click);
+  `glide.rs` covers each step at an even pace over the measured interval, and a click draws the official app's
+  ripple at once. A Floor is shown once its pictures are in (at most 4 s), not as bare floor.
 - **Drawing the Floor.** Sprites are placed the way the web client's Phaser scene does: centred on `(x, y)` at
   `imgWidth × imgHeight`, sorted by `floor(H·elevation + y + h/2)`; wall segments are relative to their Zone. Three
   stacked canvases (Floor, people, overhead furniture), because iced draws all meshes of a layer before its images.
