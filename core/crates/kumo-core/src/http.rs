@@ -38,8 +38,6 @@ pub fn build_http_client() -> Result<reqwest::Client> {
         .map_err(|e| CoreError::Network(e.to_string()))
 }
 
-pub use crate::platform::now_ms;
-
 /// Reads a response body of at most `limit` bytes; `Ok(None)` when it is longer. Natively it
 /// stops reading at the limit; `fetch` in the browser reads the whole body first.
 pub async fn body_up_to(res: reqwest::Response, limit: usize) -> reqwest::Result<Option<Vec<u8>>> {

@@ -118,7 +118,8 @@ impl Webhooks {
             Err(_) if !path.exists() => BTreeMap::new(),
             Err(e) => {
                 // Set aside so the next registration can't overwrite what may still be recovered by hand.
-                let aside = path.with_extension(format!("json.bad-{}", kumo_core::http::now_ms()));
+                let aside =
+                    path.with_extension(format!("json.bad-{}", kumo_core::platform::now_ms()));
                 match std::fs::rename(&path, &aside) {
                     Ok(()) => eprintln!(
                         "webhooks: could not read {} ({e}), moved to {}",

@@ -7,8 +7,8 @@ use super::model::{
     ChannelChangelog, ChannelPage, MessageChangelog, MessagePage, SbChannel, SbMessage,
 };
 use super::{SDK_VERSION, sdk_user_agent, user_agent};
-use crate::error::{CoreError, Result};
-use crate::http::now_ms;
+use crate::error::{Error, Result};
+use native_web_rt::now_ms;
 
 #[derive(Debug, Clone, Default)]
 pub struct ChannelListQuery {
@@ -86,11 +86,18 @@ impl SendbirdRest {
     pub fn new(http: reqwest::Client, app_id: &str, user_id: &str) -> Self {
         Self {
             http,
-            base_url: format!("https://api-{}.sendbird.com", app_id.to_lowercase()),
+            base_url: crate::api_base_url(app_id),
             app_id: app_id.to_string(),
             user_id: user_id.to_string(),
             session_key: Arc::new(RwLock::new(String::new())),
         }
+    }
+
+    /// The same client against another REST host (a proxy, a test server) instead of
+    /// [`crate::api_base_url`].
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
     }
 
     pub fn set_session_key(&self, key: &str) {
@@ -137,7 +144,7 @@ impl SendbirdRest {
         let text = res.text().await?;
         if !status.is_success() {
             let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            return Err(CoreError::Sendbird {
+            return Err(Error::Api {
                 code: parsed["code"].as_i64().unwrap_or(status.as_u16().into()),
                 message: parsed["message"].as_str().unwrap_or(&text).to_string(),
             });
@@ -329,7 +336,7 @@ impl SendbirdRest {
             self.call(method, path, query, body)
                 .await
                 .or_else(|e| match e {
-                    CoreError::Decode(_) => Ok(Value::Null),
+                    Error::Decode(_) => Ok(Value::Null),
                     other => Err(other),
                 })?;
         Ok(text_or_null)
@@ -390,7 +397,7 @@ impl SendbirdRest {
         let part = reqwest::multipart::Part::bytes(upload.data.clone())
             .file_name(upload.name.clone())
             .mime_str(&upload.mime_type)
-            .map_err(|e| CoreError::Network(e.to_string()))?;
+            .map_err(|e| Error::Network(e.to_string()))?;
         let form = reqwest::multipart::Form::new()
             .part("file", part)
             .text("channel_url", upload.channel_url.clone());
@@ -411,7 +418,7 @@ impl SendbirdRest {
         let text = res.text().await?;
         if !status.is_success() {
             let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            return Err(CoreError::Sendbird {
+            return Err(Error::Api {
                 code: parsed["code"].as_i64().unwrap_or(status.as_u16().into()),
                 message: parsed["message"].as_str().unwrap_or(&text).to_string(),
             });
@@ -453,4 +460,92 @@ fn urlencode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes())
         .collect::<String>()
         .replace('+', "%20")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    /// An HTTP server answering every request with `status` and `body`; returns its base URL
+    /// and the requests it got (request line and headers, lowercase).
+    async fn fake_rest(status: u16, body: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 16384];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let head = request.split("\r\n\r\n").next().unwrap_or_default();
+                log.lock().unwrap().push(head.to_lowercase());
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    fn client(base: &str) -> SendbirdRest {
+        let rest = SendbirdRest::new(reqwest::Client::new(), "APP-1", "user 1").with_base_url(base);
+        rest.set_session_key("sk");
+        rest
+    }
+
+    #[test]
+    fn the_host_comes_from_the_app_id() {
+        let rest = SendbirdRest::new(reqwest::Client::new(), "APP-1", "u");
+        assert_eq!(rest.base_url, "https://api-app-1.sendbird.com");
+    }
+
+    #[tokio::test]
+    async fn sends_the_sdk_headers_and_decodes() {
+        let (base, seen) = fake_rest(200, r#"{"unread_count":7}"#).await;
+        assert_eq!(client(&base).total_unread().await.unwrap(), 7);
+        let request = seen.lock().unwrap()[0].clone();
+        assert!(request.starts_with("get /v3/users/user%201/unread_message_count "));
+        assert!(request.contains("\r\nsendbird: js,,4.22.14,app-1\r\n"));
+        assert!(request.contains("\r\napp-id: app-1\r\n"));
+        assert!(request.contains("\r\nsession-key: sk\r\n"));
+        assert!(request.contains("\r\nsb-user-agent: js/c4.22.14///o"));
+        assert!(request.contains("\r\nrequest-sent-timestamp: "));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_carries_sendbirds_code() {
+        let (base, _) = fake_rest(
+            400,
+            r#"{"code":400920,"message":"The message has a reply","error":true}"#,
+        )
+        .await;
+        let error = client(&base).delete_message("c 1", 9).await.unwrap_err();
+        assert!(matches!(
+            &error,
+            Error::Api { code: crate::code::MESSAGE_HAS_REPLY, message } if message == "The message has a reply"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_without_a_body_uses_the_status() {
+        let (base, _) = fake_rest(503, "busy").await;
+        let error = client(&base).total_unread().await.unwrap_err();
+        assert!(matches!(&error, Error::Api { code: 503, message } if message == "busy"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_is_fine_where_nothing_is_read() {
+        let (base, seen) = fake_rest(200, "").await;
+        client(&base).delete_message("c 1", 9).await.unwrap();
+        assert!(seen.lock().unwrap()[0].starts_with("delete /v3/group_channels/c%201/messages/9 "));
+    }
 }

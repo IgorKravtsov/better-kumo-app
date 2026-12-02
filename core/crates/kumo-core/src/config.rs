@@ -16,33 +16,3 @@ impl Default for KumoConfig {
         }
     }
 }
-
-impl KumoConfig {
-    pub fn sendbird_api_base_url(&self) -> String {
-        format!(
-            "https://api-{}.sendbird.com",
-            self.sendbird_app_id.to_lowercase()
-        )
-    }
-
-    pub fn sendbird_ws_base_url(&self) -> String {
-        format!(
-            "wss://ws-{}.sendbird.com",
-            self.sendbird_app_id.to_lowercase()
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sendbird_hosts_use_lowercase_app_id() {
-        let config = KumoConfig::default();
-        assert_eq!(
-            config.sendbird_ws_base_url(),
-            "wss://ws-ca71e01b-3c4b-4311-a953-b3904c6d7ad9.sendbird.com"
-        );
-    }
-}

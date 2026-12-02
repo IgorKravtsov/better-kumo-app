@@ -1,4 +1,4 @@
-//! Native: tokio's runtime and timers, tokio-tungstenite WebSockets over rustls.
+//! Native: tokio's runtime and timers, tokio-tungstenite WebSockets.
 
 use std::future::Future;
 
@@ -8,8 +8,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
-use super::WsMessage;
-use crate::error::{CoreError, Result};
+use super::{WsError, WsMessage, WsResult as Result};
 
 pub mod time {
     //! tokio's timers and `Instant` (pausable in tests).
@@ -45,30 +44,41 @@ where
     Task(runtime.spawn(future))
 }
 
-/// A WebSocket client connection (tokio-tungstenite, rustls with the webpki roots).
+fn socket_error(e: impl std::fmt::Display) -> WsError {
+    WsError::Socket(e.to_string())
+}
+
+/// A WebSocket client connection (tokio-tungstenite, with the TLS the application enabled).
 pub struct WebSocket(
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
 );
 
 impl WebSocket {
     pub async fn connect(url: &str) -> Result<Self> {
-        let (socket, _) = tokio_tungstenite::connect_async(url).await?;
+        let (socket, _) = tokio_tungstenite::connect_async(url)
+            .await
+            .map_err(socket_error)?;
         Ok(Self(socket))
     }
 
     /// Connects offering one subprotocol (`Sec-WebSocket-Protocol`).
     pub async fn connect_with_protocol(url: &str, protocol: &str) -> Result<Self> {
-        let mut request = url.into_client_request()?;
+        let mut request = url.into_client_request().map_err(socket_error)?;
         request.headers_mut().insert(
             "Sec-WebSocket-Protocol",
-            HeaderValue::from_str(protocol).map_err(|e| CoreError::Socket(e.to_string()))?,
+            HeaderValue::from_str(protocol).map_err(socket_error)?,
         );
-        let (socket, _) = tokio_tungstenite::connect_async(request).await?;
+        let (socket, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .map_err(socket_error)?;
         Ok(Self(socket))
     }
 
     pub async fn send_text(&mut self, text: String) -> Result<()> {
-        self.0.send(Message::text(text)).await?;
+        self.0
+            .send(Message::text(text))
+            .await
+            .map_err(socket_error)?;
         Ok(())
     }
 
@@ -83,7 +93,7 @@ impl WebSocket {
                 ) => {
                     continue;
                 }
-                Err(e) => Err(e.into()),
+                Err(e) => Err(socket_error(e)),
             });
         }
     }

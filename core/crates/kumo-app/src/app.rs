@@ -1059,7 +1059,7 @@ impl App {
                 main.present.menu = Some(crate::present::DockMenu::Record);
                 main.present.local = Some(crate::present::LocalRecording {
                     phase: crate::present::LocalPhase::Recording {
-                        since_ms: kumo_core::http::now_ms() as i64 - 95_000,
+                        since_ms: kumo_core::platform::now_ms() as i64 - 95_000,
                     },
                     auto_start: true,
                     transcribing: 1,
@@ -3005,7 +3005,7 @@ impl App {
                         chat,
                         sender: sender.clone(),
                         text: text.clone(),
-                        at: kumo_core::http::now_ms() as i64,
+                        at: kumo_core::platform::now_ms() as i64,
                         mine: false,
                     });
                     if m.session.len() > 500 {
@@ -3813,7 +3813,7 @@ impl App {
                     chat,
                     sender: "You".into(),
                     text,
-                    at: kumo_core::http::now_ms() as i64,
+                    at: kumo_core::platform::now_ms() as i64,
                     mine: true,
                 });
                 m.session_draft.clear();

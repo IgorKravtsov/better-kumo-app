@@ -778,7 +778,7 @@ async fn photos_queued_offline_keep_their_bytes_for_retry() {
     let store_path = std::env::temp_dir().join(format!(
         "kumowatch-outbox-{}-{}.sqlite",
         std::process::id(),
-        kumo_core::http::now_ms()
+        kumo_core::platform::now_ms()
     ));
     {
         let h = Harness::new(ChatStore::open(&store_path).unwrap(), remote_with_dm());

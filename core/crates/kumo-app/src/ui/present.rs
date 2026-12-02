@@ -503,7 +503,7 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     list = list.push(crate::ui::widgets::hline());
 
     // Better Kumo's local recording (the bundled Relay's meetings service).
-    let now_ms = kumo_core::http::now_ms() as i64;
+    let now_ms = kumo_core::platform::now_ms() as i64;
     let meetings_page = || Some(Message::OpenRelayPage("#meetings"));
     let (lines, act): (Vec<Element<_>>, Option<Element<_>>) = match &p.local {
         None => (vec![subtle(local_unavailable(app)).into()], None),
@@ -585,7 +585,7 @@ pub fn recording_chip<'a>(m: &'a Main) -> Option<Element<'a, Message>> {
         (None, Some((_, who))) => format!("{who} is recording"),
         (None, None) => match &m.present.local {
             Some(l) if l.recording() => {
-                format!("Local · {}", l.line(kumo_core::http::now_ms() as i64))
+                format!("Local · {}", l.line(kumo_core::platform::now_ms() as i64))
             }
             _ => return None,
         },

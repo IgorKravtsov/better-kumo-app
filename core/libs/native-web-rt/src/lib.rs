@@ -1,9 +1,10 @@
-//! What differs between a native build (tokio, rustls, SQLite on disk) and the browser
-//! (`wasm32-unknown-unknown`: `fetch`, `WebSocket`, `setTimeout`, web storage).
+//! What differs between a native build (tokio, tokio-tungstenite) and the browser
+//! (`wasm32-unknown-unknown`: `spawn_local`, `setTimeout`, the browser's `WebSocket`).
 //!
-//! The rest of kumo-core spawns tasks, sleeps, reads the clock and opens WebSockets only
-//! through this module, so the same protocol code runs in both. Native builds use exactly
-//! what they used before (tokio's spawn, timers and `Instant`, tokio-tungstenite).
+//! Code that spawns tasks, sleeps, reads the clock and opens WebSockets only through this
+//! crate runs unchanged in both. Native builds use tokio's spawn, timers and `Instant`
+//! (pausable in tests) and tokio-tungstenite; which TLS stack tokio-tungstenite uses for
+//! `wss://` is the application's choice (its features).
 //!
 //! On the web nothing is `Send`: the browser runs one thread, and its futures (fetch,
 //! WebSocket) hold JavaScript objects. [`MaybeSend`] and [`BoxFuture`] are `Send` on native
@@ -54,6 +55,18 @@ pub type BoxFuture<'a, T> = futures_util::future::LocalBoxFuture<'a, T>;
 pub fn boxed<'a, T>(f: impl Future<Output = T> + MaybeSend + 'a) -> BoxFuture<'a, T> {
     Box::pin(f)
 }
+
+/// Why a WebSocket failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WsError {
+    #[error("socket: {0}")]
+    Socket(String),
+    /// The handshake took too long (the browser's; natively the OS decides).
+    #[error("timeout")]
+    Timeout,
+}
+
+pub type WsResult<T> = std::result::Result<T, WsError>;
 
 /// What a WebSocket received: text, or the peer's close (with its code, when it sent one).
 /// Pings, pongs and binary frames are skipped (the native side answers pings itself; the

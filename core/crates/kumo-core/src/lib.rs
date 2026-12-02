@@ -15,10 +15,8 @@ pub mod error;
 pub mod events;
 pub mod http;
 pub mod invite;
-pub mod platform;
 pub mod profile;
 pub mod recording;
-pub mod sendbird;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session_file;
 pub mod space;
@@ -36,6 +34,10 @@ pub use error::{CoreError, Result};
 pub use firebase_auth_client::{
     Auth, AuthSession, FirebaseAuth, MemorySessionStore, PasswordCredentials, SessionStore,
 };
+/// The platform shim (native-web-rt): tasks, timers, the clock and WebSockets.
+pub use native_web_rt as platform;
+/// The Sendbird client Kumo's chat is built on; its types are in the chat engine's API.
+pub use sendbird_chat as sendbird;
 #[cfg(not(target_arch = "wasm32"))]
 pub use session_file::FileSessionStore;
 pub use space::{SpaceConnection, SpaceEvent};

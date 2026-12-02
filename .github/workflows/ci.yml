@@ -128,10 +128,14 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
-      - run: cargo clippy -p kumo-core -p kumo-app --no-default-features --target wasm32-unknown-unknown -- -D warnings
+      # The standalone crates that run in the browser too (ADR 0004).
+      # TODO(merge): add -p giphy-client once the Giphy branch is in.
+      - run: cargo clippy -p kumo-core -p kumo-app -p native-web-rt -p sendbird-chat -p firebase-auth-client --no-default-features --target wasm32-unknown-unknown -- -D warnings
         working-directory: core
-      - name: kumo-core's browser platform (in Node)
-        run: cargo test -p kumo-core --target wasm32-unknown-unknown --test web
+      - name: The browser platform and kumo-core's chat cache (in Node)
+        run: |
+          cargo test -p native-web-rt --target wasm32-unknown-unknown --test web
+          cargo test -p kumo-core --target wasm32-unknown-unknown --test web
         working-directory: core
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner

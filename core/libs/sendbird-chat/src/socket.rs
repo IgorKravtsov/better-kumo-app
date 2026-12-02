@@ -3,16 +3,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::platform::time::{Instant, sleep_until, timeout};
-use crate::platform::{WebSocket, WsMessage};
+use native_web_rt::time::{Instant, sleep_until, timeout};
+use native_web_rt::{WebSocket, WsMessage};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::frame::Frame;
 use super::model::{LoginInfo, SbMessage};
 use super::{SDK_VERSION, encode_component, sdk_user_agent, user_agent};
-use crate::error::{CoreError, Result};
-use crate::http::now_ms;
+use crate::error::{Error, Result};
+use native_web_rt::now_ms;
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -164,8 +164,8 @@ pub struct Connected {
 pub fn connect_url(params: &SocketParams) -> String {
     let extra = "premium_feature_list,file_upload_size_limit,application_attributes,emoji_hash,multiple_file_send_max_size,notifications,message_template,ai_agent";
     format!(
-        "wss://ws-{host}.sendbird.com/?p=JS&pv=&sv={SDK_VERSION}&ai={app}&user_id={user}&pmce=0&active=1&device_token_types={dtt}&SB-User-Agent={ua}&SB-SDK-User-Agent={sdkua}&Request-Sent-Timestamp={ts}&include_extra_data={extra}&use_local_cache=0&include_poll_details=1&config_ts=0",
-        host = params.app_id.to_lowercase(),
+        "{host}/?p=JS&pv=&sv={SDK_VERSION}&ai={app}&user_id={user}&pmce=0&active=1&device_token_types={dtt}&SB-User-Agent={ua}&SB-SDK-User-Agent={sdkua}&Request-Sent-Timestamp={ts}&include_extra_data={extra}&use_local_cache=0&include_poll_details=1&config_ts=0",
+        host = crate::ws_base_url(&params.app_id),
         app = params.app_id,
         user = encode_component(&params.user_id),
         dtt = encode_component("gcm,huawei,apns"),
@@ -189,7 +189,7 @@ impl SendbirdSocket {
                 for frame in Frame::decode_all(&text) {
                     if frame.code == "LOGI" {
                         if frame.is_error() {
-                            return Err(CoreError::Sendbird {
+                            return Err(Error::Api {
                                 code: frame.payload["code"].as_i64().unwrap_or_default(),
                                 message: frame.payload["message"]
                                     .as_str()
@@ -201,16 +201,16 @@ impl SendbirdSocket {
                     }
                 }
             }
-            Err(CoreError::Socket("closed before LOGI".into()))
+            Err(Error::Socket("closed before LOGI".into()))
         })
         .await
-        .map_err(|_| CoreError::Timeout)??;
+        .map_err(|_| Error::Timeout)??;
 
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let (event_tx, event_rx) = mpsc::channel(1024);
         let ping_every = Duration::from_secs(login.ping_interval.unwrap_or(15).max(5));
         let pong_wait = Duration::from_secs(login.pong_timeout.unwrap_or(5).max(2));
-        crate::platform::spawn(run(ws, cmd_rx, event_tx, ping_every, pong_wait));
+        native_web_rt::spawn(run(ws, cmd_rx, event_tx, ping_every, pong_wait));
 
         Ok(Connected {
             socket: SendbirdSocket {
@@ -249,13 +249,13 @@ impl SendbirdSocket {
                 ack: Some(tx),
             })
             .await
-            .map_err(|_| CoreError::Socket("socket task stopped".into()))?;
+            .map_err(|_| Error::Socket("socket task stopped".into()))?;
         let frame = timeout(ACK_TIMEOUT, rx)
             .await
-            .map_err(|_| CoreError::Timeout)?
-            .map_err(|_| CoreError::Socket("socket closed".into()))??;
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Socket("socket closed".into()))??;
         if frame.is_error() {
-            return Err(CoreError::Sendbird {
+            return Err(Error::Api {
                 code: frame.payload["code"].as_i64().unwrap_or_default(),
                 message: frame.payload["message"]
                     .as_str()
@@ -273,7 +273,7 @@ impl SendbirdSocket {
                 ack: None,
             })
             .await
-            .map_err(|_| CoreError::Socket("socket task stopped".into()))
+            .map_err(|_| Error::Socket("socket task stopped".into()))
     }
 
     pub async fn send_text(&self, channel_url: &str, text: &str) -> Result<SbMessage> {
@@ -296,7 +296,7 @@ impl SendbirdSocket {
         }
         let frame = self.request_with_id("MESG", payload, req_id).await?;
         let mut msg: SbMessage = serde_json::from_value::<SbMessage>(frame.payload.clone())
-            .map_err(|e| CoreError::Decode(format!("MESG ack: {e}")))?
+            .map_err(|e| Error::Decode(format!("MESG ack: {e}")))?
             .normalized();
         if msg.kind.is_empty() {
             msg.kind = frame.code.clone();
@@ -335,7 +335,7 @@ impl SendbirdSocket {
         }
         let frame = self.request("MEDI", payload).await?;
         let mut msg: SbMessage = serde_json::from_value::<SbMessage>(frame.payload.clone())
-            .map_err(|e| CoreError::Decode(format!("MEDI ack: {e}")))?
+            .map_err(|e| Error::Decode(format!("MEDI ack: {e}")))?
             .normalized();
         if msg.kind.is_empty() {
             msg.kind = "MESG".into();
@@ -365,7 +365,7 @@ impl SendbirdSocket {
         }
         let frame = self.request_with_id("FILE", payload, send.req_id).await?;
         let mut msg: SbMessage = serde_json::from_value::<SbMessage>(frame.payload.clone())
-            .map_err(|e| CoreError::Decode(format!("FILE ack: {e}")))?
+            .map_err(|e| Error::Decode(format!("FILE ack: {e}")))?
             .normalized();
         msg.kind = "FILE".into();
         if msg.channel_url.is_empty() {
@@ -466,7 +466,7 @@ async fn run(
         }
     };
     for (_, tx) in pending.drain() {
-        let _ = tx.send(Err(CoreError::Socket(reason.clone())));
+        let _ = tx.send(Err(Error::Socket(reason.clone())));
     }
     let _ = events.send(SbEvent::Disconnected { reason }).await;
 }

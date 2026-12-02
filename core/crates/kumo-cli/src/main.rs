@@ -8,7 +8,8 @@ use clap::{Parser, Subcommand};
 use kumo_core::chat::{
     ChatEngine, ChatEngineDeps, ChatEvent, ChatListener, ChatStore, SendbirdTransport,
 };
-use kumo_core::http::{build_http_client, now_ms};
+use kumo_core::http::build_http_client;
+use kumo_core::platform::now_ms;
 use kumo_core::sendbird::{
     ChannelListQuery, MessageQuery, SbEvent, SendbirdRest, SendbirdSocket, SocketParams,
 };

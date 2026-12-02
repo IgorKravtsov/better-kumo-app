@@ -444,7 +444,7 @@ pub fn channels() -> Vec<ChannelRow> {
         last_sender_name: String::new(),
         members,
     };
-    let now = kumo_core::http::now_ms() as i64;
+    let now = kumo_core::platform::now_ms() as i64;
     vec![
         ch(
             "demo-general",
@@ -517,7 +517,7 @@ pub fn channels() -> Vec<ChannelRow> {
 }
 
 pub fn messages(url: &str) -> Vec<MessageRow> {
-    let now = kumo_core::http::now_ms() as i64;
+    let now = kumo_core::platform::now_ms() as i64;
     let msg = |id: i64,
                ago_min: i64,
                sender: &str,
@@ -620,7 +620,7 @@ pub fn incoming() -> Vec<crate::backend::Event> {
             category: channel.map_or(kumo_core::chat::ChannelCategory::Direct, |c| c.category()),
             message_id: id,
             parent_id: None,
-            created_at: kumo_core::http::now_ms() as i64,
+            created_at: kumo_core::platform::now_ms() as i64,
             sender_id: sender.into(),
             sender_name: name.into(),
             text: text.into(),

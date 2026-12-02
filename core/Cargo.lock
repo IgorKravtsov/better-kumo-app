@@ -4027,12 +4027,12 @@ version = "0.2.30"
 dependencies = [
  "firebase-auth-client",
  "futures-util",
- "gloo-net",
- "gloo-timers",
  "jiff",
+ "native-web-rt",
  "reqwest 0.13.5",
  "rusqlite",
  "rustls",
+ "sendbird-chat",
  "serde",
  "serde_json",
  "sqlite-wasm-rs",
@@ -4041,7 +4041,6 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "wasm-bindgen",
- "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
  "web-time",
@@ -4871,6 +4870,21 @@ checksum = "706bf8a5e8c8ddb99128c3291d31bd21f4bcde17f0f4c20ec678d85c74faa149"
 dependencies = [
  "jobserver",
  "log",
+]
+
+[[package]]
+name = "native-web-rt"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "gloo-net",
+ "gloo-timers",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-time",
 ]
 
 [[package]]
@@ -7082,6 +7096,19 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 dependencies = [
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "sendbird-chat"
+version = "0.1.0"
+dependencies = [
+ "native-web-rt",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
 ]
 
 [[package]]

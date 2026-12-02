@@ -367,7 +367,7 @@ fn meetings_body(relay: &Relay) -> MeetingsSettings {
         recording: relay.meeting_recording(),
         summary: status
             .as_ref()
-            .map(|s| s.summary(kumo_core::http::now_ms() as i64))
+            .map(|s| s.summary(kumo_core::platform::now_ms() as i64))
             .unwrap_or_default(),
         folder: config
             .as_ref()
@@ -1279,7 +1279,7 @@ async fn put_device(
         token,
         name: request.name,
         enabled: request.enabled,
-        registered_at: kumo_core::http::now_ms(),
+        registered_at: kumo_core::platform::now_ms(),
     });
     Ok(status_body(&s.relay).await)
 }

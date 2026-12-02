@@ -34,7 +34,8 @@ use kumo_core::chat::{
 };
 use kumo_core::desktop::{DesktopState, PageError};
 use kumo_core::events::{EventsPage, MessageScope, OfficeEvent, WatchRules, Who};
-use kumo_core::http::{build_http_client, now_ms};
+use kumo_core::http::build_http_client;
+use kumo_core::platform::now_ms;
 use kumo_core::{Auth, AuthSession, FileSessionStore, FirebaseAuth, KumoApi, KumoConfig};
 pub use kumo_meetings::MeetingPage;
 /// The meetings script's version, which an app answering it itself checks for.

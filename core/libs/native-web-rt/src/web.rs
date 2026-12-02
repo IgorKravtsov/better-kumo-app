@@ -9,8 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use gloo_net::websocket::futures::WebSocket as GlooSocket;
 use gloo_net::websocket::{Message, State, WebSocketError};
 
-use super::WsMessage;
-use crate::error::{CoreError, Result};
+use super::{WsError, WsMessage, WsResult as Result};
 
 pub mod time {
     //! `setTimeout` timers and `performance.now()`.
@@ -100,8 +99,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A WebSocket client connection: the browser's `WebSocket`.
 pub struct WebSocket(Option<GlooSocket>);
 
-fn socket_error(e: impl std::fmt::Display) -> CoreError {
-    CoreError::Socket(e.to_string())
+fn socket_error(e: impl std::fmt::Display) -> WsError {
+    WsError::Socket(e.to_string())
 }
 
 impl WebSocket {
@@ -123,9 +122,9 @@ impl WebSocket {
                 State::Connecting if started.elapsed() < CONNECT_TIMEOUT => {
                     time::sleep(Duration::from_millis(20)).await;
                 }
-                State::Connecting => return Err(CoreError::Timeout),
+                State::Connecting => return Err(WsError::Timeout),
                 State::Closing | State::Closed => {
-                    return Err(CoreError::Socket("the WebSocket did not open".into()));
+                    return Err(WsError::Socket("the WebSocket did not open".into()));
                 }
             }
         }
