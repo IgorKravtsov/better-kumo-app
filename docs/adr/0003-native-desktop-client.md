@@ -128,7 +128,10 @@ phones; `kumo-app` is UI and glue.
   fetches it, so they are fetched only over https from public hosts, with a client of their own: every redirect
   is checked the same way (at most 5), its resolver refuses names that resolve to this computer or its network,
   and it never uses a proxy (through a proxy the target is resolved out of reach of that check), so on a network
-  that only lets a proxy out, remote pictures do not load. If that client cannot be built, no picture is fetched.
+  that only lets a proxy out, pictures from other hosts do not load. Kumospace's own hosts and its services'
+  (Floor art, avatars, chat files, GIFs: `kumospace.com`, `sendbird.com`, `giphy.com`, Google storage) use the
+  general client, proxies included, since a message cannot point them at your network. If the restricted client
+  cannot be built, no other picture is fetched.
   Bodies are capped (32 MB, video key frames by Range), and GIFs are held to an animation budget.
 - **Message cards** (`cards.rs`, `ui/cards.rs`): a direct or group message, a mention or a Floor chat line (per the
   notification settings) shows a card at the top right, left of the map's buttons: sender, conversation, a one-line

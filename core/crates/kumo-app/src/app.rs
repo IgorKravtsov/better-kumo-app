@@ -1594,8 +1594,7 @@ impl App {
                     let Screen::Main(m) = &mut self.screen else {
                         return Task::none();
                     };
-                    // Floor chat reaches whoever is around you now: only from where the message
-                    // came, and for Nearby only while its sender is still in earshot.
+                    // See cards::Target::Floor.
                     let same_place = m.space.name == space
                         && m.office.map.current_floor_id().map(str::to_owned) == floor;
                     let sender_near = chat != SessionChat::Nearby
@@ -1603,10 +1602,10 @@ impl App {
                     if !same_place || !sender_near {
                         if m.session_draft.trim().is_empty() {
                             m.session_draft = text;
+                            m.session_public = chat == SessionChat::Public;
                         } else {
                             m.session_draft = format!("{}\n{text}", m.session_draft.trim_end());
                         }
-                        m.session_public = chat == SessionChat::Public;
                         m.side = SideTab::Talk;
                         self.toast(
                             "Reply not sent",

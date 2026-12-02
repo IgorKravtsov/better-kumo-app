@@ -161,6 +161,9 @@ pub struct Loader {
     /// `None` when the restricted media client could not be built: pictures and videos are
     /// then not fetched at all, rather than with a client that reaches any address.
     http: Option<HttpClient>,
+    /// The general client (proxies honoured) for the hosts Kumospace and its services serve
+    /// pictures from: the Floor and avatars keep loading on a network that only lets a proxy out.
+    trusted: HttpClient,
     dir: PathBuf,
     /// Downloads in flight.
     permits: Arc<Semaphore>,
@@ -178,12 +181,10 @@ impl Images {
             reload: Cell::new(false),
             loader: Loader {
                 #[cfg(not(target_arch = "wasm32"))]
-                http: {
-                    let _ = http;
-                    media_client().ok()
-                },
+                http: media_client().ok(),
                 #[cfg(target_arch = "wasm32")]
-                http: Some(http),
+                http: Some(http.clone()),
+                trusted: http,
                 dir,
                 // A Floor is a couple of hundred sprites: on a first visit they are all fetched
                 // and decoded before it shows (see `App::check_floor_ready`).
@@ -500,7 +501,7 @@ impl Loader {
         let _video = self.videos.acquire().await.map_err(|e| e.to_string())?;
         let found = {
             let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
-            match &self.http {
+            match self.client_for(&key.url) {
                 Some(http) => crate::video_preview::fetch_key_frame(http, &key.url).await,
                 None => Err(crate::video_preview::Miss::Now(NO_MEDIA_CLIENT.into())),
             }
@@ -535,12 +536,20 @@ impl Loader {
         }
     }
 
+    fn client_for(&self, url: &str) -> Option<&HttpClient> {
+        if url::Url::parse(url).is_ok_and(|u| u.host_str().is_some_and(trusted_host)) {
+            Some(&self.trusted)
+        } else {
+            self.http.as_ref()
+        }
+    }
+
     async fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
         let path = self.dir.join(format!("{:016x}", fnv1a(&cache_key(url))));
         if let Some(bytes) = cache_read(&path).await {
             return Ok(bytes);
         }
-        let http = self.http.as_ref().ok_or(NO_MEDIA_CLIENT)?;
+        let http = self.client_for(url).ok_or(NO_MEDIA_CLIENT)?;
         let response = http.get(url).send().await.map_err(|e| e.to_string())?;
         if !response.status().is_success() {
             return Err(format!("HTTP {}", response.status()));
@@ -642,6 +651,26 @@ pub fn media_client() -> Result<HttpClient, String> {
             }))
     })
     .map_err(|e| e.to_string())
+}
+
+/// Hosts Kumospace and the services it uses serve pictures from (Floor art, avatars, chat
+/// files, GIFs): they cannot be pointed at this computer's network by a message.
+fn trusted_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let under = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    [
+        "kumospace.com",
+        "sendbird.com",
+        "giphy.com",
+        "googleusercontent.com",
+        "gravatar.com",
+    ]
+    .iter()
+    .any(|d| under(d))
+        || matches!(
+            host.as_str(),
+            "firebasestorage.googleapis.com" | "storage.googleapis.com"
+        )
 }
 
 fn public_ip(ip: std::net::IpAddr) -> bool {
@@ -1276,6 +1305,28 @@ mod tests {
             "2606:4700::1111",
         ] {
             assert!(public_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn kumospace_and_its_services_are_trusted_hosts() {
+        for h in [
+            "assets.kumospace.com",
+            "kumospace.com",
+            "file-ab12.sendbird.com",
+            "media0.giphy.com",
+            "lh3.googleusercontent.com",
+            "firebasestorage.googleapis.com",
+        ] {
+            assert!(trusted_host(h), "{h}");
+        }
+        for h in [
+            "evilkumospace.com",
+            "kumospace.com.evil.io",
+            "googleapis.com",
+            "proxy.corp",
+        ] {
+            assert!(!trusted_host(h), "{h}");
         }
     }
 
