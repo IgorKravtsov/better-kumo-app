@@ -89,6 +89,13 @@ impl App {
             Message::SelectPerson(id) => m.selected_person = id,
             Message::PeopleQuery(q) => m.people_query = q,
             Message::GoTo(id) => {
+                // Following someone holds you beside them: walking elsewhere ends it first.
+                if let Some(whom) = m.office.map.me().and_then(|a| a.following.clone())
+                    && whom != id
+                {
+                    trace_follow("stopFollowing before Go to", &whom);
+                    backend.send(ClientOp::Command(Command::StopFollowing { user_id: whom }));
+                }
                 let my_floor = m.office.map.current_floor_id().map(str::to_owned);
                 if let Some(mut ops) = m.office.join_person_op(&id, my_floor.as_deref()) {
                     m.follow_me = true;
@@ -104,6 +111,7 @@ impl App {
                 }
             }
             Message::Follow(id) => {
+                trace_follow("followUser", &id);
                 backend.send(ClientOp::Command(Command::FollowUser { user_id: id }));
                 m.follow_me = true;
             }
@@ -116,6 +124,8 @@ impl App {
                 );
             }
             Message::StopFollowing(id) => {
+                let now = m.office.map.me().and_then(|a| a.following.clone());
+                trace_follow(&format!("stopFollowing (following {now:?})"), &id);
                 backend.send(ClientOp::Command(Command::StopFollowing { user_id: id }));
             }
             Message::RemoveFollower(id) => {
@@ -264,4 +274,11 @@ fn knocked_door(m: &Main, zone: Option<&str>, wall: Option<&str>) -> Option<(Str
         .map(String::from)
         .or_else(|| room.door().map(|w| w.id.clone()))?;
     Some((mine, wall))
+}
+
+/// With `DAILY_SFU_TRACE` set, the follow commands Kumo sends, for diagnosing them.
+fn trace_follow(what: &str, whom: &str) {
+    if std::env::var_os("DAILY_SFU_TRACE").is_some() {
+        eprintln!("kumo: office: {what} {whom}");
+    }
 }

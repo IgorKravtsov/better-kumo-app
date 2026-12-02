@@ -76,6 +76,8 @@ pub enum Message {
     BetterKumoGone,
     ToggleStartAtLogin,
     ToggleMic,
+    /// macOS answered the microphone prompt: allowed or not.
+    MicAllowed(bool),
     VideoTick,
     /// Mutes (true) or unmutes the Broadcasts.
     BroadcastMute(bool),

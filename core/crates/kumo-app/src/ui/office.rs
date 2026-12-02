@@ -1513,8 +1513,11 @@ fn person_card<'a>(
     let i_follow = map.me().and_then(|a| a.following.as_deref()) == Some(p.key.as_str());
     let follows_me =
         me.is_some() && map.avatars.get(&p.key).and_then(|a| a.following.as_deref()) == me;
-    // The web client follows only people on your Floor.
-    let same_floor = p.floor_id.is_some() && p.floor_id.as_deref() == map.current_floor_id();
+    // The web client follows only people on your Floor. You on another device: following
+    // yourself only ties this session to that one, so it is offered only to undo.
+    let mine = m.office.me().is_some_and(|me| me.uid == p.uid);
+    let same_floor =
+        !mine && p.floor_id.is_some() && p.floor_id.as_deref() == map.current_floor_id();
     let act = |glyph: Icon, label: &'static str, msg: Option<Message>| {
         button(
             row![
@@ -1580,7 +1583,11 @@ fn person_card<'a>(
             .spacing(6),
             row![
                 follow,
-                act(Icon::Bell, "Nudge", Some(Message::Nudge(p.key.clone()))),
+                act(
+                    Icon::Bell,
+                    "Nudge",
+                    (!mine).then(|| Message::Nudge(p.key.clone()))
+                ),
             ]
             .spacing(6),
             last_row,

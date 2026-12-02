@@ -211,3 +211,58 @@ pub fn reduce_motion() -> bool {
         !workspace.is_null() && msg_send![workspace, accessibilityDisplayShouldReduceMotion]
     }
 }
+
+/// What macOS lets Kumo do with the microphone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicAccess {
+    Allowed,
+    /// Not asked yet: [`ask_microphone`] shows macOS's prompt.
+    Unasked,
+    /// Denied or restricted: only System Settings can change it.
+    Refused,
+}
+
+/// `AVMediaTypeAudio`.
+const AUDIO: &str = "soun";
+
+fn capture_device() -> Option<&'static objc2::runtime::AnyClass> {
+    objc2::runtime::AnyClass::get(c"AVCaptureDevice")
+}
+
+/// The microphone permission. libwebrtc records through Core Audio, which gets silence (and,
+/// for an app run from a bundle, no prompt) until it is granted, so Kumo asks AVFoundation
+/// before it turns the microphone on, as it does for the camera.
+pub fn microphone_access() -> MicAccess {
+    let Some(device) = capture_device() else {
+        return MicAccess::Allowed;
+    };
+    let media = NSString::from_str(AUDIO);
+    // SAFETY: `+[AVCaptureDevice authorizationStatusForMediaType:]` takes an NSString and
+    // returns an NSInteger (AVAuthorizationStatus).
+    let status: isize = unsafe { msg_send![device, authorizationStatusForMediaType: &*media] };
+    match status {
+        0 => MicAccess::Unasked,
+        3 => MicAccess::Allowed,
+        _ => MicAccess::Refused,
+    }
+}
+
+/// Shows macOS's microphone prompt and waits (off the UI thread) for the answer.
+pub fn ask_microphone() -> bool {
+    let Some(device) = capture_device() else {
+        return true;
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let answer = RcBlock::new(move |granted: Bool| {
+        let _ = tx.send(granted.as_bool());
+    });
+    let media = NSString::from_str(AUDIO);
+    // SAFETY: `+[AVCaptureDevice requestAccessForMediaType:completionHandler:]` takes an
+    // NSString and a `void (^)(BOOL)` block, which it copies.
+    unsafe {
+        let _: () =
+            msg_send![device, requestAccessForMediaType: &*media, completionHandler: &*answer];
+    }
+    rx.recv_timeout(std::time::Duration::from_secs(300))
+        .unwrap_or(false)
+}

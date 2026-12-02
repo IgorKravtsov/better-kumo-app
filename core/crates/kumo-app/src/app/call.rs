@@ -9,6 +9,8 @@ use kumo_core::ClientOp;
 
 use super::{App, Message, Screen};
 
+const MIC_REFUSED: &str = "Kumo may not use the microphone: allow it in System Settings → Privacy & Security → Microphone, then turn the microphone on again.";
+
 /// The call's speakers and the people in it with their microphone off, by census key.
 fn call_marks(call: &kumo_core::call::CallView) -> (Vec<String>, Vec<String>) {
     if call.phase != kumo_core::call::CallPhase::Joined {
@@ -196,12 +198,41 @@ impl App {
         }
     }
 
+    /// Turns the microphone on once macOS allows it: asks first if it never has.
+    fn mic_on(&mut self) -> Task<Message> {
+        #[cfg(target_os = "macos")]
+        {
+            use crate::macos::MicAccess;
+            let access = crate::macos::microphone_access();
+            if std::env::var_os("DAILY_SFU_TRACE").is_some() {
+                eprintln!("kumo: call: microphone access {access:?}");
+            }
+            match access {
+                MicAccess::Allowed => {}
+                MicAccess::Refused => {
+                    self.toast("Microphone", MIC_REFUSED);
+                    return Task::none();
+                }
+                MicAccess::Unasked => {
+                    return Task::perform(crate::os::blocking(crate::macos::ask_microphone), |r| {
+                        Message::MicAllowed(r.unwrap_or(false))
+                    });
+                }
+            }
+        }
+        self.backend.calls.set_mic(true);
+        Task::none()
+    }
+
     pub(super) fn on_call_msg(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::ToggleMic | Message::ToggleCamera if !crate::calls::AVAILABLE => {
                 self.toast("Calls", crate::calls::UNAVAILABLE);
             }
-            Message::ToggleMic => self.backend.calls.set_mic(!self.call.mic_on),
+            Message::ToggleMic if self.call.mic_on => self.backend.calls.set_mic(false),
+            Message::ToggleMic => return self.mic_on(),
+            Message::MicAllowed(true) => self.backend.calls.set_mic(true),
+            Message::MicAllowed(false) => self.toast("Microphone", MIC_REFUSED),
             Message::VideoTick => {
                 self.update_videos();
                 self.update_presentation_frame();

@@ -337,6 +337,7 @@ impl App {
             | Message::SystemTheme(..)
             | Message::ToggleSetting(..)) => self.on_settings_msg(msg),
             msg @ (Message::ToggleMic
+            | Message::MicAllowed(..)
             | Message::ToggleCamera
             | Message::VideoTick
             | Message::BroadcastMute(..)
