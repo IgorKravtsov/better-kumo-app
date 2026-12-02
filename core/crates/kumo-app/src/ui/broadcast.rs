@@ -5,17 +5,18 @@ use iced::widget::{Space, button, column, container, image, mouse_area, opaque, 
 use iced::{Alignment, ContentFit, Element, Length, Padding, mouse};
 
 use crate::app::{App, Main, Message};
-use crate::broadcast::{CHROME, Status, title};
+use crate::broadcast::{CHROME, Edges, Status, title};
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
 use crate::ui::widgets::{icon_button, icon_label, muted, subtle};
 
-/// The window placed over a map of `map` size, or nothing without a Broadcast to watch.
+/// The window placed over a map of `map` size (a bar on a small map), or nothing without a
+/// Broadcast to watch or room for it.
 pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a, Message>> {
     let shown = m.broadcast.shown()?;
-    let width = m.broadcast.drawn_width((map.width, map.height));
-    let picture_height = (width - 20.0) * 9.0 / 16.0;
-    let height = picture_height + CHROME;
+    let frame = m.broadcast.frame((map.width, map.height), EDGES)?;
+    let width = frame.width;
+    let picture_height = frame.height - CHROME;
     let name = m
         .office
         .people
@@ -27,6 +28,62 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
         Status::Ended(_) => Some("Can't play it"),
         Status::Live => None,
     };
+    let sound_off = m.office.map.me().is_some_and(|a| a.deafened);
+    let muted_now = m.broadcast.muted;
+    let mute = icon_button(
+        if muted_now || sound_off {
+            Icon::VolumeX
+        } else {
+            Icon::VolumeTwo
+        },
+        Some(Message::BroadcastMute(!muted_now)),
+        if muted_now { "Unmute" } else { "Mute" },
+    );
+    let ended = matches!(shown.status, Status::Ended(_));
+    let drag = |e: Element<'a, Message>| {
+        mouse_area(e)
+            .on_press(Message::BroadcastDrag(DragMsg::Start))
+            .interaction(if m.broadcast.dragging() {
+                mouse::Interaction::Grabbing
+            } else {
+                mouse::Interaction::Grab
+            })
+    };
+    if frame.compact {
+        let mut bar = row![
+            icon(Icon::Presentation, 15.0, t().primary),
+            container(
+                text(title(shown.kind))
+                    .size(theme::TEXT_XS)
+                    .wrapping(iced::widget::text::Wrapping::None)
+            )
+            .width(Length::Fill)
+            .clip(true),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if let Some(s) = state {
+            bar = bar.push(text(s).size(theme::TEXT_XS).color(t().mention));
+        }
+        bar = bar.push(mute);
+        if ended {
+            bar = bar.push(icon_button(
+                Icon::RotateCw,
+                Some(Message::BroadcastRetry(shown.key.clone())),
+                "Try again",
+            ));
+        }
+        let body = opaque(drag(
+            container(bar)
+                .padding([4, 8])
+                .width(width)
+                .height(frame.height)
+                .center_y(frame.height)
+                .style(theme::popover(1.0))
+                .into(),
+        ));
+        return Some(positioned(body, frame));
+    }
     let mut header = row![
         icon(Icon::Presentation, 15.0, t().primary),
         text(title(shown.kind))
@@ -54,13 +111,7 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
                 .then_some(Message::BroadcastZoom(true)),
             "Larger",
         ));
-    let header = mouse_area(container(header).width(Length::Fill))
-        .on_press(Message::BroadcastDrag(DragMsg::Start))
-        .interaction(if m.broadcast.dragging() {
-            mouse::Interaction::Grabbing
-        } else {
-            mouse::Interaction::Grab
-        });
+    let header = drag(container(header).width(Length::Fill).into());
 
     let picture: Element<_> = match (&m.broadcast_frame, &shown.video_peer) {
         (Some((handle, peer)), Some(want)) if peer == want => image(handle.clone())
@@ -80,18 +131,8 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
         .into(),
     };
 
-    let sound_off = m.office.map.me().is_some_and(|a| a.deafened);
-    let muted_now = m.broadcast.muted;
     let mut controls = row![
-        icon_button(
-            if muted_now || sound_off {
-                Icon::VolumeX
-            } else {
-                Icon::VolumeTwo
-            },
-            Some(Message::BroadcastMute(!muted_now)),
-            if muted_now { "Unmute" } else { "Mute" },
-        ),
+        mute,
         text(if sound_off {
             "Sound off"
         } else if muted_now {
@@ -105,7 +146,7 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    if matches!(shown.status, Status::Ended(_)) {
+    if ended {
         controls = controls.push(
             button(icon_label(Icon::RotateCw, "Try again", t().primary))
                 .style(theme::ghost)
@@ -124,29 +165,29 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
             .style(theme::popover(1.0)),
         grip,
     ]);
-    let (x, y) = m.broadcast.place(
-        (map.width, map.height),
-        (width, height),
-        16.0,
-        (64.0, ABOVE_DOCK, TOOLBAR),
-    );
-    Some(
-        container(body)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(Padding {
-                top: y,
-                left: x,
-                ..Padding::ZERO
-            })
-            .into(),
-    )
+    Some(positioned(body, frame))
 }
 
-/// The map's view buttons on the right (12 margin, 38 buttons, 8 gap), which stay usable.
-const TOOLBAR: f32 = 58.0;
-/// Clear of the dock at the bottom (14 margin, 62 dock, 14 gap).
-const ABOVE_DOCK: f32 = 90.0;
+fn positioned(body: Element<'_, Message>, frame: crate::broadcast::Frame) -> Element<'_, Message> {
+    container(body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: frame.y,
+            left: frame.x,
+            ..Padding::ZERO
+        })
+        .into()
+}
+
+/// Below the map's top buttons; clear of its view buttons on the right (12 margin, 38
+/// buttons, 8 gap) and of the dock at the bottom (14 margin, 62 dock, 14 gap).
+const EDGES: Edges = Edges {
+    margin: 16.0,
+    top: 64.0,
+    bottom: 90.0,
+    right: 58.0,
+};
 
 /// Dragging the window.
 #[derive(Debug, Clone, Copy, PartialEq)]

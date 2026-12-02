@@ -161,8 +161,12 @@ impl Capabilities {
                             .all(|s| sdp_token(s))
                 });
                 if let Some(f) = &mut c.fmtp {
-                    f.parameters
-                        .retain(|k, v| sdp_token(k) && v.as_str().is_none_or(sdp_token));
+                    f.parameters.retain(|k, v| {
+                        sdp_token(k)
+                            && !v.is_array()
+                            && !v.is_object()
+                            && v.as_str().is_none_or(sdp_token)
+                    });
                 }
             }
         }

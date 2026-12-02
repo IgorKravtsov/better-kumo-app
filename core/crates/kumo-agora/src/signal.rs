@@ -23,6 +23,7 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(10);
 /// The time a connection may take to open (`forceCloseTimeout`).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+const SWEEP_SLACK: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum SignalError {
@@ -127,7 +128,8 @@ enum Pending {
 fn sweep(pending: &mut HashMap<String, Pending>, now: Instant) {
     pending.retain(|_, p| match p {
         Pending::Reply(_, reply, sent) => {
-            !reply.is_closed() && now.duration_since(*sent) <= REQUEST_TIMEOUT
+            // A second past the caller's own timeout, which then reports it as one.
+            !reply.is_closed() && now.duration_since(*sent) <= REQUEST_TIMEOUT + SWEEP_SLACK
         }
         Pending::Ping(sent) => now.duration_since(*sent) <= PING_INTERVAL * PING_LIMIT,
     });
@@ -245,7 +247,12 @@ mod tests {
         pending.insert("p".into(), Pending::Ping(start));
         sweep(&mut pending, start);
         assert!(pending.contains_key("a") && !pending.contains_key("b"));
-        tokio::time::advance(REQUEST_TIMEOUT + Duration::from_secs(1)).await;
+        // At the caller's own timeout it is still there: the caller reports a timeout, not
+        // a closed socket.
+        tokio::time::advance(REQUEST_TIMEOUT).await;
+        sweep(&mut pending, Instant::now());
+        assert!(pending.contains_key("a"));
+        tokio::time::advance(SWEEP_SLACK + Duration::from_millis(1)).await;
         pending.insert(
             "c".into(),
             Pending::Reply("leave".into(), late, Instant::now()),

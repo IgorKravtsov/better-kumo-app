@@ -879,6 +879,10 @@ impl PeerConnection for WebRtcPc {
         }
     }
 
+    fn failed(&self) -> bool {
+        self.pc.connection_state() == libwebrtc::peer_connection::PeerConnectionState::Failed
+    }
+
     fn close(&self) {
         self.pc.close();
     }

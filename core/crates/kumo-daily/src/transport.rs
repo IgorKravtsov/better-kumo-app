@@ -92,6 +92,10 @@ pub trait PeerConnection: Send + Sync {
     fn remove_sender(&self, mid: &str) -> Result<()>;
     fn stop_transceiver(&self, mid: &str) -> Result<()>;
     fn close(&self);
+    /// The connection failed (ICE or DTLS gave up); `false` when the engine cannot tell.
+    fn failed(&self) -> bool {
+        false
+    }
     /// RTP counters summed over the connection's streams (`getStats()`), for the network
     /// quality; `None` when the engine has none.
     fn packet_counts(&self) -> impl Future<Output = Option<PacketCounts>> + Send {

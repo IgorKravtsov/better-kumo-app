@@ -264,6 +264,10 @@ pub enum Event {
     Notification {
         code: Option<i64>,
     },
+    /// `on_p2p_lost {p2pid}`: the gateway lost our media path (the SDK reconnects).
+    P2pLost {
+        p2p_id: Option<u64>,
+    },
     Other(String),
 }
 
@@ -369,6 +373,9 @@ pub fn parse_event(kind: &str, m: &Value) -> Event {
         },
         "on_notification" => Event::Notification {
             code: m.get("code").and_then(Value::as_i64),
+        },
+        "on_p2p_lost" => Event::P2pLost {
+            p2p_id: u64_of(m.get("p2pid")),
         },
         _ => Event::Other(kind.into()),
     }
@@ -531,6 +538,10 @@ mod tests {
         assert_eq!(
             parse_event("on_user_banned", &json!({"error_code": 14})),
             Event::Banned { code: Some(14) }
+        );
+        assert_eq!(
+            parse_event("on_p2p_lost", &json!({"p2pid": "1"})),
+            Event::P2pLost { p2p_id: Some(1) }
         );
     }
 }

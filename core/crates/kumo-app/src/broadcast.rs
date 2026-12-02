@@ -30,13 +30,22 @@ pub struct Wanted {
     pub uid: String,
 }
 
-/// The engine peer id prefix of a viewer's tracks.
+/// The engine peer id prefix of one viewer's tracks, `agora:<kind>:<generation>:`: a retiring
+/// viewer's late teardown cannot remove its replacement's tracks.
 #[cfg_attr(not(feature = "calls"), allow(dead_code))]
-pub fn peer_prefix(kind: BroadcastKind) -> &'static str {
-    match kind {
-        BroadcastKind::Camera => "agora:camera:",
-        BroadcastKind::Screen => "agora:screen:",
-    }
+pub fn peer_prefix(kind: BroadcastKind, generation: u64) -> String {
+    let kind = match kind {
+        BroadcastKind::Camera => "camera",
+        BroadcastKind::Screen => "screen",
+    };
+    format!("{PEER_PREFIX}{kind}:{generation}:")
+}
+
+/// A Broadcast to watch with the Agora client `generation` (see [`Overlay::on_event`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watch {
+    pub wanted: Wanted,
+    pub generation: u64,
 }
 
 /// The prefix every Broadcast track shares (to mute them all).
@@ -105,7 +114,7 @@ impl Hold {
         if !state.connected {
             let since = *self.down_since.get_or_insert(now);
             self.up_since = None;
-            if now.duration_since(since) > GRACE {
+            if now.duration_since(since) >= GRACE {
                 self.last.clear();
             }
             return self.last.clone();
@@ -113,9 +122,7 @@ impl Hold {
         if self.down_since.take().is_some() {
             self.up_since = Some(now);
         }
-        let settling = self
-            .up_since
-            .is_some_and(|t| now.duration_since(t) <= GRACE);
+        let settling = self.up_since.is_some_and(|t| now.duration_since(t) < GRACE);
         let mut out = fresh;
         if settling {
             for w in &self.last {
@@ -128,6 +135,12 @@ impl Hold {
         }
         self.last = out.clone();
         out
+    }
+
+    /// When [`Self::next`] would answer otherwise with no news from the office: the end of
+    /// the grace while it is away, or of the settling once it is back.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.down_since.or(self.up_since).map(|t| t + GRACE)
     }
 }
 
@@ -168,7 +181,8 @@ pub struct Viewer {
     pub host_id: String,
     pub status: Status,
     pub tracks: Vec<TrackView>,
-    /// The Agora client whose events it takes; an older one's late events are dropped.
+    /// The Agora client whose events it takes, given when the viewer is made; any other
+    /// client's events are dropped.
     generation: u64,
 }
 
@@ -191,6 +205,9 @@ pub struct Overlay {
     /// What the viewers were made for, to do nothing while it stays the same.
     wanted: Vec<Wanted>,
     hold: Hold,
+    /// The last generation given, and the [`Hold`] deadline a wake-up was asked for.
+    generations: u64,
+    woken_at: Option<Instant>,
     pub muted: bool,
     /// How far it was dragged from its place (bottom right of the map), in pixels.
     pub offset: (f32, f32),
@@ -212,11 +229,34 @@ struct Drawn {
 pub const WIDTH: f32 = 340.0;
 pub const MIN_WIDTH: f32 = 240.0;
 pub const MAX_WIDTH: f32 = 1280.0;
-/// The narrowest it gets on a map too small for [`MIN_WIDTH`].
-const SMALLEST: f32 = 120.0;
 const STEP: f32 = 1.25;
+/// The bar it becomes on a map too small for the window: as wide as it can be up to
+/// [`COMPACT_WIDTH`], and not at all below [`COMPACT_MIN_WIDTH`].
+pub const COMPACT_HEIGHT: f32 = 40.0;
+const COMPACT_WIDTH: f32 = 240.0;
+const COMPACT_MIN_WIDTH: f32 = 120.0;
 /// Around the picture: the padding, the header and the controls row.
 pub const CHROME: f32 = 92.0;
+
+/// Where it is drawn: the whole window, or the compact bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub compact: bool,
+    pub width: f32,
+    pub height: f32,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// What it keeps clear of on the map: `margin` around, the map's buttons above (`top`) and on
+/// the right (`right`), the dock below (`bottom`, where it starts).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Edges {
+    pub margin: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub right: f32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drag {
@@ -233,6 +273,8 @@ impl Default for Overlay {
             viewers: Vec::new(),
             wanted: Vec::new(),
             hold: Hold::default(),
+            generations: 0,
+            woken_at: None,
             muted: false,
             offset: (0.0, 0.0),
             width: WIDTH,
@@ -256,13 +298,41 @@ impl Overlay {
         state: &SpaceState,
         allowed: bool,
         now: Instant,
-    ) -> Option<Vec<Wanted>> {
+    ) -> Option<Vec<Watch>> {
         let wanted = self.hold.next(state, allowed, now);
-        self.sync(&wanted).then_some(wanted)
+        self.sync(&wanted).then(|| self.watching())
     }
 
-    /// Keeps a viewer per wanted Broadcast: new ones start connecting, the others go. False
-    /// when nothing changed.
+    /// The viewers' Broadcasts and the client generation each one takes events from.
+    pub fn watching(&self) -> Vec<Watch> {
+        self.wanted
+            .iter()
+            .filter_map(|w| {
+                let v = self.viewers.iter().find(|v| v.key == w.key)?;
+                Some(Watch {
+                    wanted: w.clone(),
+                    generation: v.generation,
+                })
+            })
+            .collect()
+    }
+
+    /// A [`Hold`] deadline not asked for yet: [`Self::update`] is due again then.
+    pub fn wake_at(&mut self) -> Option<Instant> {
+        let at = self.hold.deadline();
+        if at == self.woken_at {
+            return None;
+        }
+        self.woken_at = at;
+        at
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.generations += 1;
+        self.generations
+    }
+
+    /// A viewer per wanted Broadcast; false when nothing changed.
     pub fn sync(&mut self, wanted: &[Wanted]) -> bool {
         if self.wanted == wanted {
             return false;
@@ -272,13 +342,14 @@ impl Overlay {
             .retain(|v| wanted.iter().any(|w| w.key == v.key));
         for w in wanted {
             if !self.viewers.iter().any(|v| v.key == w.key) {
+                let generation = self.next_generation();
                 self.viewers.push(Viewer {
                     key: w.key.clone(),
                     kind: w.kind,
                     host_id: w.host_id.clone(),
                     status: Status::Connecting,
                     tracks: Vec::new(),
-                    generation: 0,
+                    generation,
                 });
             }
         }
@@ -288,25 +359,27 @@ impl Overlay {
         true
     }
 
-    /// "Try again" on an ended viewer: connecting again, and the next [`Self::sync`] does
-    /// its work even with the same Broadcasts.
+    /// "Try again" on an ended viewer: a new client, and the next [`Self::sync`] does its work
+    /// even with the same Broadcasts.
     pub fn retry(&mut self, key: &str) {
+        let generation = self.next_generation();
         if let Some(v) = self.viewers.iter_mut().find(|v| v.key == key) {
             v.status = Status::Connecting;
             v.tracks.clear();
+            v.generation = generation;
         }
         self.wanted.clear();
     }
 
-    /// News from the Agora client `generation` (they grow with each client started).
+    /// News from the Agora client `generation`: only the viewer's own client is heard.
     pub fn on_event(&mut self, key: &str, generation: u64, event: ViewerEvent) {
-        let Some(v) = self.viewers.iter_mut().find(|v| v.key == key) else {
+        let Some(v) = self
+            .viewers
+            .iter_mut()
+            .find(|v| v.key == key && v.generation == generation)
+        else {
             return;
         };
-        if generation < v.generation {
-            return;
-        }
-        v.generation = generation;
         match event {
             ViewerEvent::Connecting => {
                 if v.status != Status::Reconnecting {
@@ -369,11 +442,11 @@ impl Overlay {
             .collect()
     }
 
-    /// The widest it can be drawn on a map of `map` size.
+    /// The widest it can be drawn on a map of `map` size (below [`MIN_WIDTH`]: not at all).
     pub fn fit(map: (f32, f32)) -> f32 {
         (map.0 - 32.0)
             .min((map.1 - 80.0 - CHROME) * 16.0 / 9.0 + 20.0)
-            .clamp(SMALLEST, MAX_WIDTH)
+            .min(MAX_WIDTH)
     }
 
     /// The width it is drawn at on a map of `map` size: as chosen, but inside the map.
@@ -447,27 +520,61 @@ impl Overlay {
         }
     }
 
-    /// Its `(left, top)` for a window of `size` on a map of `map` size: bottom right, `bottom`
-    /// above the map's bottom (the dock), moved by the drag, inside the map with `margin` around,
-    /// below `top` and left of `right` (the map's buttons).
-    pub fn place(
-        &self,
-        map: (f32, f32),
-        size: (f32, f32),
-        margin: f32,
-        (top, bottom, right): (f32, f32, f32),
-    ) -> (f32, f32) {
-        let max_x = (map.0 - size.0 - right).max(margin);
-        let max_y = (map.1 - size.1 - margin).max(top);
-        let base_y = map.1 - size.1 - bottom;
+    /// The window on a map of `map` size, or the compact bar when the window does not fit, or
+    /// nothing when neither does.
+    pub fn frame(&self, map: (f32, f32), edges: Edges) -> Option<Frame> {
+        let width = self.drawn_width(map);
+        let full = (width >= MIN_WIDTH).then(|| (width, (width - 20.0) * 9.0 / 16.0 + CHROME));
+        let compact = (map.0 - 2.0 * edges.margin).min(COMPACT_WIDTH);
+        let compact = (compact >= COMPACT_MIN_WIDTH).then_some((compact, COMPACT_HEIGHT));
+        [full.map(|s| (false, s)), compact.map(|s| (true, s))]
+            .into_iter()
+            .flatten()
+            .find_map(|(compact, size)| {
+                let (x, y) = self.place(map, size, edges);
+                let inside = x >= 0.0 && y >= 0.0 && x + size.0 <= map.0 && y + size.1 <= map.1;
+                inside.then_some(Frame {
+                    compact,
+                    width: size.0,
+                    height: size.1,
+                    x,
+                    y,
+                })
+            })
+    }
+
+    /// Its `(left, top)` for `size`: bottom right moved by the drag, inside `edges` where it
+    /// fits; over the map's buttons, then without the margin, where it does not.
+    pub fn place(&self, map: (f32, f32), size: (f32, f32), edges: Edges) -> (f32, f32) {
+        let range = |lo: f32, hi: f32, plain_hi: f32| {
+            let hi = if hi >= lo { hi } else { plain_hi };
+            if hi >= lo {
+                (lo, hi)
+            } else {
+                (hi.max(0.0), hi.max(0.0))
+            }
+        };
+        let x = range(
+            edges.margin,
+            map.0 - size.0 - edges.right,
+            map.0 - size.0 - edges.margin,
+        );
+        let y = range(
+            edges.top,
+            map.1 - size.1 - edges.margin,
+            map.1 - size.1 - edges.margin,
+        );
+        let base_x = x.1;
+        let base_y = map.1 - size.1 - edges.bottom;
         self.drawn.set(Some(Drawn {
             width: size.0,
-            x: (margin - max_x, 0.0),
-            y: (top - base_y, max_y - base_y),
+            x: (x.0 - base_x, 0.0),
+            y: (y.0 - base_y, y.1 - base_y),
         }));
-        let x = (max_x + self.offset.0).clamp(margin, max_x);
-        let y = (base_y + self.offset.1).clamp(top, max_y);
-        (x, y)
+        (
+            (base_x + self.offset.0).clamp(x.0, x.1),
+            (base_y + self.offset.1).clamp(y.0, y.1),
+        )
     }
 }
 
@@ -650,6 +757,10 @@ mod tests {
         assert!(o.voiced_presenters().is_empty());
     }
 
+    fn generation(o: &Overlay, key: &str) -> u64 {
+        o.viewers.iter().find(|v| v.key == key).unwrap().generation
+    }
+
     #[test]
     fn an_old_clients_late_news_does_not_reach_the_new_one() {
         let mut s = on_floor("f1");
@@ -657,17 +768,62 @@ mod tests {
         let mut o = Overlay::default();
         assert!(o.sync(&wanted(&s, true)));
         assert!(!o.sync(&wanted(&s, true)), "nothing changed");
-        o.on_event("b1", 3, ViewerEvent::Connected);
-        o.on_event("b1", 2, ViewerEvent::Ended("left".into()));
+        let first = generation(&o, "b1");
+        o.on_event("b1", first, ViewerEvent::Connected);
+        o.on_event("b1", first + 7, ViewerEvent::Ended("not ours".into()));
         assert_eq!(o.shown().unwrap().status, Status::Live);
-        o.on_event("b1", 3, ViewerEvent::Ended("gave up".into()));
+        o.on_event("b1", first, ViewerEvent::Ended("gave up".into()));
         assert_eq!(o.shown().unwrap().status, Status::Ended("gave up".into()));
-        // Try again: connecting, and the next sync does its work.
+        // Try again: a new client, connecting, and the next sync does its work.
         o.retry("b1");
+        let second = generation(&o, "b1");
+        assert!(second > first);
         assert_eq!(o.shown().unwrap().status, Status::Connecting);
-        assert!(o.sync(&wanted(&s, true)));
-        o.on_event("b1", 4, ViewerEvent::Connected);
+        assert_eq!(
+            o.update(&s, true, Instant::now()).unwrap()[0].generation,
+            second
+        );
+        o.on_event("b1", first, ViewerEvent::Connected);
+        assert_eq!(
+            o.shown().unwrap().status,
+            Status::Connecting,
+            "the old client"
+        );
+        o.on_event("b1", second, ViewerEvent::Connected);
         assert_eq!(o.shown().unwrap().status, Status::Live);
+
+        // Off and on again: the old client's news that arrives before the new client's first
+        // is not taken.
+        o.sync(&[]);
+        o.sync(&wanted(&s, true));
+        let third = generation(&o, "b1");
+        assert!(third > second);
+        o.on_event("b1", second, ViewerEvent::Connected);
+        o.on_event(
+            "b1",
+            second,
+            ViewerEvent::Tracks(vec![track("c-amy", true, false)]),
+        );
+        assert_eq!(o.shown().unwrap().status, Status::Connecting);
+        assert_eq!(o.shown().unwrap().video_peer, None);
+        o.on_event("b1", third, ViewerEvent::Connected);
+        assert_eq!(o.shown().unwrap().status, Status::Live);
+    }
+
+    #[test]
+    fn engine_peers_differ_between_a_viewer_and_its_replacement() {
+        use std::collections::HashMap;
+        // The engine's tracks by (peer, tag), as `WebRtcEngine` keeps them.
+        let mut engine: HashMap<(String, &str), &str> = HashMap::new();
+        let old = format!("{}c-amy", peer_prefix(BroadcastKind::Camera, 1));
+        let new = format!("{}c-amy", peer_prefix(BroadcastKind::Camera, 2));
+        engine.insert((old.clone(), "cam-audio"), "old track");
+        // The replacement subscribes before the old client's teardown runs.
+        engine.insert((new.clone(), "cam-audio"), "new track");
+        engine.remove(&(old, "cam-audio"));
+        assert_eq!(engine.get(&(new.clone(), "cam-audio")), Some(&"new track"));
+        assert!(new.starts_with(PEER_PREFIX));
+        assert_eq!(peer_prefix(BroadcastKind::Screen, 3), "agora:screen:3:");
     }
 
     #[test]
@@ -708,6 +864,37 @@ mod tests {
     }
 
     #[test]
+    fn the_holds_deadlines_wake_it_once_each() {
+        let mut s = on_floor("f1");
+        s.broadcasts = vec![broadcast("b1", BroadcastKind::Camera, "space", true)];
+        let mut o = Overlay::default();
+        let t0 = Instant::now();
+        o.update(&s, true, t0);
+        assert_eq!(o.wake_at(), None, "nothing to wait for");
+        let mut down = s.clone();
+        down.connected = false;
+        o.update(&down, true, t0);
+        assert_eq!(o.wake_at(), Some(t0 + GRACE));
+        assert_eq!(o.wake_at(), None, "asked for once");
+        // Woken at the deadline with no news: the viewers go.
+        o.update(&down, true, t0 + GRACE);
+        assert!(!o.visible());
+        // Back, and the office never resends the Broadcast: settled at the next deadline.
+        let back = t0 + GRACE * 2;
+        o.update(&s, true, back);
+        let mut ended = s.clone();
+        ended.broadcasts.clear();
+        o.update(&down, true, back + Duration::from_secs(1));
+        o.update(&ended, true, back + Duration::from_secs(2));
+        let at = o.wake_at().unwrap();
+        assert_eq!(at, back + Duration::from_secs(2) + GRACE);
+        assert!(o.visible(), "held while settling");
+        o.update(&ended, true, at);
+        assert!(!o.visible());
+        assert_eq!(o.wake_at(), None);
+    }
+
+    #[test]
     fn it_is_resized_by_its_corner_or_its_buttons() {
         let mut o = Overlay::default();
         assert_eq!(o.width, WIDTH);
@@ -734,22 +921,70 @@ mod tests {
         o.width = MAX_WIDTH;
         let w = o.drawn_width((700.0, 900.0));
         assert_eq!(w, 668.0);
-        o.place((700.0, 900.0), (w, 400.0), 16.0, (56.0, 90.0, 58.0));
+        o.place((700.0, 900.0), (w, 400.0), EDGES);
         o.zoom(false);
         assert_eq!(o.width, 668.0 / 1.25);
-        // A map smaller than the smallest width: inside it all the same.
-        o.width = WIDTH;
-        assert_eq!(o.drawn_width((200.0, 900.0)), 168.0);
-        assert_eq!(o.drawn_width((80.0, 900.0)), 120.0);
+    }
+
+    const EDGES: Edges = Edges {
+        margin: 16.0,
+        top: 56.0,
+        bottom: 90.0,
+        right: 58.0,
+    };
+
+    fn inside(f: Frame, map: (f32, f32)) -> bool {
+        f.x >= 0.0 && f.y >= 0.0 && f.x + f.width <= map.0 && f.y + f.height <= map.1
+    }
+
+    #[test]
+    fn on_a_small_map_it_is_a_bar_inside_the_map_or_nothing() {
+        let mut o = Overlay::default();
+        let full = o.frame((1000.0, 800.0), EDGES).unwrap();
+        assert!(!full.compact && full.width == WIDTH && inside(full, (1000.0, 800.0)));
+        // The smallest window (220×160) and maps smaller than it, wherever it was dragged.
+        for map in [
+            (220.0, 160.0),
+            (300.0, 200.0),
+            (220.0, 100.0),
+            (152.0, 40.0),
+        ] {
+            for offset in [(0.0, 0.0), (-5000.0, -5000.0), (5000.0, 5000.0)] {
+                o.offset = offset;
+                let f = o.frame(map, EDGES).unwrap();
+                assert!(f.compact, "{map:?}");
+                assert!(inside(f, map), "{map:?} {offset:?}: {f:?}");
+            }
+        }
+        o.offset = (0.0, 0.0);
+        assert_eq!(
+            o.frame((220.0, 160.0), EDGES).unwrap(),
+            Frame {
+                compact: true,
+                width: 188.0,
+                height: COMPACT_HEIGHT,
+                x: 16.0,
+                y: 56.0
+            }
+        );
+        // Too small even for the bar.
+        assert_eq!(o.frame((140.0, 300.0), EDGES), None);
+        assert_eq!(o.frame((400.0, 30.0), EDGES), None);
+        // Tall enough but narrow: the window at its smallest, still inside.
+        let f = o.frame((272.0, 900.0), EDGES).unwrap();
+        assert!(
+            !f.compact && f.width == MIN_WIDTH && inside(f, (272.0, 900.0)),
+            "{f:?}"
+        );
     }
 
     #[test]
     fn dragging_moves_it_and_it_stays_inside_the_map() {
         let mut o = Overlay::default();
-        let edges = (56.0, 90.0, 58.0);
+        let edges = EDGES;
         // Before any drag: bottom right, above the dock and left of the map's buttons.
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            o.place((1000.0, 800.0), (320.0, 260.0), edges),
             (622.0, 450.0)
         );
         o.drag_to((5.0, 5.0));
@@ -767,18 +1002,18 @@ mod tests {
         o.drag_end();
         assert!(!o.dragging());
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            o.place((1000.0, 800.0), (320.0, 260.0), edges),
             (512.0, 510.0)
         );
         // Dragged far away: kept inside, and off the map's buttons.
         o.offset = (-5000.0, 5000.0);
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            o.place((1000.0, 800.0), (320.0, 260.0), edges),
             (16.0, 524.0)
         );
         o.offset = (5000.0, -5000.0);
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            o.place((1000.0, 800.0), (320.0, 260.0), edges),
             (622.0, 56.0)
         );
         // Released there: kept where it is drawn, so the next drag moves it at once.
@@ -786,7 +1021,7 @@ mod tests {
         o.drag_end();
         assert_eq!(o.offset, (0.0, -394.0));
         assert_eq!(
-            o.place((1000.0, 800.0), (320.0, 260.0), 16.0, edges),
+            o.place((1000.0, 800.0), (320.0, 260.0), edges),
             (622.0, 56.0)
         );
     }

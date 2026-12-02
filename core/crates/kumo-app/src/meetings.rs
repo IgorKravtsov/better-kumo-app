@@ -73,7 +73,7 @@ pub struct Reading {
     pub heard: Vec<Heard>,
     /// Why the call's audio cannot be captured (a microphone that does not open), once.
     pub error: Option<String>,
-    /// Names by census key, for Broadcast presenters (heard as `agora:<kind>:<census key>`).
+    /// Names by census key, for Broadcast presenters (heard as `agora:<kind>:<generation>:<census key>`).
     pub names: HashMap<String, String>,
 }
 
@@ -119,11 +119,14 @@ fn tick(r: Reading, known: &mut HashMap<String, (String, String)>) -> Value {
             known.insert(peer.clone(), (t.key.clone(), t.name.clone()));
         }
     }
-    // A Broadcast's camera presenter is silenced in the call but still tapped there: their
-    // voice is taken from the Broadcast only.
+    // A camera Broadcast's presenter is silenced in the call but still tapped there: their
+    // voice is taken from the Broadcast only. A screen presenter stays heard in the call
+    // (`Overlay::voiced_presenters`), so their Daily voice is kept.
     let presenters: HashSet<&str> = heard
         .iter()
-        .filter_map(|h| broadcast_key(h.peer_id.as_deref()?))
+        .filter_map(|h| broadcast_peer(h.peer_id.as_deref()?))
+        .filter(|(kind, _)| *kind == "camera")
+        .map(|(_, key)| key)
         .collect();
     let chunks: Vec<Value> = heard
         .iter()
@@ -169,12 +172,17 @@ fn tick(r: Reading, known: &mut HashMap<String, (String, String)>) -> Value {
     })
 }
 
-/// The census key of a Broadcast track's peer id (`agora:camera:<key>`, `agora:screen:<key>`).
+/// The census key of a Broadcast track's peer id (`crate::broadcast::peer_prefix` + key).
 fn broadcast_key(peer: &str) -> Option<&str> {
+    broadcast_peer(peer).map(|(_, key)| key)
+}
+
+/// `agora:<kind>:<generation>:<key>` as `(kind, key)`.
+fn broadcast_peer(peer: &str) -> Option<(&str, &str)> {
     let rest = peer.strip_prefix(crate::broadcast::PEER_PREFIX)?;
-    rest.split_once(':')
-        .map(|(_, key)| key)
-        .filter(|k| !k.is_empty())
+    let (kind, rest) = rest.split_once(':')?;
+    let (_, key) = rest.split_once(':')?;
+    (!key.is_empty()).then_some((kind, key))
 }
 
 /// Kumo's own call, for the Relay it was started for.
@@ -394,12 +402,15 @@ mod tests {
             "",
             3,
             vec![
-                words("agora:camera:anna", 0),
+                words("agora:camera:4:anna", 0),
                 // Silenced in the call, still tapped there.
                 words("p-anna", 0),
-                words("agora:screen:zoe", 10),
+                words("agora:screen:5:zoe", 10),
+                // A screen presenter is not silenced in the call: their voice is kept.
+                words("p-zoe", 20),
             ],
         );
+        r.view.tiles.push(tile("zoe", "p-zoe", false, true));
         r.names.insert("zoe".into(), "Zoe".into());
         let t = parse_tick(tick(r, &mut HashMap::new())).unwrap();
         let speakers: Vec<(&str, &str)> = t
@@ -407,8 +418,10 @@ mod tests {
             .iter()
             .map(|c| (c.speaker.id.as_str(), c.speaker.name.as_str()))
             .collect();
-        assert_eq!(speakers, [("anna", "ANNA"), ("zoe", "Zoe")]);
+        assert_eq!(speakers, [("anna", "ANNA"), ("zoe", "Zoe"), ("zoe", "ZOE")]);
         assert_eq!(broadcast_key("agora:camera:"), None);
+        assert_eq!(broadcast_key("agora:camera:1:"), None);
+        assert_eq!(broadcast_key("agora:camera:1:a:b"), Some("a:b"));
         assert_eq!(broadcast_key("p-anna"), None);
     }
 

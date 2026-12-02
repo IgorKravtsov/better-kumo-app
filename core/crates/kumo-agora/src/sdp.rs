@@ -518,9 +518,11 @@ impl RemoteSdp {
                     let params: Vec<String> = f
                         .parameters
                         .iter()
-                        .map(|(k, v)| match v.as_str() {
-                            Some(v) => format!("{k}={v}"),
-                            None => k.clone(),
+                        .filter_map(|(k, v)| match v {
+                            Value::String(v) => Some(format!("{k}={v}")),
+                            Value::Number(_) | Value::Bool(_) => Some(format!("{k}={v}")),
+                            Value::Null => Some(k.clone()),
+                            Value::Array(_) | Value::Object(_) => None,
                         })
                         .collect();
                     out.push(format!("a=fmtp:{} {}", c.payload_type, params.join(";")));
@@ -716,6 +718,10 @@ mod tests {
             .unwrap()
             .push(json!({"type": "ccm", "parameter": "fir x"}));
         caps["audioCodecs"][0]["fmtp"]["parameters"]["bad"] = json!("a\nb");
+        caps["audioCodecs"][0]["fmtp"]["parameters"]["maxplaybackrate"] = json!(48000);
+        caps["audioCodecs"][0]["fmtp"]["parameters"]["cbr"] = json!(true);
+        caps["audioCodecs"][0]["fmtp"]["parameters"]["nested"] = json!({"x": 1});
+        caps["audioCodecs"][0]["fmtp"]["parameters"]["list"] = json!([1, 2]);
         caps["audioExtensions"]
             .as_array_mut()
             .unwrap()
@@ -733,6 +739,13 @@ mod tests {
                 .all(|l| !l.contains('\r') && !l.contains("a=bad"))
         );
         assert!(!sdp.contains("a=x") && !sdp.contains("bad="));
+        // Scalars keep their value; arrays and objects are left out.
+        let fmtp = sdp.lines().find(|l| l.starts_with("a=fmtp:111 ")).unwrap();
+        assert!(
+            fmtp.contains("maxplaybackrate=48000") && fmtp.contains("cbr=true"),
+            "{fmtp}"
+        );
+        assert!(!fmtp.contains("nested") && !fmtp.contains("list"), "{fmtp}");
 
         let mut ortc = join_ortc();
         ortc["iceParameters"]["iceUfrag"] = json!("uf rag");

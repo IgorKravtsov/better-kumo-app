@@ -3,6 +3,7 @@
 //! (subscribe), mutes, unpublishes (unsubscribe), the gateway drops the socket (join again),
 //! leave. Nothing here reaches Agora.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -41,6 +42,7 @@ struct FakePc {
     log: Arc<Log>,
     remote: Arc<Mutex<Vec<(SdpType, String)>>>,
     refuse_offers: bool,
+    failed: Arc<AtomicBool>,
 }
 
 impl PeerConnection for FakePc {
@@ -102,6 +104,9 @@ impl PeerConnection for FakePc {
     fn close(&self) {
         self.log.push("close".into());
     }
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
 }
 
 #[derive(Default)]
@@ -109,6 +114,8 @@ struct FakeEngine {
     log: Arc<Log>,
     remote: Arc<Mutex<Vec<(SdpType, String)>>>,
     refuse_offers: bool,
+    /// What every PeerConnection's `failed()` says.
+    failed: Arc<AtomicBool>,
 }
 
 impl MediaEngine for FakeEngine {
@@ -123,6 +130,7 @@ impl MediaEngine for FakeEngine {
             log: self.log.clone(),
             remote: self.remote.clone(),
             refuse_offers: self.refuse_offers,
+            failed: self.failed.clone(),
         })
     }
     fn open_source(&self, _: LocalSource) -> Result<(), TransportError> {
@@ -226,6 +234,8 @@ struct Behaviour {
     /// Request kinds refused, and kinds never answered.
     refuse: Vec<&'static str>,
     ignore: Vec<&'static str>,
+    /// Requests of a kind whose text contains this, never answered.
+    ignore_if: Vec<(&'static str, &'static str)>,
 }
 
 /// The gateway: answers every request (and records it), pushes scripted events.
@@ -285,7 +295,9 @@ async fn gateway_with(log: Arc<Log>, how: Behaviour) -> (u16, mpsc::UnboundedSen
                                 json!({})
                             }
                         };
-                        if how.ignore.contains(&kind.as_str()) {
+                        if how.ignore.contains(&kind.as_str())
+                            || how.ignore_if.iter().any(|(k, text)| *k == kind && t.contains(text))
+                        {
                             continue;
                         }
                         let result = if how.refuse.contains(&kind.as_str()) { "failed" } else { "success" };
@@ -630,6 +642,18 @@ async fn refused_subscriptions_are_bounded_and_bad_uids_skipped() {
     })
     .await
     .expect("a second try");
+    // `tryUnsubBeforeResub`: the refused SSRC is unsubscribed before it is asked again.
+    let lines = gw_log.lines();
+    let second = lines
+        .iter()
+        .rposition(|l| l.starts_with("subscribe"))
+        .unwrap();
+    assert!(
+        lines[..second]
+            .iter()
+            .any(|l| l.starts_with("unsubscribe") && l.contains("\"ssrcId\":1001")),
+        "{lines:?}"
+    );
     assert!(
         engine
             .remote
@@ -704,5 +728,143 @@ async fn an_expired_token_ends_the_session() {
         AudienceEvent::Ended {
             reason: "the token expired".into()
         }
+    );
+}
+
+/// Leaving while one track of a publisher is subscribed and the other's subscription waits:
+/// the subscribed one is still handed back to the engine.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_mid_subscription_removes_what_the_engine_was_given() {
+    let gw_log = Arc::new(Log::default());
+    let how = Behaviour {
+        ignore_if: vec![("subscribe", "\"stream_type\":\"video\"")],
+        ..Behaviour::default()
+    };
+    let (gw_port, script) = gateway_with(gw_log.clone(), how).await;
+    let ap_port = access_points(gw_port, Arc::new(Log::default())).await;
+    let engine = Arc::new(FakeEngine::default());
+    let (audience, mut events) = Audience::join(engine.clone(), local_options(ap_port));
+    until(&mut events, |e| *e == AudienceEvent::Connected).await;
+    for (kind, ssrc) in [("on_add_audio_stream", 2001), ("on_add_video_stream", 1001)] {
+        script
+            .send(Script::Event(
+                kind,
+                json!({"uid": "presenter", "uint_id": 99, "ssrcId": ssrc}),
+            ))
+            .unwrap();
+    }
+    until_log(&engine.log, "added agora:camera:presenter cam-audio").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !gw_log
+            .lines()
+            .iter()
+            .any(|l| l.starts_with("subscribe") && l.contains("\"stream_type\":\"video\""))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the video subscription is asked");
+    // The gateway's log line is written before it decides not to answer.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    audience.leave();
+    until(
+        &mut events,
+        |e| matches!(e, AudienceEvent::Ended { reason } if reason == "left"),
+    )
+    .await;
+    let elog = engine.log.lines();
+    assert!(
+        elog.contains(&"removed agora:camera:presenter cam-audio".to_string()),
+        "{elog:?}"
+    );
+    assert!(
+        !elog
+            .iter()
+            .any(|l| l.starts_with("added agora:camera:presenter cam-video"))
+    );
+    assert_eq!(elog.last().map(String::as_str), Some("close"));
+}
+
+/// The gateway's `on_p2p_lost` for our PeerConnection, or the PeerConnection failing, is a
+/// lost session: joined again, not shown as live over a dead picture.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_media_path_joins_again() {
+    let gw_log = Arc::new(Log::default());
+    let (gw_port, script) = gateway(gw_log.clone()).await;
+    let ap_port = access_points(gw_port, Arc::new(Log::default())).await;
+    let engine = Arc::new(FakeEngine::default());
+    let (_audience, mut events) = Audience::join(engine.clone(), local_options(ap_port));
+    until(&mut events, |e| *e == AudienceEvent::Connected).await;
+    // Another PeerConnection's: nothing happens.
+    script
+        .send(Script::Event("on_p2p_lost", json!({"p2pid": 7})))
+        .unwrap();
+    script
+        .send(Script::Event("on_p2p_lost", json!({"p2pid": 1})))
+        .unwrap();
+    let lost = until(&mut events, |e| {
+        matches!(e, AudienceEvent::Reconnecting { .. })
+    })
+    .await;
+    assert!(
+        matches!(&lost, AudienceEvent::Reconnecting { attempt: 1, reason } if reason.contains("media path")),
+        "{lost:?}"
+    );
+    until(&mut events, |e| *e == AudienceEvent::Connected).await;
+    engine.failed.store(true, Ordering::SeqCst);
+    let lost = until(&mut events, |e| {
+        matches!(e, AudienceEvent::Reconnecting { .. })
+    })
+    .await;
+    assert!(
+        matches!(&lost, AudienceEvent::Reconnecting { attempt: 2, reason } if reason.contains("media connection failed")),
+        "{lost:?}"
+    );
+}
+
+/// A viewer replaced by a new one (the app's next generation, its own peer prefix) on the same
+/// engine: the old client's teardown, after the new one's tracks arrived, leaves them alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retiring_clients_teardown_spares_its_replacement() {
+    let engine = Arc::new(FakeEngine::default());
+    let mut clients = Vec::new();
+    for prefix in ["agora:camera:1:", "agora:camera:2:"] {
+        let gw_log = Arc::new(Log::default());
+        let (gw_port, script) = gateway(gw_log.clone()).await;
+        let ap_port = access_points(gw_port, Arc::new(Log::default())).await;
+        let mut options = local_options(ap_port);
+        options.peer_prefix = prefix.into();
+        let (audience, mut events) = Audience::join(engine.clone(), options);
+        until(&mut events, |e| *e == AudienceEvent::Connected).await;
+        script
+            .send(Script::Event(
+                "on_add_audio_stream",
+                json!({"uid": "presenter", "uint_id": 99, "ssrcId": 2001}),
+            ))
+            .unwrap();
+        until_log(&engine.log, &format!("added {prefix}presenter cam-audio")).await;
+        clients.push((audience, events, script));
+    }
+    let (old, mut old_events, _old_script) = clients.remove(0);
+    old.leave();
+    until(
+        &mut old_events,
+        |e| matches!(e, AudienceEvent::Ended { reason } if reason == "left"),
+    )
+    .await;
+    // What the engine holds: added minus removed.
+    let mut live = std::collections::BTreeSet::new();
+    for l in engine.log.lines() {
+        if let Some(rest) = l.strip_prefix("added ") {
+            let mut it = rest.split(' ');
+            live.insert(format!("{} {}", it.next().unwrap(), it.next().unwrap()));
+        } else if let Some(rest) = l.strip_prefix("removed ") {
+            assert!(live.remove(rest), "{rest} was not there");
+        }
+    }
+    assert_eq!(
+        live.into_iter().collect::<Vec<_>>(),
+        ["agora:camera:2:presenter cam-audio"]
     );
 }
