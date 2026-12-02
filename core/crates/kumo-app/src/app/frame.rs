@@ -60,11 +60,16 @@ impl App {
         if m.follow_me
             && let Some(me) = m.office.map.me()
             && let Some(p) = m.positions.get(&me.id).copied()
-            && p != m.camera.center
+            // Near the Floor's edge it stays in view rather than centred on you.
+            && let want = m.clamped(Camera {
+                center: p,
+                ..m.camera
+            })
+            && want != m.camera
         {
             match &mut m.camera_goal {
-                Some(goal) => goal.center = p,
-                None => m.camera.center = p,
+                Some(goal) => goal.center = want.center,
+                None => m.camera = want,
             }
             m.redraw_map();
         }

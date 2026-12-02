@@ -204,6 +204,12 @@ pub struct Main {
     pub follow_me: bool,
     pub floor_cache: Cache,
     pub overhead_cache: Cache,
+    /// The Map window's Floor, drawn again only when the Floor or its pictures change (see
+    /// [`Main::redraw_overview`]), not as the camera moves.
+    pub overview_floor: Cache,
+    pub overview_overhead: Cache,
+    /// The map's size on screen as last laid out, for the camera's limits.
+    pub map_view: std::cell::Cell<iced::Size>,
     /// The zoom's [`gif_divisor`](crate::ui::map::gif_divisor) the Floor's GIFs were last
     /// asked for at.
     pub(super) gif_divisor: u32,
@@ -311,6 +317,9 @@ impl Main {
             follow_me: true,
             floor_cache: Cache::new(),
             overhead_cache: Cache::new(),
+            overview_floor: Cache::new(),
+            overview_overhead: Cache::new(),
+            map_view: Default::default(),
             gif_divisor: 0,
             videos: HashMap::new(),
             broadcast: Default::default(),
@@ -438,6 +447,25 @@ impl Main {
     pub fn redraw_map(&self) {
         self.floor_cache.clear();
         self.overhead_cache.clear();
+    }
+
+    /// The Floor or its pictures changed: the Map window draws it again, and so does the map.
+    pub fn redraw_floor(&self) {
+        self.redraw_map();
+        self.overview_floor.clear();
+        self.overview_overhead.clear();
+    }
+
+    /// `cam` within the map's limits (see [`crate::ui::floor_map::clamp`]).
+    pub fn clamped(&self, cam: Camera) -> Camera {
+        let Some(floor) = self.office.map.current_floor() else {
+            return cam;
+        };
+        crate::ui::floor_map::clamp(
+            cam,
+            self.map_view.get(),
+            iced::Size::new(floor.width as f32, floor.height as f32),
+        )
     }
 
     fn avatars_moving(&self) -> bool {

@@ -154,7 +154,7 @@ impl App {
                     m.camera.center = Point::new(me.x as f32, me.y as f32);
                 }
                 if layout_changed {
-                    m.redraw_map();
+                    m.redraw_floor();
                 }
                 self.join_call_when_ready();
                 let images = Task::batch([self.want_office_images(), self.sync_ambience()]);

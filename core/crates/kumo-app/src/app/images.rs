@@ -33,7 +33,7 @@ impl App {
             .all(|k| k.url.is_empty() || self.images.settled(k));
         if loaded || m.floor_since.elapsed() >= FLOOR_WAIT {
             m.floor_ready = true;
-            m.redraw_map();
+            m.redraw_floor();
         }
     }
 
@@ -126,7 +126,7 @@ impl App {
         if let Screen::Main(m) = &self.screen
             && sprite
         {
-            m.redraw_map();
+            m.redraw_floor();
         }
     }
 

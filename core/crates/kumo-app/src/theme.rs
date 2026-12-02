@@ -61,6 +61,8 @@ pub struct Tokens {
     /// Controls floating over the map (the official app's white cards).
     pub floating: Color,
     pub map_bg: Color,
+    /// The glow of the backdrop around the Floor, which fades from it into `map_bg`.
+    pub backdrop: Color,
     pub scrim: Color,
     shadow: Color,
     /// White on dark, black on light: overlays that darken or lighten.
@@ -88,6 +90,7 @@ pub const DARK: Tokens = Tokens {
     field: Color::from_rgba(1.0, 1.0, 1.0, 0.03),
     floating: color!(0x161616),
     map_bg: color!(0x0a0a0a),
+    backdrop: color!(0x1a2233),
     scrim: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
     shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
     ink: Color::WHITE,
@@ -115,6 +118,7 @@ pub const LIGHT: Tokens = Tokens {
     field: color!(0xffffff),
     floating: color!(0xffffff),
     map_bg: color!(0xe7e5e4),
+    backdrop: color!(0xd3dbe6),
     scrim: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
     shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.14),
     ink: Color::BLACK,
@@ -225,6 +229,11 @@ impl Tokens {
             },
             floating: popover,
             map_bg: mix(b.background, b.text, 0.04),
+            backdrop: mix(
+                mix(b.background, b.text, 0.04),
+                b.accent,
+                if b.dark { 0.16 } else { 0.14 },
+            ),
             scrim: Color::from_rgba(0.0, 0.0, 0.0, if b.dark { 0.55 } else { 0.28 }),
             shadow: Color::from_rgba(0.0, 0.0, 0.0, if b.dark { 0.5 } else { 0.14 }),
             ink: if b.dark { Color::WHITE } else { Color::BLACK },
@@ -376,6 +385,20 @@ pub fn hairline(_: &Theme) -> container::Style {
 pub fn map_bg(_: &Theme) -> container::Style {
     container::Style {
         background: Some(t().map_bg.into()),
+        ..container::Style::default()
+    }
+}
+
+/// Around the Floor when no picture is chosen: a soft glow of the theme's accent from the top
+/// left fading into the map's background.
+pub fn map_backdrop(_: &Theme) -> container::Style {
+    let tk = t();
+    let gradient = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI * 0.75))
+        .add_stop(0.0, tk.backdrop)
+        .add_stop(0.65, tk.map_bg)
+        .add_stop(1.0, mix(tk.map_bg, tk.backdrop, 0.35));
+    container::Style {
+        background: Some(Background::Gradient(gradient.into())),
         ..container::Style::default()
     }
 }

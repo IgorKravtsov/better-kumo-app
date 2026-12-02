@@ -1189,6 +1189,47 @@ fn sounds_section(app: &App) -> Element<'_, Message> {
     )
 }
 
+/// Around the Floor: the theme's gradient or a picture, which may drift with the view.
+fn backdrop_row(app: &App) -> Element<'_, Message> {
+    use crate::backdrop::Msg;
+    let b = &app.settings.backdrop;
+    let small = |label: &'static str, msg: Msg| {
+        button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([4, 10])
+            .style(theme::outline)
+            .on_press(Message::Backdrop(msg))
+    };
+    let mut controls = row![].spacing(8).align_y(Alignment::Center);
+    if b.picture.is_some() {
+        controls = controls.push(small("Remove", Msg::Clear));
+    }
+    if cfg!(not(target_arch = "wasm32")) {
+        controls = controls.push(small(
+            if b.picture.is_some() {
+                "Change…"
+            } else {
+                "Choose a picture…"
+            },
+            Msg::Choose,
+        ));
+    }
+    let head = setting_row(
+        "Backdrop",
+        if b.picture.is_some() {
+            "Your picture, behind the Floor"
+        } else {
+            "Around the Floor: the theme's colours, or a picture of your own"
+        },
+        controls,
+    );
+    let parallax = setting_row(
+        "Drift with the view",
+        "The picture moves a little as you look around, as if far below the Floor",
+        motion::switch(b.parallax).on_toggle(|on| Message::Backdrop(Msg::Parallax(on))),
+    );
+    expanding(head, b.picture.is_some(), vec![parallax])
+}
+
 /// Where one sound comes from: a list, and the file's name (as a hint) when it is one.
 fn sound_source(app: &App, sound: Sound) -> Element<'_, Message> {
     let chosen = app.settings.sound_choices.get(sound.id());
@@ -1288,11 +1329,12 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                         SettingKey::DoubleClickWalk
                     ),
                     switch(
-                        "Mini-map",
-                        "The whole Floor in the map's corner (M)",
+                        "Map",
+                        "The whole Floor with everyone on it, in a window (M)",
                         s.show_minimap,
                         SettingKey::MiniMap
                     ),
+                    backdrop_row(app),
                     switch(
                         "Where you are",
                         "Floor, room and how many are online, in the map's top left corner",
@@ -1301,7 +1343,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                     ),
                     switch(
                         "Keyboard shortcuts",
-                        "Single keys on the map: O Door, H Home, M mini-map… (? lists them)",
+                        "Single keys on the map: O Door, H Home, M map… (? lists them)",
                         s.keyboard_shortcuts,
                         SettingKey::Shortcuts
                     )
