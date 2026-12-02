@@ -11,9 +11,9 @@ path = "src/main.rs"
 
 [features]
 default = ["calls"]
-# Calls through Kumo's own Daily client (kumo-daily) and LiveKit's prebuilt libwebrtc, which the
+# Calls through Kumo's own Daily client (daily-sfu) and LiveKit's prebuilt libwebrtc, which the
 # build downloads. Without it Kumo is the office and chat only.
-calls = ["dep:daily-sfu", "dep:webrtc-engine", "dep:kumo-daily", "kumo-daily/media", "dep:agora-audience", "dep:nokhwa"]
+calls = ["dep:daily-sfu", "dep:agora-audience", "dep:webrtc-engine", "dep:webrtc-engine-libwebrtc", "dep:cpal", "dep:nokhwa"]
 
 [dependencies]
 bytes = "1.12.1"
@@ -31,7 +31,8 @@ reqwest = { version = "0.13.5", default-features = false }
 # Calls: Kumo's own Daily client on the WebRTC engine interface.
 daily-sfu = { path = "../../libs/daily-sfu", optional = true }
 webrtc-engine = { path = "../../libs/webrtc-engine", optional = true }
-kumo-daily = { path = "../kumo-daily", optional = true }
+# The WebRTC engine for both, on LiveKit's prebuilt libwebrtc (the build downloads it).
+webrtc-engine-libwebrtc = { path = "../../libs/webrtc-engine-libwebrtc", optional = true }
 # Broadcasts: an Agora audience client, on the same libwebrtc engine.
 agora-audience = { path = "../../libs/agora-audience", optional = true }
 serde.workspace = true
@@ -55,6 +56,9 @@ kumo-meetings = { path = "../kumo-meetings" }
 minisign-verify = "0.3.0"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 mimalloc = { version = "0.1.52", default-features = false }
+# Your own microphone for meetings, opened a second time (libwebrtc hands its device track
+# to no sink).
+cpal = { version = "0.18.2", optional = true }
 # The camera for calls (libwebrtc has no capture): AVFoundation, Media Foundation, V4L2.
 nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
 notify-rust = "4.19.0"

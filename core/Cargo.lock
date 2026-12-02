@@ -3972,6 +3972,7 @@ dependencies = [
  "block2 0.6.2",
  "bytes",
  "console_error_panic_hook",
+ "cpal",
  "daily-sfu",
  "futures-util",
  "iana-time-zone",
@@ -3982,7 +3983,6 @@ dependencies = [
  "js-sys",
  "ksni",
  "kumo-core",
- "kumo-daily",
  "kumo-meetings",
  "kumo-relay",
  "libmimalloc-sys",
@@ -4009,6 +4009,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "webrtc-engine",
+ "webrtc-engine-libwebrtc",
  "winresource",
  "zbus 5.19.0",
 ]
@@ -4052,20 +4053,6 @@ dependencies = [
  "web-sys",
  "web-time",
  "webpki-root-certs",
-]
-
-[[package]]
-name = "kumo-daily"
-version = "0.2.30"
-dependencies = [
- "agora-audience",
- "cpal",
- "futures-util",
- "libwebrtc",
- "mediasoup-client-port",
- "serde_json",
- "tokio",
- "webrtc-engine",
 ]
 
 [[package]]
@@ -9175,6 +9162,19 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "webrtc-engine-libwebrtc"
+version = "0.1.0"
+dependencies = [
+ "agora-audience",
+ "futures-util",
+ "libwebrtc",
+ "mediasoup-client-port",
+ "serde_json",
+ "tokio",
+ "webrtc-engine",
 ]
 
 [[package]]

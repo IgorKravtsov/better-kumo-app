@@ -303,15 +303,15 @@ Broadcast type (`camera`, `screen`), for the first Broadcast of that type (`f_`)
   ends it. Broadcasting from Present starts the camera Broadcast with the microphone and camera (360×360) and, when
   you share your screen, a `screen` Broadcast on the other client whose tracks are `createCustomVideoTrack` /
   `createCustomAudioTrack` over Daily's screen-share tracks (a video file uses its `captureStream()`): to viewers it
-  is just another channel. Kumo does not present (the seam: `kumo_agora` would need `set_client_role` and
+  is just another channel. Kumo does not present (the seam: `agora-audience` would need `set_client_role` and
   `publish`, the SDK's `publish {state: "offer", ortc, mode, extend, twcc, rtx}`).
 
-Kumo watches them natively with its own client (`kumo-agora`, ADR 0003), whose protocol follows.
+Kumo watches them natively with its own client (`core/libs/agora-audience`, ADR 0003, 0005), whose protocol follows.
 
 ### Agora audience protocol (read 2026-12-02 from AgoraRTC 4.19.2; nothing sent)
 
 Derived from the SDK (`agora-rtc-sdk-ng@4.19.2`, `AgoraRTC_N-production.js` and its ESM build, the same code as in
-`SpacePage`). **Verified** below means read in the SDK's code and reproduced by `kumo-agora`'s offline tests (a fake
+`SpacePage`). **Verified** below means read in the SDK's code and reproduced by `agora-audience`'s offline tests (a fake
 access point and gateway, and libwebrtc accepting every description); **nothing has been checked against Agora's
 servers**: no request went to Agora. **Inferred** marks what the code leaves open.
 
@@ -595,7 +595,7 @@ Kumospace uses daily-js **0.92.2** in call-object mode, topology **sfu**; one Da
 had 12–13 participants). The call machine is public:
 `https://c.daily.co/call-machine/versioned/0.92.2/static/call-machine-object-bundle.js`. Inside it is
 **mediasoup-client 3.21.0** (`t.version="3.21.0"`; remote SDP origin `mediasoup-client-v3.21.0`); Daily wraps
-mediasoup's requests in its own signalling. Implemented by `core/crates/kumo-daily` (all facts below re-read from the
+mediasoup's requests in its own signalling. Implemented by `core/libs/daily-sfu` on `core/libs/mediasoup-client-port` (all facts below re-read from the
 bundle on 2026-12-01 while writing it; module names are the call machine's).
 
 1. **Room lookup** (`roomsCheck`). `POST https://gs.daily.co/rooms/check/{domain}/{room}` (`domain` = `kumospace`,

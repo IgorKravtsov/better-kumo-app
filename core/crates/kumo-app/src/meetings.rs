@@ -1,8 +1,8 @@
 //! Meetings (recording and transcription), through Kumo: Better Kumo's meetings service reads a
 //! call from the official app's page with a small script (`window.__kumoMeet.tick(capture)`,
 //! `kumo-meetings`' `page.js`): who is in the call, who you hear, the Zone, and every voice as
-//! 16 kHz mono PCM. Kumo answers the same calls from its own call, with the audio kumo-daily
-//! taps from libwebrtc, as `bridge.rs` answers the Desktop bridge's.
+//! 16 kHz mono PCM. Kumo answers the same calls from its own call, with the audio
+//! `calls/heard.rs` taps from the WebRTC engine, as `bridge.rs` answers the Desktop bridge's.
 //!
 //! The taps run only while the service asks for capture (recording, or listening for a meeting
 //! to start); otherwise nothing is captured or kept.

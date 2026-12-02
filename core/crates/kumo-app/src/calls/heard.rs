@@ -1,5 +1,6 @@
 //! The call's audio as 16 kHz mono PCM for meetings, only while a consumer keeps polling
-//! ([`Listener::listen`]; taps stop after [`STALE_MS`] without one).
+//! ([`Listener::listen`]; taps stop after [`STALE_MS`] without one). Remote people come from the
+//! WebRTC engine's audio taps (their microphone tracks, `cam-audio`), chunked per person.
 //!
 //! The microphone is opened a second time (cpal): libwebrtc's audio device module feeds the
 //! device track straight into the send stream and gives track sinks no samples.
@@ -10,13 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use futures_util::StreamExt;
-use libwebrtc::audio_stream::native::{NativeAudioStream, NativeAudioStreamOptions};
-use libwebrtc::audio_track::RtcAudioTrack;
-use tokio::runtime::Handle;
-use tokio::task::JoinHandle;
-
-use crate::pcm::{Chunker, PcmChunk, RATE, Resampler, f32_to_i16};
+use daily_sfu::signal::proto::tags;
+use kumo_meetings::pcm::{Chunker, PcmChunk, Resampler, f32_to_i16};
+use webrtc_engine_libwebrtc::AudioTap;
 
 /// Without a poll for this long the taps stop.
 pub const STALE_MS: i64 = 5_000;
@@ -87,24 +84,34 @@ impl Drop for Mic {
     }
 }
 
-pub(crate) struct Listener {
-    runtime: Handle,
+/// One tapped person's audio on its way to 16 kHz chunks.
+#[derive(Default)]
+struct Voice {
+    resampler: Option<Resampler>,
+    chunker: Chunker,
+    mono: Vec<i16>,
+}
+
+pub struct Listener {
     shared: Arc<Shared>,
-    /// Remote audio tracks by Daily participant, kept while consumed (a reference only).
-    tracks: Mutex<HashMap<String, RtcAudioTrack>>,
-    taps: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// The tapped remote people by Daily participant.
+    voices: Mutex<HashMap<String, Voice>>,
     mic: Mutex<Option<Mic>>,
     /// The microphone the call uses, by name; `None` is the system default.
     mic_name: Mutex<Option<String>>,
 }
 
+impl Default for Listener {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Listener {
-    pub fn new(runtime: Handle) -> Self {
+    pub fn new() -> Self {
         Self {
-            runtime,
             shared: Arc::default(),
-            tracks: Mutex::default(),
-            taps: Mutex::default(),
+            voices: Mutex::default(),
             mic: Mutex::default(),
             mic_name: Mutex::default(),
         }
@@ -114,7 +121,8 @@ impl Listener {
         !self.shared.stale()
     }
 
-    /// Starts or keeps the taps (`true`), or stops them and drops what was not taken.
+    /// Keeps capturing (`true`), or stops and drops what was not taken. The engine's taps are
+    /// started and stopped alongside ([`webrtc_engine_libwebrtc::WebRtcEngine::tap_remote_audio`]).
     pub fn listen(&self, on: bool) {
         if !on {
             self.shared.polled_ms.store(0, Ordering::Release);
@@ -129,14 +137,6 @@ impl Listener {
             out.clear();
         }
         self.shared.polled_ms.store(now_ms(), Ordering::Release);
-        let tracks: Vec<(String, RtcAudioTrack)> = self
-            .tracks
-            .lock()
-            .map(|t| t.iter().map(|(p, t)| (p.clone(), t.clone())).collect())
-            .unwrap_or_default();
-        for (peer, track) in tracks {
-            self.tap(&peer, track, false);
-        }
         self.sync_mic();
     }
 
@@ -158,17 +158,12 @@ impl Listener {
         }
     }
 
-    /// How many voices are being captured now: live taps on remote tracks, and your
-    /// microphone while it is open.
-    pub fn capturing(&self) -> usize {
+    /// How many voices are being captured now: the engine's live `taps` on remote tracks, and
+    /// your microphone while it is open.
+    pub fn capturing(&self, taps: usize) -> usize {
         if !self.listening() {
             return 0;
         }
-        let taps = self
-            .taps
-            .lock()
-            .map(|t| t.values().filter(|t| !t.is_finished()).count())
-            .unwrap_or(0);
         let mic = self
             .mic
             .lock()
@@ -191,11 +186,6 @@ impl Listener {
     }
 
     fn stop(&self) {
-        if let Ok(mut taps) = self.taps.lock() {
-            for (_, t) in taps.drain() {
-                t.abort();
-            }
-        }
         if let Ok(mut mic) = self.mic.lock() {
             *mic = None;
         }
@@ -204,71 +194,7 @@ impl Listener {
         }
     }
 
-    /// Taps `track` unless a live tap already does (`replace` restarts it on a new track).
-    fn tap(&self, peer: &str, track: RtcAudioTrack, replace: bool) {
-        let Ok(mut taps) = self.taps.lock() else {
-            return;
-        };
-        if let Some(old) = taps.get(peer) {
-            if !replace && !old.is_finished() {
-                return;
-            }
-            old.abort();
-        }
-        let (shared, id) = (self.shared.clone(), peer.to_string());
-        let task = self.runtime.spawn(async move {
-            let mut stream = NativeAudioStream::with_options(
-                track,
-                RATE as i32,
-                1,
-                NativeAudioStreamOptions {
-                    // 10 ms frames; half a second of slack for a busy runtime.
-                    queue_size_frames: Some(50),
-                },
-            );
-            let mut chunker = Chunker::default();
-            let mut resampler: Option<Resampler> = None;
-            let mut mono = Vec::new();
-            while !shared.stale() {
-                let frame = match tokio::time::timeout(Duration::from_secs(1), stream.next()).await
-                {
-                    Ok(Some(frame)) => frame,
-                    Ok(None) => break,
-                    Err(_) => continue,
-                };
-                let channels = frame.num_channels as u16;
-                let r = match &mut resampler {
-                    Some(r) if r.matches(frame.sample_rate, channels) => r,
-                    slot => slot.insert(Resampler::new(frame.sample_rate, channels)),
-                };
-                mono.clear();
-                r.push(&frame.data, &mut mono);
-                shared.deliver(Some(&id), chunker.push(&mono, now_ms()));
-            }
-            stream.close();
-        });
-        taps.insert(peer.to_string(), task);
-    }
-
-    pub fn remote_added(&self, peer: &str, track: RtcAudioTrack) {
-        if let Ok(mut tracks) = self.tracks.lock() {
-            tracks.insert(peer.to_string(), track.clone());
-        }
-        if self.listening() {
-            self.tap(peer, track, true);
-        }
-    }
-
-    pub fn remote_removed(&self, peer: &str) {
-        if let Ok(mut tracks) = self.tracks.lock() {
-            tracks.remove(peer);
-        }
-        if let Some(t) = self.taps.lock().ok().and_then(|mut t| t.remove(peer)) {
-            t.abort();
-        }
-    }
-
-    pub fn set_mic_live(&self, live: bool) {
+    fn set_mic_live(&self, live: bool) {
         let was = self.shared.mic_live.swap(live, Ordering::AcqRel);
         if live && !was {
             // Turned on again: worth another try.
@@ -278,7 +204,7 @@ impl Listener {
     }
 
     /// The call moved to another microphone: the next poll opens that one.
-    pub fn set_mic_name(&self, name: Option<String>) {
+    fn set_mic_name(&self, name: Option<String>) {
         if let Ok(mut n) = self.mic_name.lock() {
             *n = name;
         }
@@ -286,6 +212,47 @@ impl Listener {
         if let Ok(mut mic) = self.mic.lock() {
             *mic = None;
         }
+    }
+}
+
+impl AudioTap for Listener {
+    fn wants(&self, _: &str, media_tag: &str) -> bool {
+        media_tag == tags::CAM_AUDIO
+    }
+
+    fn active(&self) -> bool {
+        self.listening()
+    }
+
+    fn started(&self, peer_id: &str, _: &str) {
+        if let Ok(mut voices) = self.voices.lock() {
+            voices.insert(peer_id.to_string(), Voice::default());
+        }
+    }
+
+    fn frame(&self, peer_id: &str, _: &str, samples: &[i16], sample_rate: u32, channels: u16) {
+        let chunks = {
+            let Ok(mut voices) = self.voices.lock() else {
+                return;
+            };
+            let voice = voices.entry(peer_id.to_string()).or_default();
+            let r = match &mut voice.resampler {
+                Some(r) if r.matches(sample_rate, channels) => r,
+                slot => slot.insert(Resampler::new(sample_rate, channels)),
+            };
+            voice.mono.clear();
+            r.push(samples, &mut voice.mono);
+            voice.chunker.push(&voice.mono, now_ms())
+        };
+        self.shared.deliver(Some(peer_id), chunks);
+    }
+
+    fn microphone_live(&self, live: bool) {
+        self.set_mic_live(live);
+    }
+
+    fn microphone_changed(&self, name: Option<String>) {
+        self.set_mic_name(name);
     }
 }
 
@@ -383,12 +350,12 @@ mod tests {
     use super::*;
 
     fn chunk(at_ms: i64) -> (i64, Vec<i16>) {
-        (at_ms, vec![1; crate::pcm::CHUNK])
+        (at_ms, vec![1; kumo_meetings::pcm::CHUNK])
     }
 
     #[tokio::test]
     async fn audio_left_from_before_a_pause_in_polling_is_dropped() {
-        let listener = Listener::new(Handle::current());
+        let listener = Listener::new();
         listener.listen(true);
         listener.shared.deliver(Some("p-anna"), vec![chunk(1_000)]);
         listener.listen(true);
@@ -400,19 +367,19 @@ mod tests {
             .shared
             .polled_ms
             .store(now_ms() - STALE_MS - 1, Ordering::Release);
-        assert_eq!(listener.capturing(), 0);
+        assert_eq!(listener.capturing(0), 0);
         listener.listen(true);
         assert!(listener.take().is_empty(), "stale audio is not handed out");
     }
 
     #[tokio::test]
     async fn not_listening_drops_everything_and_a_microphone_error_is_told_once() {
-        let listener = Listener::new(Handle::current());
+        let listener = Listener::new();
         listener.listen(true);
         listener.shared.deliver(None, vec![chunk(1_000)]);
         listener.listen(false);
         assert!(listener.take().is_empty());
-        assert_eq!(listener.capturing(), 0);
+        assert_eq!(listener.capturing(0), 0);
 
         *listener.shared.error.lock().unwrap() = Some("cannot hear your microphone: x".into());
         assert_eq!(

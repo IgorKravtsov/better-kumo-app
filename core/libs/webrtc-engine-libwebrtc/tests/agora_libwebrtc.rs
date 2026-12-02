@@ -2,15 +2,14 @@
 //! recvonly offer with the gateway's template answer, then the gateway's offers as presenters
 //! publish, unpublish and sections get recycled (also across kinds, as Chrome does). Nothing
 //! connects: the gateway's candidate is a local port nobody listens on.
-#![cfg(feature = "media")]
 
 use agora_audience::caps::audience_capabilities;
 use agora_audience::sdp::{
     Kind, RemoteSdp, RemoteTransport, SsrcSpec, local_opus_stereo, local_transport,
 };
-use kumo_daily::media::{WebRtcEngine, track_kind};
 use serde_json::json;
 use webrtc_engine::{IceConfig, MediaEngine, MediaKind, PeerConnection, SdpType};
+use webrtc_engine_libwebrtc::{WebRtcEngine, track_kind};
 
 async fn renegotiate(pc: &impl PeerConnection, remote: &RemoteSdp, audio_mid: Option<&str>) {
     pc.set_remote_description(SdpType::Offer, remote.to_sdp())

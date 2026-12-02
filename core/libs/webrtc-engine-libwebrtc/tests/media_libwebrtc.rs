@@ -2,7 +2,6 @@
 //! mediasoup port synthesises (send: our answer to its offer; receive: our offers), and give
 //! us remote tracks. Nothing connects (the SFU candidates are fake), nothing is captured from
 //! devices (the camera track is fed frames).
-#![cfg(feature = "media")]
 
 mod common;
 
@@ -10,7 +9,6 @@ use std::sync::Mutex;
 
 use common::data;
 use futures_util::future::BoxFuture;
-use kumo_daily::media::WebRtcEngine;
 use libwebrtc::media_stream_track::MediaStreamTrack;
 use mediasoup_client_port::device::{Device, local_rtp_capabilities};
 use mediasoup_client_port::rtp::{DtlsParameters, MediaKind, RtpCapabilities};
@@ -21,6 +19,7 @@ use mediasoup_client_port::transport::{
     TransportOptions,
 };
 use webrtc_engine::{IceConfig, LocalSource, MediaEngine};
+use webrtc_engine_libwebrtc::WebRtcEngine;
 
 #[derive(Default)]
 struct Connects(Mutex<Vec<DtlsParameters>>);
@@ -134,7 +133,7 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
     engine.close_source(&engine.track_id(&camera));
     send.close();
 
-    // The camera as Kumo sends it in a call: three simulcast layers. libwebrtc must take the
+    // A camera in three simulcast layers, as an SFU client sends it. libwebrtc must take the
     // rids into its offer and accept the answer with `a=simulcast:recv r0;r1;r2`.
     let simulcast = engine.open_source(LocalSource::Camera).unwrap();
     let mut send = SendTransport::new(

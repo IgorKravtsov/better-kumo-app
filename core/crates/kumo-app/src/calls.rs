@@ -1,6 +1,6 @@
 //! Calls, as the official app has them: on a Floor you are in its Daily call, and you hear the
 //! people in earshot (your room, or near you outside rooms). `kumo-core`'s call machine (the one
-//! the phones use) runs it; `kumo-daily` is the media, with no browser engine.
+//! the phones use) runs it; `daily-sfu` on `webrtc-engine-libwebrtc` is the media, with no browser engine.
 //!
 //! The office hands out the Floor's Daily credentials in its `room` frame. Being in the call is
 //! visible to colleagues, so it waits for the "Join calls" setting.
@@ -21,6 +21,8 @@ use crate::backend::{Backend, Event};
 
 #[cfg(feature = "calls")]
 mod daily;
+#[cfg(feature = "calls")]
+mod heard;
 
 /// Is Kumo built with calls (the `calls` feature)?
 pub const AVAILABLE: bool = cfg!(feature = "calls");
@@ -39,7 +41,10 @@ pub struct Calls {
     #[cfg(feature = "calls")]
     media: Mutex<Option<Arc<Media>>>,
     #[cfg(feature = "calls")]
-    engine: Mutex<Option<Arc<kumo_daily::media::WebRtcEngine>>>,
+    engine: Mutex<Option<Arc<webrtc_engine_libwebrtc::WebRtcEngine>>>,
+    /// The call's audio for meetings, tapped from the engine.
+    #[cfg(feature = "calls")]
+    heard: Arc<heard::Listener>,
     #[cfg(feature = "calls")]
     camera: Mutex<Option<crate::camera::Capture>>,
     /// The last remote frame shown per tile (and `screen:<peer>`), to skip ones already shown.
@@ -55,7 +60,7 @@ pub struct Calls {
 }
 
 #[cfg(feature = "calls")]
-type Media = daily::DailyMedia<kumo_daily::media::WebRtcEngine>;
+type Media = daily::DailyMedia<webrtc_engine_libwebrtc::WebRtcEngine>;
 
 impl Calls {
     pub fn view(&self) -> CallView {
@@ -145,9 +150,14 @@ impl Calls {
             let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) else {
                 return Vec::new();
             };
-            engine.listen(capture);
-            engine
-                .take_heard()
+            self.heard.listen(capture);
+            if capture {
+                engine.tap_remote_audio();
+            } else {
+                engine.stop_audio_taps();
+            }
+            self.heard
+                .take()
                 .into_iter()
                 .map(|c| crate::meetings::Heard {
                     peer_id: c.peer_id,
@@ -171,7 +181,7 @@ impl Calls {
             .lock()
             .ok()
             .and_then(|e| e.clone())
-            .and_then(|e| e.take_heard_error());
+            .and_then(|_| self.heard.take_error());
         #[cfg(not(feature = "calls"))]
         None
     }
@@ -184,7 +194,7 @@ impl Calls {
             .lock()
             .ok()
             .and_then(|e| e.clone())
-            .map_or(0, |e| e.capturing());
+            .map_or(0, |e| self.heard.capturing(e.audio_taps_running()));
         #[cfg(not(feature = "calls"))]
         0
     }
@@ -201,7 +211,7 @@ impl Calls {
     #[cfg(feature = "calls")]
     pub fn devices(&self, backend: &Arc<Backend>) -> (Vec<String>, Vec<String>) {
         let engine = self.engine(backend);
-        let names = |list: Vec<kumo_daily::media::AudioDevice>| {
+        let names = |list: Vec<webrtc_engine_libwebrtc::AudioDevice>| {
             list.into_iter().map(|d| d.name).collect::<Vec<_>>()
         };
         (
@@ -237,10 +247,14 @@ impl Calls {
 
     /// libwebrtc's engine, made on first use (it costs memory, so not before calls are on).
     #[cfg(feature = "calls")]
-    fn engine(&self, backend: &Arc<Backend>) -> Arc<kumo_daily::media::WebRtcEngine> {
+    fn engine(&self, backend: &Arc<Backend>) -> Arc<webrtc_engine_libwebrtc::WebRtcEngine> {
         let mut slot = self.engine.lock().expect("engine");
-        slot.get_or_insert_with(|| kumo_daily::media::WebRtcEngine::new(backend.handle()))
-            .clone()
+        slot.get_or_insert_with(|| {
+            let engine = webrtc_engine_libwebrtc::WebRtcEngine::new(backend.handle());
+            engine.set_audio_tap(Some(self.heard.clone()), kumo_meetings::pcm::RATE, 1);
+            engine
+        })
+        .clone()
     }
 
     /// Joins the Floor's call once the office has given its credentials.
@@ -386,12 +400,14 @@ impl Calls {
     pub fn share(&self, backend: &Arc<Backend>, source: Option<ShareSource>) {
         #[cfg(feature = "calls")]
         self.engine(backend).set_screen_choice(match source {
-            Some(s) => kumo_daily::media::ScreenChoice::Source(kumo_daily::media::ScreenSource {
-                window: s.window,
-                id: s.id,
-                title: s.title,
-            }),
-            None => kumo_daily::media::ScreenChoice::System,
+            Some(s) => webrtc_engine_libwebrtc::ScreenChoice::Source(
+                webrtc_engine_libwebrtc::ScreenSource {
+                    window: s.window,
+                    id: s.id,
+                    title: s.title,
+                },
+            ),
+            None => webrtc_engine_libwebrtc::ScreenChoice::System,
         });
         #[cfg(not(feature = "calls"))]
         let _ = (backend, source);

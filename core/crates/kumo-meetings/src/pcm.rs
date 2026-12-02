@@ -1,9 +1,9 @@
 //! Call audio as meetings read it: 16 kHz mono 16-bit PCM in 100 ms chunks, each stamped with
-//! the wall-clock time of its first sample (what Better Kumo's page script hands
-//! `kumo-meetings`).
+//! the wall-clock time of its first sample (what Better Kumo's page script hands the service,
+//! and what Kumo's own calls produce from the WebRTC engine's audio taps).
 
 /// The rate meetings record and transcribe at.
-pub const RATE: u32 = 16_000;
+pub const RATE: u32 = crate::audio::SAMPLE_RATE;
 /// Samples in one chunk: 100 ms.
 pub const CHUNK: usize = RATE as usize / 10;
 

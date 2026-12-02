@@ -1,4 +1,5 @@
-//! The WebRTC engine: LiveKit's `libwebrtc` bindings (Google's libwebrtc, prebuilt).
+//! A [`webrtc_engine::MediaEngine`] on LiveKit's `libwebrtc` bindings (Google's libwebrtc,
+//! prebuilt). One per process: every client on it shares one audio device module.
 //!
 //! - Microphone: a device audio track on libwebrtc's platform audio device module, so capture
 //!   goes through libwebrtc's audio processing (echo cancellation, noise suppression, gain
@@ -10,9 +11,11 @@
 //! - Camera: libwebrtc has no camera capture; the app pushes frames
 //!   ([`WebRtcEngine::push_camera_frame`]).
 //! - Screen: libwebrtc's desktop capturer.
-//! - Meetings: the call's audio as 16 kHz mono PCM while asked ([`WebRtcEngine::listen`]).
+//! - Audio taps: remote audio as PCM while someone asks ([`AudioTap`]).
 
-mod listen;
+mod tap;
+
+pub use tap::AudioTap;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -156,7 +159,7 @@ pub struct WebRtcEngine {
     next_track: std::sync::atomic::AtomicU64,
     remote_video: Mutex<HashMap<(String, String), RemoteVideo>>,
     listener: Mutex<Option<FrameListener>>,
-    heard: listen::Listener,
+    taps: tap::Taps,
     screen_choice: Mutex<ScreenChoice>,
     /// Remote audio tracks by `(peer, media tag)`, to turn people up or down.
     remote_audio: Mutex<HashMap<(String, String), RtcAudioTrack>>,
@@ -168,7 +171,7 @@ pub struct WebRtcEngine {
 struct AudioRules {
     deafened: bool,
     silenced: HashSet<String>,
-    /// Peer id prefixes muted as a group (a Broadcast's volume at 0), whatever the call's
+    /// Peer id prefixes muted as a group (another client's volume at 0), whatever the call's
     /// rules say.
     muted_groups: HashSet<String>,
 }
@@ -206,7 +209,7 @@ impl WebRtcEngine {
             next_track: Default::default(),
             remote_video: Mutex::default(),
             listener: Mutex::default(),
-            heard: listen::Listener::new(runtime.clone()),
+            taps: tap::Taps::new(runtime.clone()),
             screen_choice: Mutex::default(),
             remote_audio: Mutex::default(),
             audio_rules: Mutex::default(),
@@ -245,8 +248,8 @@ impl WebRtcEngine {
         *self.screen_choice.lock().expect("screen choice") = choice;
     }
 
-    /// Hear nobody (`deafened`, the dock's Sound off) or not these people (Daily session
-    /// ids: the camera presenters of a Broadcast, whose voice comes with it). Applies to the
+    /// Hear nobody (`deafened`) or not these peers (`silenced`, by peer id: e.g. people whose
+    /// voice reaches you another way). Applies to the
     /// tracks you are subscribed to now and later.
     pub fn set_audio_rules(&self, deafened: bool, silenced: HashSet<String>) {
         let mut current = self.audio_rules.lock().expect("audio rules");
@@ -263,7 +266,7 @@ impl WebRtcEngine {
     }
 
     /// Mutes or unmutes every remote audio track whose peer id starts with `prefix` (another
-    /// client on this engine, e.g. a Broadcast viewer), on top of [`Self::set_audio_rules`].
+    /// client on this engine, e.g. a second channel's viewer), on top of [`Self::set_audio_rules`].
     pub fn set_group_muted(&self, prefix: &str, muted: bool) {
         let mut current = self.audio_rules.lock().expect("audio rules");
         let mut rules = current.clone();
@@ -305,30 +308,43 @@ impl WebRtcEngine {
             .into_iter()
             .find(|d| d.guid == guid)
             .map(|d| d.name);
-        self.heard.set_mic_name(name);
+        if let Some(tap) = self.taps.tap() {
+            tap.microphone_changed(name);
+        }
         self.factory.set_recording_device_by_guid(guid)
     }
 
-    /// Keeps the call's audio coming as 16 kHz mono PCM ([`Self::take_heard`]): every remote
-    /// person's microphone, and yours while it is on. Call it on every poll; `false`, or no poll
-    /// for five seconds, stops it and frees what was not taken.
-    pub fn listen(&self, on: bool) {
-        self.heard.listen(on);
+    /// Sets who taps remote audio (`None`: nobody), and the format it wants: `sample_rate`
+    /// and `channels` as libwebrtc should deliver them. Stops the taps running now.
+    pub fn set_audio_tap(&self, tap: Option<Arc<dyn AudioTap>>, sample_rate: u32, channels: u16) {
+        let live = self.microphone_live(&self.local.lock().expect("local"));
+        if let Some(tap) = &tap {
+            tap.microphone_live(live);
+        }
+        self.taps.set(tap.map(|t| (t, sample_rate, channels)));
     }
 
-    /// How many voices [`Self::listen`] captures now (remote people and your microphone).
-    pub fn capturing(&self) -> usize {
-        self.heard.capturing()
+    /// Taps every remote audio track the tap wants that no live tap reads yet (taps end by
+    /// themselves once the tap is no longer [`AudioTap::active`]).
+    pub fn tap_remote_audio(&self) {
+        let tracks: Vec<((String, String), RtcAudioTrack)> = self
+            .remote_audio
+            .lock()
+            .map(|t| t.iter().map(|(k, t)| (k.clone(), t.clone())).collect())
+            .unwrap_or_default();
+        for ((peer, tag), track) in tracks {
+            self.taps.start(&peer, &tag, track, false);
+        }
     }
 
-    /// The audio heard since the last call, oldest first.
-    pub fn take_heard(&self) -> Vec<crate::pcm::PcmChunk> {
-        self.heard.take()
+    /// Stops every tap now.
+    pub fn stop_audio_taps(&self) {
+        self.taps.stop();
     }
 
-    /// Why a voice could not be captured since the last call (your microphone did not open).
-    pub fn take_heard_error(&self) -> Option<String> {
-        self.heard.take_error()
+    /// How many remote audio tracks are being tapped now.
+    pub fn audio_taps_running(&self) -> usize {
+        self.taps.live()
     }
 
     pub fn set_playout_device(&self, guid: &str) -> bool {
@@ -373,13 +389,17 @@ impl WebRtcEngine {
         fed
     }
 
-    /// Whether any open microphone track is on, for the meetings tap.
+    fn microphone_live(&self, local: &HashMap<String, LocalTrack>) -> bool {
+        local
+            .values()
+            .any(|t| t.source == LocalSource::Microphone && t.enabled)
+    }
+
+    /// Tells the audio tap whether any open microphone track is on.
     fn sync_mic_live(&self, local: &HashMap<String, LocalTrack>) {
-        self.heard.set_mic_live(
-            local
-                .values()
-                .any(|t| t.source == LocalSource::Microphone && t.enabled),
-        );
+        if let Some(tap) = self.taps.tap() {
+            tap.microphone_live(self.microphone_live(local));
+        }
     }
 
     fn open_screen(&self) -> Result<LocalTrack> {
@@ -416,7 +436,7 @@ impl WebRtcEngine {
         let stop = Arc::new(AtomicBool::new(false));
         let (frame_source, stop_flag) = (source.clone(), stop.clone());
         std::thread::Builder::new()
-            .name("kumo-screen-capture".into())
+            .name("webrtc-screen-capture".into())
             .spawn(move || {
                 let target = frame_source.clone();
                 capturer.start_capture(picked, move |frame| {
@@ -640,7 +660,7 @@ impl MediaEngine for WebRtcEngine {
     }
 
     fn remote_track_added(&self, peer_id: &str, media_tag: &str, track: MediaStreamTrack) {
-        // Remote audio plays through the audio device module by itself; meetings may listen.
+        // Remote audio plays through the audio device module by itself; a tap may read it.
         let video = match track {
             MediaStreamTrack::Video(video) => video,
             MediaStreamTrack::Audio(audio) => {
@@ -654,9 +674,7 @@ impl MediaEngine for WebRtcEngine {
                     .lock()
                     .expect("remote audio")
                     .insert((peer_id.to_string(), media_tag.to_string()), audio.clone());
-                if media_tag == "cam-audio" {
-                    self.heard.remote_added(peer_id, audio);
-                }
+                self.taps.start(peer_id, media_tag, audio, true);
                 return;
             }
         };
@@ -692,9 +710,7 @@ impl MediaEngine for WebRtcEngine {
             .lock()
             .expect("remote audio")
             .remove(&(peer_id.to_string(), media_tag.to_string()));
-        if media_tag == "cam-audio" {
-            self.heard.remote_removed(peer_id);
-        }
+        self.taps.remove(peer_id, media_tag);
         if let Some(v) = self
             .remote_video
             .lock()
