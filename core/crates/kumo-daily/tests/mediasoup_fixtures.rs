@@ -154,8 +154,8 @@ async fn matches_mediasoup_client() {
         serde_json::from_value(input["cameraEncodings"].clone()).unwrap();
     assert_eq!(
         layers,
-        kumo_daily::call::camera_encodings(),
-        "kumo-daily's camera layers are the fixture's"
+        common::simulcast_layers(),
+        "the simulcast layers are the fixture's"
     );
     let p = send
         .produce(

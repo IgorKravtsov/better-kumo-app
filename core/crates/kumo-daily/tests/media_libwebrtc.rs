@@ -143,7 +143,7 @@ async fn libwebrtc_accepts_the_synthesised_sdp() {
         engine.create_peer_connection(&ice).unwrap(),
         "stream-1",
     );
-    let layers = kumo_daily::call::camera_encodings();
+    let layers = common::simulcast_layers();
     let produced_simulcast = send
         .produce(
             &mut device,

@@ -103,7 +103,17 @@ pub trait PeerConnection: Send + Sync {
     }
 }
 
-pub use kumo_core::call::PacketCounts;
+/// Cumulative RTP counters of a connection (WebRTC's `inbound-rtp`, `outbound-rtp` and
+/// `remote-inbound-rtp` stats summed over its streams).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PacketCounts {
+    pub received: u64,
+    /// Lost on the way to us (may go negative with duplicates, as in WebRTC).
+    pub lost: i64,
+    pub sent: u64,
+    /// Lost on the way from us, as the far end reports it.
+    pub remote_lost: i64,
+}
 
 /// `connect-transport`: sends our DTLS parameters to the SFU.
 pub trait Connector: Send + Sync {

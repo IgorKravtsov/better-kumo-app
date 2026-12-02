@@ -131,3 +131,21 @@ impl PeerConnection for FakePc {
         })
     }
 }
+
+/// Three simulcast layers (low→high), as a room's simulcast settings give them; the same as
+/// `cameraEncodings` in `data/mediasoup-inputs.json`.
+pub fn simulcast_layers() -> Vec<RtpEncodingParameters> {
+    [
+        (90_000, 3.0, 15.0),
+        (340_000, 2.0, 24.0),
+        (680_000, 1.0, 30.0),
+    ]
+    .into_iter()
+    .map(|(bitrate, down, fps)| RtpEncodingParameters {
+        max_bitrate: Some(bitrate),
+        scale_resolution_down_by: Some(down),
+        max_framerate: Some(fps),
+        ..Default::default()
+    })
+    .collect()
+}

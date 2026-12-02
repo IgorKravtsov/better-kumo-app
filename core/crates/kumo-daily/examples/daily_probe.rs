@@ -46,6 +46,8 @@ async fn main() {
         mic: false,
         camera: false,
         lookup_base: None,
+        camera_encodings: None,
+        stats_every: Duration::from_secs(2),
     };
     let (call, mut events) =
         match DailyCall::join(options, None::<Arc<NoMedia>>, reqwest::Client::new()).await {

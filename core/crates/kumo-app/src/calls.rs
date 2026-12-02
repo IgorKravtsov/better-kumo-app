@@ -19,6 +19,9 @@ use kumo_core::space::SpaceState;
 
 use crate::backend::{Backend, Event};
 
+#[cfg(feature = "calls")]
+mod daily;
+
 /// Is Kumo built with calls (the `calls` feature)?
 pub const AVAILABLE: bool = cfg!(feature = "calls");
 
@@ -52,7 +55,7 @@ pub struct Calls {
 }
 
 #[cfg(feature = "calls")]
-type Media = kumo_daily::port::DailyMedia<kumo_daily::media::WebRtcEngine>;
+type Media = daily::DailyMedia<kumo_daily::media::WebRtcEngine>;
 
 impl Calls {
     pub fn view(&self) -> CallView {
@@ -254,7 +257,7 @@ impl Calls {
         };
         let media = media
             .get_or_insert_with(|| {
-                let media = kumo_daily::port::DailyMedia::new(
+                let media = daily::DailyMedia::new(
                     backend.handle(),
                     backend.http.clone(),
                     Some(self.engine(backend)),

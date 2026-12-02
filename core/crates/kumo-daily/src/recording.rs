@@ -6,7 +6,7 @@
 //! records, `stop-cloud-recording {instanceId}` when it stopped, and
 //! `cloud-recording-error {errorMsg, instanceId, recordingId}`. Whether a token may record is
 //! Daily's (`enable_recording` on the room or token); Kumospace's web client registers the
-//! recording with its own API afterwards (`kumo_core::recording`).
+//! recording with its own API afterwards.
 
 use serde_json::{Value, json};
 
@@ -64,10 +64,10 @@ pub fn parse(data: &Value) -> Option<RecordingEvent> {
     }
 }
 
-/// `start-cloud-recording`'s data: Kumospace's settings (`kumo_core::recording`) with the
-/// meeting token.
-pub fn start_request(join_token: &str, instance_id: &str, session_ids: &[String]) -> Value {
-    let mut body = kumo_core::recording::start_settings(instance_id, session_ids, false);
+/// `start-cloud-recording`'s data: the caller's settings (size, fps, layout, `instanceId`)
+/// with the meeting token.
+pub fn start_request(join_token: &str, settings: Value) -> Value {
+    let mut body = settings;
     body["joinToken"] = json!(join_token);
     body
 }
@@ -110,7 +110,9 @@ mod tests {
 
     #[test]
     fn requests_match_daily_js() {
-        let r = start_request("tok", "i1", &["s1".into()]);
+        let settings = json!({"width": 1920, "instanceId": "i1",
+            "layout": {"participants": {"video": ["s1"]}}});
+        let r = start_request("tok", settings);
         assert_eq!(r["joinToken"], "tok");
         assert_eq!(r["instanceId"], "i1");
         assert_eq!(r["width"], 1920);

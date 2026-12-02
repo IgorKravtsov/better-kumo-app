@@ -4042,7 +4042,6 @@ dependencies = [
  "cpal",
  "futures-util",
  "indexmap",
- "kumo-core",
  "libwebrtc",
  "reqwest 0.13.5",
  "serde",

@@ -2,15 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use kumo_core::call::MediaParticipant;
-
-use crate::signal::proto::{Presence, TrackUpdate, tags};
+use crate::signal::proto::{Presence, TrackUpdate};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Participant {
     /// Daily session id (`peerId`).
     pub id: String,
-    /// For Kumospace, the census key (the per-session entity id).
+    /// The `user_id` the participant joined with (from the meeting token).
     pub user_id: Option<String>,
     pub name: Option<String>,
     pub is_local: bool,
@@ -24,18 +22,6 @@ pub struct Participant {
 impl Participant {
     pub fn has_track(&self, tag: &str) -> bool {
         self.tracks.iter().any(|t| t == tag)
-    }
-
-    pub fn to_media(&self) -> MediaParticipant {
-        MediaParticipant {
-            id: self.id.clone(),
-            user_id: self.user_id.clone(),
-            user_name: self.name.clone(),
-            is_local: self.is_local,
-            mic_on: self.audio_on,
-            has_camera: self.video_on,
-            has_screen: self.screen_on || self.has_track(tags::SCREEN_VIDEO),
-        }
     }
 }
 
@@ -128,10 +114,6 @@ impl Roster {
             .collect()
     }
 
-    pub fn media_participants(&self) -> Vec<MediaParticipant> {
-        self.snapshot().iter().map(Participant::to_media).collect()
-    }
-
     /// Everyone in the call is exactly `presences` (a rejoin's `sig-ack`): whoever left while
     /// we were away is gone, and track lists wait for the SFU to send them again.
     pub fn replace_remote<'a>(
@@ -175,11 +157,11 @@ mod tests {
         .unwrap();
         assert!(r.apply_presence("p1", Some(&p)));
         assert!(!r.apply_presence("p1", Some(&p)));
-        let m = r.media_participants();
+        let m = r.snapshot();
         assert_eq!(m.len(), 2);
         assert!(m[0].is_local);
         assert_eq!(m[1].user_id.as_deref(), Some("e2"));
-        assert!(m[1].mic_on && !m[1].has_camera && m[1].has_screen);
+        assert!(m[1].audio_on && !m[1].video_on && m[1].has_track("screen-video"));
         let mut peers = BTreeMap::new();
         peers.insert("p1".to_string(), vec![]);
         assert!(r.apply_tracks(&TrackUpdate::Peers(peers)));

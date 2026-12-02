@@ -18,7 +18,6 @@ pub mod h264;
 pub mod media;
 pub mod ortc;
 pub mod pcm;
-pub mod port;
 pub mod recording;
 pub mod room;
 pub mod roster;

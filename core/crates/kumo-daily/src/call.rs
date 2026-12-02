@@ -8,9 +8,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use kumo_core::call::{NETWORK_SAMPLE_EVERY, NetworkMeter, NetworkQuality, PacketCounts};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -23,8 +23,8 @@ use crate::sdp::remote::CodecOptions;
 use crate::signal::proto::{self, soup, tags};
 use crate::signal::{SignalClient, SignalConfig, SignalError, SignalEvent};
 use crate::transport::{
-    Connector, ConsumerParameters, PeerConnection, ProduceOptions, RecvTransport, SendTransport,
-    TransportError, TransportOptions,
+    Connector, ConsumerParameters, PacketCounts, PeerConnection, ProduceOptions, RecvTransport,
+    SendTransport, TransportError, TransportOptions,
 };
 
 /// A local media source.
@@ -65,30 +65,6 @@ impl LocalSource {
             LocalSource::Screen => CodecOptions::default(),
         }
     }
-
-    /// daily-js's `getEncodings`: the camera is sent as simulcast (see [`camera_encodings`]);
-    /// audio and the screen as one encoding read from the SDP.
-    fn encodings(self) -> Option<Vec<RtpEncodingParameters>> {
-        (self == LocalSource::Camera).then(camera_encodings)
-    }
-}
-
-/// Kumospace's `daily_simulcast` send settings (low→high), all three sent as the web client
-/// does at `maxQuality: high`.
-pub fn camera_encodings() -> Vec<RtpEncodingParameters> {
-    [
-        (90_000, 3.0, 15.0),
-        (340_000, 2.0, 24.0),
-        (680_000, 1.0, 30.0),
-    ]
-    .into_iter()
-    .map(|(bitrate, down, fps)| RtpEncodingParameters {
-        max_bitrate: Some(bitrate),
-        scale_resolution_down_by: Some(down),
-        max_framerate: Some(fps),
-        ..Default::default()
-    })
-    .collect()
 }
 
 /// Media tags we consume from others.
@@ -227,7 +203,17 @@ pub struct JoinOptions {
     pub camera: bool,
     /// `https://gs.daily.co` unless testing.
     pub lookup_base: Option<String>,
+    /// daily-js's `getEncodings`: the camera's simulcast layers (low→high), as the room's
+    /// simulcast settings give them; `None` sends one encoding read from the SDP, as audio and
+    /// the screen are always sent.
+    pub camera_encodings: Option<Vec<RtpEncodingParameters>>,
+    /// How often the transports' counters are read ([`CallEvent::Stats`]).
+    pub stats_every: Duration,
 }
+
+/// Builds `start-cloud-recording`'s settings (size, fps, layout, `instanceId`, …) for the Daily
+/// session ids to record; the call adds the meeting token.
+pub type RecordingSettings = Box<dyn FnOnce(&[String]) -> Value + Send>;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{code}: {message}")]
@@ -272,8 +258,12 @@ pub enum CallEvent {
     },
     Reconnecting,
     Reconnected,
-    /// Your connection's quality changed (sampled every 2 s from the transports' stats).
-    Network(kumo_core::call::NetworkQuality),
+    /// The transports' RTP counters, read every [`JoinOptions::stats_every`]: cumulative since
+    /// `transports` were made (it grows each time the call makes new ones, which count from zero).
+    Stats {
+        counts: PacketCounts,
+        transports: u64,
+    },
     /// A cloud recording started, stopped or failed (anyone's).
     Recording(crate::recording::RecordingEvent),
     /// A non-fatal problem (a track could not be sent or received).
@@ -288,7 +278,7 @@ enum Command {
     SetInputs { mic: bool, camera: bool },
     SetScreen(bool),
     Subscribe(Vec<String>),
-    StartRecording(String),
+    StartRecording(String, RecordingSettings),
     StopRecording(String),
     Leave,
 }
@@ -381,11 +371,11 @@ impl DailyCall {
             sig_authz: info.sig_authz.clone().unwrap_or_default(),
             sfu: None,
             events,
-            meter: NetworkMeter::new(),
-            network: None,
+            transports: 0,
+            camera_encodings: options.camera_encodings.clone(),
             join_token: options.token.clone(),
         };
-        tokio::spawn(task.run(signal_events, commands_rx));
+        tokio::spawn(task.run(options.stats_every, signal_events, commands_rx));
         Ok((
             Self {
                 commands,
@@ -413,9 +403,12 @@ impl DailyCall {
         let _ = self.commands.send(Command::Subscribe(participant_ids));
     }
 
-    /// Starts a cloud recording of you and the people you hear, under `instance_id`.
-    pub fn start_recording(&self, instance_id: String) {
-        let _ = self.commands.send(Command::StartRecording(instance_id));
+    /// Starts a cloud recording of you and the people you hear, under `instance_id`, with the
+    /// settings `settings` makes for their session ids.
+    pub fn start_recording(&self, instance_id: String, settings: RecordingSettings) {
+        let _ = self
+            .commands
+            .send(Command::StartRecording(instance_id, settings));
     }
 
     pub fn stop_recording(&self, instance_id: String) {
@@ -503,8 +496,9 @@ struct CallTask<E: MediaEngine> {
     sig_authz: String,
     sfu: Option<Sfu<E::Pc>>,
     events: mpsc::UnboundedSender<CallEvent>,
-    meter: NetworkMeter,
-    network: Option<NetworkQuality>,
+    /// Sets of transports made so far (see [`CallEvent::Stats`]).
+    transports: u64,
+    camera_encodings: Option<Vec<RtpEncodingParameters>>,
     /// The meeting token, for `start-cloud-recording`.
     join_token: String,
 }
@@ -565,13 +559,12 @@ impl From<SignalError> for JoinFailure {
 impl<E: MediaEngine> CallTask<E> {
     async fn run(
         mut self,
+        stats_every: Duration,
         mut signal_events: mpsc::UnboundedReceiver<SignalEvent>,
         mut commands: mpsc::UnboundedReceiver<Command>,
     ) {
-        let mut stats = tokio::time::interval_at(
-            tokio::time::Instant::now() + NETWORK_SAMPLE_EVERY,
-            NETWORK_SAMPLE_EVERY,
-        );
+        let mut stats =
+            tokio::time::interval_at(tokio::time::Instant::now() + stats_every, stats_every);
         stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut sfu_retry = SfuRetry::default();
         let reason = loop {
@@ -593,7 +586,9 @@ impl<E: MediaEngine> CallTask<E> {
                         self.wanted = ids.into_iter().collect();
                         self.sync_consumers().await;
                     }
-                    Some(Command::StartRecording(instance)) => self.start_recording(&instance).await,
+                    Some(Command::StartRecording(instance, settings)) => {
+                        self.start_recording(&instance, settings).await
+                    }
                     Some(Command::StopRecording(instance)) => {
                         if let Err(e) = self
                             .request(
@@ -691,7 +686,7 @@ impl<E: MediaEngine> CallTask<E> {
 
     /// `start-cloud-recording` for you and everyone you receive (the web client records the
     /// people in earshot, by Daily session id).
-    async fn start_recording(&mut self, instance: &str) {
+    async fn start_recording(&mut self, instance: &str, settings: RecordingSettings) {
         let mut ids = vec![self.roster.local().id.clone()];
         ids.extend(
             self.wanted
@@ -699,7 +694,7 @@ impl<E: MediaEngine> CallTask<E> {
                 .filter(|id| self.roster.get(id).is_some())
                 .cloned(),
         );
-        let body = crate::recording::start_request(&self.join_token, instance, &ids);
+        let body = crate::recording::start_request(&self.join_token, settings(&ids));
         if let Err(e) = self
             .request(crate::recording::START_CLOUD_RECORDING, body)
             .await
@@ -713,7 +708,7 @@ impl<E: MediaEngine> CallTask<E> {
         }
     }
 
-    /// Reads the transports' counters and reports the quality when it changes.
+    /// Reads the transports' counters.
     async fn sample_network(&mut self) {
         let Some(sfu) = &self.sfu else {
             return;
@@ -730,16 +725,16 @@ impl<E: MediaEngine> CallTask<E> {
             return;
         }
         let (send, recv) = (send.unwrap_or_default(), recv.unwrap_or_default());
-        let quality = self.meter.sample(PacketCounts {
+        let counts = PacketCounts {
             received: send.received + recv.received,
             lost: send.lost + recv.lost,
             sent: send.sent + recv.sent,
             remote_lost: send.remote_lost + recv.remote_lost,
+        };
+        let _ = self.events.send(CallEvent::Stats {
+            counts,
+            transports: self.transports,
         });
-        if self.network != Some(quality) {
-            self.network = Some(quality);
-            let _ = self.events.send(CallEvent::Network(quality));
-        }
     }
 
     fn emit_participants(&self) {
@@ -855,7 +850,7 @@ impl<E: MediaEngine> CallTask<E> {
 
     fn close_sfu(&mut self) {
         // New transports count from zero.
-        self.meter = NetworkMeter::new();
+        self.transports += 1;
         if let Some(sfu) = self.sfu.take() {
             if let Some(engine) = &self.engine {
                 for (peer, tag) in sfu.consumers.keys() {
@@ -1030,7 +1025,9 @@ impl<E: MediaEngine> CallTask<E> {
                     track,
                     track_id,
                     kind: source.kind(),
-                    encodings: source.encodings(),
+                    encodings: (source == LocalSource::Camera)
+                        .then(|| self.camera_encodings.clone())
+                        .flatten(),
                     codec_options: Some(source.codec_options()),
                     codec: None,
                 },

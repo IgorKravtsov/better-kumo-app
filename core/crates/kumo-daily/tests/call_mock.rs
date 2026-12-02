@@ -300,6 +300,8 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
         mic: true,
         camera: false,
         lookup_base: Some(lookup_base),
+        camera_encodings: None,
+        stats_every: Duration::from_secs(2),
     };
     let (call, mut events) = DailyCall::join(options, Some(engine.clone()), reqwest::Client::new())
         .await
@@ -369,10 +371,11 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
         "cons-p1"
     );
 
-    // Two seconds in, the transports' stats are read: a clean line is good.
-    expect_event(&mut events, |e| {
-        matches!(e, CallEvent::Network(kumo_core::call::NetworkQuality::Good))
-    })
+    // Two seconds in, the transports' stats are read.
+    expect_event(
+        &mut events,
+        |e| matches!(e, CallEvent::Stats { counts, transports: 0 } if counts.received > 0),
+    )
     .await;
 
     // Mute: the producer is paused, not closed.
@@ -387,7 +390,13 @@ async fn joins_publishes_subscribes_by_earshot_and_leaves() {
     );
 
     // A cloud recording of you and the people you hear.
-    call.start_recording("inst-1".into());
+    call.start_recording(
+        "inst-1".into(),
+        Box::new(|ids: &[String]| {
+            json!({"width": 1920, "instanceId": "inst-1",
+                "layout": {"participants": {"video": ids}}})
+        }),
+    );
     let start = expect_msg(&mut seen, "start-cloud-recording").await;
     assert_eq!(start["msgData"]["instanceId"], "inst-1");
     assert_eq!(start["msgData"]["joinToken"], "token");
@@ -463,6 +472,8 @@ async fn start(script: Script) -> Harness {
         mic: true,
         camera: false,
         lookup_base: Some(lookup_base),
+        camera_encodings: None,
+        stats_every: Duration::from_secs(2),
     };
     let (call, events) = DailyCall::join(options, Some(engine.clone()), reqwest::Client::new())
         .await
