@@ -8,6 +8,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+cdp-client = { path = "libs/cdp-client", version = "0.1.0" }
 firebase-auth-client = { path = "libs/firebase-auth-client", version = "0.1.0" }
 kumo-core = { path = "crates/kumo-core" }
 kumo-devtools = { path = "crates/kumo-devtools" }

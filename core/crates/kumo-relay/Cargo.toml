@@ -17,6 +17,7 @@ qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 kumo-core.workspace = true
 kumo-devtools.workspace = true
+cdp-client.workspace = true
 kumo-meetings = { path = "../kumo-meetings" }
 open = "5.4.5"
 regex = "1.13.2"
