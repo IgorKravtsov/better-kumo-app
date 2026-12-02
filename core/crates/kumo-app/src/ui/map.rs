@@ -13,7 +13,7 @@ use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Action, Cache, Fill, Frame, Geometry, Path, Stroke, Text};
 use iced::widget::image::FilterMethod;
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, alignment, color};
-use kumo_core::space::{Avatar, FloorMap, Fog, Furniture};
+use kumo_core::space::{Avatar, Drink, FloorMap, Fog, Furniture};
 
 use crate::build::{MapAction, Tab};
 
@@ -193,6 +193,8 @@ pub enum MapEvent {
     },
     /// A click on interactive furniture.
     Furniture(String),
+    /// A click on the drink in your hand: a sip.
+    Drink,
     /// Build mode.
     Build(MapAction),
 }
@@ -434,6 +436,8 @@ pub struct FloorView<'a> {
     pub show_rooms: bool,
     /// Where you are walking, and how long ago you clicked (for the ripple).
     pub walk_target: Option<(Point, f32)>,
+    /// When people last sipped, by census key (see [`SIP`]).
+    pub sips: &'a HashMap<String, Instant>,
     /// Off: one click walks (the official app's "double-click to move" setting).
     pub double_click_to_walk: bool,
     pub layer: Layer,
@@ -492,6 +496,20 @@ impl<'a> FloorView<'a> {
             .map(|(a, p)| (a, p.distance(world)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(a, _)| a)
+    }
+
+    /// Over the drink in your hand, which a click sips (only yours: the web client's
+    /// `isConsumable`).
+    fn my_drink_under(&self, size: Size, screen: Point) -> bool {
+        let Some(me) = self.map.me().filter(|m| m.drink.is_some()) else {
+            return false;
+        };
+        let d = avatar_side(self.camera.zoom);
+        if d < DRINK_MIN_AVATAR {
+            return false;
+        }
+        let (at, r) = drink_spot(self.camera.to_screen(size, self.position(me)), d);
+        at.distance(screen) <= r
     }
 
     fn door_under(&self, size: Size, screen: Point) -> Option<(String, String)> {
@@ -1315,6 +1333,16 @@ impl<'a> FloorView<'a> {
             if let Some(e) = &a.emoji {
                 badge(frame, top_left, e);
             }
+            if let Some(drink) = &a.drink
+                && d >= DRINK_MIN_AVATAR
+            {
+                let sip = self
+                    .sips
+                    .get(&a.id)
+                    .map(|at| at.elapsed().as_secs_f32() / SIP.as_secs_f32())
+                    .filter(|p| *p < 1.0);
+                draw_drink(frame, center, d, drink, sip);
+            }
             let highlighted = self.selected == Some(a.id.as_str());
             // Your sessions on other devices have their name plate like everyone else; this
             // one says "You".
@@ -1680,6 +1708,85 @@ fn badge(frame: &mut Frame, at: Point, emoji: &str) {
     });
 }
 
+/// How long a sip or bite takes on screen: the drink goes to the mouth and back.
+pub const SIP: Duration = Duration::from_millis(900);
+/// Below this avatar side the drink is not drawn.
+const DRINK_MIN_AVATAR: f32 = 24.0;
+
+/// Whether `now` is a sip or bite of `before`, or a drink just taken from a tray.
+pub fn sipped(before: Option<&Drink>, now: &Drink) -> bool {
+    before.is_none_or(|b| b.kind != now.kind || now.remaining < b.remaining - 1e-4)
+}
+
+/// The emoji Kumo draws for a drink or food; the web client has a drawing of each
+/// (`SharedSettingsModal`). `None` for one it does not know either.
+pub fn drink_glyph(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "beer" => "🍺",
+        "boba" => "🧋",
+        "champagne" => "🥂",
+        "coffee" => "\u{2615}\u{fe0f}",
+        "cola" => "🥤",
+        "juice" => "🧃",
+        "margarita" => "🍸",
+        "redWine" => "🍷",
+        "water" => "💧",
+        "whiskey" => "🥃",
+        k if k.starts_with("cookie") => "🍪",
+        k if k.starts_with("cupcake") => "🧁",
+        k if k.starts_with("donut") => "🍩",
+        k if k.ends_with("Pizza") => "🍕",
+        _ => return None,
+    })
+}
+
+/// Where the drink sits beside an avatar of side `d`, and its radius: over the avatar's
+/// bottom left corner, as the web client places it (`left: -5px; bottom: 18px`, shifted a
+/// quarter of its width out, on the 160 px avatar).
+pub fn drink_spot(center: Point, d: f32) -> (Point, f32) {
+    let u = d / AVATAR_SIZE;
+    (
+        Point::new(center.x - 77.0 * u, center.y + 46.0 * u),
+        (22.0 * u).max(7.0),
+    )
+}
+
+/// The drink in someone's hand: the item on a plate, ringed by what is left of it. `sip` is
+/// the progress of a sip (0 to 1), which lifts it to the mouth and back.
+fn draw_drink(frame: &mut Frame, center: Point, d: f32, drink: &Drink, sip: Option<f32>) {
+    let Some(glyph) = drink_glyph(&drink.kind) else {
+        return;
+    };
+    let (mut at, r) = drink_spot(center, d);
+    let lift = sip.map_or(0.0, |p| (std::f32::consts::PI * p.clamp(0.0, 1.0)).sin());
+    at.x += 0.22 * d * lift;
+    at.y -= 0.18 * d * lift;
+    let t = theme::t();
+    let ring = Stroke::default().with_width((r * 0.16).max(1.5));
+    frame.fill(&Path::circle(at, r), t.floating);
+    frame.stroke(&Path::circle(at, r), ring.with_color(t.border));
+    if drink.remaining > 0.0 {
+        let start = -std::f32::consts::FRAC_PI_2;
+        let arc = canvas::path::Arc {
+            center: at,
+            radius: r,
+            start_angle: iced::Radians(start),
+            end_angle: iced::Radians(start + std::f32::consts::TAU * drink.remaining),
+        };
+        frame.stroke(&Path::new(|p| p.arc(arc)), ring.with_color(t.primary));
+    }
+    frame.fill_text(Text {
+        content: glyph.to_string(),
+        position: at,
+        size: (r * 1.15 * (1.0 + 0.15 * lift)).into(),
+        // Colour emoji ignore it; a glyph a text font draws instead stays readable on the plate.
+        color: t.foreground,
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
+}
+
 pub fn initials(name: &str) -> String {
     let mut out: String = name
         .split_whitespace()
@@ -1780,6 +1887,10 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                     return Some(Action::capture());
                 }
                 let at = cursor.position_in(bounds).unwrap_or(pressed);
+                if self.my_drink_under(size, at) {
+                    state.last_click = None;
+                    return Some(Action::publish(MapEvent::Drink).and_capture());
+                }
                 if let Some(a) = self.avatar_under(size, at) {
                     state.last_click = None;
                     return Some(Action::publish(MapEvent::Person(a.id.clone())).and_capture());
@@ -1900,6 +2011,7 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
             };
         }
         match cursor.position_in(bounds) {
+            Some(p) if self.my_drink_under(bounds.size(), p) => mouse::Interaction::Pointer,
             Some(p) if self.avatar_under(bounds.size(), p).is_some() => mouse::Interaction::Pointer,
             Some(_) if state.hovered_door.is_some() => mouse::Interaction::Pointer,
             Some(_) if state.hovered_furniture.is_some() => mouse::Interaction::Pointer,
@@ -2137,5 +2249,65 @@ mod tests {
         assert_eq!(initials("amy pond"), "AP");
         assert_eq!(initials("Ігор Кравцов"), "ІК");
         assert_eq!(initials(""), "?");
+    }
+
+    #[test]
+    fn a_sip_is_less_left_or_a_new_drink() {
+        let drink = |kind: &str, remaining: f32| Drink {
+            kind: kind.into(),
+            remaining,
+        };
+        assert!(sipped(None, &drink("coffee", 1.0)), "just taken");
+        assert!(sipped(Some(&drink("coffee", 1.0)), &drink("coffee", 0.8)));
+        assert!(sipped(Some(&drink("coffee", 0.4)), &drink("beer", 1.0)));
+        assert!(!sipped(Some(&drink("coffee", 0.8)), &drink("coffee", 0.8)));
+    }
+
+    #[test]
+    fn every_drink_and_food_of_the_web_client_has_a_glyph() {
+        for kind in [
+            "boba",
+            "beer",
+            "champagne",
+            "coffee",
+            "cola",
+            "cookieMitten",
+            "cookieStar",
+            "cookieTree",
+            "cupcakeBlue",
+            "cupcakeGreen",
+            "cupcakePink",
+            "cupcakeRed",
+            "donutBlue",
+            "donutChocolate",
+            "donutGlazed",
+            "donutStrawberry",
+            "juice",
+            "margarita",
+            "redWine",
+            "water",
+            "whiskey",
+            "hawaiianPizza",
+            "plainPizza",
+            "pepperoniPizza",
+            "supremePizza",
+            "veggiePizza",
+        ] {
+            assert!(drink_glyph(kind).is_some(), "{kind}");
+        }
+        assert_eq!(drink_glyph("tea"), None);
+    }
+
+    #[test]
+    fn the_drink_sits_on_the_bottom_left_corner_and_scales() {
+        let (at, r) = drink_spot(Point::new(0.0, 0.0), AVATAR_SIZE);
+        assert_eq!((at.x, at.y, r), (-77.0, 46.0, 22.0));
+        let (at, r) = drink_spot(Point::new(100.0, 100.0), AVATAR_SIZE / 2.0);
+        assert_eq!((at.x, at.y, r), (100.0 - 38.5, 123.0, 11.0));
+        assert_eq!(
+            drink_spot(Point::ORIGIN, 24.0).1,
+            7.0,
+            "never too small to click"
+        );
     }
 }

@@ -367,10 +367,17 @@ pub enum ClientOp {
     /// Your connection as the call measures it: `good`, `low` or `very-low`
     /// ([`crate::call::NetworkQuality::wire`]); others see it as your `networkThreshold`.
     SetNetworkThreshold(String),
-    /// A click on interactive furniture (every `behavior.type` but `none`, `customImage` and
-    /// `pictureFrame`). The server does the rest: a sound effect plays for the people near it,
-    /// a drink lands in your hand. Too far away it answers `error` `NOT_IN_FURNITURE_RANGE`.
+    /// A click on a sound effect (the server plays it, as `playSound`, to the people near it)
+    /// or on a game. Too far away the server answers `error` `NOT_IN_FURNITURE_RANGE`.
     InteractFurniture(FurnitureRef),
+    /// A click on a drink or food tray: the item now in your hand (one of the tray's
+    /// `allowedDrinks`). Others see it as your entity's `drink`.
+    FillDrink {
+        #[serde(rename = "drinkType")]
+        drink_type: String,
+    },
+    /// A click on the drink in your hand: one sip or bite of it.
+    ConsumeItem,
     /// "Open for everyone nearby": the server sends `openApp {furnitureId}` to the people near
     /// you, whose client opens that furniture's app.
     PushApp(FurnitureRef),
@@ -495,6 +502,10 @@ pub struct Entity {
     /// Whom this person follows: absent leaves it as it was, `null` means nobody.
     #[serde(default, deserialize_with = "present")]
     pub following_user_id: Option<Option<String>>,
+    /// The drink or food in their hand (`{type, remaining}`): absent leaves it as it was,
+    /// `null` means none. Read leniently by [`crate::space::Drink::parse`].
+    #[serde(default, deserialize_with = "present")]
+    pub drink: Option<Option<Value>>,
 }
 
 /// A field that may be absent (`None`), `null` (`Some(None)`) or set.
@@ -760,6 +771,27 @@ mod tests {
                 .unwrap();
         assert_eq!(e.sound_enabled, Some(false));
         assert_eq!(e.network_threshold.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn drink_ops_match_the_web_client() {
+        round_trip(
+            ClientOp::FillDrink {
+                drink_type: "coffee".into(),
+            },
+            r#"{"op":"fillDrink","data":{"drinkType":"coffee"}}"#,
+        );
+        round_trip(ClientOp::ConsumeItem, r#"{"op":"consumeItem"}"#);
+        let e: Entity =
+            serde_json::from_str(r#"{"id":"c1","drink":{"type":"beer","remaining":0.6}}"#).unwrap();
+        assert_eq!(
+            e.drink,
+            Some(Some(serde_json::json!({"type": "beer", "remaining": 0.6})))
+        );
+        let e: Entity = serde_json::from_str(r#"{"id":"c1","drink":null}"#).unwrap();
+        assert_eq!(e.drink, Some(None));
+        let e: Entity = serde_json::from_str(r#"{"id":"c1"}"#).unwrap();
+        assert_eq!(e.drink, None);
     }
 
     fn round_trip(op: ClientOp, frame: &str) {

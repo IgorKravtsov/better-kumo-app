@@ -1171,6 +1171,16 @@ fn sounds_section(app: &App) -> Element<'_, Message> {
             .push(switch(on, key));
         rows.push(setting_row(title, hint, controls));
     }
+    rows.push(setting_row(
+        "Sound effects",
+        "Pets, cars, gongs and other furniture you or people near you click, a drink poured",
+        switch(s.sound_effects, SettingKey::SoundEffects),
+    ));
+    rows.push(setting_row(
+        "Ambient sounds",
+        "Music and ambience of furniture near you, like a campfire",
+        switch(s.ambient_sounds, SettingKey::AmbientSounds),
+    ));
     let rows = vec![expanding(play, s.sounds, rows)];
     section(
         "Sounds",

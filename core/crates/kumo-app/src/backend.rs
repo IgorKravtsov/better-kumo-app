@@ -874,6 +874,9 @@ impl Backend {
             if crate::demo::echo(state, &op) {
                 let _ = self.tx.send(Event::SpaceChanged);
             }
+            for update in crate::demo::reply(state, &op) {
+                let _ = self.tx.send(Event::Space(update));
+            }
             return;
         }
         if let Ok(space) = self.space.lock()

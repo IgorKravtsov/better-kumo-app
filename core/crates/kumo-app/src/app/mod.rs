@@ -111,6 +111,8 @@ pub struct App {
     pub update: crate::updater::UpdateState,
     /// How this copy of Kumo gets a newer version.
     pub update_way: crate::updater::Way,
+    /// Furniture sound effects and the music near you.
+    furniture_audio: sounds::FurnitureAudio,
 }
 
 impl App {
@@ -148,6 +150,7 @@ impl App {
             idle: Default::default(),
             update: Default::default(),
             update_way: crate::updater::Install::current().way(),
+            furniture_audio: Default::default(),
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
@@ -275,7 +278,11 @@ impl App {
             | Message::PickSpace(..)
             | Message::SwitchSpace
             | Message::SignOut
-            | Message::SignedOut) => self.on_session_msg(msg),
+            | Message::SignedOut) => {
+                let task = self.on_session_msg(msg);
+                // Leaving the office (signing out, another space) stops its music.
+                Task::batch([task, self.sync_ambience()])
+            }
             Message::Build(msg) => {
                 let task = self.update_build(msg);
                 Task::batch([task, self.want_office_images()])
@@ -284,6 +291,7 @@ impl App {
                 self.image_loaded(key, result);
                 Task::none()
             }
+            Message::AudioFetched(url, result) => self.audio_fetched(url, result),
             Message::GifTick => self.gif_tick(),
             msg @ (Message::Look(..)
             | Message::LookSettled(..)

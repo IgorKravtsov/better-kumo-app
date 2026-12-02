@@ -125,14 +125,18 @@ fn builtin(name: &str) -> Value {
         "usersMap.json" => {
             let mut me = person(SELF_ID, "You", 1200, 800, None, "available");
             me["self"] = json!(true);
+            let mut eve = person("eve", "Eve Moss", 1150, 1250, Some("lounge"), "available");
+            eve["drink"] = json!({"type": "pepperoniPizza", "remaining": 0.6});
+            let mut finn = person("finn", "Finn Hale", 1700, 850, None, "available");
+            finn["drink"] = json!({"type": "coffee", "remaining": 1});
             let people = [
                 me,
                 person("amy", "Amy Lee", 400, 350, Some("rose"), "available"),
                 person("bob", "Bob Stone", 520, 380, Some("rose"), "available"),
                 person("cleo", "Cleo Park", 1150, 350, Some("oak"), "focusing"),
                 person("dan", "Dan Ruiz", 1800, 400, Some("pine"), "away"),
-                person("eve", "Eve Moss", 1150, 1250, Some("lounge"), "available"),
-                person("finn", "Finn Hale", 1700, 850, None, "available"),
+                eve,
+                finn,
             ];
             Value::Object(
                 people
@@ -141,12 +145,85 @@ fn builtin(name: &str) -> Value {
                     .collect(),
             )
         }
-        "furniture.json" => json!({"gif-picture": {
-            "id": "gif-picture", "title": "Picture", "x": 1380, "y": 700, "width": 240,
-            "height": 30, "imgWidth": 240, "imgHeight": 180, "elevation": 0,
-            "imageUrl": PICTURE_GIF,
-            "behavior": {"type": "customImage", "data": {"imageUrl": PICTURE_GIF}}
-        }}),
+        // Things to click and hear, with the official app's pictures and sounds (fetched from
+        // Kumospace's public asset host like any Floor's).
+        "furniture.json" => {
+            let item = |id: &str,
+                        title: &str,
+                        x: i32,
+                        y: i32,
+                        size: (i32, i32, i32),
+                        image: &str,
+                        behavior: Value| {
+                json!({"id": id, "title": title, "x": x, "y": y, "width": size.0,
+                    "height": size.1, "imgWidth": size.2, "imgHeight": size.2, "elevation": 7,
+                    "imageUrl": format!("https://assets.kumospace.com/furniture/{image}/0.png"),
+                    "behavior": behavior})
+            };
+            let picture = json!({"id": "gif-picture", "title": "Picture", "x": 1380, "y": 700,
+                "width": 240, "height": 30, "imgWidth": 240, "imgHeight": 180, "elevation": 0,
+                "imageUrl": PICTURE_GIF,
+                "behavior": {"type": "customImage", "data": {"imageUrl": PICTURE_GIF}}});
+            let items = [
+                picture,
+                item(
+                    "coffee",
+                    "Coffee Tray",
+                    1380,
+                    720,
+                    (200, 160, 360),
+                    "fun/coffee-tray",
+                    json!({"type": "drink", "data": {"allowedDrinks": ["coffee"]}}),
+                ),
+                item(
+                    "bar",
+                    "Drink Tray",
+                    1020,
+                    720,
+                    (160, 200, 240),
+                    "decor/drink-tray-01",
+                    json!({"type": "drink", "data":
+                        {"allowedDrinks": ["beer", "margarita", "redWine", "whiskey"]}}),
+                ),
+                item(
+                    "snacks",
+                    "Snacks",
+                    1250,
+                    1150,
+                    (160, 200, 240),
+                    "decor/drink-tray-01",
+                    json!({"type": "drink", "data":
+                        {"allowedDrinks": ["pepperoniPizza", "cookieStar", "donutGlazed"]}}),
+                ),
+                item(
+                    "cat",
+                    "Cat",
+                    1200,
+                    560,
+                    (240, 160, 360),
+                    "decor/halloween-2021-cat",
+                    json!({"type": "soundEffect", "data": {"action": "playSound",
+                        "audioRange": "nearby", "url": "https://assets.kumospace.com/audio/cat.mp3"}}),
+                ),
+                item(
+                    "birds",
+                    "Bird Song",
+                    1560,
+                    900,
+                    (80, 120, 160),
+                    "decor/desk-plant-01",
+                    json!({"type": "staticMusic", "data": {"audioRange": "nearby",
+                        "randomizeStart": true,
+                        "url": "https://assets.kumospace.com/audio/ambient_05_birds.mp3"}}),
+                ),
+            ];
+            Value::Object(
+                items
+                    .into_iter()
+                    .map(|f| (f["id"].as_str().unwrap_or_default().to_string(), f))
+                    .collect(),
+            )
+        }
         _ => Value::Null,
     }
 }
@@ -321,6 +398,32 @@ pub fn calendar_events() -> Vec<Value> {
     ]
 }
 
+/// What one sip or bite takes: the web client draws food in six stages (`round((1 −
+/// remaining) · 5)`), so presumably the server takes a fifth.
+const SIP_SIZE: f32 = 0.2;
+
+/// What the server sends back to the demo's user besides the office: a clicked sound effect
+/// plays (`playSound` with its link).
+pub fn reply(state: &SpaceState, op: &ClientOp) -> Vec<kumo_core::space::SpaceUpdate> {
+    let ClientOp::InteractFurniture(r) = op else {
+        return Vec::new();
+    };
+    let Some(f) = state
+        .map
+        .furniture_by_id(&r.furniture_id)
+        .filter(|f| f.behavior == "soundEffect")
+    else {
+        return Vec::new();
+    };
+    match f.data["url"].as_str() {
+        Some(url) => vec![kumo_core::space::SpaceUpdate::Sound {
+            data: json!({"notificationType": "other", "url": url}),
+            sender_name: None,
+        }],
+        None => Vec::new(),
+    }
+}
+
 /// Plays the server's part for what the user does on the demo Floor: Doors open and close,
 /// hands go up, follows start and stop, and walking jumps to the spot. Returns whether the
 /// office changed.
@@ -347,6 +450,30 @@ pub fn echo(state: &mut SpaceState, op: &ClientOp) -> bool {
             .avatars
             .get_mut(&me)
             .map(|a| a.hand_raised = *is_hand_raised)
+            .is_some(),
+        ClientOp::FillDrink { drink_type } => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| {
+                a.drink = Some(kumo_core::space::Drink {
+                    kind: drink_type.clone(),
+                    remaining: 1.0,
+                })
+            })
+            .is_some(),
+        ClientOp::ConsumeItem => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .and_then(|a| {
+                let left = a.drink.as_ref()?.remaining - SIP_SIZE;
+                match &mut a.drink {
+                    Some(d) if left > 0.01 => d.remaining = left,
+                    _ => a.drink = None,
+                }
+                Some(())
+            })
             .is_some(),
         ClientOp::DeafenSelf { is_deafened } => state
             .map
@@ -864,7 +991,10 @@ mod tests {
         assert_eq!(state.map.zones.len(), 4);
         assert_eq!(state.map.avatars.len(), 7);
         assert!(state.map.avatars.contains_key(SELF_ID));
-        let picture = &state.map.furniture[0];
+        assert_eq!(state.map.furniture.len(), 6);
+        assert!(state.map.avatars["finn"].drink.is_some());
+
+        let picture = state.map.furniture_by_id("gif-picture").unwrap();
         assert_eq!(
             crate::ui::map::gif_sources(picture).collect::<Vec<_>>(),
             [PICTURE_GIF]
@@ -877,6 +1007,42 @@ mod tests {
         let l = crate::images::prepare(&wave_gif(), shape).unwrap();
         assert!(l.is_animated());
         assert_eq!(l.size(), (120, 90));
+    }
+
+    #[test]
+    fn trays_fill_sips_empty_and_the_cat_meows() {
+        let mut s = load(Path::new(BUILTIN));
+        let drink = |s: &SpaceState| s.map.me().unwrap().drink.clone();
+        assert!(echo(
+            &mut s,
+            &ClientOp::FillDrink {
+                drink_type: "coffee".into()
+            }
+        ));
+        assert_eq!(drink(&s).unwrap().remaining, 1.0);
+        for _ in 0..4 {
+            assert!(echo(&mut s, &ClientOp::ConsumeItem));
+        }
+        assert!((drink(&s).unwrap().remaining - 0.2).abs() < 1e-4);
+        assert!(echo(&mut s, &ClientOp::ConsumeItem));
+        assert_eq!(drink(&s), None, "the last sip empties it");
+        assert!(!echo(&mut s, &ClientOp::ConsumeItem), "nothing in hand");
+
+        let click = |id: &str| {
+            ClientOp::InteractFurniture(kumo_core::ws::FurnitureRef {
+                furniture_id: id.into(),
+                room_id: "demo-floor".into(),
+            })
+        };
+        let meow = reply(&s, &click("cat"));
+        let [kumo_core::space::SpaceUpdate::Sound { data, .. }] = meow.as_slice() else {
+            panic!("{meow:?}")
+        };
+        assert!(matches!(
+            crate::sound::server_sound(data),
+            crate::sound::ServerSound::Effect { url, .. } if url.ends_with("/cat.mp3")
+        ));
+        assert!(reply(&s, &click("coffee")).is_empty());
     }
 
     #[test]

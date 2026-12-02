@@ -531,6 +531,7 @@ fn map_view<'a>(
             show_names: app.settings.show_names,
             show_rooms: app.settings.show_rooms,
             walk_target: m.walk_target.map(|(p, at)| (p, at.elapsed().as_secs_f32())),
+            sips: &m.sips,
             double_click_to_walk: app.settings.double_click_to_walk,
             layer,
             host,

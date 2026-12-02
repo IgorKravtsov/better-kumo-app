@@ -433,15 +433,66 @@ the Floor fresh `furniture` / `zones` frames. `{floor}` is the Floor id (`roomCo
 Who may edit: the web client's `df(space, floor, zone, censusSelf)` allows owners, admins and Floor managers anywhere,
 and members in rooms that list them in `editorIds`. **Kumo offers build mode to owners, admins and Floor managers.**
 
-**Furniture apps.** A click on furniture runs its `behavior.type`'s handler. For every type but `none`,
-`customImage` and `pictureFrame` the client sends `interactFurniture {furnitureId, roomId: <Floor>}`; the server does
-`soundEffect` and `drink` itself (sound for the people near it, a drink in your hand) and answers `error
-NOT_IN_FURNITURE_RANGE` when you are too far away. `link` opens `behavior.data.url`; `customImage` / `pictureFrame` open
-`data.href` when there is one; `customText` and `stickyNote` hold `data.text`; `kiosk` (`data.tutorial`) is shown to
-hosts only; games and players (chess, Tetris, whiteboards, YouTube, …) are embedded pages. A window's "Share Nearby"
-sends `pushApp {furnitureId, roomId}`; the people near you get `openApp {furnitureId}` and their client opens that
-furniture's window. **Kumo:** links open in the browser, pictures, texts, notes and kiosks in a card, sound effects
-and drinks go to the server, embedded games are not built in (their link opens when they have one).
+**Furniture apps.** A click on furniture runs its `behavior.type`'s handler (corrected 2026-12-02 from the same
+bundle: the Phaser furniture class sends `interactFurniture {furnitureId, roomId: <Floor>}` on a click only for the
+types the activity line names, `eh`: `chess`, `crossword`, `horsepaste` (Codenames), `jstris`; a `soundEffect`'s own
+handler sends it as its whole action. The `Jm` set (`none`, `customImage`, `pictureFrame`) only decides which catalog
+items get the "Action" icon). The server plays a sound effect to the people near it (see below) and answers `error
+NOT_IN_FURNITURE_RANGE` when you are too far away. Trays (`drink`) send `fillDrink` instead (below). `link` opens
+`behavior.data.url`; `customImage` / `pictureFrame` open `data.href` when there is one; `customText` and `stickyNote`
+hold `data.text`; `kiosk` (`data.tutorial`) is shown to hosts only; `staticMusic` plays by itself (below) and takes no
+clicks; games and players (chess, Tetris, whiteboards, YouTube, …) are embedded pages. A window's "Share Nearby" sends
+`pushApp {furnitureId, roomId}`; the people near you get `openApp {furnitureId}` and their client opens that
+furniture's window. **Kumo:** links open in the browser, pictures, texts, notes and kiosks in a card, sound effects go
+to the server, trays fill your hand, music plays near it, embedded games are not built in (their link opens when they
+have one).
+
+### Furniture sounds, drinks and music (web client, read 2026-12-02)
+
+Read from `SpacePage-BqaQev5S.js`, `WebSocketProvider-BEBMJbmZ.js` and `SharedSettingsModal-BefivC9k.js` (dumped
+read-only from the desktop app over DevTools), plus the CSS rules and the current Floor's furniture read from the
+page; nothing was clicked or sent.
+
+- **Sound effects** (`soundEffect`, e.g. Cat `{url: …/audio/cat.mp3, audioRange: "nearby", action: "playSound"}`,
+  Applause, Turkey; `action` may also be `showConfetti` or `none`). The click sends `interactFurniture`; the server
+  sends `playSound` to the people in range **(inferred: the web client has no other code that plays `data.url`; Kumo's
+  demo sends `{notificationType: "other", url}`)**.
+- **`playSound`** (`{notificationType, url?, id?, overrideMute?}`): played if that kind is wanted (`playSoundWhen…`
+  settings: `doorKnock`, `nudge`, `doorOpen`/`doorClose`, `emoji`; any other kind always). A nudge, knock or Door
+  plays the client's own file; every other kind plays `url`. The player (`aF`): nothing while your `soundEnabled` is
+  false unless `overrideMute`; nothing while a sound with the same `id` still plays; else Howler at volume **0.2**,
+  once. No range or fall-off in the client: who hears it is the server's choice.
+- **Trays** (`drink`, `data.allowedDrinks`, e.g. `["coffee"]`, `["beer","margarita","redWine","whiskey"]`, `["boba"]`).
+  A click picks at random one of `allowedDrinks` other than the one in your hand and sends `fillDrink {drinkType}`
+  (no `interactFurniture`). The client itself plays `…/audio/drink-pour-02.mp3` (`champagne.mp3` for champagne;
+  nothing for food) through the same player, with the furniture's id. Known types: drinks `beer, boba, champagne,
+  coffee, cola, juice, margarita, redWine, water, whiskey`; food `cookieMitten, cookieStar, cookieTree, cupcakeBlue,
+  cupcakeGreen, cupcakePink, cupcakeRed, donutBlue, donutChocolate, donutGlazed, donutStrawberry, hawaiianPizza,
+  pepperoniPizza, plainPizza, supremePizza, veggiePizza`.
+- **The drink in hand**: the entity's `drink` is `{type, remaining}` (`remaining` 1 → 0) or `null`. The avatar draws it
+  at its bottom left (`position: absolute; left: -5px; bottom: 18px; transform: translate(-25%)` on the 160 px
+  avatar): drinks as inline SVG glasses whose liquid is clipped to `remaining` of their height; food as one of six
+  PNG stages (`/assets/01-….png` … `06-….png`, stage `round((1 − remaining) · 5)`). There is no other animation.
+  Your own drink is clickable (`cursor: pointer`): each click sends `consumeItem` (no data). The server lowers
+  `remaining` and clears `drink` at the end **(inferred: the step is presumably 0.2, from the six food stages)**.
+- **Music** (`staticMusic`, `data: {url, audioRange: "nearby"|"room", randomizeStart?, genre?}`): every such item on
+  the Floor is mounted and plays by itself. The volume (`zZ`) is 1 for `"room"`, and for `"nearby"` 1 while you are
+  near it (`kh`: in the same room as it; or both in the common area and within **560 px** of its footprint,
+  `max(|dx| − w/2, 0)`, `max(|dy| − h/2, 0)`); otherwise 0, and 0 while `soundEnabled` is false. Without an
+  `audioRange` it stays silent. At volume > 0 a Howl starts (`loop: true`, at a random point when `randomizeStart`)
+  at `volumeModifier · 1`: 0.2, or the track's own in the `genre` lists (`piano`, `dance`, `stereo`, e.g.
+  `moonlight1.mp3` 0.5, `music_01_sanctuary.mp3` 0.4); at 0 it is stopped and unloaded. So it cuts in and out at the
+  edge of the range, with no fall-off. The `stereo` list has ambient tracks (`ambient_01_thunder.mp3` …
+  `ambient_05_birds.mp3`, `wind_wheat_field.mp3`). No campfire file is in the bundle: a campfire is presumably
+  `staticMusic` furniture whose `url` comes from its catalog item **(inferred; none was on the Floor read)**. The web
+  client has no setting for these sounds besides sound off.
+
+**Kumo** plays them the same way: `playSound` links at Kumo's sound volume (20 % = the web client's 0.2), with the
+same id and sound-off rules; the pour on a tray click; music near you looped at the web client's volume scaled by
+Kumo's (so the default matches), fading over 0.8 s instead of cutting. Links are fetched only over https from public
+hosts (the picture rules) and kept by link. Settings → Sounds has "Sound effects" and "Ambient sounds" (both on) under
+"Play sounds". The drink is drawn as an emoji on a plate at the same spot, ringed by what is left; a sip lifts it to
+the avatar's mouth for 0.9 s, and a click on your own sends `consumeItem`.
 
 **Fog.** When the Floor's `features.fog` is on (and the "show range" setting), the scene's fog manager covers what
 you cannot hear with black at 30 %: in a room, everything outside it (the room cut at the Floor's edge); in the
@@ -499,7 +550,7 @@ handler *uses*; the server may send more.
 | `broadcastStarted` / `broadcastEnded` | Broadcast object / `{broadcastId}` | see above |
 | `openApp` | `{furnitureId}` | someone near you shared a furniture app (`pushApp`); opens its window |
 | `hostMute` | none | local "host muted you" event |
-| `playSound` | `{notificationType, url?, …}` | plays it if that sound type is enabled |
+| `playSound` | `{notificationType, url?, id?, overrideMute?}` | plays it if that sound type is enabled; furniture sound effects come this way (see "Furniture sounds, drinks and music") |
 | `cursorPositionV2` | cursor positions | shared cursors (frequent) |
 | `stampEmoji` | stamp | emoji stamp on the map |
 | `leaveSpace` | none | navigates to `/profile` (you were removed from the space) |
