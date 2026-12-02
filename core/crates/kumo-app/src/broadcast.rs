@@ -393,7 +393,6 @@ impl Overlay {
         });
     }
 
-    /// Starts resizing by the top left corner.
     pub fn resize_start(&mut self) {
         if let Some(d) = self.drawn.get() {
             self.width = self.width.min(d.width);
@@ -418,7 +417,7 @@ impl Overlay {
         self.width = w.clamp(MIN_WIDTH, MAX_WIDTH);
     }
 
-    /// The cursor moved (window coordinates) while dragging.
+    /// `cursor` in window coordinates.
     pub fn drag_to(&mut self, cursor: (f32, f32)) {
         let Some(d) = self.drag.as_mut() else {
             return;
@@ -515,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn one_viewer_per_type_while_on_a_floor_with_calls_on() {
+    fn one_viewer_per_type_while_on_a_floor_with_watching_on() {
         let mut s = on_floor("f1");
         s.broadcasts = vec![
             broadcast("b1", BroadcastKind::Camera, "space", true),

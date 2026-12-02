@@ -103,8 +103,8 @@ phones; `kumo-app` is UI and glue.
 - **Guests** join with an invite link from the sign-in or spaces screen: an anonymous Firebase account when nobody
   is signed in, the invitation's token on the socket and every `join`; a guest session is signed out at the next
   launch instead of being kept.
-- **Broadcasts (Agora): watched with Kumo's own audience client (decided and built 2026-12-02; not yet tried
-  against a live Broadcast).** The web client plays and starts Broadcasts with the AgoraRTC Web SDK 4.19.2;
+- **Broadcasts (Agora): watched with Kumo's own audience client (decided and built 2026-12-02; a live camera
+  Broadcast played once).** The web client plays and starts Broadcasts with the AgoraRTC Web SDK 4.19.2;
   `broadcastStarted` hands every client the channel's `appId`, `channel` and `token`, and viewers join as
   `audience` in `live` mode with VP8, with their census id as a string uid. Of the alternatives researched on
   2026-12-01 — (a) re-implement Agora's web protocol on the libwebrtc Kumo ships, (b) a WebView running the official
@@ -118,7 +118,8 @@ phones; `kumo-app` is UI and glue.
   - **A separate crate on kumo-daily's engine**, not a module of kumo-daily: Agora's protocol shares nothing with
     Daily's but the WebRTC plumbing, and that is shared through kumo-daily's `MediaEngine`/`PeerConnection` traits,
     so one `WebRtcEngine` serves both: one libwebrtc factory and **one audio device module** (Broadcast audio is
-    mixed and echo-cancelled with the call's), frames by `(peer, tag)` and the meetings' PCM taps. Broadcast tracks
+    mixed and echo-cancelled with the call's), frames by `(peer, tag)` and the meetings' PCM taps (meetings name a
+    Broadcast's chunks after the presenter, `meetings.rs`). Broadcast tracks
     are peers `agora:camera:<census id>` / `agora:screen:<census id>` with the tags `cam-video`/`cam-audio`.
     kumo-daily gained a recvonly transceiver (`add_recv_transceiver`), offers that keep recvonly directions
     (LiveKit's `OfferOptions::default()` sets the legacy `offerToReceive*: false`, which made them `inactive`), and
@@ -126,22 +127,24 @@ phones; `kumo-app` is UI and glue.
   - **Deviations from the SDK**, each forced or harmless for an audience: capabilities come from the PeerConnection
     in use, not a throwaway one (LiveKit's libwebrtc numbers header extensions per PeerConnection, and a reassigned
     id fails the answer); no cloud-proxy/TURN fallback, no `rejoin_v3` (a lost socket joins again from the access
-    points, backing off 1–30 s, at most 8 tries in a row), no `traffic_stats`, config or event reports; `browser`
-    names Kumo instead of a browser.
-  - **In Kumo** (`broadcast.rs`, `ui/broadcast.rs`, `calls.rs`): with the "Join calls" setting on, while you are on
-    a Floor, the first Broadcast of each type is joined (as the web client: one client per type) and left when it
-    ends, on sign-out, and on a Floor change for Floor-wide (`range: "room"`) ones. A draggable window over the map
-    shows the presenter's picture, "Broadcasting now" / "Presenting now" and a 0–100 volume slider; Sound off or 0
-    mutes it. **Limitation:** libwebrtc's binding has no per-track volume, so any volume above 0 plays at full
-    volume. The browser build keeps the banner.
-  - **Verified offline only**: unit tests from the SDK's code, a whole session against a fake access point and
-    gateway (`tests/audience_mock.rs`), and libwebrtc accepting every synthesised description including recycled
-    sections (`tests/media_libwebrtc.rs`, `--features media`). No Agora server was contacted.
+    points, backing off 1–30 s, at most 8 tries in a row; the count starts over only after 30 s up, and a description
+    libwebrtc refuses twice in a row ends it), no `traffic_stats`, config or event reports; `browser` names Kumo
+    instead of a browser.
+  - **In Kumo** (`broadcast.rs`, `ui/broadcast.rs`, `calls.rs`): with the "Watch Broadcasts" setting on (its own
+    setting, on by default; it does not need "Join calls"), while you are on a Floor, the first Broadcast of each type
+    is joined (as the web client: one client per type) and left when it ends, on sign-out, and on a Floor change for
+    Floor-wide (`range: "room"`) ones; an office reconnect of up to 20 s keeps it. A draggable window over the map
+    shows the presenter's picture, "Broadcasting now" / "Presenting now", a mute button and, when it cannot be
+    played, Try again. A camera presenter is silenced in the Daily call only while their Broadcast plays here with
+    their audio. **Limitation:** libwebrtc's binding has no per-track volume, so there is mute instead of the
+    official 0–100 slider. The browser build keeps the banner.
+  - **Verified**: unit tests from the SDK's code, whole sessions against a fake access point and gateway
+    (`tests/audience_mock.rs`: re-joins back off, refused subscriptions and descriptions are bounded, leaving is
+    immediate), libwebrtc accepting every synthesised description including recycled sections
+    (`tests/media_libwebrtc.rs`, `--features media`); and once live: a camera Broadcast's video played.
   - **Consent**: the question stands. Kumo uses Kumospace's Agora project with the tokens Kumospace hands every
     client for exactly this; it is still a third-party client of it.
-  - **TODO**: meetings recording drops Broadcast audio (its chunks match Daily tiles only); mapping
-    `agora:<kind>:<census id>` peers to presenters in `meetings.rs` would include them. Presenting (`set_client_role`
-    host, `publish`) is not built.
+  - **TODO**: presenting (`set_client_role` host, `publish`) is not built.
 - **Composer.** An iced `text_editor`: Enter sends, Shift+Enter breaks the line. `@` opens a list of the
   conversation's members, then the rest of the space (`@here` / `@channel` in channels); the editor shows `@Name` and
   the message carries `@mention(type=user&id=…&name=…)`, as the official composer writes it (`kumo_core::chat::markdown::mention_markup`).
