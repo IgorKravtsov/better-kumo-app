@@ -293,6 +293,11 @@ impl WebRtcEngine {
         self.heard.take()
     }
 
+    /// Why a voice could not be captured since the last call (your microphone did not open).
+    pub fn take_heard_error(&self) -> Option<String> {
+        self.heard.take_error()
+    }
+
     pub fn set_playout_device(&self, guid: &str) -> bool {
         self.factory.set_playout_device_by_guid(guid)
     }

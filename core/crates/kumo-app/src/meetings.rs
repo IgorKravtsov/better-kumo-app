@@ -60,13 +60,43 @@ fn ask(expression: &str) -> Option<Ask> {
     }
 }
 
+/// The call as meetings read it, at one poll.
+#[derive(Debug, Clone)]
+pub struct Reading {
+    pub view: CallView,
+    /// Your Zone's name, empty outside Zones.
+    pub zone: String,
+    /// How many voices are being captured now.
+    pub capturing: usize,
+    /// The audio heard since the last poll.
+    pub heard: Vec<Heard>,
+    /// Why the call's audio cannot be captured (a microphone that does not open), once.
+    pub error: Option<String>,
+}
+
+/// Kumo's call, as meetings reach it: [`LiveCall`] in the app, a fake in tests.
+pub trait MeetingCall: Send + Sync {
+    /// Reads the call; `capture` keeps the audio taps running, `false` stops them. Fails when
+    /// Kumo is closing or has another space or account open than the Relay was started for.
+    fn read(&self, capture: bool) -> anyhow::Result<Reading>;
+    /// Posts `text` to Nearby Chat.
+    fn send_nearby(&self, text: &str) -> anyhow::Result<()>;
+}
+
 /// `window.__kumoMeet.tick(capture)`'s answer: `me` and `people` by census key (as the official
-/// app's Daily `user_id`), the people you hear being the ones in the call with you; `zone` is
-/// your Zone's name, empty outside Zones.
-fn tick(view: &CallView, zone: &str, capturing: usize, heard: Vec<Heard>) -> Value {
+/// app's Daily `user_id`), the people you hear being the ones in the call with you.
+fn tick(r: Reading) -> Value {
+    let Reading {
+        view,
+        zone,
+        capturing,
+        heard,
+        error,
+    } = r;
     if view.phase != CallPhase::Joined {
         return json!({
-            "inCall": false, "me": null, "people": [], "zone": "", "capturing": 0, "chunks": [],
+            "inCall": false, "me": null, "people": [], "zone": "", "capturing": 0,
+            "error": error, "chunks": [],
         });
     }
     let person = |t: &kumo_core::call::CallTile| json!({"id": t.key, "name": t.name});
@@ -98,49 +128,49 @@ fn tick(view: &CallView, zone: &str, capturing: usize, heard: Vec<Heard>) -> Val
         "people": people.iter().map(|t| person(t)).collect::<Vec<_>>(),
         "zone": zone,
         "capturing": capturing,
-        "error": null,
+        "error": error,
         "chunks": chunks,
     })
 }
 
-/// Kumo as the meetings service's page.
-pub struct KumoMeetings {
+/// Kumo's own call, for the Relay it was started for.
+pub struct LiveCall {
     backend: Weak<Backend>,
     owner: crate::bridge::RelayOwner,
 }
 
-impl KumoMeetings {
-    pub fn new(backend: Weak<Backend>, owner: crate::bridge::RelayOwner) -> Self {
-        Self { backend, owner }
-    }
-
-    fn answer(&self, expression: &str) -> anyhow::Result<Value> {
+impl LiveCall {
+    fn backend(&self) -> anyhow::Result<std::sync::Arc<Backend>> {
         let backend = self
             .backend
             .upgrade()
             .ok_or_else(|| anyhow::anyhow!("Kumo is closing"))?;
+        Ok(backend)
+    }
+}
+
+impl MeetingCall for LiveCall {
+    fn read(&self, capture: bool) -> anyhow::Result<Reading> {
+        let backend = self.backend()?;
+        // Another space or account: its Relay may be polling the taps already, so these are
+        // left alone (they stop by themselves when nobody polls).
         self.owner.check(&backend)?;
-        match ask(expression) {
-            Some(Ask::Install) => Ok(Value::Bool(true)),
-            Some(Ask::Tick { capture }) => {
-                let view = backend.calls.view();
-                let joined = view.phase == CallPhase::Joined;
-                let heard = backend.calls.heard(capture && joined);
-                let capturing = backend.calls.capturing();
-                let zone = backend
-                    .space_snapshot_quiet()
-                    .map(|s| crate::bridge::call_room_name(&s))
-                    .unwrap_or_default();
-                Ok(tick(&view, &zone, capturing, heard))
-            }
-            None => anyhow::bail!(
-                "Kumo does not answer this meetings call: {}",
-                expression.chars().take(60).collect::<String>()
-            ),
-        }
+        let view = backend.calls.view();
+        let joined = view.phase == CallPhase::Joined;
+        let heard = backend.calls.heard(capture && joined);
+        Ok(Reading {
+            capturing: backend.calls.capturing(),
+            error: backend.calls.meeting_error(),
+            zone: backend
+                .space_snapshot_quiet()
+                .map(|s| crate::bridge::call_room_name(&s))
+                .unwrap_or_default(),
+            view,
+            heard,
+        })
     }
 
-    /// "Recording started" in Nearby Chat, as the official app's page sends it.
+    /// As the official app's page sends it.
     fn send_nearby(&self, text: &str) -> anyhow::Result<()> {
         let page = KumoPage::new(self.backend.clone(), self.owner.clone());
         for _ in 0..3 {
@@ -160,6 +190,32 @@ impl KumoMeetings {
     }
 }
 
+/// Kumo as the meetings service's page.
+pub struct KumoMeetings {
+    call: std::sync::Arc<dyn MeetingCall>,
+}
+
+impl KumoMeetings {
+    pub fn new(backend: Weak<Backend>, owner: crate::bridge::RelayOwner) -> Self {
+        Self::with_call(std::sync::Arc::new(LiveCall { backend, owner }))
+    }
+
+    pub fn with_call(call: std::sync::Arc<dyn MeetingCall>) -> Self {
+        Self { call }
+    }
+
+    fn answer(&self, expression: &str) -> anyhow::Result<Value> {
+        match ask(expression) {
+            Some(Ask::Install) => Ok(Value::Bool(true)),
+            Some(Ask::Tick { capture }) => Ok(tick(self.call.read(capture)?)),
+            None => anyhow::bail!(
+                "Kumo does not answer this meetings call: {}",
+                expression.chars().take(60).collect::<String>()
+            ),
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl MeetingPage for KumoMeetings {
     fn evaluate<'a>(&'a self, expression: &'a str) -> BoxFuture<'a, anyhow::Result<Value>> {
@@ -167,9 +223,14 @@ impl MeetingPage for KumoMeetings {
     }
 
     fn announce<'a>(&'a self, text: &'a str) -> BoxFuture<'a, anyhow::Result<()>> {
-        Box::pin(async move { self.send_nearby(text) })
+        Box::pin(async move { self.call.send_nearby(text) })
     }
 }
+
+/// Better Kumo's meetings end to end against a fake call (`meetings_e2e.rs`).
+#[cfg(all(test, feature = "calls", not(target_arch = "wasm32")))]
+#[path = "meetings_e2e.rs"]
+mod e2e;
 
 #[cfg(test)]
 mod tests {
@@ -190,6 +251,16 @@ mod tests {
             has_camera: false,
             has_screen: false,
             speaking: false,
+        }
+    }
+
+    fn reading(view: CallView, zone: &str, capturing: usize, heard: Vec<Heard>) -> Reading {
+        Reading {
+            view,
+            zone: zone.into(),
+            capturing,
+            heard,
+            error: None,
         }
     }
 
@@ -225,7 +296,7 @@ mod tests {
                 samples: vec![9],
             },
         ];
-        let t = parse_tick(tick(&joined(), "Kitchen", 2, heard)).unwrap();
+        let t = parse_tick(tick(reading(joined(), "Kitchen", 2, heard))).unwrap();
         assert!(t.in_call);
         assert_eq!(t.me.as_ref().unwrap().id, "me");
         assert_eq!(
@@ -245,9 +316,9 @@ mod tests {
 
     #[test]
     fn out_of_a_call_nobody_is_heard() {
-        let t = parse_tick(tick(&CallView::idle(), "Kitchen", 2, Vec::new())).unwrap();
+        let t = parse_tick(tick(reading(CallView::idle(), "Kitchen", 2, Vec::new()))).unwrap();
         assert!(!t.in_call && t.me.is_none() && t.earshot().is_empty());
-        let t = parse_tick(tick(&joined(), "", 0, Vec::new())).unwrap();
+        let t = parse_tick(tick(reading(joined(), "", 0, Vec::new()))).unwrap();
         assert_eq!(t.capturing, 0);
     }
 
@@ -274,7 +345,7 @@ mod tests {
             let value = match ask(e) {
                 Some(Ask::Install) => Value::Bool(true),
                 Some(Ask::Tick { capture }) => {
-                    tick(&joined(), "Kitchen", usize::from(capture), Vec::new())
+                    tick(reading(joined(), "Kitchen", usize::from(capture), Vec::new()))
                 }
                 None => Value::Null,
             };

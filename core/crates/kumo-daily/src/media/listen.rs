@@ -41,6 +41,8 @@ struct Shared {
     /// When the microphone last failed to open (0: it has not).
     mic_failed_ms: AtomicI64,
     out: Mutex<VecDeque<PcmChunk>>,
+    /// Why a voice cannot be captured, until the consumer takes it.
+    error: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -119,6 +121,13 @@ impl Listener {
             self.stop();
             return;
         }
+        if self.shared.stale()
+            && let Ok(mut out) = self.shared.out.lock()
+        {
+            // Left from before a pause in polling (the taps stop by themselves): that audio
+            // belongs to no conversation the consumer still follows.
+            out.clear();
+        }
         self.shared.polled_ms.store(now_ms(), Ordering::Release);
         let tracks: Vec<(String, RtcAudioTrack)> = self
             .tracks
@@ -174,6 +183,11 @@ impl Listener {
             .lock()
             .map(|mut o| o.drain(..).collect())
             .unwrap_or_default()
+    }
+
+    /// Why a voice could not be captured since the last call (the microphone did not open).
+    pub fn take_error(&self) -> Option<String> {
+        self.shared.error.lock().ok().and_then(|mut e| e.take())
     }
 
     fn stop(&self) {
@@ -300,6 +314,9 @@ fn open_mic(name: Option<String>, shared: Arc<Shared>) -> Mic {
                 Err(e) => {
                     shared.mic_failed_ms.store(now_ms(), Ordering::Release);
                     eprintln!("kumo: meetings cannot hear the microphone: {e}");
+                    if let Ok(mut error) = shared.error.lock() {
+                        *error = Some(format!("cannot hear your microphone: {e}"));
+                    }
                 }
             }
             done_flag.store(true, Ordering::Release);

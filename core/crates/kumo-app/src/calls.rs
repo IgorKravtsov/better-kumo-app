@@ -156,6 +156,19 @@ impl Calls {
         }
     }
 
+    /// Why meetings could not capture a voice since the last poll (your microphone did not open).
+    pub fn meeting_error(&self) -> Option<String> {
+        #[cfg(feature = "calls")]
+        return self
+            .engine
+            .lock()
+            .ok()
+            .and_then(|e| e.clone())
+            .and_then(|e| e.take_heard_error());
+        #[cfg(not(feature = "calls"))]
+        None
+    }
+
     /// How many voices meetings capture now (remote people and your microphone).
     pub fn capturing(&self) -> usize {
         #[cfg(feature = "calls")]

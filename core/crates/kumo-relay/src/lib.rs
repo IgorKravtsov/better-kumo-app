@@ -37,6 +37,8 @@ use kumo_core::events::{EventsPage, MessageScope, OfficeEvent, WatchRules, Who};
 use kumo_core::http::{build_http_client, now_ms};
 use kumo_core::{Auth, AuthSession, FileSessionStore, FirebaseAuth, KumoApi, KumoConfig};
 pub use kumo_meetings::MeetingPage;
+/// The meetings service as [`run_with_page`] assembles it, for tests of an app's page.
+pub use meetings::with_page as meetings_with_page;
 /// The meetings script's version, which an app answering it itself checks for.
 pub use kumo_meetings::page::PAGE_VERSION as MEETING_PAGE_VERSION;
 use kumo_meetings::{MeetingEntry, Meetings, MeetingsConfig, MeetingsStatus};
