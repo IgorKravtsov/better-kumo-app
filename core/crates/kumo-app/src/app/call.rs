@@ -233,6 +233,7 @@ impl App {
                 self.toast("Calls", crate::calls::UNAVAILABLE);
             }
             Message::ToggleMic if self.call.mic_on => self.backend.calls.set_mic(false),
+            Message::MicOff => self.backend.calls.set_mic(false),
             Message::ToggleMic => return self.mic_on(),
             Message::MicAllowed(true) => {
                 self.backend.calls.restart_recording();

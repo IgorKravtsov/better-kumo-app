@@ -168,6 +168,12 @@ pub struct WebRtcEngine {
     /// The connections made here, for their audio levels; each lives while its [`WebRtcPc`]
     /// holds the token.
     pcs: Mutex<Vec<(Weak<()>, RtcPeerConnection)>>,
+    /// A connection that is never used, open while the engine lives. libwebrtc sets up its
+    /// voice engine with the first connection and tears it down with the last one, and that
+    /// terminates the platform audio module, which LiveKit's proxy never initialises again:
+    /// the microphone list stays empty and capture fails. The capability probes before each
+    /// call are such first-and-last connections.
+    _keep_audio: Option<RtcPeerConnection>,
 }
 
 /// Whom you hear among the people you are subscribed to.
@@ -206,6 +212,9 @@ impl WebRtcEngine {
             factory.set_adm_playout_enabled(true);
             factory.set_adm_recording_enabled(true);
         }
+        let keep_audio = factory
+            .create_peer_connection(RtcConfiguration::default())
+            .ok();
         Arc::new(Self {
             factory,
             runtime: runtime.clone(),
@@ -218,6 +227,7 @@ impl WebRtcEngine {
             remote_audio: Mutex::default(),
             audio_rules: Mutex::default(),
             pcs: Mutex::default(),
+            _keep_audio: keep_audio,
         })
     }
 
@@ -1054,6 +1064,76 @@ mod tests {
     use libwebrtc::stats::{
         InboundRtpStats, MediaSourceStats, OutboundRtpStats, RemoteInboundRtpStats,
     };
+
+    /// The capability probes open and close the first connections; libwebrtc then tears its
+    /// voice engine down and terminates the audio module, which never came back: no
+    /// microphones, and capture failed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_capability_probes_leave_the_microphones_listed() {
+        let engine = WebRtcEngine::new(Handle::current());
+        let before = engine.recording_devices().len();
+        engine.capability_offers().await.unwrap();
+        engine.capability_offers().await.unwrap();
+        assert_eq!(engine.recording_devices().len(), before);
+    }
+
+    /// The microphone, captured after the probes, reaches a loopback receiver with sound in
+    /// it. Records from this computer's microphone (and needs the permission to): run with
+    /// `--ignored`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "records from this computer's microphone"]
+    async fn the_microphone_is_heard_after_the_capability_probes() {
+        let engine = WebRtcEngine::new(Handle::current());
+        engine.capability_offers().await.unwrap();
+        assert!(!engine.recording_devices().is_empty(), "no microphone");
+        let sender = engine
+            .factory
+            .create_peer_connection(RtcConfiguration::default())
+            .unwrap();
+        let receiver = engine
+            .factory
+            .create_peer_connection(RtcConfiguration::default())
+            .unwrap();
+        for (from, to) in [(&sender, &receiver), (&receiver, &sender)] {
+            let to = to.clone();
+            let rt = Handle::current();
+            from.on_ice_candidate(Some(Box::new(move |c| {
+                let to = to.clone();
+                rt.spawn(async move {
+                    let _ = to.add_ice_candidate(c).await;
+                });
+            })));
+        }
+        let track = engine.open_source(LocalSource::Microphone).unwrap();
+        sender.add_track(track, &["s"]).unwrap();
+        let offer = sender.create_offer(OfferOptions::default()).await.unwrap();
+        sender.set_local_description(offer.clone()).await.unwrap();
+        receiver.set_remote_description(offer).await.unwrap();
+        let answer = receiver
+            .create_answer(libwebrtc::peer_connection::AnswerOptions::default())
+            .await
+            .unwrap();
+        receiver
+            .set_local_description(answer.clone())
+            .await
+            .unwrap();
+        sender.set_remote_description(answer).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        let energy: f64 = receiver
+            .get_stats()
+            .await
+            .unwrap()
+            .iter()
+            .filter_map(|s| match s {
+                RtcStats::InboundRtp(s) if s.stream.kind == "audio" => {
+                    Some(s.inbound.total_audio_energy)
+                }
+                _ => None,
+            })
+            .sum();
+        eprintln!("received audio energy {energy}");
+        assert!(energy > 0.0, "the receiver heard only silence");
+    }
 
     #[test]
     fn packet_counts_add_up_every_stream() {

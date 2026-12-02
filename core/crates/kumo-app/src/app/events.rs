@@ -22,6 +22,14 @@ fn start_floor() -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
+/// `KUMO_TEST_MIC=<seconds>`: once the call is joined, turn the microphone on for that long,
+/// once (for checking capture on a test copy; pair with `DAILY_SFU_TRACE` to see its level).
+fn test_mic() -> Option<u64> {
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let secs = std::env::var("KUMO_TEST_MIC").ok()?.parse().ok()?;
+    (!ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)).then_some(secs)
+}
+
 impl App {
     pub(super) fn on_backend(&mut self, event: Event) -> Task<Message> {
         match event {
@@ -182,6 +190,18 @@ impl App {
                 }
                 self.mark_call_tiles();
                 self.update_videos();
+                if self.call.phase == kumo_core::call::CallPhase::Joined
+                    && !self.call.mic_on
+                    && let Some(secs) = test_mic()
+                {
+                    return Task::batch([
+                        Task::done(Message::ToggleMic),
+                        Task::perform(
+                            crate::os::sleep(std::time::Duration::from_secs(secs)),
+                            |_| Message::MicOff,
+                        ),
+                    ]);
+                }
             }
             Event::CallProblem(problem) => {
                 self.notify("Camera".into(), problem, false);

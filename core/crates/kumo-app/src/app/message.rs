@@ -78,6 +78,7 @@ pub enum Message {
     ToggleMic,
     /// macOS answered the microphone prompt: allowed or not.
     MicAllowed(bool),
+    MicOff,
     VideoTick,
     /// Mutes (true) or unmutes the Broadcasts.
     BroadcastMute(bool),

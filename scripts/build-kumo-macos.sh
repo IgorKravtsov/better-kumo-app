@@ -63,7 +63,9 @@ $URL_TYPES</dict>
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP"
+# Ad hoc by default. KUMO_CODESIGN_IDENTITY (e.g. an "Apple Development" identity) keeps one
+# signature across builds, so macOS remembers the microphone and camera permissions.
+codesign --force --deep --sign "${KUMO_CODESIGN_IDENTITY:--}" "$APP"
 ZIP="$DIST/Kumo-macOS-${ARCH:-$(uname -m | sed 's/x86_64/x64/')}-$VERSION-$BUILD.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
