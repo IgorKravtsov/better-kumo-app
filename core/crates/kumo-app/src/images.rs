@@ -53,6 +53,9 @@ pub struct Loaded {
     /// Stopped for the budget, with the frames' bytes: loaded again only once they fit, or
     /// reloading it would stop another, and that one this, without end.
     over_budget: Option<usize>,
+    /// Let back into the budget with these bytes, its frames still loading: counted as if
+    /// moving, so the same room is not given twice.
+    reserved: Option<usize>,
 }
 
 /// An animated GIF's frames at the drawn size, each with how long it shows. Raw pixels: a frame
@@ -155,7 +158,9 @@ pub struct Images {
 
 #[derive(Clone)]
 pub struct Loader {
-    http: HttpClient,
+    /// `None` when the restricted media client could not be built: pictures and videos are
+    /// then not fetched at all, rather than with a client that reaches any address.
+    http: Option<HttpClient>,
     dir: PathBuf,
     /// Downloads in flight.
     permits: Arc<Semaphore>,
@@ -173,16 +178,12 @@ impl Images {
             reload: Cell::new(false),
             loader: Loader {
                 #[cfg(not(target_arch = "wasm32"))]
-                // Never the general client, which follows any redirect: without the media one, no
-                // redirects at all.
-                http: media_client().unwrap_or_else(|_| {
-                    kumo_core::http::build_http_client_with(|b| {
-                        b.redirect(reqwest::redirect::Policy::none())
-                    })
-                    .unwrap_or(http)
-                }),
+                http: {
+                    let _ = http;
+                    media_client().ok()
+                },
                 #[cfg(target_arch = "wasm32")]
-                http,
+                http: Some(http),
                 dir,
                 // A Floor is a couple of hundred sprites: on a first visit they are all fetched
                 // and decoded before it shows (see `App::check_floor_ready`).
@@ -324,6 +325,7 @@ impl Images {
     fn limit_animations(&mut self, now: Instant) {
         let mut animated: Vec<&mut Loaded> = Vec::new();
         let mut waiting: Vec<&mut Loaded> = Vec::new();
+        let mut reserved = 0;
         for e in self.entries.values_mut() {
             let Entry::Ready(l, _) = e else { continue };
             if l.anim.is_some() {
@@ -336,9 +338,15 @@ impl Images {
                 }
             } else if l.over_budget.is_some() {
                 waiting.push(l);
+            } else if let Some(bytes) = l.reserved {
+                if now.saturating_duration_since(l.drawn.get()) >= KEEP_STILL_FRAMES {
+                    l.reserved = None;
+                } else {
+                    reserved += bytes;
+                }
             }
         }
-        let mut total: usize = animated.iter().map(|l| l.anim_bytes()).sum();
+        let mut total: usize = animated.iter().map(|l| l.anim_bytes()).sum::<usize>() + reserved;
         if total > ANIMATIONS_BUDGET {
             animated.sort_by_key(|l| l.drawn.get());
             for l in animated {
@@ -360,6 +368,7 @@ impl Images {
             if total + bytes <= ANIMATIONS_BUDGET {
                 total += bytes;
                 l.over_budget = None;
+                l.reserved = Some(bytes);
             }
         }
     }
@@ -383,8 +392,14 @@ impl Images {
                 l.drawn.set(now);
                 Entry::Ready(l, Cell::new(now))
             }
-            // A stopped animation whose frames did not load again stays a still picture.
-            Err(_) if matches!(self.entries.get(&key), Some(Entry::Ready(..))) => return,
+            // A stopped animation whose frames did not load again stays a still picture, its
+            // room given back.
+            Err(_) if matches!(self.entries.get(&key), Some(Entry::Ready(..))) => {
+                if let Some(Entry::Ready(l, _)) = self.entries.get_mut(&key) {
+                    l.reserved = None;
+                }
+                return;
+            }
             Err(_) => Entry::Failed(now),
         };
         self.entries.insert(key, entry);
@@ -485,7 +500,10 @@ impl Loader {
         let _video = self.videos.acquire().await.map_err(|e| e.to_string())?;
         let found = {
             let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
-            crate::video_preview::fetch_key_frame(&self.http, &key.url).await
+            match &self.http {
+                Some(http) => crate::video_preview::fetch_key_frame(http, &key.url).await,
+                None => Err(crate::video_preview::Miss::Now(NO_MEDIA_CLIENT.into())),
+            }
         };
         let frame = match found {
             Ok(f) => f,
@@ -522,7 +540,8 @@ impl Loader {
         if let Some(bytes) = cache_read(&path).await {
             return Ok(bytes);
         }
-        let response = self.http.get(url).send().await.map_err(|e| e.to_string())?;
+        let http = self.http.as_ref().ok_or(NO_MEDIA_CLIENT)?;
+        let response = http.get(url).send().await.map_err(|e| e.to_string())?;
         if !response.status().is_success() {
             return Err(format!("HTTP {}", response.status()));
         }
@@ -580,6 +599,9 @@ fn fetchable_url(u: &url::Url) -> bool {
 const MAX_REDIRECTS: usize = 5;
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const NO_MEDIA_CLIENT: &str = "pictures are off: the media client could not be set up";
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn may_follow(to: &url::Url, redirects_so_far: usize) -> bool {
     redirects_so_far < MAX_REDIRECTS && fetchable_url(to)
 }
@@ -588,22 +610,17 @@ fn may_follow(to: &url::Url, redirects_so_far: usize) -> bool {
 /// computer or its network, by an address, a redirect, or a name that resolves there.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn media_client() -> Result<HttpClient, String> {
-    struct PublicOnly {
-        /// Proxies from the environment may be on the local network: through a proxy the
-        /// picture's own host is resolved by the proxy, so only the proxy is looked up here.
-        proxies: Vec<String>,
-    }
+    struct PublicOnly;
     impl reqwest::dns::Resolve for PublicOnly {
         fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
             let host = name.as_str().to_string();
-            let proxy = self.proxies.iter().any(|p| p.eq_ignore_ascii_case(&host));
             Box::pin(async move {
                 let addrs = tokio::task::spawn_blocking(move || {
                     use std::net::ToSocketAddrs;
                     (host.as_str(), 0).to_socket_addrs()
                 })
                 .await??;
-                let public: Vec<_> = addrs.filter(|a| proxy || public_ip(a.ip())).collect();
+                let public: Vec<_> = addrs.filter(|a| public_ip(a.ip())).collect();
                 if public.is_empty() {
                     return Err("the host is on this computer or its network".into());
                 }
@@ -612,36 +629,19 @@ pub fn media_client() -> Result<HttpClient, String> {
         }
     }
     kumo_core::http::build_http_client_with(|b| {
-        b.dns_resolver(std::sync::Arc::new(PublicOnly {
-            proxies: env_proxy_hosts(),
-        }))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if may_follow(attempt.url(), attempt.previous().len()) {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }))
+        // Direct only: through a proxy the picture's host would be resolved by the proxy, out of
+        // this resolver's reach. On a network that only lets a proxy out, remote pictures fail.
+        b.no_proxy()
+            .dns_resolver(std::sync::Arc::new(PublicOnly))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if may_follow(attempt.url(), attempt.previous().len()) {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
     })
     .map_err(|e| e.to_string())
-}
-
-/// The hosts of the proxies set in the environment (`HTTPS_PROXY`, `ALL_PROXY`, …).
-#[cfg(not(target_arch = "wasm32"))]
-fn env_proxy_hosts() -> Vec<String> {
-    [
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ]
-    .iter()
-    .filter_map(|v| std::env::var(v).ok())
-    .filter_map(|p| url::Url::parse(&p).ok())
-    .filter_map(|u| u.host_str().map(str::to_owned))
-    .collect()
 }
 
 fn public_ip(ip: std::net::IpAddr) -> bool {
@@ -866,6 +866,7 @@ fn shrink(img: image::RgbaImage, shape: Shape) -> Result<Loaded, String> {
         drawn: Cell::new(Instant::now()),
         stopped: None,
         over_budget: None,
+        reserved: None,
     })
 }
 
@@ -960,6 +961,7 @@ fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
         drawn: Cell::new(Instant::now()),
         stopped: None,
         over_budget: None,
+        reserved: None,
     })
 }
 
@@ -980,6 +982,7 @@ fn from_png(png: Vec<u8>) -> Option<Loaded> {
         drawn: Cell::new(Instant::now()),
         stopped: None,
         over_budget: None,
+        reserved: None,
     })
 }
 
@@ -1201,6 +1204,7 @@ mod tests {
                 drawn: Cell::new(Instant::now()),
                 stopped: None,
                 over_budget: None,
+                reserved: None,
             };
             (key(n), l)
         };
@@ -1335,6 +1339,7 @@ mod tests {
                 drawn: Cell::new(used),
                 stopped: None,
                 over_budget: None,
+                reserved: None,
             },
             Cell::new(used),
         )
@@ -1411,6 +1416,35 @@ mod tests {
             .unwrap();
         let _ = images.moving(l);
         assert!(images.take_reload());
+    }
+
+    #[test]
+    fn room_given_back_to_one_waiting_gif_is_not_given_twice() {
+        let mut images = images();
+        let t0 = Instant::now();
+        // Ten 8 MB animations: two stop for the 64 MB budget.
+        for n in 0..10u32 {
+            images.entries.insert(key(n), animated(2, t0));
+        }
+        images.limit_animations(Instant::now());
+        let stopped: Vec<u32> = (0..10).filter(|&n| !is_moving(&images, n)).collect();
+        assert_eq!(stopped.len(), 2);
+        // One moving GIF leaves: room for exactly one of the two.
+        let gone = (0..10).find(|n| !stopped.contains(n)).unwrap();
+        images.entries.remove(&key(gone));
+        for n in &stopped {
+            let l = images.get(&key(*n).url, key(*n).shape).unwrap();
+            let _ = images.moving(l);
+        }
+        images.limit_animations(Instant::now());
+        images.limit_animations(Instant::now());
+        let asked = images.missing_at(stopped.iter().map(|n| key(*n)), Instant::now());
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            images
+                .missing_at(stopped.iter().map(|n| key(*n)), Instant::now())
+                .is_empty()
+        );
     }
 
     #[test]

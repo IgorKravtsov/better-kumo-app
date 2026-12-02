@@ -144,15 +144,14 @@ impl Cards {
                 reply: None,
             },
         );
-        // Too many: the oldest ones not being replied to leave.
-        let mut open = 0;
-        for card in &mut self.list {
-            if !card.open() {
-                continue;
+        let mut open = self.list.iter().filter(|c| c.open()).count();
+        for card in self.list.iter_mut().rev() {
+            if open <= MAX {
+                break;
             }
-            open += 1;
-            if open > MAX && card.reply.is_none() {
+            if card.open() && card.reply.is_none() {
                 card.anim.go_mut(false, now);
+                open -= 1;
             }
         }
         self.next
@@ -442,6 +441,37 @@ mod tests {
             now,
         );
         assert!(cards.list.iter().filter(|c| c.open()).count() <= MAX);
+    }
+
+    #[test]
+    fn a_reply_on_the_oldest_card_still_leaves_three_open() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        let push = |cards: &mut Cards, n: usize| {
+            cards.push(
+                Note {
+                    target: Target::Chat {
+                        channel_url: format!("c{n}"),
+                        parent_id: None,
+                    },
+                    ..note("", "")
+                },
+                now,
+            )
+        };
+        let oldest = push(&mut cards, 0);
+        push(&mut cards, 1);
+        push(&mut cards, 2);
+        assert!(cards.start_reply(oldest));
+        push(&mut cards, 3);
+        let open: Vec<u64> = cards
+            .list
+            .iter()
+            .filter(|c| c.open())
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(open.len(), MAX, "{open:?}");
+        assert!(open.contains(&oldest), "the reply stays");
     }
 
     #[test]

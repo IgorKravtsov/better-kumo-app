@@ -50,7 +50,6 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
             })
     };
     if frame.compact {
-        // One clipped label, the state while there is one, so the buttons always fit.
         let label = match state {
             Some(s) => text(s).color(t().mention),
             None => text(title(shown.kind)),

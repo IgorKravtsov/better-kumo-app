@@ -40,8 +40,7 @@ const NAMES_GONE: f32 = 0.05;
 /// Room names likewise.
 const ROOMS_FULL: f32 = 0.10;
 const ROOMS_GONE: f32 = 0.04;
-/// Text on furniture (desk names, signs) fades between these screen sizes (it used to
-/// vanish below 7 px).
+/// Text on furniture (desk names, signs) fades between these screen sizes.
 const FURNITURE_TEXT_FULL: f32 = 6.0;
 const FURNITURE_TEXT_GONE: f32 = 3.0;
 

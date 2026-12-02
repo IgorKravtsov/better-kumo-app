@@ -124,6 +124,12 @@ phones; `kumo-app` is UI and glue.
   call with the microphone and camera off; installs that had saved them off are turned on once
   (`calls_on_by_default`, the user's decision), and switching them off afterwards sticks. With them off, Present and Record offer to join the call in one click ("Colleagues will see you in the call").
   Camera simulcast sends Kumospace's three layers, checked against mediasoup-client and libwebrtc offline.
+- **Pictures and videos from links** (`images.rs`): any member can put an image link in a message and every reader
+  fetches it, so they are fetched only over https from public hosts, with a client of their own: every redirect
+  is checked the same way (at most 5), its resolver refuses names that resolve to this computer or its network,
+  and it never uses a proxy (through a proxy the target is resolved out of reach of that check), so on a network
+  that only lets a proxy out, remote pictures do not load. If that client cannot be built, no picture is fetched.
+  Bodies are capped (32 MB, video key frames by Range), and GIFs are held to an animation budget.
 - **Message cards** (`cards.rs`, `ui/cards.rs`): a direct or group message, a mention or a Floor chat line (per the
   notification settings) shows a card at the top right, left of the map's buttons: sender, conversation, a one-line
   preview, Reply (an inline field; Enter sends through `ChatEngine::send`, or the Floor chat's own send) and Go to.

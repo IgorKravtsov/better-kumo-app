@@ -52,8 +52,7 @@ fn start_floor() -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-/// While a panel's edge is dragged: the button released anywhere, the cursor leaving the
-/// window, or the window losing focus ends it.
+/// A panel drag also ends outside the window, where the drag layer's release never fires.
 fn resize_end_events(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
     match event {
         iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
@@ -1889,8 +1888,11 @@ impl App {
                 }
                 #[cfg(target_os = "macos")]
                 crate::macos::after_launch();
+                let size = window::size(id).map(move |s| Message::Resized(id, s.width));
                 #[cfg(not(target_arch = "wasm32"))]
-                return crate::demo::screenshot(id);
+                return Task::batch([size, crate::demo::screenshot(id)]);
+                #[cfg(target_arch = "wasm32")]
+                return size;
             }
             Message::IdleCheck => {
                 return Task::perform(crate::idle::idle_seconds(), Message::IdleRead);
@@ -3365,7 +3367,6 @@ impl App {
                 subs.push(iced::event::listen_with(crate::ui::broadcast::drag_events));
             }
             if m.resizing.is_some() {
-                // A release outside the window, or leaving it, ends the drag too.
                 subs.push(iced::event::listen_with(resize_end_events));
             }
             // The local recorder (the bundled Relay's meetings): closely while Record's menu
