@@ -44,7 +44,7 @@ struct DesktopView: View {
                     }
                     FloorMapView(desk: d) { x, y in act { try await $0.tap(x: x, y: y) } }
                         .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
-                    HStack {
+                    HStack(spacing: 12) {
                         Button { act { try await $0.goHome() } } label: {
                             Image(systemName: "house.fill")
                         }
@@ -67,6 +67,7 @@ struct DesktopView: View {
                             ForEach(availabilityChoices(), id: \.self) { Text(availabilityLabel(availability: $0)).tag($0) }
                         }
                         .pickerStyle(.menu)
+                        .padding(.leading, 8)
                     }
                     HStack {
                         TextField("Status message", text: Binding(
