@@ -611,7 +611,7 @@ fn public_ip(ip: std::net::IpAddr) -> bool {
                 || v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64)
         }
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => !(v4.is_private() || v4.is_loopback() || v4.is_link_local()),
+            Some(v4) => public_ip(v4.into()),
             None => {
                 !(v6.is_loopback()
                     || v6.is_unspecified()
@@ -1149,7 +1149,11 @@ mod tests {
 
     #[test]
     fn only_https_links_to_public_hosts_are_fetched() {
-        for ok in ["https://media.giphy.com/a.gif", "https://8.8.8.8/a.png"] {
+        for ok in [
+            "https://media.giphy.com/a.gif",
+            "https://8.8.8.8/a.png",
+            "https://[::ffff:8.8.8.8]/a.png",
+        ] {
             assert!(fetchable(ok), "{ok}");
         }
         for no in [
@@ -1165,6 +1169,9 @@ mod tests {
             "https://[::1]/a.png",
             "https://[fd00::1]/a.png",
             "https://[::ffff:10.0.0.1]/a.png",
+            "https://[::ffff:100.64.0.1]/a.png",
+            "https://[::ffff:0.0.0.0]/a.png",
+            "https://[::ffff:255.255.255.255]/a.png",
             "not a url",
         ] {
             assert!(!fetchable(no), "{no}");

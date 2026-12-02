@@ -53,34 +53,38 @@ pub fn notify(title: &str, body: &str) {
 /// Plays a sound file from `url` at `volume` (0–1). `fallback` runs instead when the file
 /// cannot be played: it fails to load (an `error` event) or `play()`'s promise is rejected.
 pub fn play_url(url: &str, volume: f32, fallback: impl FnOnce() + 'static) {
-    type Once = std::rc::Rc<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
-    let once: Once = std::rc::Rc::new(std::cell::Cell::new(Some(Box::new(fallback))));
-    let fail = |once: &Once| {
-        if let Some(f) = once.take() {
-            f();
-        }
-    };
     let Ok(audio) = web_sys::HtmlAudioElement::new_with_src(url) else {
-        return fail(&once);
+        return fallback();
     };
     audio.set_volume(f64::from(volume.clamp(0.0, 1.0)));
-    let on_error = {
-        let once = once.clone();
-        Closure::once_into_js(move || fail(&once))
-    };
-    if audio
-        .add_event_listener_with_callback("error", on_error.unchecked_ref())
-        .is_err()
-    {
-        return fail(&once);
+    // Settled by `ended` or `error`, with the event: the listener is a plain JS function, so
+    // no Rust closure outlives the sound.
+    let mut listening = true;
+    let done = js_sys::Promise::new(&mut |resolve, _| {
+        listening = ["ended", "error"]
+            .iter()
+            .all(|e| audio.add_event_listener_with_callback(e, &resolve).is_ok());
+    });
+    if !listening {
+        return fallback();
     }
     match audio.play() {
+        // An error before playing rejects `play` itself.
         Ok(promise) => wasm_bindgen_futures::spawn_local(async move {
-            if wasm_bindgen_futures::JsFuture::from(promise).await.is_err() {
-                fail(&once);
+            let failed = match wasm_bindgen_futures::JsFuture::from(promise).await {
+                Err(_) => true,
+                Ok(_) => wasm_bindgen_futures::JsFuture::from(done)
+                    .await
+                    .ok()
+                    .and_then(|ev| js_sys::Reflect::get(&ev, &"type".into()).ok())
+                    .and_then(|t| t.as_string())
+                    .is_some_and(|t| t == "error"),
+            };
+            if failed {
+                fallback();
             }
         }),
-        Err(_) => fail(&once),
+        Err(_) => fallback(),
     }
 }
 
