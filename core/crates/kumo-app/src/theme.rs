@@ -739,6 +739,19 @@ pub fn toggle(_: &Theme, status: toggler::Status) -> toggler::Style {
     }
 }
 
+/// A switch's track and knob, `on` and `hover` being how far (0 → 1) each has gone.
+pub fn switch(on: f32, hover: f32, enabled: bool) -> (Color, Color) {
+    let tk = t();
+    let off = mix(tint(0.14), tint(0.2), hover);
+    let lit = mix(tk.primary, tk.primary_hover, hover);
+    let track = mix(off, lit, on);
+    if enabled {
+        (track, Color::WHITE)
+    } else {
+        (alpha(track, 0.5), alpha(Color::WHITE, 0.7))
+    }
+}
+
 /// Thin overlay scrollbars like T3 Code's.
 pub fn scrollbar(_: &Theme, status: scrollable::Status) -> scrollable::Style {
     let tk = t();
