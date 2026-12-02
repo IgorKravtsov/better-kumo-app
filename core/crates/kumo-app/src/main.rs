@@ -54,6 +54,8 @@ mod video_preview;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod web_link;
+#[cfg(not(target_arch = "wasm32"))]
+mod webrtc_log;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[global_allocator]
@@ -62,6 +64,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> iced::Result {
     memory::return_freed_memory_at_once();
+    webrtc_log::install();
     let args: Vec<String> = std::env::args().collect();
     // Started by the Kumo an update replaced: let it quit first.
     updater::wait_for_previous(&args);

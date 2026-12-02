@@ -226,6 +226,8 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
             let mut speech = Speech::default();
             // Daily's active speaker (one person, late) stands in until levels are measured here.
             let mut measured = false;
+            let trace = std::env::var_os("DAILY_SFU_TRACE").is_some();
+            let mut traced = 0u32;
             let mut sample = tokio::time::interval(SPEECH_SAMPLE_EVERY);
             sample.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
@@ -240,6 +242,12 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
                             continue;
                         };
                         measured = true;
+                        if trace && levels.microphone >= 0.0 {
+                            traced += 1;
+                            if traced % 20 == 1 {
+                                eprintln!("kumo: call: microphone level {:.3}", levels.microphone);
+                            }
+                        }
                         let heard = heard_levels(&levels, local.as_deref(), &ids);
                         if let Some(changed) = speech.sample(heard, Instant::now()) {
                             sink.audio_levels(changed);

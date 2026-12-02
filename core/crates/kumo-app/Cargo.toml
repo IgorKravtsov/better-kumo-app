@@ -61,6 +61,8 @@ mimalloc = { version = "0.1.52", default-features = false }
 cpal = { version = "0.18.2", optional = true }
 # The camera for calls (libwebrtc has no capture): AVFoundation, Media Foundation, V4L2.
 nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
+# libwebrtc's own messages, printed with DAILY_SFU_TRACE.
+log = "0.4.35"
 notify-rust = "4.19.0"
 open = "5.4.5"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "wav", "vorbis", "flac"] }

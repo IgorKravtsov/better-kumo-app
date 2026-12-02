@@ -307,6 +307,31 @@ impl WebRtcEngine {
             .collect()
     }
 
+    /// Starts capture again from the default microphone. The platform audio module opens its
+    /// devices once: when that happened before macOS allowed the microphone, it records
+    /// silence until it is set up again.
+    pub fn restart_recording(&self) {
+        if self.factory.recording_devices() > 0 {
+            self.factory.set_recording_device(0);
+        }
+        self.factory.set_adm_recording_enabled(false);
+        self.factory.set_adm_recording_enabled(true);
+    }
+
+    /// The platform audio module's capture state, for diagnostics.
+    pub fn recording_state(&self) -> String {
+        format!(
+            "adm active {}, recording enabled {}, initialized {}, devices {:?}",
+            self.factory.is_platform_adm_active(),
+            self.factory.adm_recording_enabled(),
+            self.factory.recording_is_initialized(),
+            self.recording_devices()
+                .into_iter()
+                .map(|d| d.name)
+                .collect::<Vec<_>>(),
+        )
+    }
+
     pub fn set_recording_device(&self, guid: &str) -> bool {
         let name = self
             .recording_devices()

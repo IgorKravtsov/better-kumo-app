@@ -205,7 +205,10 @@ impl App {
             use crate::macos::MicAccess;
             let access = crate::macos::microphone_access();
             if std::env::var_os("DAILY_SFU_TRACE").is_some() {
-                eprintln!("kumo: call: microphone access {access:?}");
+                eprintln!(
+                    "kumo: call: microphone access {access:?}; {:?}",
+                    self.backend.calls.recording_state()
+                );
             }
             match access {
                 MicAccess::Allowed => {}
@@ -231,7 +234,16 @@ impl App {
             }
             Message::ToggleMic if self.call.mic_on => self.backend.calls.set_mic(false),
             Message::ToggleMic => return self.mic_on(),
-            Message::MicAllowed(true) => self.backend.calls.set_mic(true),
+            Message::MicAllowed(true) => {
+                self.backend.calls.restart_recording();
+                self.backend.calls.set_mic(true);
+                if std::env::var_os("DAILY_SFU_TRACE").is_some() {
+                    eprintln!(
+                        "kumo: call: microphone allowed; {:?}",
+                        self.backend.calls.recording_state()
+                    );
+                }
+            }
             Message::MicAllowed(false) => self.toast("Microphone", MIC_REFUSED),
             Message::VideoTick => {
                 self.update_videos();
