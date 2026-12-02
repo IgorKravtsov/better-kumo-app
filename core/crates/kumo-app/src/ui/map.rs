@@ -81,6 +81,55 @@ impl Camera {
     }
 }
 
+/// What a wheel or trackpad scroll does on the map, as in the official app: a plain scroll
+/// (two fingers on a trackpad, a mouse wheel) pans; with Ctrl or Cmd it zooms. Browsers
+/// deliver a trackpad pinch as Ctrl + wheel, so on the web a pinch zooms too; on macOS winit
+/// sends pinches as their own event, which iced drops, so Kumo reads them from AppKit
+/// (`macos::pinches`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Wheel {
+    /// Screen pixels to move the map's content by (the same sense as a drag).
+    Pan(Vector),
+    /// A zoom factor around the cursor.
+    Zoom(f32),
+}
+
+/// Screen pixels per wheel "line" (a mouse wheel's notch).
+const WHEEL_LINE: f32 = 60.0;
+
+pub fn wheel(delta: mouse::ScrollDelta, modifiers: iced::keyboard::Modifiers) -> Wheel {
+    let (x, y, lines) = match delta {
+        mouse::ScrollDelta::Lines { x, y } => (x, y, true),
+        mouse::ScrollDelta::Pixels { x, y } => (x, y, false),
+    };
+    if modifiers.control() || modifiers.logo() {
+        let steps = if lines { y } else { y / WHEEL_LINE };
+        return Wheel::Zoom(1.15_f32.powf(steps));
+    }
+    let scale = if lines { WHEEL_LINE } else { 1.0 };
+    // Shift turns a plain mouse wheel sideways (macOS does this itself and sends x).
+    let (x, y) = if modifiers.shift() && x == 0.0 {
+        (y, 0.0)
+    } else {
+        (x, y)
+    };
+    Wheel::Pan(Vector::new(x * scale, y * scale))
+}
+
+/// Where the cursor is over the map, and the map's size: the anchor for a trackpad pinch,
+/// which reaches the app outside the canvas (macOS).
+static POINTER: std::sync::Mutex<Option<(Point, Size)>> = std::sync::Mutex::new(None);
+
+pub fn pointer() -> Option<(Point, Size)> {
+    POINTER.lock().ok().and_then(|p| *p)
+}
+
+fn set_pointer(at: Option<Point>, size: Size) {
+    if let Ok(mut p) = POINTER.lock() {
+        *p = at.map(|at| (at, size));
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum MapEvent {
     Zoom {
@@ -257,6 +306,8 @@ pub struct Interaction {
     cursor: Option<Point>,
     /// Build mode: what the press holds, and where it started (world).
     drag: Option<(Drag, Point)>,
+    /// Ctrl or Cmd turns the wheel into zoom.
+    modifiers: iced::keyboard::Modifiers,
 }
 
 impl FloorView<'_> {
@@ -1307,10 +1358,19 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         if self.layer != Layer::Labels {
             return None;
         }
+        if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = event {
+            state.modifiers = *m;
+            return None;
+        }
         let iced::Event::Mouse(event) = event else {
             return None;
         };
         let size = bounds.size();
+        match event {
+            mouse::Event::CursorMoved { .. } => set_pointer(cursor.position_in(bounds), size),
+            mouse::Event::CursorLeft => set_pointer(None, size),
+            _ => {}
+        }
         if let Some(build) = &self.build
             && !matches!(event, mouse::Event::WheelScrolled { .. })
         {
@@ -1319,19 +1379,15 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         match event {
             mouse::Event::WheelScrolled { delta } => {
                 let at = cursor.position_in(bounds)?;
-                let lines = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => *y,
-                    mouse::ScrollDelta::Pixels { y, .. } => *y / 60.0,
-                };
-                let factor = 1.15_f32.powf(lines);
-                Some(
-                    Action::publish(MapEvent::Zoom {
+                let event = match wheel(*delta, state.modifiers) {
+                    Wheel::Pan(by) => MapEvent::Pan(by),
+                    Wheel::Zoom(factor) => MapEvent::Zoom {
                         factor,
                         anchor: at,
                         size,
-                    })
-                    .and_capture(),
-                )
+                    },
+                };
+                Some(Action::publish(event).and_capture())
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let at = cursor.position_in(bounds)?;
@@ -1510,6 +1566,35 @@ mod tests {
         );
         cam.zoom_at(size, s, 100.0);
         assert_eq!(cam.zoom, MAX_ZOOM);
+    }
+
+    #[test]
+    fn scrolling_pans_and_ctrl_or_cmd_zooms() {
+        use iced::keyboard::Modifiers;
+        use mouse::ScrollDelta::{Lines, Pixels};
+        // Two fingers on a trackpad: pixels, both ways.
+        assert_eq!(
+            wheel(Pixels { x: -3.0, y: 12.0 }, Modifiers::empty()),
+            Wheel::Pan(Vector::new(-3.0, 12.0))
+        );
+        // A mouse wheel notch pans vertically; with Shift sideways.
+        assert_eq!(
+            wheel(Lines { x: 0.0, y: -1.0 }, Modifiers::empty()),
+            Wheel::Pan(Vector::new(0.0, -WHEEL_LINE))
+        );
+        assert_eq!(
+            wheel(Lines { x: 0.0, y: 1.0 }, Modifiers::SHIFT),
+            Wheel::Pan(Vector::new(WHEEL_LINE, 0.0))
+        );
+        // Ctrl (a browser's pinch) or Cmd zooms: up in, down out.
+        let Wheel::Zoom(f) = wheel(Lines { x: 0.0, y: 1.0 }, Modifiers::CTRL) else {
+            panic!("ctrl + wheel zooms");
+        };
+        assert!((f - 1.15).abs() < 1e-6);
+        let Wheel::Zoom(f) = wheel(Pixels { x: 0.0, y: -60.0 }, Modifiers::LOGO) else {
+            panic!("cmd + wheel zooms");
+        };
+        assert!(f < 1.0);
     }
 
     #[test]

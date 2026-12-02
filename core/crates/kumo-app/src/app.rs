@@ -2128,6 +2128,19 @@ impl App {
         match event {
             DesktopEvent::Show => return self.show_window(),
             DesktopEvent::Quit => return iced::exit(),
+            DesktopEvent::Pinch(magnification) => {
+                // Only while the cursor is over the map, zooming around it.
+                if let Screen::Main(m) = &self.screen
+                    && !m.settings_dialog.value()
+                    && let Some((anchor, size)) = crate::ui::map::pointer()
+                {
+                    return self.update_main(Message::Map(MapEvent::Zoom {
+                        factor: (1.0 + magnification).clamp(0.5, 2.0),
+                        anchor,
+                        size,
+                    }));
+                }
+            }
             DesktopEvent::SetStatus(availability) => {
                 if matches!(self.screen, Screen::Main(_)) {
                     return self.handle(Message::SetStatus(availability));
