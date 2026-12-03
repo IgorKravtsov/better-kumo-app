@@ -225,8 +225,7 @@ fn local(ms: i64) -> Option<jiff::Zoned> {
     )
 }
 
-/// iced's multi-line editor lacks the platform's modified deletions; a selection is deleted
-/// as it is, since a motion would stretch it.
+/// iced lacks modified deletions, and stretching a selection would delete extra text.
 pub fn editor_keys<M>(
     key: iced::widget::text_editor::KeyPress,
     selected: bool,
@@ -322,7 +321,6 @@ mod editor_tests {
             Modifiers::CTRL
         };
         for key in [Named::Backspace, Named::Delete] {
-            // "big" selected, caret at its right end, then at its left.
             for (from, to) in [
                 (Motion::WordLeft, Motion::WordRight),
                 (Motion::WordRight, Motion::WordLeft),

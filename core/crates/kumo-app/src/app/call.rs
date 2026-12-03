@@ -238,7 +238,7 @@ impl App {
             .collect();
         let wish = (self.backend.calls.session_number(), Some(from), screens);
         if self.camera_wish.as_ref() != Some(&wish) {
-            // Every camera picture is cut to a `calls::THUMB` square, Gallery's too.
+            // The smallest layer is enough for the `calls::THUMB` squares kept.
             self.backend
                 .calls
                 .camera_video(wish.1.clone(), 0, wish.2.clone());

@@ -634,8 +634,6 @@ impl<'a> FloorView<'a> {
             .map(|(a, _)| a)
     }
 
-    /// Over the drink in your hand, which a click sips (only yours: the web client's
-    /// `isConsumable`).
     fn view_button_under(&self, size: Size, screen: Point) -> Option<String> {
         if self.layer != Layer::Labels {
             return None;
@@ -651,6 +649,8 @@ impl<'a> FloorView<'a> {
             .map(|a| a.id.clone())
     }
 
+    /// Over the drink in your hand, which a click sips (only yours: the web client's
+    /// `isConsumable`).
     fn my_drink_under(&self, size: Size, screen: Point) -> bool {
         let Some((me, drink)) = self.map.me().and_then(|m| Some((m, m.drink.as_ref()?))) else {
             return false;
