@@ -497,15 +497,12 @@ pub fn draw_rounded_image(
     }
 }
 
-/// An avatar's side on screen at `zoom`.
-/// Text on the Floor grows and shrinks with the zoom, in half-pixel steps: each size is drawn
-/// glyph by glyph anew, and a size of its own at each frame of a zoom (name plates included)
-/// held the window to 60 frames a second where it otherwise draws 100 to 120
-/// (`KUMO_FRAME_TRACE`, a 120 Hz screen).
+/// Half-pixel steps: every new size is rasterised glyph by glyph, which held zooms to 60 fps.
 fn text_size(px: f32) -> iced::Pixels {
     ((px * 2.0).round() / 2.0).into()
 }
 
+/// An avatar's side on screen at `zoom`.
 pub fn avatar_side(zoom: f32) -> f32 {
     (AVATAR_SIZE * crate::look::get().scale * zoom).max(16.0)
 }

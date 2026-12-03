@@ -226,9 +226,7 @@ impl Calls {
         (Vec::new(), Vec::new())
     }
 
-    /// Uses these devices by name; `None` or a name no longer there keeps the current one.
-    /// Capture set up again once macOS allows the microphone (see
-    /// `WebRtcEngine::restart_recording`).
+    /// Capture may have opened before macOS allowed the microphone.
     pub fn restart_recording(&self) {
         #[cfg(feature = "calls")]
         if let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) {
@@ -236,7 +234,6 @@ impl Calls {
         }
     }
 
-    /// The engine's capture state, for diagnostics.
     pub fn recording_state(&self) -> Option<String> {
         #[cfg(feature = "calls")]
         return self
@@ -249,6 +246,7 @@ impl Calls {
         None
     }
 
+    /// Uses these devices by name; `None` or a name no longer there keeps the current one.
     pub fn use_devices(&self, backend: &Arc<Backend>, mic: Option<&str>, speaker: Option<&str>) {
         #[cfg(feature = "calls")]
         {

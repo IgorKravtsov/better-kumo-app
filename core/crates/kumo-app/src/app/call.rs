@@ -198,7 +198,6 @@ impl App {
         }
     }
 
-    /// Turns the microphone on once macOS allows it: asks first if it never has.
     fn mic_on(&mut self) -> Task<Message> {
         #[cfg(target_os = "macos")]
         {
@@ -217,9 +216,13 @@ impl App {
                     return Task::none();
                 }
                 MicAccess::Unasked => {
-                    return Task::perform(crate::os::blocking(crate::macos::ask_microphone), |r| {
-                        Message::MicAllowed(r.unwrap_or(false))
-                    });
+                    self.mic_asks += 1;
+                    let ask = self.mic_asks;
+                    self.mic_asking = Some(ask);
+                    return Task::perform(
+                        crate::os::blocking(crate::macos::ask_microphone),
+                        move |r| Message::MicAllowed(ask, r.unwrap_or(false)),
+                    );
                 }
             }
         }
@@ -232,11 +235,24 @@ impl App {
             Message::ToggleMic | Message::ToggleCamera if !crate::calls::AVAILABLE => {
                 self.toast("Calls", crate::calls::UNAVAILABLE);
             }
-            Message::ToggleMic if self.call.mic_on => self.backend.calls.set_mic(false),
-            Message::MicOff => self.backend.calls.set_mic(false),
+            Message::ToggleMic if self.call.mic_on || self.mic_asking.is_some() => {
+                self.mic_asking = None;
+                self.backend.calls.set_mic(false);
+            }
+            Message::MicOff => {
+                self.mic_asking = None;
+                self.backend.calls.set_mic(false);
+            }
             Message::ToggleMic => return self.mic_on(),
-            Message::MicAllowed(true) => {
+            Message::MicAllowed(ask, _) if self.mic_asking != Some(ask) => {}
+            Message::MicAllowed(_, true) => {
+                self.mic_asking = None;
                 self.backend.calls.restart_recording();
+                self.backend.calls.use_devices(
+                    &self.backend,
+                    self.settings.mic_device.as_deref(),
+                    None,
+                );
                 self.backend.calls.set_mic(true);
                 if std::env::var_os("DAILY_SFU_TRACE").is_some() {
                     eprintln!(
@@ -245,7 +261,10 @@ impl App {
                     );
                 }
             }
-            Message::MicAllowed(false) => self.toast("Microphone", MIC_REFUSED),
+            Message::MicAllowed(_, false) => {
+                self.mic_asking = None;
+                self.toast("Microphone", MIC_REFUSED);
+            }
             Message::VideoTick => {
                 self.update_videos();
                 self.update_presentation_frame();

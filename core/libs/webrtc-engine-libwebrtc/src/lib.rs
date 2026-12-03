@@ -168,11 +168,8 @@ pub struct WebRtcEngine {
     /// The connections made here, for their audio levels; each lives while its [`WebRtcPc`]
     /// holds the token.
     pcs: Mutex<Vec<(Weak<()>, RtcPeerConnection)>>,
-    /// A connection that is never used, open while the engine lives. libwebrtc sets up its
-    /// voice engine with the first connection and tears it down with the last one, and that
-    /// terminates the platform audio module, which LiveKit's proxy never initialises again:
-    /// the microphone list stays empty and capture fails. The capability probes before each
-    /// call are such first-and-last connections.
+    /// Never used: closing the last connection (the capability probes are such) terminates the
+    /// platform audio module, and LiveKit's proxy never initialises it again.
     _keep_audio: Option<RtcPeerConnection>,
 }
 
@@ -317,18 +314,12 @@ impl WebRtcEngine {
             .collect()
     }
 
-    /// Starts capture again from the default microphone. The platform audio module opens its
-    /// devices once: when that happened before macOS allowed the microphone, it records
-    /// silence until it is set up again.
+    /// Capture opened before macOS allowed the microphone records silence until it reopens.
     pub fn restart_recording(&self) {
-        if self.factory.recording_devices() > 0 {
-            self.factory.set_recording_device(0);
-        }
         self.factory.set_adm_recording_enabled(false);
         self.factory.set_adm_recording_enabled(true);
     }
 
-    /// The platform audio module's capture state, for diagnostics.
     pub fn recording_state(&self) -> String {
         format!(
             "adm active {}, recording enabled {}, initialized {}, devices {:?}",
@@ -1010,9 +1001,6 @@ fn sum_packets(stats: &[RtcStats]) -> PacketCounts {
     c
 }
 
-/// The microphone's level (its `media-source`, while one of `microphones` is on) and each
-/// remote audio track's (`inbound-rtp` by track id); 0 for tracks the rules keep silent.
-/// With `DAILY_SFU_TRACE`, now and then: the microphone's capture and what is sent of it.
 fn trace_microphone(stats: &[RtcStats], microphones: &HashSet<String>) {
     static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if !CALLS.fetch_add(1, Ordering::Relaxed).is_multiple_of(20) {
@@ -1037,6 +1025,8 @@ fn trace_microphone(stats: &[RtcStats], microphones: &HashSet<String>) {
     eprintln!("webrtc: microphones {microphones:?}");
 }
 
+/// The microphone's level (its `media-source`, while one of `microphones` is on) and each
+/// remote audio track's (`inbound-rtp` by track id); 0 for tracks the rules keep silent.
 fn levels_of(
     stats: &[RtcStats],
     microphones: &HashSet<String>,
@@ -1093,21 +1083,22 @@ mod tests {
         InboundRtpStats, MediaSourceStats, OutboundRtpStats, RemoteInboundRtpStats,
     };
 
-    /// The capability probes open and close the first connections; libwebrtc then tears its
-    /// voice engine down and terminates the audio module, which never came back: no
-    /// microphones, and capture failed.
+    /// Only meaningful where a microphone exists (a Mac): without one it checks nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_capability_probes_leave_the_microphones_listed() {
         let engine = WebRtcEngine::new(Handle::current());
         let before = engine.recording_devices().len();
+        if before == 0 {
+            eprintln!("skipped: this computer lists no microphone");
+            return;
+        }
         engine.capability_offers().await.unwrap();
         engine.capability_offers().await.unwrap();
         assert_eq!(engine.recording_devices().len(), before);
     }
 
-    /// The microphone, captured after the probes, reaches a loopback receiver with sound in
-    /// it. Records from this computer's microphone (and needs the permission to): run with
-    /// `--ignored`.
+    /// A smoke test, not a speech check: any non-silent capture passes. Needs a permitted
+    /// microphone (a closed MacBook lid gives digital silence).
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "records from this computer's microphone"]
     async fn the_microphone_is_heard_after_the_capability_probes() {

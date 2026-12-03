@@ -76,9 +76,9 @@ pub enum Message {
     BetterKumoGone,
     ToggleStartAtLogin,
     ToggleMic,
-    /// macOS answered the microphone prompt: allowed or not.
+    /// macOS's answer to the microphone prompt asked as `ask` (see `App::mic_asking`).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    MicAllowed(bool),
+    MicAllowed(u64, bool),
     MicOff,
     VideoTick,
     /// Mutes (true) or unmutes the Broadcasts.

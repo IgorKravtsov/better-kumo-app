@@ -177,7 +177,11 @@ impl App {
             }
             Event::CallChanged => {
                 let before: HashSet<String> = self.others_in_call();
+                let was_joined = self.call.phase == kumo_core::call::CallPhase::Joined;
                 self.call = self.backend.calls.view();
+                if was_joined && self.call.phase != kumo_core::call::CallPhase::Joined {
+                    self.mic_asking = None;
+                }
                 // As the official app: someone entering or leaving your earshot rings while
                 // Kumo is in the background.
                 if !self.focused && self.call.phase == kumo_core::call::CallPhase::Joined {

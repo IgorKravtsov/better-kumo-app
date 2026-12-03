@@ -73,6 +73,11 @@ pub struct App {
     pub screen: Screen,
     pub toasts: Vec<Toast>,
     next_toast: u64,
+    /// The microphone prompt still open, by number: its answer turns the microphone on only
+    /// while it is the one wanted (not muted again, the call not left meanwhile).
+    mic_asking: Option<u64>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mic_asks: u64,
     /// Message cards at the top right (see `cards`).
     pub cards: crate::cards::Cards,
     focused: bool,
@@ -144,6 +149,8 @@ impl App {
             screen: Screen::Loading,
             toasts: Vec::new(),
             next_toast: 0,
+            mic_asking: None,
+            mic_asks: 0,
             cards: crate::cards::Cards::default(),
             focused: true,
             system_dark: true,
