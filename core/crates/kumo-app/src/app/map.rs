@@ -2,12 +2,12 @@
 
 use web_time::Instant;
 
-use iced::{Point, Size, Task};
+use iced::{Point, Size, Task, Vector};
 use kumo_core::ClientOp;
 use kumo_core::ws::{Command, JoinData, Position};
 
 use super::{App, Main, Message, PromptChoice, PromptKind, Screen, SideTab, walk_log};
-use crate::ui::map::MapEvent;
+use crate::ui::map::{Camera, MapEvent};
 
 impl App {
     pub(super) fn update_map(&mut self, message: Message) -> Task<Message> {
@@ -23,15 +23,22 @@ impl App {
                     size,
                 } => {
                     m.map_view.set(size);
-                    m.camera.zoom_at(size, anchor, factor);
-                    m.camera = m.clamped(m.camera);
-                    self.settings.zoom = m.camera.zoom;
+                    let me = m
+                        .follow_me
+                        .then(|| m.office.map.me())
+                        .flatten()
+                        .and_then(|me| m.positions.get(&me.id).copied());
+                    let (camera, goal) = zoomed(m.camera, m.camera_goal, me, size, anchor, factor);
+                    m.camera = m.clamped(camera);
+                    m.camera_goal = goal.map(|g| m.clamped(g));
+                    self.settings.zoom = m.camera_goal.unwrap_or(m.camera).zoom;
                     m.redraw_map();
                 }
                 MapEvent::Pan(delta) => {
                     m.follow_me = false;
-                    m.camera.center -= delta * (1.0 / m.camera.zoom);
-                    m.camera = m.clamped(m.camera);
+                    let (camera, goal) = panned(m.camera, m.camera_goal, delta);
+                    m.camera = m.clamped(camera);
+                    m.camera_goal = goal.map(|g| m.clamped(g));
                     m.redraw_map();
                 }
                 MapEvent::Walk(p) => {
@@ -280,5 +287,128 @@ fn knocked_door(m: &Main, zone: Option<&str>, wall: Option<&str>) -> Option<(Str
 fn trace_follow(what: &str, whom: &str) {
     if std::env::var_os("DAILY_SFU_TRACE").is_some() {
         eprintln!("kumo: office: {what} {whom}");
+    }
+}
+
+/// The camera after a wheel or pinch zoom by `factor`, and the glide it was on. Around the
+/// cursor; while it follows you (`me`, where you are drawn), around you instead: each frame
+/// centres you again, so a zoom around the cursor would jump back at the next one. A glide
+/// keeps going (to the new zoom) while it follows you; else the user has taken over and it
+/// stops, or it would pull the view back to where it was headed.
+fn zoomed(
+    camera: Camera,
+    goal: Option<Camera>,
+    me: Option<Point>,
+    size: Size,
+    anchor: Point,
+    factor: f32,
+) -> (Camera, Option<Camera>) {
+    let mut camera = camera;
+    match me {
+        Some(me) => {
+            camera.zoom_at(
+                size,
+                Point::new(size.width / 2.0, size.height / 2.0),
+                factor,
+            );
+            if goal.is_none() {
+                camera.center = me;
+            }
+            let goal = goal.map(|g| Camera {
+                zoom: camera.zoom,
+                ..g
+            });
+            (camera, goal)
+        }
+        None => {
+            camera.zoom_at(size, anchor, factor);
+            (camera, None)
+        }
+    }
+}
+
+/// The camera after a drag or a scroll of `delta` screen pixels, and the glide it was on: that
+/// keeps its zoom but no longer moves the view, which would pull it back under the user's hand.
+fn panned(camera: Camera, goal: Option<Camera>, delta: Vector) -> (Camera, Option<Camera>) {
+    let mut camera = camera;
+    camera.center -= delta * (1.0 / camera.zoom);
+    let goal = goal.map(|g| Camera {
+        center: camera.center,
+        ..g
+    });
+    (camera, goal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIEW: Size = Size::new(800.0, 600.0);
+
+    fn cam(x: f32, y: f32, zoom: f32) -> Camera {
+        Camera {
+            center: Point::new(x, y),
+            zoom,
+        }
+    }
+
+    #[test]
+    fn a_scroll_during_a_glide_is_not_pulled_back() {
+        // Centring on you (a glide to x = 1000) when the user scrolls.
+        let (camera, goal) = panned(
+            cam(500.0, 500.0, 0.5),
+            Some(cam(1000.0, 500.0, 1.0)),
+            Vector::new(50.0, 0.0),
+        );
+        assert_eq!(camera.center, Point::new(400.0, 500.0));
+        let goal = goal.expect("the zoom still eases");
+        assert_eq!(goal.center, camera.center);
+        assert_eq!(goal.zoom, 1.0);
+        assert_eq!(panned(camera, None, Vector::new(0.0, 10.0)).1, None);
+    }
+
+    #[test]
+    fn a_zoom_while_following_keeps_you_in_the_middle() {
+        let me = Point::new(700.0, 300.0);
+        let (camera, goal) = zoomed(
+            cam(700.0, 300.0, 0.5),
+            None,
+            Some(me),
+            VIEW,
+            Point::new(10.0, 10.0),
+            2.0,
+        );
+        assert_eq!(camera, cam(700.0, 300.0, 1.0));
+        assert_eq!(goal, None);
+        // During a glide to you: it goes on, at the new zoom.
+        let (camera, goal) = zoomed(
+            cam(600.0, 300.0, 0.5),
+            Some(cam(700.0, 300.0, 0.5)),
+            Some(me),
+            VIEW,
+            Point::new(10.0, 10.0),
+            2.0,
+        );
+        assert_eq!(camera, cam(600.0, 300.0, 1.0));
+        assert_eq!(goal, Some(cam(700.0, 300.0, 1.0)));
+    }
+
+    #[test]
+    fn a_zoom_elsewhere_is_around_the_cursor_and_ends_a_glide() {
+        let anchor = Point::new(100.0, 100.0);
+        let before = cam(500.0, 500.0, 0.5);
+        let world = before.to_world(VIEW, anchor);
+        let (camera, goal) = zoomed(
+            before,
+            Some(cam(900.0, 900.0, 0.25)),
+            None,
+            VIEW,
+            anchor,
+            2.0,
+        );
+        assert_eq!(goal, None);
+        assert_eq!(camera.zoom, 1.0);
+        let after = camera.to_world(VIEW, anchor);
+        assert!(after.distance(world) < 0.01, "{after:?} {world:?}");
     }
 }
