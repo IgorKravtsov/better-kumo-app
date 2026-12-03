@@ -241,7 +241,6 @@ pub const TOUR_STEP: std::time::Duration = std::time::Duration::from_millis(100)
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const TOUR_STRIDE: f32 = 75.0;
 
-/// A spot on the Floor, in world pixels.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 type Spot = (f32, f32);
 

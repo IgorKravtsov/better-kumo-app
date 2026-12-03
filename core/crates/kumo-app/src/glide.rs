@@ -1,9 +1,5 @@
-//! Avatars between the server's positions. The server moves a walker in steps (measured ~100 ms,
-//! 75 px), but its steps reach us unevenly (`KUMO_WALK_LOG`: 28, 104, 87, 107 ms apart).
-//! Gliding over each step as it comes made the pace jump with that unevenness (a step that came
-//! early was covered in a rush, a late one left the avatar standing); so an avatar walks at the
-//! server's average pace instead, kept about one step behind it, and only speeds up or slows
-//! down gently to stay there. Starts and stops ease the same way.
+//! Avatars walk at the server's average pace about one step behind it: its ~100 ms, 75 px steps
+//! arrive 28–107 ms apart, and gliding over each as it came made the pace jump.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -62,7 +58,6 @@ impl Walker {
         }
     }
 
-    /// The server has the avatar at `target` now.
     fn aim(&mut self, target: Point, now: Instant) {
         let since = now.saturating_duration_since(self.arrived);
         let stride = self.target.distance(target);

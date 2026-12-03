@@ -1,9 +1,5 @@
-//! The time animations are drawn at. A frame starts when the GPU hands out a picture to draw
-//! into, which waits for the screen by a varying amount, so the clock read at each frame's
-//! start wobbles (measured with `KUMO_FRAME_TRACE`: 5 to 13 ms apart on a 120 Hz screen) while
-//! the screen shows each frame exactly one refresh after the last. Moving things by those
-//! wobbly steps looks jerky; so, as a browser's `requestAnimationFrame` does, each frame's time
-//! advances by whole refreshes instead, and only follows the real clock when it drifts.
+//! Animation time in whole refresh periods, as `requestAnimationFrame` does: frame starts wobble
+//! (5–13 ms apart on a 120 Hz screen, `KUMO_FRAME_TRACE`) while the screen shows them evenly.
 
 use std::cell::RefCell;
 use std::time::Duration;
@@ -49,7 +45,6 @@ impl FrameClock {
         (kept.iter().sum::<f32>() / kept.len() as f32).clamp(1.0 / 240.0, 1.0 / 20.0)
     }
 
-    /// The time of the frame that started at `raw`.
     pub fn tick(&mut self, raw: Instant) -> Tick {
         let Some((last_raw, last_at)) = self
             .last
@@ -69,7 +64,6 @@ impl FrameClock {
             self.intervals.push(interval);
         }
         let period = self.period();
-        // Whole refreshes from the last frame's time to now, at least one.
         let ahead = raw.saturating_duration_since(last_at).as_secs_f32();
         let steps = (ahead / period).round().max(1.0);
         let predicted = last_at + Duration::from_secs_f32(steps * period);

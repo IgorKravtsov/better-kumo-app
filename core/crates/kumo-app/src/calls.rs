@@ -38,6 +38,8 @@ pub const UNAVAILABLE: &str = if cfg!(target_arch = "wasm32") {
 #[derive(Default)]
 pub struct Calls {
     session: Mutex<Option<CallSession>>,
+    /// Counts sessions started, so a late answer can tell whether its call is still the one on.
+    sessions: std::sync::atomic::AtomicU64,
     #[cfg(feature = "calls")]
     media: Mutex<Option<Arc<Media>>>,
     #[cfg(feature = "calls")]
@@ -73,6 +75,12 @@ impl Calls {
 
     pub fn active(&self) -> bool {
         self.session.lock().is_ok_and(|s| s.is_some())
+    }
+
+    /// The call on now, by number (none while out of calls).
+    pub fn session_number(&self) -> Option<u64> {
+        self.active()
+            .then(|| self.sessions.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     pub fn handed_off(&self) -> bool {
@@ -339,6 +347,8 @@ impl Calls {
             changes: Arc::new(Changes(weak)),
         };
         let _rt = backend.handle().enter();
+        self.sessions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *slot = Some(CallSession::start(
             CallSource::Office,
             ports,

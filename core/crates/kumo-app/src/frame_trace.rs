@@ -112,7 +112,6 @@ pub fn walked(px: f32, dt: f32) {
     with(|t| t.paces.push(px / dt));
 }
 
-/// Times `f` as `span`.
 pub fn time<T>(span: Span, f: impl FnOnce() -> T) -> T {
     if !on() {
         return f();

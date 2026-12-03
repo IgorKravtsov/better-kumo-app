@@ -9,6 +9,18 @@ use kumo_core::ClientOp;
 
 use super::{App, Message, Screen};
 
+/// An open microphone prompt: its number, and the call it was asked in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MicAsk {
+    pub ask: u64,
+    pub call: Option<u64>,
+}
+
+/// Whether macOS's answer to prompt `ask` may still turn the microphone on.
+fn grant_applies(pending: Option<MicAsk>, ask: u64, call_now: Option<u64>) -> bool {
+    pending.is_some_and(|p| p.ask == ask && p.call == call_now)
+}
+
 const MIC_REFUSED: &str = "Kumo may not use the microphone: allow it in System Settings → Privacy & Security → Microphone, then turn the microphone on again.";
 
 /// The call's speakers and the people in it with their microphone off, by census key.
@@ -218,7 +230,10 @@ impl App {
                 MicAccess::Unasked => {
                     self.mic_asks += 1;
                     let ask = self.mic_asks;
-                    self.mic_asking = Some(ask);
+                    self.mic_asking = Some(MicAsk {
+                        ask,
+                        call: self.backend.calls.session_number(),
+                    });
                     return Task::perform(
                         crate::os::blocking(crate::macos::ask_microphone),
                         move |r| Message::MicAllowed(ask, r.unwrap_or(false)),
@@ -244,7 +259,13 @@ impl App {
                 self.backend.calls.set_mic(false);
             }
             Message::ToggleMic => return self.mic_on(),
-            Message::MicAllowed(ask, _) if self.mic_asking != Some(ask) => {}
+            Message::MicAllowed(ask, _)
+                if !grant_applies(self.mic_asking, ask, self.backend.calls.session_number()) =>
+            {
+                if self.mic_asking.is_some_and(|p| p.ask == ask) {
+                    self.mic_asking = None;
+                }
+            }
             Message::MicAllowed(_, true) => {
                 self.mic_asking = None;
                 self.backend.calls.restart_recording();
@@ -368,6 +389,22 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_late_microphone_grant_unmutes_only_the_call_it_was_asked_in() {
+        let asked = Some(MicAsk {
+            ask: 3,
+            call: Some(7),
+        });
+        assert!(grant_applies(asked, 3, Some(7)));
+        // Muted again or toggled meanwhile: nothing is pending.
+        assert!(!grant_applies(None, 3, Some(7)));
+        // An older prompt's answer.
+        assert!(!grant_applies(asked, 2, Some(7)));
+        // Calls turned off, or off and on again (a new session).
+        assert!(!grant_applies(asked, 3, None));
+        assert!(!grant_applies(asked, 3, Some(8)));
+    }
+
     use super::*;
 
     #[test]

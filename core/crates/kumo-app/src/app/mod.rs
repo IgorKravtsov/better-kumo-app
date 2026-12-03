@@ -73,9 +73,9 @@ pub struct App {
     pub screen: Screen,
     pub toasts: Vec<Toast>,
     next_toast: u64,
-    /// The microphone prompt still open, by number: its answer turns the microphone on only
-    /// while it is the one wanted (not muted again, the call not left meanwhile).
-    mic_asking: Option<u64>,
+    /// The open microphone prompt and the call it was asked in: a late answer must not unmute
+    /// after a mute or in another call.
+    mic_asking: Option<call::MicAsk>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mic_asks: u64,
     /// Message cards at the top right (see `cards`).
