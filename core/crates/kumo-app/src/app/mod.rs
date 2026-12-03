@@ -228,6 +228,22 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         crate::frame_trace::message(&message);
+        // A button on the person's card on the map does its thing and closes the card.
+        if let Screen::Main(m) = &mut self.screen
+            && matches!(
+                message,
+                Message::OpenDirect(_)
+                    | Message::GoTo(_)
+                    | Message::Follow(_)
+                    | Message::StopFollowing(_)
+                    | Message::RemoveFollower(_)
+                    | Message::RequestFollow(_)
+                    | Message::Nudge(_)
+                    | Message::MuteParticipant(_)
+            )
+        {
+            m.map_card = None;
+        }
         crate::frame_trace::time(crate::frame_trace::Span::Update, || {
             let task = self.handle(message);
             self.sync_tray();

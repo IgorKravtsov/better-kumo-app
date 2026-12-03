@@ -192,6 +192,9 @@ impl App {
                 main.people_panel.go_mut(true, now);
                 main.selected_person = others.last().map(|(id, _)| id.clone());
             }
+            if show.contains("card") {
+                main.map_card = others.last().map(|(id, _)| id.clone());
+            }
             if show.contains("crop") {
                 let img = image::RgbaImage::from_fn(900, 600, |x, y| {
                     image::Rgba([(x / 4) as u8, (y / 3) as u8, 160, 255])

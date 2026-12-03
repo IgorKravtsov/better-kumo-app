@@ -51,6 +51,7 @@ impl App {
                             m.walk_sent = Some(Instant::now());
                         }
                         m.walk_target = Some((p, Instant::now()));
+                        m.map_card = None;
                     }
                 }
                 MapEvent::Door { zone, wall } => {
@@ -67,12 +68,9 @@ impl App {
                     return self.update(Message::Build(crate::build::Msg::Map(action)));
                 }
                 MapEvent::Person(id) => {
-                    m.selected_person = Some(id);
-                    m.side = SideTab::People;
-                    if !m.people_panel.value() {
-                        m.people_panel.go_mut(true, Instant::now());
-                    }
+                    m.map_card = (m.map_card.as_ref() != Some(&id)).then_some(id);
                 }
+                MapEvent::Blank => m.map_card = None,
             },
             Message::ZoomBy(factor) => {
                 let mut goal = m.camera_goal.unwrap_or(m.camera);

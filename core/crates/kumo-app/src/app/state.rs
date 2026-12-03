@@ -257,6 +257,8 @@ pub struct Main {
     pub walk_moved: Option<Instant>,
     pub(super) last_frame: Option<Instant>,
     pub selected_person: Option<String>,
+    /// The person whose card shows beside them on the map, as the official app's.
+    pub map_card: Option<String>,
     pub walk_target: Option<(Point, Instant)>,
     /// When someone took the drink or food in their hand, by census key: it fades in over
     /// [`DRINK_APPEAR`](crate::ui::map::DRINK_APPEAR).
@@ -363,6 +365,7 @@ impl Main {
             walk_moved: None,
             last_frame: None,
             selected_person: None,
+            map_card: None,
             walk_target: None,
             sips: HashMap::new(),
             entered: false,

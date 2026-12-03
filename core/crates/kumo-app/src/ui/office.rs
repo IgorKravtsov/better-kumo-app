@@ -982,6 +982,9 @@ fn map_view<'a>(
             .into(),
         chat_button(m),
     ];
+    if !gallery_on && let Some(card) = map_person_card(app, m, view_size) {
+        layers.push(card);
+    }
     if app.settings.show_minimap && !gallery_on {
         // Beside the view controls, as the official app's window is, and clear of the dock.
         let (top, right) = (12.0, 60.0);
@@ -1365,7 +1368,7 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                     .any(|t| t.key == p.key && t.in_call && t.mic_on);
                 let mute = (mic_on && kumo_core::admin::can_mute_others(m.office.my_role()))
                     .then(|| Message::MuteParticipant(p.key.clone()));
-                list = list.push(person_card(m, p, viewer.as_deref(), mute));
+                list = list.push(person_card(m, p, viewer.as_deref(), mute, true));
             }
         }
     }
@@ -1525,7 +1528,15 @@ fn person_card<'a>(
     p: &'a Person,
     viewer: Option<&str>,
     mute: Option<Message>,
+    framed: bool,
 ) -> Element<'a, Message> {
+    let frame = move |t: &iced::Theme| {
+        if framed {
+            theme::card(t)
+        } else {
+            container::Style::default()
+        }
+    };
     let job = m
         .office
         .profiles
@@ -1556,9 +1567,9 @@ fn person_card<'a>(
             col = col.push(c);
         }
         return container(col)
-            .padding(10)
+            .padding(if framed { 10 } else { 0 })
             .width(Length::Fill)
-            .style(theme::card)
+            .style(frame)
             .into();
     }
     let map = &m.office.map;
@@ -1648,10 +1659,75 @@ fn person_card<'a>(
         ]
         .spacing(8),
     )
-    .padding(10)
+    .padding(if framed { 10 } else { 0 })
     .width(Length::Fill)
-    .style(theme::card)
+    .style(frame)
     .into()
+}
+
+const MAP_CARD_WIDTH: f32 = 300.0;
+/// About the card's height, to keep it on screen near the bottom.
+const MAP_CARD_HEIGHT: f32 = 230.0;
+
+/// The card of the person clicked on the map, beside them, as the official app shows it: their
+/// name and status, Message, Go to, Follow, Nudge, Request follow.
+fn map_person_card<'a>(
+    app: &'a App,
+    m: &'a Main,
+    view: iced::Size,
+) -> Option<Element<'a, Message>> {
+    let key = m.map_card.as_deref()?;
+    let p = m.office.person(key)?;
+    let at = *m.positions.get(&p.key)?;
+    let screen = m.camera.to_screen(view, at);
+    let reach = crate::ui::map::avatar_side(m.camera.zoom) / 2.0 + 12.0;
+    let left = if screen.x + reach + MAP_CARD_WIDTH + 12.0 <= view.width {
+        screen.x + reach
+    } else {
+        screen.x - reach - MAP_CARD_WIDTH
+    };
+    let left = left.clamp(12.0, (view.width - MAP_CARD_WIDTH - 12.0).max(12.0));
+    let top = (screen.y - 40.0).clamp(12.0, (view.height - MAP_CARD_HEIGHT - 12.0).max(12.0));
+    let mic_on = app
+        .call
+        .tiles
+        .iter()
+        .any(|t| t.key == p.key && t.in_call && t.mic_on);
+    let mute = (mic_on && kumo_core::admin::can_mute_others(m.office.my_role()))
+        .then(|| Message::MuteParticipant(p.key.clone()));
+    let viewer = app.backend.session().and_then(|s| s.email);
+    let head = row![
+        avatar_with_status(
+            &app.images,
+            &p.avatar_url,
+            &p.name,
+            &p.availability,
+            32.0,
+            theme::t().popover
+        ),
+        text(&p.name)
+            .size(theme::TEXT)
+            .font(theme::SEMIBOLD)
+            .wrapping(text::Wrapping::None)
+            .width(Length::Fill),
+        crate::ui::widgets::icon_button(Icon::X, Some(Message::Map(MapEvent::Blank)), "Close"),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    let card =
+        container(column![head, person_card(m, p, viewer.as_deref(), mute, false)].spacing(8))
+            .padding(10)
+            .width(MAP_CARD_WIDTH)
+            .style(theme::popover(1.0));
+    Some(
+        container(opaque(card))
+            .padding(Padding {
+                left,
+                top,
+                ..Padding::ZERO
+            })
+            .into(),
+    )
 }
 
 fn talk(m: &Main) -> Element<'_, Message> {

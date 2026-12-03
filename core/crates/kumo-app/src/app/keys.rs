@@ -58,6 +58,7 @@ impl App {
                     m.shown = None;
                     m.shortcuts_open = false;
                     m.gallery = false;
+                    m.map_card = None;
                     m.close_menus(Instant::now());
                     return Task::none();
                 }

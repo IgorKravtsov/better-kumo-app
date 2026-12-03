@@ -286,6 +286,8 @@ pub enum MapEvent {
     },
     Pan(Vector),
     Walk(Point),
+    /// A click on nothing: closes the person's card.
+    Blank,
     Person(String),
     /// A click on a Door: its Zone and wall segment.
     Door {
@@ -2229,7 +2231,7 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                     return Some(Action::publish(MapEvent::Walk(world)).and_capture());
                 }
                 state.last_click = Some((now, at));
-                Some(Action::capture())
+                Some(Action::publish(MapEvent::Blank).and_capture())
             }
             _ => None,
         }
