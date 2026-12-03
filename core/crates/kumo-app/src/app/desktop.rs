@@ -224,7 +224,6 @@ impl App {
                 self.settings.keep_better_kumo = true;
                 self.settings.save(&self.backend.data_dir);
             }
-            Message::BetterKumoCheck => return self.check_better_kumo(),
             #[cfg(not(target_arch = "wasm32"))]
             Message::BetterKumoSeen(running) => self.better_kumo_seen(running),
             #[cfg(target_arch = "wasm32")]

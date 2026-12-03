@@ -78,6 +78,8 @@ pub struct App {
     mic_asking: Option<call::MicAsk>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mic_asks: u64,
+    /// The cameras last asked of the call, by call session (see `update_videos`).
+    camera_wish: Option<(Option<u64>, Option<std::collections::BTreeSet<String>>)>,
     /// Message cards at the top right (see `cards`).
     pub cards: crate::cards::Cards,
     focused: bool,
@@ -151,6 +153,7 @@ impl App {
             next_toast: 0,
             mic_asking: None,
             mic_asks: 0,
+            camera_wish: None,
             cards: crate::cards::Cards::default(),
             focused: true,
             system_dark: true,
@@ -315,7 +318,6 @@ impl App {
             | Message::QuitBetterKumo
             | Message::BetterKumoGone
             | Message::KeepBetterKumo
-            | Message::BetterKumoCheck
             | Message::BetterKumoSeen(..)
             | Message::ToggleStartAtLogin
             | Message::OpenRelayPage(..)) => self.on_desktop_msg(msg),
@@ -570,12 +572,10 @@ impl App {
                     .map(|_| Message::Account(crate::account::Msg::CalendarTick)),
             );
             // Better Kumo starting or quitting moves the phones and agents (see
-            // `check_better_kumo`).
+            // `better_kumo_seen`).
             #[cfg(not(target_arch = "wasm32"))]
             if m.space.guest.is_none() {
-                subs.push(
-                    iced::time::every(Duration::from_secs(5)).map(|_| Message::BetterKumoCheck),
-                );
+                subs.push(Subscription::run(better_kumo_changes).map(Message::BetterKumoSeen));
             }
             // GIFs' usual 25 fps, while the window has focus and a moving GIF was drawn lately;
             // while frames run, at a frame instead (a timer of their own would draw the window
@@ -656,4 +656,23 @@ impl App {
         }
         Subscription::batch(subs)
     }
+}
+
+/// Whether Better Kumo runs, read every 5 seconds off the UI thread and told only when it
+/// changes: a message per read would redraw the window for nothing.
+#[cfg(not(target_arch = "wasm32"))]
+fn better_kumo_changes() -> impl iced::futures::Stream<Item = bool> {
+    iced::futures::stream::unfold(None, |last: Option<bool>| async move {
+        loop {
+            if last.is_some() {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            let running = crate::os::blocking(crate::bundled::better_kumo_running)
+                .await
+                .unwrap_or(false);
+            if last != Some(running) {
+                return Some((running, Some(running)));
+            }
+        }
+    })
 }

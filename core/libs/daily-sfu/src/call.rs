@@ -148,9 +148,19 @@ enum Command {
     SetInputs { mic: bool, camera: bool },
     SetScreen(bool),
     Subscribe(Vec<String>),
+    CameraVideo(CameraVideo),
     StartRecording(String, RecordingSettings),
     StopRecording(String),
     Leave,
+}
+
+/// Whose cameras to receive, and how sharp.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CameraVideo {
+    /// Only these participants' cameras (Daily session ids); `None`: everyone subscribed.
+    pub from: Option<BTreeSet<String>>,
+    /// The simulcast layer to receive (0 the smallest); `None`: the SFU's choice, the sharpest.
+    pub spatial_layer: Option<u8>,
 }
 
 /// A joined call. Dropping every handle leaves the call.
@@ -242,6 +252,7 @@ impl DailyCall {
             camera: options.camera,
             screen: false,
             wanted: BTreeSet::new(),
+            video: CameraVideo::default(),
             ice,
             sfu: None,
             events,
@@ -279,6 +290,10 @@ impl DailyCall {
 
     /// Starts a cloud recording of you and the people you hear, under `instance_id`, with the
     /// settings `settings` makes for their session ids.
+    pub fn camera_video(&self, video: CameraVideo) {
+        let _ = self.commands.send(Command::CameraVideo(video));
+    }
+
     pub fn start_recording(&self, instance_id: String, settings: RecordingSettings) {
         let _ = self
             .commands
@@ -366,6 +381,7 @@ struct CallTask<E: MediaEngine> {
     camera: bool,
     screen: bool,
     wanted: BTreeSet<String>,
+    video: CameraVideo,
     ice: IceConfig,
     sfu: Option<Sfu<E::Pc>>,
     events: mpsc::UnboundedSender<CallEvent>,
@@ -459,6 +475,14 @@ impl<E: MediaEngine> CallTask<E> {
                     }
                     Some(Command::Subscribe(ids)) => {
                         self.wanted = ids.into_iter().collect();
+                        self.sync_consumers().await;
+                    }
+                    Some(Command::CameraVideo(video)) => {
+                        let relayer = video.spatial_layer != self.video.spatial_layer;
+                        self.video = video;
+                        if relayer {
+                            self.set_camera_layers();
+                        }
                         self.sync_consumers().await;
                     }
                     Some(Command::StartRecording(instance, settings)) => {
@@ -966,10 +990,12 @@ impl<E: MediaEngine> CallTask<E> {
         }
         let mut desired: BTreeSet<(String, String)> = BTreeSet::new();
         for p in self.roster.remote().filter(|p| self.wanted.contains(&p.id)) {
+            let camera = self.video.from.as_ref().is_none_or(|f| f.contains(&p.id));
             for tag in p
                 .tracks
                 .iter()
                 .filter(|t| CONSUMED_TAGS.contains(&t.as_str()))
+                .filter(|t| camera || t.as_str() != tags::CAM_VIDEO)
             {
                 desired.insert((p.id.clone(), tag.clone()));
             }
@@ -1031,12 +1057,11 @@ impl<E: MediaEngine> CallTask<E> {
             .device
             .rtp_capabilities()
             .clone();
-        let answer = self
-            .request(
-                soup::RECV_TRACK,
-                json!({ "mediaTag": tag, "mediaPeerId": peer, "rtpCapabilities": caps }),
-            )
-            .await?;
+        let mut ask = json!({ "mediaTag": tag, "mediaPeerId": peer, "rtpCapabilities": caps });
+        if let Some(layer) = self.video.spatial_layer.filter(|_| tag == tags::CAM_VIDEO) {
+            ask["spatialLayer"] = json!(layer);
+        }
+        let answer = self.request(soup::RECV_TRACK, ask).await?;
         let params: ConsumerParameters = serde_json::from_value(
             answer
                 .get("consumerParameters")
@@ -1075,6 +1100,24 @@ impl<E: MediaEngine> CallTask<E> {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// The cameras already received switch to the wanted layer, as the web client's
+    /// `set-consumer-layers` does.
+    fn set_camera_layers(&self) {
+        let Some(sfu) = self.sfu.as_ref() else {
+            return;
+        };
+        // No layer asked: the sharpest, which is what the SFU sends by default.
+        let layer = self.video.spatial_layer.unwrap_or(u8::MAX);
+        for ((_, tag), c) in &sfu.consumers {
+            if tag == tags::CAM_VIDEO {
+                self.signal.send(
+                    soup::SET_CONSUMER_LAYERS,
+                    json!({ "consumerId": c.id, "spatialLayer": layer }),
+                );
+            }
+        }
     }
 
     async fn close_consumer(&mut self, engine: &Arc<E>, key: &(String, String)) {

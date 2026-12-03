@@ -187,6 +187,15 @@ impl App {
             (camera_on && me.as_deref() == Some(key.as_str()))
                 || call.tiles.iter().any(|t| t.has_camera && &t.key == key)
         });
+        let everyone = m.gallery || self.pip.is_some() || self.settings.show_minimap;
+        let from = (!everyone).then(|| shown_cameras(m, call));
+        let wish = (self.backend.calls.session_number(), from);
+        if self.camera_wish.as_ref() != Some(&wish) {
+            // Every video is drawn at most `calls::THUMB` pixels square: the smallest layer
+            // has enough.
+            self.backend.calls.camera_video(wish.1.clone(), 0);
+            self.camera_wish = Some(wish);
+        }
     }
 
     /// In the Floor's call, as the official app is, once the office has given its credentials
@@ -387,6 +396,28 @@ impl App {
         }
         Task::none()
     }
+}
+
+/// The Daily participants whose avatar is on screen (or about to be), so the call receives only
+/// the cameras Kumo shows on the map.
+fn shown_cameras(
+    m: &crate::app::Main,
+    call: &kumo_core::call::CallView,
+) -> std::collections::BTreeSet<String> {
+    let view = m.map_view.get();
+    let margin = crate::ui::map::avatar_side(m.camera.zoom);
+    call.tiles
+        .iter()
+        .filter(|t| t.has_camera && !t.is_local)
+        .filter(|t| {
+            m.positions.get(&t.key).is_some_and(|p| {
+                let s = m.camera.to_screen(view, *p);
+                (-margin..view.width + margin).contains(&s.x)
+                    && (-margin..view.height + margin).contains(&s.y)
+            })
+        })
+        .filter_map(|t| t.participant_id.clone())
+        .collect()
 }
 
 #[cfg(test)]

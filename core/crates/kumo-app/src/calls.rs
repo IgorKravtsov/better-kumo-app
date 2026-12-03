@@ -475,6 +475,22 @@ impl Calls {
         }
     }
 
+    /// Receive the cameras of these Daily participants only, at simulcast `layer` (0 the
+    /// smallest): Kumo decodes no video it does not show.
+    pub fn camera_video(&self, from: Option<std::collections::BTreeSet<String>>, layer: u8) {
+        #[cfg(feature = "calls")]
+        if let Ok(m) = self.media.lock()
+            && let Some(m) = m.as_ref()
+        {
+            m.camera_video(daily_sfu::call::CameraVideo {
+                from,
+                spatial_layer: Some(layer),
+            });
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (from, layer);
+    }
+
     /// The latest frame of someone's screen share (their Daily participant id), at most
     /// `max_width` pixels wide: `(width, height, rgba)`.
     pub fn screen_frame(&self, peer: &str, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {

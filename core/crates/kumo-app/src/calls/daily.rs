@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use daily_sfu::call::{CallEvent, DailyCall, JoinOptions};
+use daily_sfu::call::{CallEvent, CameraVideo, DailyCall, JoinOptions};
 use daily_sfu::recording::RecordingEvent;
 use daily_sfu::roster::Participant;
 use daily_sfu::signal::proto::tags;
@@ -35,6 +35,7 @@ pub struct DailyMedia<E: MediaEngine> {
     engine: Option<Arc<E>>,
     slots: Arc<Mutex<HashMap<u64, Slot>>>,
     recordings: Arc<Mutex<Option<RecordingListener>>>,
+    video: Arc<Mutex<CameraVideo>>,
 }
 
 /// Kumospace's `daily_simulcast` send settings (low→high), all three sent as the web client
@@ -129,6 +130,21 @@ impl<E: MediaEngine> DailyMedia<E> {
             engine,
             slots: Arc::default(),
             recordings: Arc::default(),
+            video: Arc::default(),
+        }
+    }
+
+    /// Whose cameras the call receives and at which layer, for this call and the next.
+    pub fn camera_video(&self, video: CameraVideo) {
+        *self.video.lock().expect("video") = video.clone();
+        for call in self
+            .slots
+            .lock()
+            .expect("slots")
+            .values()
+            .filter_map(|s| s.call.as_ref())
+        {
+            call.camera_video(video.clone());
         }
     }
 
@@ -196,6 +212,7 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
         };
         let (engine, http, slots) = (self.engine.clone(), self.http.clone(), self.slots.clone());
         let recordings = self.recordings.clone();
+        let video = self.video.clone();
         self.runtime.spawn(async move {
             let (call, mut events) = match DailyCall::join(options, engine.clone(), http).await {
                 Ok(joined) => joined,
@@ -215,6 +232,7 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
                 if let Some((mic, camera)) = slot.inputs {
                     call.set_inputs(mic, camera);
                 }
+                call.camera_video(video.lock().expect("video").clone());
                 if let Some(ids) = slot.subscribed.clone() {
                     call.subscribe(ids);
                 }
