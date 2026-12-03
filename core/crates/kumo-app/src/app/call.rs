@@ -188,7 +188,8 @@ impl App {
                 || call.tiles.iter().any(|t| t.has_camera && &t.key == key)
         });
         let everyone = m.gallery || self.pip.is_some() || self.settings.show_minimap;
-        let from = (!everyone).then(|| shown_cameras(m, call));
+        let from = (!everyone)
+            .then(|| shown_cameras(m.map_view.get(), m.camera, &m.positions, &call.tiles));
         let wish = (self.backend.calls.session_number(), from);
         if self.camera_wish.as_ref() != Some(&wish) {
             // Every video is drawn at most `calls::THUMB` pixels square: the smallest layer
@@ -401,17 +402,18 @@ impl App {
 /// The Daily participants whose avatar is on screen (or about to be), so the call receives only
 /// the cameras Kumo shows on the map.
 fn shown_cameras(
-    m: &crate::app::Main,
-    call: &kumo_core::call::CallView,
+    view: iced::Size,
+    camera: crate::ui::map::Camera,
+    positions: &std::collections::HashMap<String, iced::Point>,
+    tiles: &[kumo_core::call::CallTile],
 ) -> std::collections::BTreeSet<String> {
-    let view = m.map_view.get();
-    let margin = crate::ui::map::avatar_side(m.camera.zoom);
-    call.tiles
+    let margin = crate::ui::map::avatar_side(camera.zoom);
+    tiles
         .iter()
         .filter(|t| t.has_camera && !t.is_local)
         .filter(|t| {
-            m.positions.get(&t.key).is_some_and(|p| {
-                let s = m.camera.to_screen(view, *p);
+            positions.get(&t.key).is_some_and(|p| {
+                let s = camera.to_screen(view, *p);
                 (-margin..view.width + margin).contains(&s.x)
                     && (-margin..view.height + margin).contains(&s.y)
             })
@@ -422,6 +424,45 @@ fn shown_cameras(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_cameras_of_people_on_screen_are_received() {
+        use kumo_core::call::CallTile;
+        use kumo_core::desktop::Presence;
+        let tile = |key: &str, camera: bool| CallTile {
+            key: key.into(),
+            participant_id: Some(format!("d-{key}")),
+            name: key.into(),
+            avatar: String::new(),
+            presence: Presence::Available,
+            is_local: false,
+            in_call: true,
+            mic_on: false,
+            has_camera: camera,
+            has_screen: false,
+            speaking: false,
+        };
+        let tiles = [
+            tile("near", true),
+            tile("edge", true),
+            tile("far", true),
+            tile("not-on-this-floor", true),
+            tile("photo", false),
+        ];
+        let positions = std::collections::HashMap::from([
+            ("near".to_string(), iced::Point::new(500.0, 500.0)),
+            // Just past the right edge: within an avatar's width, it is about to show.
+            ("edge".to_string(), iced::Point::new(950.0, 500.0)),
+            ("far".to_string(), iced::Point::new(3000.0, 500.0)),
+            ("photo".to_string(), iced::Point::new(500.0, 500.0)),
+        ]);
+        let camera = crate::ui::map::Camera {
+            center: iced::Point::new(500.0, 500.0),
+            zoom: 1.0,
+        };
+        let shown = super::shown_cameras(iced::Size::new(800.0, 600.0), camera, &positions, &tiles);
+        assert_eq!(shown.into_iter().collect::<Vec<_>>(), ["d-edge", "d-near"]);
+    }
+
     #[test]
     fn a_late_microphone_grant_unmutes_only_the_call_it_was_asked_in() {
         let asked = Some(MicAsk {

@@ -226,7 +226,7 @@ fn composer_keys(key: KeyPress, suggesting: bool, highlight: usize) -> Option<Bi
     {
         return Some(Binding::Custom(Message::Paste));
     }
-    Binding::from_key_press(key)
+    crate::ui::widgets::editor_keys(key)
 }
 
 /// Editing a message in place: Enter saves, Shift+Enter starts a new line, Escape cancels.
@@ -242,7 +242,7 @@ fn edit_keys(key: KeyPress) -> Option<Binding<Message>> {
         }
         _ => {}
     }
-    Binding::from_key_press(key)
+    crate::ui::widgets::editor_keys(key)
 }
 
 /// A message's text turned into its editor, where it stands in the conversation.

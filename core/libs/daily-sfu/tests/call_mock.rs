@@ -4,12 +4,12 @@
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{FakePc, data};
-use daily_sfu::call::{CallEvent, DailyCall, JoinOptions};
+use daily_sfu::call::{CallEvent, CameraVideo, DailyCall, JoinOptions};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -22,6 +22,7 @@ use webrtc_engine::{Error as TransportError, IceConfig, LocalSource, MediaEngine
 #[derive(Default)]
 struct FakeEngine {
     log: Arc<Mutex<Vec<String>>>,
+    echo_answers: bool,
 }
 
 impl MediaEngine for FakeEngine {
@@ -45,6 +46,7 @@ impl MediaEngine for FakeEngine {
                 .push_back(input["recvAnswers"][0].as_str().unwrap().to_string());
             s.loss_per_read = Some(0);
             s.log = Some(self.log.clone());
+            s.echo_answers = self.echo_answers;
         }
         Ok(pc)
     }
@@ -113,6 +115,8 @@ struct Script {
     drop_at: Option<(&'static str, usize)>,
     /// Requests of these names are never answered.
     hang: Vec<&'static str>,
+    /// Both peers publish a camera too.
+    cameras: bool,
 }
 
 fn two_peers() -> Value {
@@ -202,7 +206,21 @@ async fn serve_scripted(
                         answer(json!({"routerRtpCapabilities": input["routerRtpCapabilities"]})),
                     )
                     .await;
-                    send(&mut ws, json!({"tag": "soup", "msgData": {"tracks": [["p1", "cam-audio"], ["p2", "cam-audio"]]}})).await;
+                    let tracks = if script.cameras {
+                        json!([
+                            ["p1", "cam-audio"],
+                            ["p1", "cam-video"],
+                            ["p2", "cam-audio"],
+                            ["p2", "cam-video"]
+                        ])
+                    } else {
+                        json!([["p1", "cam-audio"], ["p2", "cam-audio"]])
+                    };
+                    send(
+                        &mut ws,
+                        json!({"tag": "soup", "msgData": {"tracks": tracks}}),
+                    )
+                    .await;
                 }
                 "create-transport" => {
                     let mut options = input["transport"].clone();
@@ -233,6 +251,14 @@ async fn serve_scripted(
                         "instanceId": v["msgData"]["instanceId"]}}),
                     )
                     .await;
+                }
+                "recv-track" if v["msgData"]["mediaTag"] == "cam-video" => {
+                    let mut c = input["consumerVideo"].clone();
+                    c["id"] = json!(format!(
+                        "cons-{}-video",
+                        v["msgData"]["mediaPeerId"].as_str().unwrap()
+                    ));
+                    send(&mut ws, answer(json!({"consumerParameters": c}))).await;
                 }
                 "recv-track" => {
                     let mut c = input["consumerAudio"].clone();
@@ -463,8 +489,12 @@ async fn start(script: Script) -> Harness {
     tokio::spawn(serve_lookup(lookup, wss));
     let (seen_tx, seen) = mpsc::unbounded_channel();
     let (drops, drops_rx) = mpsc::unbounded_channel();
+    let echo_answers = script.cameras;
     tokio::spawn(serve_scripted(daily, script, seen_tx, drops_rx));
-    let engine = Arc::new(FakeEngine::default());
+    let engine = Arc::new(FakeEngine {
+        echo_answers,
+        ..Default::default()
+    });
     let options = JoinOptions {
         url: "https://acme.daily.co/Room1".into(),
         token: "token".into(),
@@ -719,4 +749,85 @@ async fn a_leave_does_not_wait_behind_every_pending_consumer() {
         matches!(e, CallEvent::Left { reason: None })
     })
     .await;
+}
+
+/// The `recv-track` requests seen until `n` have come, then for half a second more.
+async fn recv_tracks(seen: &mut mpsc::UnboundedReceiver<Value>, n: usize) -> Vec<Value> {
+    let mut out = Vec::new();
+    while out.len() < n {
+        out.push(expect_msg(seen, "recv-track").await);
+    }
+    let quiet = tokio::time::Instant::now() + Duration::from_millis(500);
+    while let Ok(Some(v)) = tokio::time::timeout_at(quiet, seen.recv()).await {
+        if v["msgStr"] == "recv-track" {
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn asked(frames: &[Value]) -> Vec<(String, String, Value)> {
+    let mut out: Vec<_> = frames
+        .iter()
+        .map(|v| {
+            let d = &v["msgData"];
+            (
+                d["mediaPeerId"].as_str().unwrap().to_string(),
+                d["mediaTag"].as_str().unwrap().to_string(),
+                d["spatialLayer"].clone(),
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    out
+}
+
+#[tokio::test]
+async fn only_the_wanted_cameras_are_received_at_the_wanted_layer() {
+    let mut h = start(Script {
+        cameras: true,
+        ..Default::default()
+    })
+    .await;
+    expect_msg(&mut h.seen, "send-track").await;
+    h.call.camera_video(CameraVideo {
+        from: Some(BTreeSet::from(["p2".to_string()])),
+        spatial_layer: Some(0),
+    });
+    h.call.subscribe(vec!["p1".into(), "p2".into()]);
+    assert_eq!(
+        asked(&recv_tracks(&mut h.seen, 3).await),
+        [
+            ("p1".into(), "cam-audio".into(), Value::Null),
+            ("p2".into(), "cam-audio".into(), Value::Null),
+            ("p2".into(), "cam-video".into(), json!(0)),
+        ]
+    );
+
+    // Everyone's camera, sharper: the one received switches layers, the other comes at it.
+    h.call.camera_video(CameraVideo {
+        from: None,
+        spatial_layer: Some(2),
+    });
+    let layers = expect_msg(&mut h.seen, "set-consumer-layers").await;
+    assert_eq!(layers["msgData"]["consumerId"], "cons-p2-video");
+    assert_eq!(layers["msgData"]["spatialLayer"], 2);
+    assert_eq!(
+        asked(&recv_tracks(&mut h.seen, 1).await),
+        [("p1".into(), "cam-video".into(), json!(2))]
+    );
+
+    // No camera wanted: both close, the microphones stay.
+    h.call.camera_video(CameraVideo {
+        from: Some(BTreeSet::new()),
+        spatial_layer: Some(0),
+    });
+    let mut closed = vec![
+        expect_msg(&mut h.seen, "close-consumer").await["msgData"]["consumerId"].clone(),
+        expect_msg(&mut h.seen, "close-consumer").await["msgData"]["consumerId"].clone(),
+    ];
+    closed.sort_by_key(|v| v.to_string());
+    assert_eq!(closed, [json!("cons-p1-video"), json!("cons-p2-video")]);
+    h.call.leave();
+    expect_event(&mut h.events, |e| matches!(e, CallEvent::Left { .. })).await;
 }

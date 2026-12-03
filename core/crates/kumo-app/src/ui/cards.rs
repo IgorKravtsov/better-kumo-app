@@ -183,5 +183,5 @@ fn reply_keys(id: u64, key: KeyPress) -> Option<Binding<Message>> {
             _ => {}
         }
     }
-    Binding::from_key_press(key)
+    crate::ui::widgets::editor_keys(key)
 }

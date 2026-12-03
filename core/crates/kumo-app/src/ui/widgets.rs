@@ -224,3 +224,86 @@ fn local(ms: i64) -> Option<jiff::Zoned> {
             .to_zoned(jiff::tz::TimeZone::system()),
     )
 }
+
+/// A text editor's keys, with the deletions iced's editor lacks (its single-line input has
+/// them): Cmd+Backspace the line before the cursor, Option+Backspace the word (Ctrl off a
+/// Mac), and the same forward with Delete.
+pub fn editor_keys<M>(
+    key: iced::widget::text_editor::KeyPress,
+) -> Option<iced::widget::text_editor::Binding<M>> {
+    use iced::keyboard::{Key, key::Named};
+    use iced::widget::text_editor::{Binding, Motion, Status};
+    if !matches!(key.status, Status::Focused { .. }) {
+        return iced::widget::text_editor::Binding::from_key_press(key);
+    }
+    let m = key.modifiers;
+    let line = cfg!(target_os = "macos") && m.logo();
+    let word = if cfg!(target_os = "macos") {
+        m.alt()
+    } else {
+        m.control()
+    };
+    let deletion = match key.key.as_ref() {
+        Key::Named(Named::Backspace) if line => Some((Motion::Home, Binding::Backspace)),
+        Key::Named(Named::Backspace) if word => Some((Motion::WordLeft, Binding::Backspace)),
+        Key::Named(Named::Delete) if line => Some((Motion::End, Binding::Delete)),
+        Key::Named(Named::Delete) if word => Some((Motion::WordRight, Binding::Delete)),
+        _ => None,
+    };
+    match deletion {
+        Some((motion, delete)) => Some(Binding::Sequence(vec![Binding::Select(motion), delete])),
+        None => Binding::from_key_press(key),
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use iced::keyboard::{Key, Modifiers, key::Named, key::Physical};
+    use iced::widget::text_editor::{Action, Binding, Content, Edit, KeyPress, Status};
+
+    fn press(key: Named, modifiers: Modifiers) -> Option<Binding<()>> {
+        super::editor_keys(KeyPress {
+            key: Key::Named(key),
+            modified_key: Key::Named(key),
+            physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+            modifiers,
+            text: None,
+            status: Status::Focused { is_hovered: false },
+        })
+    }
+
+    /// What the editor does with a binding of these kinds.
+    fn apply(content: &mut Content, binding: Binding<()>) {
+        match binding {
+            Binding::Sequence(steps) => steps.into_iter().for_each(|b| apply(content, b)),
+            Binding::Select(motion) => content.perform(Action::Select(motion)),
+            Binding::Backspace => content.perform(Action::Edit(Edit::Backspace)),
+            Binding::Delete => content.perform(Action::Edit(Edit::Delete)),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn after(keys: Named, modifiers: Modifiers) -> String {
+        let mut content = Content::with_text("first line\nhello big world");
+        content.perform(Action::Move(iced::widget::text_editor::Motion::DocumentEnd));
+        apply(&mut content, press(keys, modifiers).expect("bound"));
+        content.text()
+    }
+
+    #[test]
+    fn option_backspace_deletes_a_word_and_command_backspace_the_line() {
+        let word = if cfg!(target_os = "macos") {
+            Modifiers::ALT
+        } else {
+            Modifiers::CTRL
+        };
+        assert_eq!(after(Named::Backspace, word), "first line\nhello big ");
+        if cfg!(target_os = "macos") {
+            assert_eq!(after(Named::Backspace, Modifiers::LOGO), "first line\n");
+        }
+        assert_eq!(
+            after(Named::Backspace, Modifiers::empty()),
+            "first line\nhello big worl"
+        );
+    }
+}

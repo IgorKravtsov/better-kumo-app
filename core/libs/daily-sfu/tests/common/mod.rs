@@ -25,6 +25,8 @@ pub struct Script {
     pub reads: u64,
     /// Where `remove_sender` is noted, if anywhere.
     pub log: Option<std::sync::Arc<Mutex<Vec<String>>>>,
+    /// Answers the last remote offer in kind, whatever it holds (receiving video too).
+    pub echo_answers: bool,
 }
 
 #[derive(Default)]
@@ -55,6 +57,11 @@ impl PeerConnection for FakePc {
     }
     async fn create_answer(&self) -> Result<String> {
         let mut s = self.0.lock().unwrap();
+        if s.echo_answers
+            && let Some(offer) = s.remote.last()
+        {
+            return Ok(offer.replace("a=sendonly", "a=recvonly"));
+        }
         let next = if s.answers.len() > 1 {
             s.answers.pop_front()
         } else {
