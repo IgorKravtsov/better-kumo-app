@@ -1015,7 +1015,7 @@ fn sum_packets(stats: &[RtcStats]) -> PacketCounts {
 /// With `DAILY_SFU_TRACE`, now and then: the microphone's capture and what is sent of it.
 fn trace_microphone(stats: &[RtcStats], microphones: &HashSet<String>) {
     static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    if CALLS.fetch_add(1, Ordering::Relaxed) % 20 != 0 {
+    if !CALLS.fetch_add(1, Ordering::Relaxed).is_multiple_of(20) {
         return;
     }
     for s in stats {
