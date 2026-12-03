@@ -116,28 +116,40 @@ impl Calls {
                 return out;
             };
             seen.retain(|key, _| match key.strip_prefix("screen:") {
-                Some(peer) => view
-                    .tiles
-                    .iter()
-                    .any(|t| t.participant_id.as_deref() == Some(peer)),
-                None => view.tiles.iter().any(|t| t.key == *key),
+                Some(peer) => {
+                    view.tiles
+                        .iter()
+                        .any(|t| t.participant_id.as_deref() == Some(peer))
+                        || view.beyond.iter().any(|b| b.participant_id == peer)
+                }
+                None => {
+                    view.tiles.iter().any(|t| t.key == *key)
+                        || view.beyond.iter().any(|b| b.key == *key)
+                }
             });
             let engine = self.engine.lock().ok().and_then(|e| e.clone());
             if let Some(engine) = engine {
-                for tile in view.tiles.iter().filter(|t| t.has_camera && !t.is_local) {
-                    let Some(peer) = &tile.participant_id else {
-                        continue;
-                    };
+                let near = view
+                    .tiles
+                    .iter()
+                    .filter(|t| t.has_camera && !t.is_local)
+                    .filter_map(|t| Some((&t.key, t.participant_id.as_ref()?)));
+                let far = view
+                    .beyond
+                    .iter()
+                    .filter(|b| b.has_camera)
+                    .map(|b| (&b.key, &b.participant_id));
+                for (key, peer) in near.chain(far) {
                     let Some(frame) = engine.latest_frame(peer, "cam-video") else {
                         continue;
                     };
-                    if seen.insert(tile.key.clone(), frame.seq) == Some(frame.seq) {
+                    if seen.insert(key.clone(), frame.seq) == Some(frame.seq) {
                         continue;
                     }
                     if let Some((side, px)) =
                         square_thumb(frame.width, frame.height, &frame.data, THUMB)
                     {
-                        out.push((tile.key.clone(), side, px));
+                        out.push((key.clone(), side, px));
                     }
                 }
             }
@@ -476,19 +488,26 @@ impl Calls {
     }
 
     /// Receive the cameras of these Daily participants only, at simulcast `layer` (0 the
-    /// smallest): Kumo decodes no video it does not show.
-    pub fn camera_video(&self, from: Option<std::collections::BTreeSet<String>>, layer: u8) {
+    /// smallest), and `screens` of people out of earshot: Kumo decodes no video it does not
+    /// show.
+    pub fn camera_video(
+        &self,
+        from: Option<std::collections::BTreeSet<String>>,
+        layer: u8,
+        screens: std::collections::BTreeSet<String>,
+    ) {
         #[cfg(feature = "calls")]
         if let Ok(m) = self.media.lock()
             && let Some(m) = m.as_ref()
         {
             m.camera_video(daily_sfu::call::CameraVideo {
                 from,
+                screens,
                 spatial_layer: Some(layer),
             });
         }
         #[cfg(not(feature = "calls"))]
-        let _ = (from, layer);
+        let _ = (from, layer, screens);
     }
 
     /// The latest frame of someone's screen share (their Daily participant id), at most

@@ -790,24 +790,31 @@ async fn only_the_wanted_cameras_are_received_at_the_wanted_layer() {
     })
     .await;
     expect_msg(&mut h.seen, "send-track").await;
+    // p2 is out of earshot: its camera comes all the same, its voice does not.
     h.call.camera_video(CameraVideo {
         from: Some(BTreeSet::from(["p2".to_string()])),
         spatial_layer: Some(0),
+        ..Default::default()
     });
-    h.call.subscribe(vec!["p1".into(), "p2".into()]);
+    h.call.subscribe(vec!["p1".into()]);
     assert_eq!(
-        asked(&recv_tracks(&mut h.seen, 3).await),
+        asked(&recv_tracks(&mut h.seen, 2).await),
         [
             ("p1".into(), "cam-audio".into(), Value::Null),
-            ("p2".into(), "cam-audio".into(), Value::Null),
             ("p2".into(), "cam-video".into(), json!(0)),
         ]
+    );
+    h.call.subscribe(vec!["p1".into(), "p2".into()]);
+    assert_eq!(
+        asked(&recv_tracks(&mut h.seen, 1).await),
+        [("p2".into(), "cam-audio".into(), Value::Null)]
     );
 
     // Everyone's camera, sharper: the one received switches layers, the other comes at it.
     h.call.camera_video(CameraVideo {
         from: None,
         spatial_layer: Some(2),
+        ..Default::default()
     });
     let layers = expect_msg(&mut h.seen, "set-consumer-layers").await;
     assert_eq!(layers["msgData"]["consumerId"], "cons-p2-video");
@@ -821,6 +828,7 @@ async fn only_the_wanted_cameras_are_received_at_the_wanted_layer() {
     h.call.camera_video(CameraVideo {
         from: Some(BTreeSet::new()),
         spatial_layer: Some(0),
+        ..Default::default()
     });
     let mut closed = vec![
         expect_msg(&mut h.seen, "close-consumer").await["msgData"]["consumerId"].clone(),

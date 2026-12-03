@@ -632,6 +632,13 @@ impl App {
             .iter()
             .find(|t| t.key == v.presenter && t.has_screen)
             .and_then(|t| t.participant_id.clone())
+            .or_else(|| {
+                self.call
+                    .beyond
+                    .iter()
+                    .find(|b| b.key == v.presenter && b.has_screen)
+                    .map(|b| b.participant_id.clone())
+            })
         else {
             return;
         };

@@ -154,11 +154,14 @@ enum Command {
     Leave,
 }
 
-/// Whose cameras to receive, and how sharp.
+/// Whose cameras and screens to receive, and how sharp.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CameraVideo {
-    /// Only these participants' cameras (Daily session ids); `None`: everyone subscribed.
+    /// These participants' cameras (Daily session ids), whether subscribed to or not;
+    /// `None`: the cameras of everyone subscribed.
     pub from: Option<BTreeSet<String>>,
+    /// Screens to receive besides those of the people subscribed to.
+    pub screens: BTreeSet<String>,
     /// The simulcast layer to receive (0 the smallest); `None`: the SFU's choice, the sharpest.
     pub spatial_layer: Option<u8>,
 }
@@ -989,13 +992,22 @@ impl<E: MediaEngine> CallTask<E> {
             return;
         }
         let mut desired: BTreeSet<(String, String)> = BTreeSet::new();
-        for p in self.roster.remote().filter(|p| self.wanted.contains(&p.id)) {
-            let camera = self.video.from.as_ref().is_none_or(|f| f.contains(&p.id));
+        for p in self.roster.remote() {
+            let subscribed = self.wanted.contains(&p.id);
+            let camera = match &self.video.from {
+                Some(from) => from.contains(&p.id),
+                None => subscribed,
+            };
+            let screen = subscribed || self.video.screens.contains(&p.id);
             for tag in p
                 .tracks
                 .iter()
                 .filter(|t| CONSUMED_TAGS.contains(&t.as_str()))
-                .filter(|t| camera || t.as_str() != tags::CAM_VIDEO)
+                .filter(|t| match t.as_str() {
+                    tags::CAM_VIDEO => camera,
+                    tags::SCREEN_VIDEO | tags::SCREEN_AUDIO => screen,
+                    _ => subscribed,
+                })
             {
                 desired.insert((p.id.clone(), tag.clone()));
             }

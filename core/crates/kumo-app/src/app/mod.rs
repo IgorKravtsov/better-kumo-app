@@ -79,7 +79,12 @@ pub struct App {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mic_asks: u64,
     /// The cameras last asked of the call, by call session (see `update_videos`).
-    camera_wish: Option<(Option<u64>, Option<std::collections::BTreeSet<String>>)>,
+    #[allow(clippy::type_complexity)]
+    camera_wish: Option<(
+        Option<u64>,
+        Option<std::collections::BTreeSet<String>>,
+        std::collections::BTreeSet<String>,
+    )>,
     /// Message cards at the top right (see `cards`).
     pub cards: crate::cards::Cards,
     focused: bool,
@@ -107,6 +112,8 @@ pub struct App {
     pub speaking: Vec<String>,
     /// Census keys of the people in the call with their microphone off (yours included).
     pub mic_off: Vec<String>,
+    /// Census keys of the people sharing a screen, near or far: a View button on the map.
+    pub presenting: Vec<String>,
     /// The connection quality last told to the office (`setNetworkThreshold`).
     network_sent: Option<kumo_core::call::NetworkQuality>,
     /// Kumo's window, once open: the tray and links show it.
@@ -168,6 +175,7 @@ impl App {
             audio_devices: Default::default(),
             speaking: Vec::new(),
             mic_off: Vec::new(),
+            presenting: Vec::new(),
             network_sent: None,
             window: None,
             pip: None,

@@ -17,5 +17,6 @@ pub use session::CallSession;
 pub use speech::{SPEECH_HOLD, SPEECH_KEEP, SPEECH_SAMPLE_EVERY, SPEECH_START, Speech};
 pub use types::{
     AudioLevel, CallFailure, CallPhase, CallSource, CallTile, CallView, CallZone, Credentials,
-    Grant, HandoffFailure, Mate, MediaEvent, MediaParticipant, RenewOutcome, is_token_problem,
+    FarMedia, Grant, HandoffFailure, Mate, MediaEvent, MediaParticipant, RenewOutcome,
+    is_token_problem,
 };

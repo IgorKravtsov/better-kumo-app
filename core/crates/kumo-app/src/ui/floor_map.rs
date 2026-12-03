@@ -100,6 +100,7 @@ pub fn window<'a>(app: &'a App, m: &'a Main, room: Size) -> Option<Element<'a, M
                 speaking: &app.speaking,
                 people: &m.office.people,
                 mic_off: &app.mic_off,
+                presenting: &app.presenting,
                 camera,
                 floor_cache: &m.overview_floor,
                 overhead_cache: &m.overview_overhead,

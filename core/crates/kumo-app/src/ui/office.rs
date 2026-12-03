@@ -637,6 +637,7 @@ fn map_view<'a>(
             speaking: &app.speaking,
             people: &m.office.people,
             mic_off: &app.mic_off,
+            presenting: &app.presenting,
             camera: m.camera,
             floor_cache: &m.floor_cache,
             overhead_cache: &m.overhead_cache,

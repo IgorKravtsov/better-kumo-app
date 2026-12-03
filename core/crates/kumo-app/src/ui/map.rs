@@ -289,6 +289,8 @@ pub enum MapEvent {
     /// A click on nothing: closes the person's card.
     Blank,
     Person(String),
+    /// The View button on someone sharing their screen (census key).
+    ViewScreen(String),
     /// A click on a Door: its Zone and wall segment.
     Door {
         zone: String,
@@ -552,6 +554,8 @@ pub struct FloorView<'a> {
     pub people: &'a HashMap<String, kumo_core::space::Person>,
     /// People in Kumo's call with their microphone off (census keys): a mic-off badge.
     pub mic_off: &'a [String],
+    /// People sharing a screen (census keys): a View button on their avatar.
+    pub presenting: &'a [String],
     pub camera: Camera,
     pub floor_cache: &'a Cache,
     pub overhead_cache: &'a Cache,
@@ -634,6 +638,21 @@ impl<'a> FloorView<'a> {
 
     /// Over the drink in your hand, which a click sips (only yours: the web client's
     /// `isConsumable`).
+    fn view_button_under(&self, size: Size, screen: Point) -> Option<String> {
+        if self.layer != Layer::Labels {
+            return None;
+        }
+        let d = avatar_side(self.camera.zoom);
+        self.map
+            .avatars_here()
+            .filter(|a| self.presenting.contains(&a.id))
+            .find(|a| {
+                let center = self.camera.to_screen(size, self.position(a));
+                view_button(center, d).contains(screen)
+            })
+            .map(|a| a.id.clone())
+    }
+
     fn my_drink_under(&self, size: Size, screen: Point) -> bool {
         let Some((me, drink)) = self.map.me().and_then(|m| Some((m, m.drink.as_ref()?))) else {
             return false;
@@ -1585,6 +1604,9 @@ impl<'a> FloorView<'a> {
         if let Some(e) = &a.emoji {
             badge(frame, top_left, e);
         }
+        if self.presenting.contains(&a.id) {
+            draw_view_button(frame, center, d);
+        }
         if let Some(drink) = &a.drink
             && d >= DRINK_MIN_AVATAR
         {
@@ -1936,6 +1958,48 @@ fn network_note(frame: &mut Frame, words: &str, center: Point, d: f32, top: f32)
     });
 }
 
+/// The official app's View button on someone sharing a screen: a white pill with a dark
+/// outline across the avatar's top right corner.
+fn view_button(center: Point, d: f32) -> Rectangle {
+    let h = (0.34 * d).max(24.0);
+    let w = h * 1.75;
+    Rectangle::new(
+        Point::new(center.x + 0.08 * d, center.y - 0.5 * d - 0.4 * h),
+        Size::new(w, h),
+    )
+}
+
+fn draw_view_button(frame: &mut Frame, center: Point, d: f32) {
+    let r = view_button(center, d);
+    let pill = Path::rounded_rectangle(r.position(), r.size(), (r.height / 2.0).into());
+    frame.fill(&pill, Color::WHITE);
+    frame.stroke(
+        &pill,
+        Stroke::default()
+            .with_width((r.height * 0.04).max(1.0))
+            .with_color(color!(0x1f1f1f)),
+    );
+    let icon = r.height * 0.42;
+    let pad = r.height * 0.3;
+    frame.draw_svg(
+        Rectangle::new(
+            Point::new(r.x + pad, r.center_y() - icon / 2.0),
+            Size::new(icon, icon),
+        ),
+        iced::advanced::svg::Svg::new(Icon::Airplay.handle()).color(color!(0x3f3f3f)),
+    );
+    frame.fill_text(Text {
+        content: "View".into(),
+        position: Point::new(r.x + pad + icon + r.height * 0.15, r.center_y()),
+        color: color!(0x3f3f3f),
+        size: text_size(r.height * 0.32),
+        font: theme::MEDIUM,
+        align_x: alignment::Horizontal::Left.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
+}
+
 /// The official app's status badge: a 56 circle, its outer 2 px a white ring, on the avatar's
 /// top right corner (20 outside it), with a 32 px icon and a soft shadow (`0 2px 4px` at 30 %).
 pub fn status_badge(frame: &mut Frame, center: Point, d: f32, bg: Color, fg: Color, glyph: Icon) {
@@ -2204,6 +2268,10 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 if self.my_drink_under(size, at) {
                     state.last_click = None;
                     return Some(Action::publish(MapEvent::Drink).and_capture());
+                }
+                if let Some(key) = self.view_button_under(size, at) {
+                    state.last_click = None;
+                    return Some(Action::publish(MapEvent::ViewScreen(key)).and_capture());
                 }
                 if let Some(a) = self.avatar_under(size, at) {
                     state.last_click = None;

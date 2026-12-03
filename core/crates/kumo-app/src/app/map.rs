@@ -71,6 +71,9 @@ impl App {
                     m.map_card = (m.map_card.as_ref() != Some(&id)).then_some(id);
                 }
                 MapEvent::Blank => m.map_card = None,
+                MapEvent::ViewScreen(key) => {
+                    return self.update(crate::present::Msg::View(key).into());
+                }
             },
             Message::ZoomBy(factor) => {
                 let mut goal = m.camera_goal.unwrap_or(m.camera);

@@ -10,6 +10,7 @@ use crate::theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
+    Airplay,
     Hammer,
     UndoTwo,
     RedoTwo,
@@ -81,7 +82,8 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 68] = [
+    const ALL: [Icon; 69] = [
+        Icon::Airplay,
         Icon::Hammer,
         Icon::UndoTwo,
         Icon::RedoTwo,
@@ -198,6 +200,7 @@ impl Icon {
             Icon::PictureInPictureTwo => include_bytes!("../assets/icons/picture-in-picture-2.svg"),
             Icon::Play => include_bytes!("../assets/icons/play.svg"),
             Icon::Plus => include_bytes!("../assets/icons/plus.svg"),
+            Icon::Airplay => include_bytes!("../assets/icons/airplay.svg"),
             Icon::Presentation => include_bytes!("../assets/icons/presentation.svg"),
             Icon::Repeat => include_bytes!("../assets/icons/repeat.svg"),
             Icon::Reply => include_bytes!("../assets/icons/reply.svg"),

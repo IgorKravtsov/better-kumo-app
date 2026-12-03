@@ -458,6 +458,50 @@ async fn everyone_muted_in_the_call_is_listed_not_only_the_people_heard() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn cameras_and_screens_out_of_earshot_are_listed_for_the_map() {
+    let h = Harness::new();
+    h.app.join_office();
+    settle().await;
+    let sink = h.media.sink(1);
+    sink.joined();
+    let mut camera = participant("p8", "far-camera", false);
+    camera.has_camera = true;
+    let mut screen = participant("p9", "far-screen", false);
+    screen.has_screen = true;
+    let mut amy = participant("p1", "amy", false);
+    amy.has_camera = true;
+    sink.participants(vec![
+        participant("p0", "me", true),
+        amy,
+        camera,
+        screen,
+        participant("p7", "far-nothing", false),
+    ]);
+    settle().await;
+    let view = h.view();
+    // Amy is in earshot, a tile; the others are only their camera or screen.
+    let beyond: Vec<_> = view
+        .beyond
+        .iter()
+        .map(|b| {
+            (
+                b.key.as_str(),
+                b.participant_id.as_str(),
+                b.has_camera,
+                b.has_screen,
+            )
+        })
+        .collect();
+    assert_eq!(
+        beyond,
+        [
+            ("far-camera", "p8", true, false),
+            ("far-screen", "p9", false, true)
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn token_errors_back_off_one_two_three_seconds_then_fail() {
     let h = Harness::new();
     h.app.join_office();

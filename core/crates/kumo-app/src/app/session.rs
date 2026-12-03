@@ -257,6 +257,28 @@ impl App {
             if show.contains("present") {
                 crate::demo::presentation(&mut main, &mut self.call);
             }
+            if show.contains("sharing") {
+                // Someone you hear and someone you don't share their screens: View on both.
+                if let Some(t) = self.call.tiles.iter_mut().find(|t| !t.is_local) {
+                    t.has_screen = true;
+                }
+                let far = main
+                    .office
+                    .map
+                    .avatars_here()
+                    .find(|a| !a.is_self && !self.call.tiles.iter().any(|t| t.key == a.id))
+                    .map(|a| a.id.clone());
+                if let Some(key) = far {
+                    self.call.beyond.push(kumo_core::call::FarMedia {
+                        key,
+                        participant_id: "demo-far".into(),
+                        has_camera: false,
+                        has_screen: true,
+                    });
+                }
+                main.gallery = false;
+                self.mark_call_tiles();
+            }
             if show.contains("recording") {
                 main.present.recording = Some(crate::present::MyRecording {
                     instance_id: "demo".into(),
