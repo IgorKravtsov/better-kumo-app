@@ -321,7 +321,9 @@ impl App {
                 }
             }
             Message::ToggleGallery => {
-                if let Screen::Main(m) = &mut self.screen {
+                if let Screen::Main(m) = &mut self.screen
+                    && (m.gallery || self.call.phase == kumo_core::call::CallPhase::Joined)
+                {
                     m.gallery = !m.gallery;
                 }
             }

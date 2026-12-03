@@ -14,10 +14,19 @@ impl App {
         let free = matches!(&self.screen, Screen::Main(m) if !m.settings_dialog.value() && m.password.is_none());
         if free
             && self.settings.keyboard_shortcuts
-            && let keyboard::Event::KeyPressed { key, modifiers, .. } = &event
+            && let keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                physical_key,
+                ..
+            } = &event
             && !modifiers.command()
             && !modifiers.alt()
-            && let Some(msg) = shortcut(key)
+            // By the key's place too, so the letters work in a Cyrillic layout.
+            && let Some(msg) = shortcut(key).or_else(|| {
+                key.to_latin(*physical_key)
+                    .and_then(|c| shortcut(&Key::Character(c.to_string().into())))
+            })
         {
             return self.update(msg);
         }
@@ -48,6 +57,7 @@ impl App {
                     m.selected_person = None;
                     m.shown = None;
                     m.shortcuts_open = false;
+                    m.gallery = false;
                     m.close_menus(Instant::now());
                     return Task::none();
                 }
@@ -125,6 +135,7 @@ pub fn shortcut(key: &Key) -> Option<Message> {
         "m" => Message::ToggleMiniMap,
         "c" => Message::ToggleChat,
         "f" => Message::FindPeople,
+        "g" => Message::ToggleGallery,
         "?" | "/" => Message::ToggleShortcuts,
         "1" => Message::ToggleCamera,
         "2" => Message::ToggleMic,
