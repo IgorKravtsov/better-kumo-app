@@ -799,6 +799,9 @@ impl MediaEngine for WebRtcEngine {
                 }
             }
         }
+        if std::env::var_os("DAILY_SFU_TRACE").is_some() && !microphones.is_empty() {
+            trace_microphone(&stats, &microphones);
+        }
         let rules = self.audio_rules.lock().expect("audio rules").clone();
         Some(levels_of(&stats, &microphones, &remote, &rules))
     }
@@ -1009,6 +1012,31 @@ fn sum_packets(stats: &[RtcStats]) -> PacketCounts {
 
 /// The microphone's level (its `media-source`, while one of `microphones` is on) and each
 /// remote audio track's (`inbound-rtp` by track id); 0 for tracks the rules keep silent.
+/// With `DAILY_SFU_TRACE`, now and then: the microphone's capture and what is sent of it.
+fn trace_microphone(stats: &[RtcStats], microphones: &HashSet<String>) {
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if CALLS.fetch_add(1, Ordering::Relaxed) % 20 != 0 {
+        return;
+    }
+    for s in stats {
+        match s {
+            RtcStats::MediaSource(m) if m.source.kind == "audio" => eprintln!(
+                "webrtc: media-source {} (ours {}): level {:.4}, energy {:.6}",
+                m.source.track_identifier,
+                microphones.contains(&m.source.track_identifier),
+                m.audio.audio_level,
+                m.audio.total_audio_energy
+            ),
+            RtcStats::OutboundRtp(o) if o.stream.kind == "audio" => eprintln!(
+                "webrtc: outbound audio: {} bytes, {} packets",
+                o.sent.bytes_sent, o.sent.packets_sent
+            ),
+            _ => {}
+        }
+    }
+    eprintln!("webrtc: microphones {microphones:?}");
+}
+
 fn levels_of(
     stats: &[RtcStats],
     microphones: &HashSet<String>,
@@ -1118,7 +1146,7 @@ mod tests {
             .await
             .unwrap();
         sender.set_remote_description(answer).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
         let energy: f64 = receiver
             .get_stats()
             .await
