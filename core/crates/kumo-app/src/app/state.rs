@@ -225,6 +225,9 @@ pub struct Main {
     pub office: SpaceState,
     pub camera: Camera,
     pub follow_me: bool,
+    /// While the camera looks away from you: where you stand and since when, neither you nor
+    /// the camera having moved (see `frame::recentre`).
+    pub(super) still: Option<(Point, Instant)>,
     pub floor_cache: Cache,
     pub overhead_cache: Cache,
     /// The Map window's Floor, drawn again only when the Floor or its pictures change (see
@@ -342,6 +345,7 @@ impl Main {
                 ..Camera::default()
             },
             follow_me: true,
+            still: None,
             floor_cache: Cache::new(),
             overhead_cache: Cache::new(),
             overview_floor: Cache::new(),

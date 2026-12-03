@@ -31,11 +31,13 @@ impl App {
                     let (camera, goal) = zoomed(m.camera, m.camera_goal, me, size, anchor, factor);
                     m.camera = m.clamped(camera);
                     m.camera_goal = goal.map(|g| m.clamped(g));
+                    m.still = None;
                     self.settings.zoom = m.camera_goal.unwrap_or(m.camera).zoom;
                     m.redraw_map();
                 }
                 MapEvent::Pan(delta) => {
                     m.follow_me = false;
+                    m.still = None;
                     let (camera, goal) = panned(m.camera, m.camera_goal, delta);
                     m.camera = m.clamped(camera);
                     m.camera_goal = goal.map(|g| m.clamped(g));
@@ -49,7 +51,6 @@ impl App {
                             m.walk_sent = Some(Instant::now());
                         }
                         m.walk_target = Some((p, Instant::now()));
-                        m.follow_me = true;
                     }
                 }
                 MapEvent::Door { zone, wall } => {
