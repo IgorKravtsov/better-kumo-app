@@ -78,7 +78,6 @@ pub struct App {
     mic_asking: Option<call::MicAsk>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mic_asks: u64,
-    /// The cameras last asked of the call, by call session (see `update_videos`).
     #[allow(clippy::type_complexity)]
     camera_wish: Option<(
         Option<u64>,
@@ -112,7 +111,6 @@ pub struct App {
     pub speaking: Vec<String>,
     /// Census keys of the people in the call with their microphone off (yours included).
     pub mic_off: Vec<String>,
-    /// Census keys of the people sharing a screen, near or far: a View button on the map.
     pub presenting: Vec<String>,
     /// The connection quality last told to the office (`setNetworkThreshold`).
     network_sent: Option<kumo_core::call::NetworkQuality>,
@@ -239,7 +237,6 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         crate::frame_trace::message(&message);
-        // A button on the person's card on the map does its thing and closes the card.
         if let Screen::Main(m) = &mut self.screen
             && matches!(
                 message,
@@ -666,8 +663,7 @@ impl App {
     }
 }
 
-/// Whether Better Kumo runs, read every 5 seconds off the UI thread and told only when it
-/// changes: a message per read would redraw the window for nothing.
+/// Only changes are told: each message redraws the window.
 #[cfg(not(target_arch = "wasm32"))]
 fn better_kumo_changes() -> impl iced::futures::Stream<Item = bool> {
     iced::futures::stream::unfold(None, |last: Option<bool>| async move {

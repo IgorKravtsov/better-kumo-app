@@ -366,8 +366,6 @@ fn gallery_item<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Mes
     )
 }
 
-/// Everyone in the call as tiles over the whole office, as the official app's gallery hides
-/// the map: the tiles grow to fill it, pinned people first and larger.
 fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     iced::widget::responsive(move |size| {
         let in_call = app.call.tiles.iter().filter(|t| t.in_call);
@@ -379,7 +377,6 @@ fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             (size.width - 2.0 * GALLERY_PAD).max(0.0),
             (size.height - GALLERY_TOP - GALLERY_BOTTOM).max(0.0),
         );
-        // Pinned people take most of the height, everyone else a band below them.
         let (big, small) = match (pinned.is_empty(), rest.is_empty()) {
             (false, false) => (
                 iced::Size::new(area.width, area.height * 0.7),
@@ -419,15 +416,13 @@ fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     .into()
 }
 
-/// Clear of the view controls and prompts above and the dock below.
+/// Room for the controls and prompts above and the dock below.
 const GALLERY_TOP: f32 = 64.0;
 const GALLERY_BOTTOM: f32 = 96.0;
 const GALLERY_PAD: f32 = 24.0;
 const GALLERY_GAP: f32 = 10.0;
-/// A tile's name row and padding below and around its 4:3 picture.
 const TILE_CHROME: iced::Size = iced::Size::new(12.0, 12.0 + 6.0 + 24.0);
 
-/// The columns and picture size that give `n` 4:3 tiles the largest picture within `room`.
 fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
     let mut best = (1, iced::Size::ZERO);
     for cols in 1..=n.max(1) {
@@ -1667,11 +1662,9 @@ fn person_card<'a>(
 }
 
 const MAP_CARD_WIDTH: f32 = 300.0;
-/// About the card's height, to keep it on screen near the bottom.
+/// The usual card's height, to lift it clear of the bottom; a longer one scrolls.
 const MAP_CARD_HEIGHT: f32 = 230.0;
 
-/// The card of the person clicked on the map, beside them, as the official app shows it: their
-/// name and status, Message, Go to, Follow, Nudge, Request follow.
 fn map_person_card<'a>(
     app: &'a App,
     m: &'a Main,
@@ -1715,11 +1708,12 @@ fn map_person_card<'a>(
     ]
     .spacing(10)
     .align_y(Alignment::Center);
-    let card =
-        container(column![head, person_card(m, p, viewer.as_deref(), mute, false)].spacing(8))
-            .padding(10)
-            .width(MAP_CARD_WIDTH)
-            .style(theme::popover(1.0));
+    let body = scrollable(person_card(m, p, viewer.as_deref(), mute, false)).spacing(4);
+    let card = container(column![head, body].spacing(8))
+        .padding(10)
+        .width(MAP_CARD_WIDTH)
+        .max_height((view.height - top - 12.0).max(120.0))
+        .style(theme::popover(1.0));
     Some(
         container(opaque(card))
             .padding(Padding {

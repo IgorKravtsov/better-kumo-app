@@ -154,7 +154,6 @@ enum Command {
     Leave,
 }
 
-/// Whose cameras and screens to receive, and how sharp.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CameraVideo {
     /// These participants' cameras (Daily session ids), whether subscribed to or not;
@@ -162,7 +161,8 @@ pub struct CameraVideo {
     pub from: Option<BTreeSet<String>>,
     /// Screens to receive besides those of the people subscribed to.
     pub screens: BTreeSet<String>,
-    /// The simulcast layer to receive (0 the smallest); `None`: the SFU's choice, the sharpest.
+    /// The simulcast layer to receive (0 the smallest); `None`: the SFU's choice, the sharpest,
+    /// for consumers made from then on (ones already made keep their layer).
     pub spatial_layer: Option<u8>,
 }
 
@@ -291,12 +291,12 @@ impl DailyCall {
         let _ = self.commands.send(Command::Subscribe(participant_ids));
     }
 
-    /// Starts a cloud recording of you and the people you hear, under `instance_id`, with the
-    /// settings `settings` makes for their session ids.
     pub fn camera_video(&self, video: CameraVideo) {
         let _ = self.commands.send(Command::CameraVideo(video));
     }
 
+    /// Starts a cloud recording of you and the people you hear, under `instance_id`, with the
+    /// settings `settings` makes for their session ids.
     pub fn start_recording(&self, instance_id: String, settings: RecordingSettings) {
         let _ = self
             .commands
@@ -1114,14 +1114,10 @@ impl<E: MediaEngine> CallTask<E> {
         Ok(())
     }
 
-    /// The cameras already received switch to the wanted layer, as the web client's
-    /// `set-consumer-layers` does.
     fn set_camera_layers(&self) {
-        let Some(sfu) = self.sfu.as_ref() else {
+        let (Some(sfu), Some(layer)) = (self.sfu.as_ref(), self.video.spatial_layer) else {
             return;
         };
-        // No layer asked: the sharpest, which is what the SFU sends by default.
-        let layer = self.video.spatial_layer.unwrap_or(u8::MAX);
         for ((_, tag), c) in &sfu.consumers {
             if tag == tags::CAM_VIDEO {
                 self.signal.send(

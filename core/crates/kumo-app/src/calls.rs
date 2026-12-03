@@ -487,9 +487,7 @@ impl Calls {
         }
     }
 
-    /// Receive the cameras of these Daily participants only, at simulcast `layer` (0 the
-    /// smallest), and `screens` of people out of earshot: Kumo decodes no video it does not
-    /// show.
+    /// Kumo decodes no video it does not show.
     pub fn camera_video(
         &self,
         from: Option<std::collections::BTreeSet<String>>,

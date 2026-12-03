@@ -225,11 +225,11 @@ fn local(ms: i64) -> Option<jiff::Zoned> {
     )
 }
 
-/// A text editor's keys, with the deletions iced's editor lacks (its single-line input has
-/// them): Cmd+Backspace the line before the cursor, Option+Backspace the word (Ctrl off a
-/// Mac), and the same forward with Delete.
+/// iced's multi-line editor lacks the platform's modified deletions; a selection is deleted
+/// as it is, since a motion would stretch it.
 pub fn editor_keys<M>(
     key: iced::widget::text_editor::KeyPress,
+    selected: bool,
 ) -> Option<iced::widget::text_editor::Binding<M>> {
     use iced::keyboard::{Key, key::Named};
     use iced::widget::text_editor::{Binding, Motion, Status};
@@ -243,6 +243,9 @@ pub fn editor_keys<M>(
     } else {
         m.control()
     };
+    if selected {
+        return Binding::from_key_press(key);
+    }
     let deletion = match key.key.as_ref() {
         Key::Named(Named::Backspace) if line => Some((Motion::Home, Binding::Backspace)),
         Key::Named(Named::Backspace) if word => Some((Motion::WordLeft, Binding::Backspace)),
@@ -261,24 +264,27 @@ mod editor_tests {
     use iced::keyboard::{Key, Modifiers, key::Named, key::Physical};
     use iced::widget::text_editor::{Action, Binding, Content, Edit, KeyPress, Status};
 
-    fn press(key: Named, modifiers: Modifiers) -> Option<Binding<()>> {
-        super::editor_keys(KeyPress {
-            key: Key::Named(key),
-            modified_key: Key::Named(key),
-            physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
-            modifiers,
-            text: None,
-            status: Status::Focused { is_hovered: false },
-        })
+    fn press(key: Named, modifiers: Modifiers, selected: bool) -> Option<Binding<()>> {
+        super::editor_keys(
+            KeyPress {
+                key: Key::Named(key),
+                modified_key: Key::Named(key),
+                physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+                modifiers,
+                text: None,
+                status: Status::Focused { is_hovered: false },
+            },
+            selected,
+        )
     }
 
-    /// What the editor does with a binding of these kinds.
     fn apply(content: &mut Content, binding: Binding<()>) {
         match binding {
             Binding::Sequence(steps) => steps.into_iter().for_each(|b| apply(content, b)),
             Binding::Select(motion) => content.perform(Action::Select(motion)),
             Binding::Backspace => content.perform(Action::Edit(Edit::Backspace)),
             Binding::Delete => content.perform(Action::Edit(Edit::Delete)),
+            Binding::Move(motion) => content.perform(Action::Move(motion)),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -286,7 +292,7 @@ mod editor_tests {
     fn after(keys: Named, modifiers: Modifiers) -> String {
         let mut content = Content::with_text("first line\nhello big world");
         content.perform(Action::Move(iced::widget::text_editor::Motion::DocumentEnd));
-        apply(&mut content, press(keys, modifiers).expect("bound"));
+        apply(&mut content, press(keys, modifiers, false).expect("bound"));
         content.text()
     }
 
@@ -305,5 +311,34 @@ mod editor_tests {
             after(Named::Backspace, Modifiers::empty()),
             "first line\nhello big worl"
         );
+    }
+
+    #[test]
+    fn a_selection_is_deleted_as_it_is() {
+        use iced::widget::text_editor::Motion;
+        let word = if cfg!(target_os = "macos") {
+            Modifiers::ALT
+        } else {
+            Modifiers::CTRL
+        };
+        for key in [Named::Backspace, Named::Delete] {
+            // "big" selected, caret at its right end, then at its left.
+            for (from, to) in [
+                (Motion::WordLeft, Motion::WordRight),
+                (Motion::WordRight, Motion::WordLeft),
+            ] {
+                let mut content = Content::with_text("hello big world");
+                content.perform(Action::Move(Motion::DocumentStart));
+                content.perform(Action::Move(Motion::WordRight));
+                content.perform(Action::Move(Motion::Right));
+                if from == Motion::WordRight {
+                    content.perform(Action::Move(Motion::WordRight));
+                }
+                content.perform(Action::Select(to));
+                assert_eq!(content.selection().as_deref().map(str::trim), Some("big"));
+                apply(&mut content, press(key, word, true).expect("bound"));
+                assert_eq!(content.text(), "hello  world");
+            }
+        }
     }
 }

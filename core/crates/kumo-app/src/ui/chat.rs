@@ -199,7 +199,12 @@ fn conversation<'a>(
 
 /// The composer's keys: Enter sends, Shift+Enter breaks the line, the arrows, Tab and Enter
 /// work the mention list while it is open, and Cmd/Ctrl+V can attach files and pictures.
-fn composer_keys(key: KeyPress, suggesting: bool, highlight: usize) -> Option<Binding<Message>> {
+fn composer_keys(
+    key: KeyPress,
+    suggesting: bool,
+    highlight: usize,
+    selected: bool,
+) -> Option<Binding<Message>> {
     if !matches!(key.status, text_editor::Status::Focused { .. }) {
         return None;
     }
@@ -226,11 +231,11 @@ fn composer_keys(key: KeyPress, suggesting: bool, highlight: usize) -> Option<Bi
     {
         return Some(Binding::Custom(Message::Paste));
     }
-    crate::ui::widgets::editor_keys(key)
+    crate::ui::widgets::editor_keys(key, selected)
 }
 
 /// Editing a message in place: Enter saves, Shift+Enter starts a new line, Escape cancels.
-fn edit_keys(key: KeyPress) -> Option<Binding<Message>> {
+fn edit_keys(key: KeyPress, selected: bool) -> Option<Binding<Message>> {
     if !matches!(key.status, text_editor::Status::Focused { .. }) {
         return None;
     }
@@ -242,7 +247,7 @@ fn edit_keys(key: KeyPress) -> Option<Binding<Message>> {
         }
         _ => {}
     }
-    crate::ui::widgets::editor_keys(key)
+    crate::ui::widgets::editor_keys(key, selected)
 }
 
 /// A message's text turned into its editor, where it stands in the conversation.
@@ -258,7 +263,10 @@ fn inline_editor<'a>(e: &'a composer::InlineEdit) -> Element<'a, Message> {
             editor(&e.editor)
                 .id(EDIT_INPUT)
                 .on_action(Message::EditAction)
-                .key_binding(edit_keys)
+                .key_binding({
+                    let selected = e.editor.selection().is_some();
+                    move |key| edit_keys(key, selected)
+                })
                 .size(BODY)
                 .padding([6, 2])
                 .max_height(240.0)
@@ -563,7 +571,10 @@ fn composer_card<'a>(
         .id(COMPOSER)
         .placeholder(format!("Message {title}"))
         .on_action(Message::Compose)
-        .key_binding(move |key| composer_keys(key, suggestions > 0, highlight))
+        .key_binding({
+            let selected = m.composer.editor.selection().is_some();
+            move |key| composer_keys(key, suggestions > 0, highlight, selected)
+        })
         .size(BODY)
         .padding([6, 2])
         .max_height(180.0)

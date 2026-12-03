@@ -115,7 +115,6 @@ struct Script {
     drop_at: Option<(&'static str, usize)>,
     /// Requests of these names are never answered.
     hang: Vec<&'static str>,
-    /// Both peers publish a camera too.
     cameras: bool,
 }
 
@@ -751,7 +750,7 @@ async fn a_leave_does_not_wait_behind_every_pending_consumer() {
     .await;
 }
 
-/// The `recv-track` requests seen until `n` have come, then for half a second more.
+/// Waits half a second past the `n`th, to catch any extra request.
 async fn recv_tracks(seen: &mut mpsc::UnboundedReceiver<Value>, n: usize) -> Vec<Value> {
     let mut out = Vec::new();
     while out.len() < n {
@@ -810,7 +809,6 @@ async fn only_the_wanted_cameras_are_received_at_the_wanted_layer() {
         [("p2".into(), "cam-audio".into(), Value::Null)]
     );
 
-    // Everyone's camera, sharper: the one received switches layers, the other comes at it.
     h.call.camera_video(CameraVideo {
         from: None,
         spatial_layer: Some(2),
@@ -824,7 +822,6 @@ async fn only_the_wanted_cameras_are_received_at_the_wanted_layer() {
         [("p1".into(), "cam-video".into(), json!(2))]
     );
 
-    // No camera wanted: both close, the microphones stay.
     h.call.camera_video(CameraVideo {
         from: Some(BTreeSet::new()),
         spatial_layer: Some(0),

@@ -258,7 +258,6 @@ impl App {
                 crate::demo::presentation(&mut main, &mut self.call);
             }
             if show.contains("sharing") {
-                // Someone you hear and someone you don't share their screens: View on both.
                 if let Some(t) = self.call.tiles.iter_mut().find(|t| !t.is_local) {
                     t.has_screen = true;
                 }

@@ -54,15 +54,12 @@ pub struct CallView {
     pub active_speaker: Option<String>,
     /// Your connection, from the call's packet loss; `None` until measured.
     pub network: Option<NetworkQuality>,
-    /// People in the call you don't hear who show a camera or a screen: the official app
-    /// shows both on the map for everyone on your Floor.
+    /// The official app shows media from people out of earshot too.
     pub beyond: Vec<FarMedia>,
 }
 
-/// A camera or screen in the call from someone out of earshot (see [`CallView::beyond`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FarMedia {
-    /// Census key.
     pub key: String,
     pub participant_id: String,
     pub has_camera: bool,

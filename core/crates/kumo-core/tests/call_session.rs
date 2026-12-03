@@ -479,7 +479,6 @@ async fn cameras_and_screens_out_of_earshot_are_listed_for_the_map() {
     ]);
     settle().await;
     let view = h.view();
-    // Amy is in earshot, a tile; the others are only their camera or screen.
     let beyond: Vec<_> = view
         .beyond
         .iter()

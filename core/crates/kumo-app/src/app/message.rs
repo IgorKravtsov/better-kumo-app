@@ -68,7 +68,6 @@ pub enum Message {
     SelectTheme(String),
     QuitBetterKumo,
     KeepBetterKumo,
-    /// The Better Kumo tray app started or quit (or Settings looked).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     BetterKumoSeen(bool),
     BetterKumoGone,

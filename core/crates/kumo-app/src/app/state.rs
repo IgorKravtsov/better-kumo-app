@@ -225,8 +225,7 @@ pub struct Main {
     pub office: SpaceState,
     pub camera: Camera,
     pub follow_me: bool,
-    /// While the camera looks away from you: where you stand and since when, neither you nor
-    /// the camera having moved (see `frame::recentre`).
+    /// Where you have stood still, and since when, while the camera looks elsewhere.
     pub(super) still: Option<(Point, Instant)>,
     pub floor_cache: Cache,
     pub overhead_cache: Cache,
@@ -257,7 +256,6 @@ pub struct Main {
     pub walk_moved: Option<Instant>,
     pub(super) last_frame: Option<Instant>,
     pub selected_person: Option<String>,
-    /// The person whose card shows beside them on the map, as the official app's.
     pub map_card: Option<String>,
     pub walk_target: Option<(Point, Instant)>,
     /// When someone took the drink or food in their hand, by census key: it fades in over

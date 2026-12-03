@@ -286,10 +286,8 @@ pub enum MapEvent {
     },
     Pan(Vector),
     Walk(Point),
-    /// A click on nothing: closes the person's card.
     Blank,
     Person(String),
-    /// The View button on someone sharing their screen (census key).
     ViewScreen(String),
     /// A click on a Door: its Zone and wall segment.
     Door {
@@ -554,7 +552,7 @@ pub struct FloorView<'a> {
     pub people: &'a HashMap<String, kumo_core::space::Person>,
     /// People in Kumo's call with their microphone off (census keys): a mic-off badge.
     pub mic_off: &'a [String],
-    /// People sharing a screen (census keys): a View button on their avatar.
+    /// Census keys.
     pub presenting: &'a [String],
     pub camera: Camera,
     pub floor_cache: &'a Cache,
@@ -1958,8 +1956,6 @@ fn network_note(frame: &mut Frame, words: &str, center: Point, d: f32, top: f32)
     });
 }
 
-/// The official app's View button on someone sharing a screen: a white pill with a dark
-/// outline across the avatar's top right corner.
 fn view_button(center: Point, d: f32) -> Rectangle {
     let h = (0.34 * d).max(24.0);
     let w = h * 1.75;

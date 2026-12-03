@@ -67,6 +67,7 @@ impl App {
                 {
                     m.follow_me = true;
                     m.walk_target = None;
+                    m.map_card = None;
                     self.backend.send(ClientOp::Command(Command::walk(d, true)));
                 }
             }

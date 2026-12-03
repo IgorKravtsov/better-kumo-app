@@ -153,7 +153,10 @@ fn reply_field<'a>(
         .id(reply_id(id))
         .placeholder(placeholder)
         .on_action(move |a| Message::Card(Msg::Edit(id, a)))
-        .key_binding(move |key| reply_keys(id, key))
+        .key_binding({
+            let selected = draft.selection().is_some();
+            move |key| reply_keys(id, key, selected)
+        })
         .size(theme::TEXT)
         .padding([6, 10])
         .max_height(120.0)
@@ -169,7 +172,7 @@ fn reply_field<'a>(
 }
 
 /// Enter sends, Shift+Enter breaks the line, Escape cancels.
-fn reply_keys(id: u64, key: KeyPress) -> Option<Binding<Message>> {
+fn reply_keys(id: u64, key: KeyPress, selected: bool) -> Option<Binding<Message>> {
     if !matches!(key.status, text_editor::Status::Focused { .. }) {
         return None;
     }
@@ -183,5 +186,5 @@ fn reply_keys(id: u64, key: KeyPress) -> Option<Binding<Message>> {
             _ => {}
         }
     }
-    crate::ui::widgets::editor_keys(key)
+    crate::ui::widgets::editor_keys(key, selected)
 }

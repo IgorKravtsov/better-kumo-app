@@ -134,7 +134,7 @@ impl<E: MediaEngine> DailyMedia<E> {
         }
     }
 
-    /// Whose cameras the call receives and at which layer, for this call and the next.
+    /// Kept for the next call too.
     pub fn camera_video(&self, video: CameraVideo) {
         *self.video.lock().expect("video") = video.clone();
         for call in self

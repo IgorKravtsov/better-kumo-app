@@ -25,7 +25,7 @@ pub struct Script {
     pub reads: u64,
     /// Where `remove_sender` is noted, if anywhere.
     pub log: Option<std::sync::Arc<Mutex<Vec<String>>>>,
-    /// Answers the last remote offer in kind, whatever it holds (receiving video too).
+    /// The scripted answers hold no video section; an echo of the offer does.
     pub echo_answers: bool,
 }
 

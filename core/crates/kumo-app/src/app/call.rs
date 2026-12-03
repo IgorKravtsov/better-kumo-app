@@ -180,7 +180,8 @@ impl App {
         self.call.phase == kumo_core::call::CallPhase::Joined
             && (viewing
                 || self.backend.calls.camera_on()
-                || self.call.tiles.iter().any(|t| t.has_camera))
+                || self.call.tiles.iter().any(|t| t.has_camera)
+                || self.call.beyond.iter().any(|b| b.has_camera))
     }
 
     pub(super) fn update_videos(&mut self) {
@@ -201,7 +202,6 @@ impl App {
                 || call.tiles.iter().any(|t| t.has_camera && &t.key == key)
                 || call.beyond.iter().any(|b| b.has_camera && &b.key == key)
         });
-        // The Gallery and the call's window show everyone you hear; the map, whoever is on it.
         let everyone = m.gallery || self.pip.is_some() || self.settings.show_minimap;
         let near = call
             .tiles
@@ -238,8 +238,7 @@ impl App {
             .collect();
         let wish = (self.backend.calls.session_number(), Some(from), screens);
         if self.camera_wish.as_ref() != Some(&wish) {
-            // Every video is drawn at most `calls::THUMB` pixels square: the smallest layer
-            // has enough.
+            // Every camera picture is cut to a `calls::THUMB` square, Gallery's too.
             self.backend
                 .calls
                 .camera_video(wish.1.clone(), 0, wish.2.clone());
@@ -447,8 +446,7 @@ impl App {
     }
 }
 
-/// The Daily participants whose avatar is on screen (or about to be), so the call receives only
-/// the cameras Kumo shows on the map.
+/// Within an avatar of the edge counts: their video is ready as they come into view.
 fn shown_cameras<'a>(
     view: iced::Size,
     camera: crate::ui::map::Camera,
@@ -478,7 +476,6 @@ mod tests {
             .collect();
         let positions = std::collections::HashMap::from([
             ("near".to_string(), iced::Point::new(500.0, 500.0)),
-            // Just past the right edge: within an avatar's width, it is about to show.
             ("edge".to_string(), iced::Point::new(950.0, 500.0)),
             ("far".to_string(), iced::Point::new(3000.0, 500.0)),
         ]);

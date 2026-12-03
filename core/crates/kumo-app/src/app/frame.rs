@@ -11,7 +11,6 @@ use crate::chat_state::ThreadMode;
 use crate::ui::map::Camera;
 
 const TOAST_TTL: Duration = Duration::from_secs(6);
-/// How long you stand in view, the camera untouched, before it centres on you again.
 const RECENTRE_AFTER: Duration = Duration::from_secs(4);
 /// How fast the camera glides to a goal (per second).
 const CAMERA_EASE: f32 = 12.0;
@@ -120,8 +119,6 @@ impl App {
     }
 }
 
-/// Whether the camera, looking away from you, comes back: only once you have stood still in
-/// view for [`RECENTRE_AFTER`] (a walk you sent by double-click leaves it where it is).
 fn recentre(
     still: Option<(Point, Instant)>,
     at: Point,
@@ -148,7 +145,6 @@ mod tests {
         let later = t0 + RECENTRE_AFTER;
         let (still, back) = recentre(None, here, true, t0);
         assert!(!back);
-        // Walking resets the wait.
         let (still, back) = recentre(still, Point::new(150.0, 100.0), true, later);
         assert!(!back);
         assert!(!recentre(still, Point::new(150.0, 100.0), true, later).1);
@@ -159,7 +155,6 @@ mod tests {
             later + RECENTRE_AFTER,
         );
         assert!(back);
-        // Out of view it stays where you looked.
         let (_, back) = recentre(
             still,
             Point::new(150.0, 100.0),
