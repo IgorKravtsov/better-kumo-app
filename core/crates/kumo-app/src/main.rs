@@ -26,6 +26,8 @@ mod composer;
 mod demo;
 mod desktop;
 mod fonts;
+mod frame_clock;
+mod frame_trace;
 mod glide;
 mod icons;
 mod idle;

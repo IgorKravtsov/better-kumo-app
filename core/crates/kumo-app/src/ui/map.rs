@@ -498,6 +498,14 @@ pub fn draw_rounded_image(
 }
 
 /// An avatar's side on screen at `zoom`.
+/// Text on the Floor grows and shrinks with the zoom, in half-pixel steps: each size is drawn
+/// glyph by glyph anew, and a size of its own at each frame of a zoom (name plates included)
+/// held the window to 60 frames a second where it otherwise draws 100 to 120
+/// (`KUMO_FRAME_TRACE`, a 120 Hz screen).
+fn text_size(px: f32) -> iced::Pixels {
+    ((px * 2.0).round() / 2.0).into()
+}
+
 pub fn avatar_side(zoom: f32) -> f32 {
     (AVATAR_SIZE * crate::look::get().scale * zoom).max(16.0)
 }
@@ -705,7 +713,7 @@ impl<'a> FloorView<'a> {
 
     /// The fog now, and while you change area the one before fading out under it.
     fn draw_fogs(&self, frame: &mut Frame, size: Size, state: &Interaction) {
-        let now = Instant::now();
+        let now = crate::frame_clock::now();
         let t = state
             .fog_before
             .as_ref()
@@ -787,7 +795,7 @@ impl<'a> FloorView<'a> {
             .as_deref()
             .and_then(|id| self.map.furniture_by_id(id));
         let Some(build) = &self.build else {
-            let now = Instant::now();
+            let now = crate::frame_clock::now();
             for g in &state.glows {
                 let (Some(f), level) = (self.map.furniture_by_id(&g.id), g.level(now)) else {
                     continue;
@@ -1090,7 +1098,7 @@ impl<'a> FloorView<'a> {
                 0.0
             }
         } else {
-            door_flash(Instant::now().saturating_duration_since(*since))
+            door_flash(crate::frame_clock::now().saturating_duration_since(*since))
         };
         let Some(w) = self
             .map
@@ -1197,7 +1205,7 @@ impl<'a> FloorView<'a> {
                         content: text.to_string(),
                         position: r.center(),
                         color: theme::INK.scale_alpha(alpha),
-                        size: px.into(),
+                        size: text_size(px),
                         font: theme::MEDIUM,
                         align_x: alignment::Horizontal::Center.into(),
                         align_y: alignment::Vertical::Center,
@@ -1707,7 +1715,7 @@ pub fn draw_avatar(
                     .unwrap_or_else(|| "?".into()),
                 position: center,
                 color: Color::WHITE,
-                size: (d * 0.46).into(),
+                size: text_size(d * 0.46),
                 font: theme::MEDIUM,
                 align_x: alignment::Horizontal::Center.into(),
                 align_y: alignment::Vertical::Center,
@@ -1795,7 +1803,7 @@ fn faded_name_plate(
         content: name.into_owned(),
         position: Point::new(center.x - dot / 2.0, top + h / 2.0),
         color: look.text.scale_alpha(alpha),
-        size: font.into(),
+        size: text_size(font),
         font: look.font,
         max_width: f32::INFINITY,
         align_x: alignment::Horizontal::Center.into(),
@@ -1892,7 +1900,7 @@ fn status_plate(
         content: line,
         position: Point::new(center_x, r.y + r.height / 2.0),
         color: theme::alpha(look.text, 0.9),
-        size: font.into(),
+        size: text_size(font),
         font: look.font,
         max_width: f32::INFINITY,
         align_x: alignment::Horizontal::Center.into(),
@@ -1921,7 +1929,7 @@ fn network_note(frame: &mut Frame, words: &str, center: Point, d: f32, top: f32)
         content: words.to_string(),
         position: Point::new(center.x, top + h / 2.0),
         color: Color::WHITE,
-        size: font.into(),
+        size: text_size(font),
         font: theme::MEDIUM,
         align_x: alignment::Horizontal::Center.into(),
         align_y: alignment::Vertical::Center,
@@ -2028,7 +2036,7 @@ fn label(frame: &mut Frame, text: &str, at: Point, size: f32, bg: Color, fg: Col
         content: text.to_string(),
         position: at,
         color: fg,
-        size: size.into(),
+        size: text_size(size),
         font: theme::MEDIUM,
         align_x: alignment::Horizontal::Center.into(),
         align_y: alignment::Vertical::Center,
@@ -2238,13 +2246,22 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         bounds: Rectangle,
         _cursor: Cursor,
     ) -> Vec<Geometry> {
+        use crate::frame_trace::{Span, time};
         let size = bounds.size();
-        match self.layer {
+        let span = match self.layer {
+            Layer::Floor => Span::Floor,
+            Layer::People => Span::People,
+            Layer::Overhead => Span::Overhead,
+            Layer::Labels => Span::Labels,
+        };
+        if self.layer == Layer::People {
+            crate::frame_trace::drawn();
+        }
+        time(span, || match self.layer {
             Layer::Floor => {
-                let mut layers = vec![
-                    self.floor_cache
-                        .draw(renderer, size, |frame| self.draw_floor(frame, size)),
-                ];
+                let mut layers = vec![self.floor_cache.draw(renderer, size, |frame| {
+                    time(Span::FloorCache, || self.draw_floor(frame, size))
+                })];
                 layers.extend(self.moving_layer(
                     renderer,
                     size,
@@ -2259,10 +2276,9 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 vec![frame.into_geometry()]
             }
             Layer::Overhead => {
-                let mut layers = vec![
-                    self.overhead_cache
-                        .draw(renderer, size, |frame| self.draw_overhead(frame, size)),
-                ];
+                let mut layers = vec![self.overhead_cache.draw(renderer, size, |frame| {
+                    time(Span::OverheadCache, || self.draw_overhead(frame, size))
+                })];
                 layers.extend(self.moving_layer(
                     renderer,
                     size,
@@ -2293,7 +2309,7 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 }
                 layers
             }
-        }
+        })
     }
 
     fn mouse_interaction(
@@ -2590,6 +2606,14 @@ mod tests {
         assert_eq!(fade(0.01, NAMES_FULL, NAMES_GONE), 0.0);
         // Furniture text at 5 px (hidden before, under 7) shows.
         assert!(fade(5.0, FURNITURE_TEXT_FULL, FURNITURE_TEXT_GONE) > 0.5);
+    }
+
+    #[test]
+    fn floor_text_sizes_go_in_half_pixels() {
+        assert_eq!(text_size(11.0), iced::Pixels(11.0));
+        assert_eq!(text_size(11.2), iced::Pixels(11.0));
+        assert_eq!(text_size(11.3), iced::Pixels(11.5));
+        assert_eq!(text_size(11.8), iced::Pixels(12.0));
     }
 
     #[test]

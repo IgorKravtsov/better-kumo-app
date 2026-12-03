@@ -77,6 +77,7 @@ pub enum Message {
     ToggleStartAtLogin,
     ToggleMic,
     /// macOS answered the microphone prompt: allowed or not.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     MicAllowed(bool),
     MicOff,
     VideoTick,
@@ -88,6 +89,9 @@ pub enum Message {
     ToggleGallery,
     MicDevice(String),
     SpeakerDevice(String),
+    /// The microphones and speakers, read off the UI thread when Settings opens.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    AudioDevices(Vec<String>, Vec<String>),
     ToggleCamera,
     ToggleScreenShare,
     /// Shares this screen or window (`None`: the system's picker).

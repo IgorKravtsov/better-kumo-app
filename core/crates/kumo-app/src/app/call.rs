@@ -285,6 +285,7 @@ impl App {
                     m.gallery = !m.gallery;
                 }
             }
+            Message::AudioDevices(mics, speakers) => self.audio_devices = (mics, speakers),
             Message::MicDevice(name) => {
                 self.backend
                     .calls

@@ -552,7 +552,7 @@ fn bundled_section(app: &App) -> Element<'_, Message> {
             ),
         ),
         (None, Some(e)) => ("Not running".to_string(), e),
-        (None, None) if app.better_kumo_conflict || crate::bundled::better_kumo_running() => (
+        (None, None) if app.better_kumo_conflict || app.better_kumo_running => (
             "Better Kumo is running".to_string(),
             "Quit Better Kumo to move phones and agents to Kumo.".to_string(),
         ),
@@ -581,7 +581,7 @@ fn bundled_section(app: &App) -> Element<'_, Message> {
             link("Open", ""),
         ),
     ];
-    if crate::bundled::better_kumo_running() && status.is_none() {
+    if app.better_kumo_running && status.is_none() {
         rows.push(setting_row(
             "Better Kumo",
             "The tray app is running and holds the phone connection.",

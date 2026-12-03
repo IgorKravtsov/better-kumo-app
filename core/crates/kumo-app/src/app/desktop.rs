@@ -14,7 +14,7 @@ impl App {
     /// them and Kumo's Relay waits; once it quits, Kumo's starts again. Better Kumo retries its
     /// Relay by itself, so it takes over within seconds when it starts after Kumo.
     #[cfg(not(target_arch = "wasm32"))]
-    fn check_better_kumo(&mut self) -> Task<Message> {
+    pub(super) fn check_better_kumo(&mut self) -> Task<Message> {
         // A process list read: off the UI thread.
         Task::perform(
             crate::os::blocking(crate::bundled::better_kumo_running),
@@ -24,6 +24,7 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn better_kumo_seen(&mut self, running: bool) {
+        self.better_kumo_running = running;
         if !matches!(&self.screen, Screen::Main(m) if m.space.guest.is_none()) {
             return;
         }
@@ -46,7 +47,7 @@ impl App {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn check_better_kumo(&mut self) -> Task<Message> {
+    pub(super) fn check_better_kumo(&mut self) -> Task<Message> {
         Task::none()
     }
 

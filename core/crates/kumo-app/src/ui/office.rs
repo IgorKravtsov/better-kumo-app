@@ -3,7 +3,6 @@
 //! drawn in T3 Code's style, and a people panel that slides in from the right.
 
 use std::collections::BTreeMap;
-use web_time::Instant;
 
 use iced::widget::{
     Canvas, Space, button, column, container, float, mouse_area, opaque, row, scrollable, stack,
@@ -98,7 +97,7 @@ fn dock_extras(compact: bool, width: f32) -> usize {
 }
 
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let t = anim::progress(&m.people_panel, Instant::now());
+    let t = anim::progress(&m.people_panel, crate::frame_clock::now());
     let map =
         iced::widget::responsive(move |size| map_view(app, m, size.width < COMPACT_BELOW, size));
     let mut body = row![map].height(Length::Fill);
@@ -1076,7 +1075,7 @@ fn map_view<'a>(
     if reactions_open {
         layers.push(above_dock(opaque(crate::ui::reactions::menu(m))));
     }
-    let status_t = anim::progress(&m.status_menu, Instant::now());
+    let status_t = anim::progress(&m.status_menu, crate::frame_clock::now());
     if status_t > 0.001 && m.status_anchor == Anchor::Dock {
         let menu = float(opaque(status_menu(m, status_t)))
             .translate(move |_, _| Vector::new(0.0, (1.0 - status_t) * 6.0));

@@ -51,13 +51,18 @@ impl App {
             Message::OpenSettings => {
                 // Nothing under the dialog stays hovered.
                 m.hovered_message = None;
-                if self.settings.join_calls && crate::calls::AVAILABLE {
-                    self.audio_devices = self.backend.calls.devices(&self.backend);
-                }
                 m.status_menu.go_mut(false, Instant::now());
                 m.settings_dialog.go_mut(true, Instant::now());
                 let name = backend.session().and_then(|s| s.display_name);
                 m.account.open(&m.office, name.as_deref());
+                // Both reads are slow (a process list; the first device list starts the call
+                // engine), so they are made off the UI thread, not in the dialog's first frames.
+                let devices = if self.settings.join_calls && crate::calls::AVAILABLE {
+                    read_audio_devices(backend)
+                } else {
+                    Task::none()
+                };
+                return Task::batch([self.check_better_kumo(), devices]);
             }
             Message::CloseSettings => {
                 m.settings_dialog.go_mut(false, Instant::now());
@@ -176,4 +181,21 @@ impl App {
         }
         Task::none()
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_audio_devices(backend: std::sync::Arc<crate::backend::Backend>) -> Task<Message> {
+    Task::perform(
+        crate::os::blocking(move || backend.calls.devices(&backend)),
+        |devices| {
+            let (mics, speakers) = devices.unwrap_or_default();
+            Message::AudioDevices(mics, speakers)
+        },
+    )
+}
+
+/// The browser has no device list to read.
+#[cfg(target_arch = "wasm32")]
+fn read_audio_devices(_: std::sync::Arc<crate::backend::Backend>) -> Task<Message> {
+    Task::none()
 }

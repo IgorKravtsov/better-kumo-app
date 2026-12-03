@@ -60,6 +60,9 @@ fn resize_end_events(event: iced::Event, _: iced::event::Status, _: window::Id) 
     }
 }
 
+/// GIFs' usual 25 fps.
+const GIF_TICK: Duration = Duration::from_millis(40);
+
 /// The longest a Floor waits for its pictures before it shows anyway.
 const FLOOR_WAIT: Duration = Duration::from_secs(4);
 
@@ -116,6 +119,11 @@ pub struct App {
     furniture_audio: sounds::FurnitureAudio,
     /// The picture behind the Floor, once loaded (see `backdrop`).
     pub backdrop: Option<crate::backdrop::Picture>,
+    /// When the chat's GIFs last stepped (see `GIF_TICK`).
+    gif_ticked: Option<Instant>,
+    /// Better Kumo was running at the last look (`check_better_kumo`): Settings shows it
+    /// without reading the process list on each draw.
+    pub better_kumo_running: bool,
 }
 
 impl App {
@@ -160,6 +168,8 @@ impl App {
             update_way: crate::updater::Install::current().way(),
             furniture_audio: Default::default(),
             backdrop: None,
+            gif_ticked: None,
+            better_kumo_running: false,
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
@@ -206,14 +216,17 @@ impl App {
         if Some(id) == self.pip {
             return ui::call_bar::view(self);
         }
-        ui::view(self)
+        crate::frame_trace::time(crate::frame_trace::Span::View, || ui::view(self))
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let task = self.handle(message);
-        self.sync_tray();
-        self.sync_banner();
-        task
+        crate::frame_trace::message(&message);
+        crate::frame_trace::time(crate::frame_trace::Span::Update, || {
+            let task = self.handle(message);
+            self.sync_tray();
+            self.sync_banner();
+            task
+        })
     }
 
     /// The tray follows the unread count and your status.
@@ -320,7 +333,10 @@ impl App {
                 Task::none()
             }
             Message::AudioFetched(url, result) => self.audio_fetched(url, result),
-            Message::GifTick => self.gif_tick(),
+            Message::GifTick => {
+                self.gif_ticked = Some(Instant::now());
+                self.gif_tick()
+            }
             msg @ (Message::Look(..)
             | Message::LookSettled(..)
             | Message::FontPicker(..)
@@ -348,6 +364,7 @@ impl App {
             | Message::ToggleGallery
             | Message::MicDevice(..)
             | Message::SpeakerDevice(..)
+            | Message::AudioDevices(..)
             | Message::ToggleScreenShare
             | Message::ShareScreen(..)
             | Message::CloseSharePicker
@@ -359,6 +376,17 @@ impl App {
             Message::Frame(now) => {
                 self.check_floor_ready();
                 self.on_frame(now);
+                // While frames run, the chat's GIFs step with them rather than on a timer of
+                // their own between two frames (see `subscription`).
+                if self.focused
+                    && self.images.animating(now)
+                    && self
+                        .gif_ticked
+                        .is_none_or(|at| now.saturating_duration_since(at) >= GIF_TICK)
+                {
+                    self.gif_ticked = Some(now);
+                    return self.gif_tick();
+                }
                 Task::none()
             }
             Message::Tick => {
@@ -509,7 +537,8 @@ impl App {
         if let Screen::Main(m) = &self.screen {
             subs.push(keyboard::listen().map(Message::Key));
             subs.push(iced::event::listen_with(keys::settings_shortcut));
-            if m.animating(now) || m.last_frame.is_none() {
+            let frames = m.animating(now) || m.last_frame.is_none();
+            if frames {
                 subs.push(window::frames().map(Message::Frame));
             }
             // The calendar: fetched every 5 minutes, the current meeting checked every minute.
@@ -525,9 +554,13 @@ impl App {
                     iced::time::every(Duration::from_secs(5)).map(|_| Message::BetterKumoCheck),
                 );
             }
-            // GIFs' usual 25 fps, while the window has focus and a moving GIF was drawn lately.
+            // GIFs' usual 25 fps, while the window has focus and a moving GIF was drawn lately;
+            // while frames run, at a frame instead (a timer of their own would draw the window
+            // once more between two frames).
             if self.focused && self.images.animating(now) {
-                subs.push(iced::time::every(Duration::from_millis(40)).map(|_| Message::GifTick));
+                if !frames {
+                    subs.push(iced::time::every(GIF_TICK).map(|_| Message::GifTick));
+                }
             } else if self.focused && self.images.floor_animating(now) {
                 // The Floor redraws its GIFs itself at each frame's own time; this only loads
                 // stopped ones again and follows the zoom.

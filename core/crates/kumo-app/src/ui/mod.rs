@@ -18,8 +18,6 @@ pub mod sidebar;
 pub mod sign_in;
 pub mod widgets;
 
-use web_time::Instant;
-
 use iced::widget::{Space, button, column, container, float, mouse_area, opaque, row, stack, text};
 use iced::{Alignment, Element, Length, Padding, Vector, alignment};
 
@@ -59,7 +57,7 @@ fn drawer<'a>(content: Element<'a, Message>, width: f32, t: f32) -> Option<Eleme
 
 /// The office is always on screen, as in the official app; chat slides in beside it.
 fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let now = Instant::now();
+    let now = crate::frame_clock::now();
     let chat_t = anim::progress(&m.chat_panel, now);
     let conversation_t = anim::progress(&m.conversation, now) * chat_t;
     let thread_t = anim::progress(&m.thread_panel, now) * conversation_t;
@@ -336,7 +334,7 @@ pub fn topbar<'a>(
 }
 
 fn toasts(app: &App) -> Element<'_, Message> {
-    let now = Instant::now();
+    let now = crate::frame_clock::now();
     // Message cards first (newest on top), then the other notices.
     let cards = cards::view(app);
     let list = column(cards.into_iter().chain(app.toasts.iter().map(|toast| {

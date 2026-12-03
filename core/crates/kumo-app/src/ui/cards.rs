@@ -1,8 +1,6 @@
 //! Message cards at the top right (see `crate::cards`): who wrote, where, a preview, and
 //! Reply / Go to.
 
-use web_time::Instant;
-
 use iced::keyboard::{Key, key::Named};
 use iced::widget::text_editor::{self, Binding, KeyPress};
 use iced::widget::{Id, button, column, container, float, mouse_area, row, text};
@@ -28,7 +26,7 @@ pub fn view(app: &App) -> Vec<Element<'_, Message>> {
     let Screen::Main(m) = &app.screen else {
         return Vec::new();
     };
-    let now = Instant::now();
+    let now = crate::frame_clock::now();
     app.cards
         .list
         .iter()

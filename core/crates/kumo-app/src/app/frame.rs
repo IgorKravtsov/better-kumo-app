@@ -15,7 +15,11 @@ const TOAST_TTL: Duration = Duration::from_secs(6);
 const CAMERA_EASE: f32 = 12.0;
 
 impl App {
-    pub(super) fn on_frame(&mut self, now: Instant) {
+    /// A frame started at `raw` (see `frame_clock` for the time it is drawn at).
+    pub(super) fn on_frame(&mut self, raw: Instant) {
+        let tick = crate::frame_clock::frame(raw);
+        let now = tick.at;
+        crate::frame_trace::step(tick.dt);
         self.toasts
             .retain(|t| t.anim.value() || t.anim.is_animating(now));
         self.cards.sweep(now);
@@ -36,14 +40,18 @@ impl App {
         {
             self.backend.with_chat(|c| c.close(&url));
         }
-        let dt = m
-            .last_frame
-            .map_or(1.0 / 60.0, |t| (now - t).as_secs_f32().min(0.1));
+        // Whole refreshes since the last frame (one for the first after a pause: a camera glide
+        // that starts after a while does not leap).
+        let dt = tick.dt.min(0.1);
         m.last_frame = Some(now);
         for a in m.office.map.avatars_here() {
             let target = Point::new(a.x as f32, a.y as f32);
             let shown = m.glides.at(&a.id, target, now);
-            m.positions.insert(a.id.clone(), shown);
+            if let Some(before) = m.positions.insert(a.id.clone(), shown)
+                && a.is_self
+            {
+                crate::frame_trace::walked(before.distance(shown), dt);
+            }
         }
         if let Some(goal) = m.camera_goal {
             // Ease toward the goal; a fresh goal (another click) just retargets.

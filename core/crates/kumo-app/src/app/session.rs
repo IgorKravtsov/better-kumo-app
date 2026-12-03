@@ -309,6 +309,28 @@ impl App {
                 }
                 calendar = Task::batch(tasks);
             }
+            if crate::demo::tour() {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let backend = std::sync::Arc::downgrade(&self.backend);
+                    std::thread::spawn(move || {
+                        for step in 1.. {
+                            std::thread::sleep(crate::demo::TOUR_STEP);
+                            let Some(backend) = backend.upgrade() else {
+                                break;
+                            };
+                            backend.demo_edit(|s| crate::demo::tour_step(s, step));
+                        }
+                    });
+                }
+                let mut tasks = vec![calendar];
+                for (at, message) in crate::demo::tour_steps() {
+                    tasks.push(Task::perform(crate::os::sleep(at), move |_| {
+                        message.clone()
+                    }));
+                }
+                calendar = Task::batch(tasks);
+            }
             if let Some(y) = scroll {
                 return Task::batch([
                     calendar,

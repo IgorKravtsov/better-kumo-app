@@ -228,6 +228,98 @@ fn builtin(name: &str) -> Value {
     }
 }
 
+/// `KUMO_DEMO_TOUR=1`: the demo moves by itself, for timing the drawing (`KUMO_FRAME_TRACE`):
+/// you walk round the Floor in the server's steps, two others pace, and the zoom, Settings and
+/// the panels open and close in turn (see [`tour_steps`]).
+pub fn tour() -> bool {
+    crate::os::env("KUMO_DEMO_TOUR").is_some_and(|v| v != "0")
+}
+
+/// The server moves a walker 75 px every 100 ms (see `glide`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub const TOUR_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const TOUR_STRIDE: f32 = 75.0;
+
+/// A spot on the Floor, in world pixels.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+type Spot = (f32, f32);
+
+/// The point `distance` along the closed path through `corners`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn along(corners: &[Spot], distance: f32) -> Spot {
+    let legs: Vec<(Spot, Spot, f32)> = corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .map(|(a, b)| (*a, *b, ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()))
+        .collect();
+    let total: f32 = legs.iter().map(|l| l.2).sum();
+    if total <= 0.0 {
+        return corners.first().copied().unwrap_or_default();
+    }
+    let mut d = distance.rem_euclid(total);
+    for (a, b, len) in &legs {
+        if d <= *len {
+            let t = d / len;
+            return (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        }
+        d -= len;
+    }
+    corners[0]
+}
+
+/// Moves the walkers to where they are after `step` server steps: you round the middle of the
+/// Floor (any Floor, a dumped one too), and on the built-in one Amy and Finn to and fro.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn tour_step(state: &mut SpaceState, step: u64) {
+    let d = step as f32 * TOUR_STRIDE;
+    let (w, h) = state
+        .map
+        .current_floor()
+        .map_or((2400.0, 1600.0), |f| (f.width as f32, f.height as f32));
+    let me = state.map.self_id.clone().unwrap_or_else(|| SELF_ID.into());
+    let round = [
+        (w * 0.3, h * 0.45),
+        (w * 0.7, h * 0.45),
+        (w * 0.7, h * 0.55),
+        (w * 0.3, h * 0.55),
+    ];
+    let walks: [(&str, &[Spot], f32); 3] = [
+        (&me, &round, d),
+        ("amy", &[(300.0, 350.0), (700.0, 350.0)], d * 0.5),
+        ("finn", &[(1700.0, 850.0), (2100.0, 1300.0)], d * 0.7),
+    ];
+    for (id, corners, distance) in walks {
+        let (x, y) = along(corners, distance);
+        if let Some(a) = state.map.avatars.get_mut(id) {
+            a.x = f64::from(x.round());
+            a.y = f64::from(y.round());
+        }
+    }
+}
+
+/// What the tour does besides walking, and when (from the start): zooms that ease, Settings,
+/// the chat and the people panel opening and closing.
+pub fn tour_steps() -> Vec<(std::time::Duration, crate::app::Message)> {
+    use crate::app::Message;
+    let s = std::time::Duration::from_millis;
+    vec![
+        (s(4000), Message::ZoomBy(1.25)),
+        (s(5000), Message::ZoomBy(1.0 / 1.25)),
+        (s(6000), Message::OpenSettings),
+        (s(7000), Message::CloseSettings),
+        (s(8000), Message::ToggleChat),
+        (s(9000), Message::ToggleChat),
+        (s(10000), Message::TogglePeople),
+        (s(11000), Message::TogglePeople),
+        (s(12000), Message::ZoomBy(1.0 / 1.25)),
+        (s(13000), Message::ZoomBy(1.25)),
+        // Again: what only the first opening costs.
+        (s(14000), Message::OpenSettings),
+        (s(15000), Message::CloseSettings),
+    ]
+}
+
 fn op(name: &str, data: Value) -> Option<ServerOp> {
     ServerOp::parse(&json!({"op": name, "data": data}).to_string()).ok()
 }
@@ -1042,6 +1134,19 @@ pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::Cal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tour_walks_round_its_path() {
+        let path = [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)];
+        assert_eq!(along(&path, 0.0), (0.0, 0.0));
+        assert_eq!(along(&path, 50.0), (50.0, 0.0));
+        assert_eq!(along(&path, 125.0), (100.0, 25.0));
+        assert_eq!(along(&path, 300.0), (0.0, 0.0));
+        let mut state = load(Path::new(BUILTIN));
+        tour_step(&mut state, 1);
+        let me = state.map.avatars.get(SELF_ID).expect("you");
+        assert_eq!((me.x, me.y), (795.0, 720.0));
+    }
 
     #[test]
     fn the_builtin_floor_needs_no_files() {
