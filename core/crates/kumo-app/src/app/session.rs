@@ -34,6 +34,10 @@ impl App {
             self.backend.start_demo(office);
             let mut main = Main::new(space, self.settings.zoom);
             main.self_id = crate::demo::SELF_ID.into();
+            // `KUMO_DEMO_ZOOM=<zoom>`: the Floor from near or far, for screenshots.
+            if let Some(zoom) = crate::os::env("KUMO_DEMO_ZOOM").and_then(|z| z.parse().ok()) {
+                main.camera.zoom = zoom;
+            }
             main.channels = crate::demo::channels();
             if let Some(url) = crate::os::env("KUMO_DEMO_OPEN") {
                 main.conversation = anim::toggle(true, anim::PANEL);

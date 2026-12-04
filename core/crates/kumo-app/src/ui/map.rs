@@ -1769,7 +1769,10 @@ pub fn name_plate(
 /// The narrowest a plate gets when zoomed far out, where the avatar is tiny but the name
 /// should still be readable.
 const MIN_PLATE_WIDTH: f32 = 96.0;
-const MIN_PLATE_FONT: f32 = 8.0;
+/// Far out a name stays this big: smaller, unhinted glyphs break up into grey specks.
+const MIN_PLATE_FONT: f32 = 10.0;
+/// Under this a name is drawn a weight heavier, so its thin strokes keep whole pixels.
+const SMALL_PLATE_FONT: f32 = 12.0;
 
 /// A name cut to `max` characters, the last one an ellipsis.
 pub fn ellipsize(name: &str, max: usize) -> std::borrow::Cow<'_, str> {
@@ -1890,19 +1893,28 @@ fn faded_name_plate(
         let at = Point::new(center.x + name_w / 2.0 - 4.0 * s - dot / 2.0, name_y);
         mic_off_dot(frame, at, dot, alpha);
     }
+    let size = text_size(font);
+    let weight = if font < SMALL_PLATE_FONT {
+        iced::font::Weight::Medium
+    } else {
+        look.font.weight
+    };
+    // Glyphs start on whole pixels (a line centred on `y` usually would not): blurred
+    // half-pixel edges are what makes small text look smudged.
     let text = |content: String, y: f32, color: Color| Text {
         content,
-        position: Point::new(center.x, y),
+        position: Point::new(center.x.round(), (y - size.0 * 0.6).round()),
         color,
-        size: text_size(font),
-        font: look.font,
+        size,
+        line_height: iced::widget::text::LineHeight::Relative(1.2),
+        font: iced::Font { weight, ..look.font },
         max_width: f32::INFINITY,
         align_x: alignment::Horizontal::Center.into(),
-        align_y: alignment::Vertical::Center,
+        align_y: alignment::Vertical::Top,
         ..Text::default()
     };
     let mut first = text(name, name_y, look.text.scale_alpha(alpha));
-    first.position.x -= dot / 2.0;
+    first.position.x = (first.position.x - dot / 2.0).round();
     frame.fill_text(first);
     if let Some(status) = status {
         let y = rect.y + line - 8.0 * s + font * 0.65;
