@@ -590,7 +590,7 @@ pub enum Layer {
     Floor,
     People,
     Overhead,
-    /// Name plates, emoji, room names and the hover ring, above everything: text on a dark
+    /// Name plates, emoji and room names, above everything: text on a dark
     /// plate must not share a layer with the photos it sits over.
     Labels,
 }
@@ -1414,14 +1414,6 @@ impl<'a> FloorView<'a> {
                 Color::WHITE.scale_alpha(alpha),
             );
         }
-    }
-
-    /// The hovered person, drawn on top of everything: a ring and their name.
-    fn draw_highlight(&self, frame: &mut Frame, size: Size, a: &Avatar) {
-        let d = avatar_side(self.camera.zoom);
-        let center = self.camera.to_screen(size, self.position(a));
-        outline(frame, center, d, 4.0, Color::WHITE);
-        name_plate(frame, display_name(a), center, d, &crate::look::get());
     }
 
     fn draw_overhead(&self, frame: &mut Frame, size: Size) {
@@ -2405,16 +2397,8 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 }
                 self.draw_room_names(&mut frame, size);
                 let mut layers = vec![frame.into_geometry()];
+                // A hovered person gets no ring or second name: their plate already shows it.
                 layers.extend(self.draw_labels(renderer, size));
-                if let Some(a) = state
-                    .hovered
-                    .as_deref()
-                    .and_then(|id| self.map.avatars.get(id))
-                {
-                    let mut frame = Frame::new(renderer, size);
-                    self.draw_highlight(&mut frame, size, a);
-                    layers.push(frame.into_geometry());
-                }
                 layers
             }
         })
