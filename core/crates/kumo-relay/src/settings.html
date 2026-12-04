@@ -813,6 +813,26 @@ function meetingRow(m) {
   if (state === "recording") side.append(transcription("Stop, don't transcribe", "DELETE", "Stops the recording and keeps it without a transcript"));
   if (state === "transcribing" || state === "queued") side.append(transcription("Stop transcribing", "DELETE", "Keeps the recording without a transcript; Transcribe brings it back"));
   if (state === "stopped") side.append(transcription("Transcribe", "POST", "Transcribes this meeting"));
+  if (state === "stopped" || state === "failed" || state === "not_transcribed") {
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "secondary";
+    del.textContent = "Delete";
+    del.title = "Deletes this recording and its audio";
+    del.addEventListener("click", async () => {
+      if (!confirm("Delete this recording? Its audio is gone for good.")) return;
+      del.disabled = true;
+      $("action-message").textContent = "";
+      try {
+        showList(await call({ method: "POST", path: "/settings/meetings/delete", body: { name: m.name } }));
+      } catch (e) {
+        del.disabled = false;
+        $("action-message").textContent = String(e.message || e);
+        $("action-message").className = "message error";
+      }
+    });
+    side.append(del);
+  }
   if (m.transcript) side.append(button("Open", m.transcript, false));
   side.append(button("Folder", m.dir, true));
   row.append(text, side);

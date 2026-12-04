@@ -280,6 +280,27 @@ impl Meetings {
         Ok(())
     }
 
+    /// Only an untranscribed meeting: storage upkeep works on transcribed ones without this lock.
+    pub fn delete_meeting(&self, name: &str) -> anyhow::Result<()> {
+        let dir = self.meeting_dir(name)?;
+        {
+            let mut inner = self.inner();
+            if inner.recording.as_ref().is_some_and(|r| r.dir() == dir)
+                || inner.queued.contains(&dir)
+            {
+                anyhow::bail!("stop its transcription first");
+            }
+            if dir.join(TRANSCRIPT_FILE).exists() {
+                anyhow::bail!("a transcribed meeting can only be deleted from its folder");
+            }
+            // Without its meeting.json no claim or list sees the folder while it is deleted.
+            std::fs::remove_file(dir.join(MEETING_FILE))
+                .with_context(|| format!("cannot delete {}", dir.display()))?;
+            inner.failed.remove(&dir);
+        }
+        std::fs::remove_dir_all(&dir).with_context(|| format!("cannot delete {}", dir.display()))
+    }
+
     fn meeting_dir(&self, name: &str) -> anyhow::Result<PathBuf> {
         // A Windows drive prefix such as `C:x` is one component too, but not a Normal one.
         let mut parts = Path::new(name).components();
@@ -777,7 +798,7 @@ impl Inner {
             let dir = recorded.dir.clone();
             if Some(&dir) == live.as_ref()
                 || self.queued.contains(&dir)
-                || !dir.exists()
+                || !dir.join(MEETING_FILE).exists()
                 || dir.join(STOPPED_FILE).exists()
             {
                 continue;
@@ -1819,6 +1840,35 @@ mod tests {
         rig.meetings.inner().status.model_download = Some(40);
         drop(ClearDownload(&rig.meetings));
         assert_eq!(rig.meetings.status().model_download, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_an_idle_untranscribed_meeting_can_be_deleted() {
+        let rig = Rig::new();
+        let name = "2026-11-18 10-00";
+        let dir = recorded_meeting(&rig.folder, name);
+        let stale = untranscribed(&rig.folder);
+        let jobs = rig.meetings.jobs.lock().await;
+        rig.meetings.recover();
+        let error = rig.meetings.delete_meeting(name).unwrap_err();
+        assert!(format!("{error:#}").contains("stop its transcription"));
+        rig.meetings.stop_transcribing(name).unwrap();
+        drop(jobs);
+        rig.settled(&MeetingState::Stopped).await;
+
+        rig.meetings.delete_meeting(name).unwrap();
+        assert!(!dir.exists());
+        assert!(rig.meetings.meetings().unwrap().is_empty());
+        let (_, pending) = rig.meetings.inner().claim(stale);
+        assert!(
+            pending.is_empty(),
+            "a scan from before the delete claims nothing"
+        );
+
+        let done = recorded_meeting(&rig.folder, "done");
+        std::fs::write(done.join(TRANSCRIPT_FILE), "# done").unwrap();
+        assert!(rig.meetings.delete_meeting("done").is_err());
+        assert!(done.exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]

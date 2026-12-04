@@ -64,6 +64,7 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
             post(transcribe_meetings).delete(stop_transcribing_meeting),
         )
         .route("/settings/meetings/open", post(open_meeting))
+        .route("/settings/meetings/delete", post(delete_meeting))
         .route("/settings/storage", get(storage).put(put_storage))
         .route(
             "/settings/storage/audio",
@@ -566,6 +567,23 @@ async fn stop_transcribing_meeting(
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
     s.relay
         .stop_meeting_transcription(&name)
+        .map_err(rejected)?;
+    Ok(Json(listed(&s.relay).await?))
+}
+
+async fn delete_meeting(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> LocalResult<Json<Vec<kumo_meetings::MeetingEntry>>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let NamedMeeting { name } = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
+    let relay = s.relay.clone();
+    tokio::task::spawn_blocking(move || relay.delete_meeting(&name))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(rejected)?;
     Ok(Json(listed(&s.relay).await?))
 }

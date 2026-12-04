@@ -280,7 +280,9 @@ one-time Whisper model download.
   or takes the Meeting out of the line (on a Meeting still being recorded it ends the recording too) and leaves a
   `transcription-stopped` file in its folder (a transcript written before the stop landed is kept as usual). Such a
   Meeting keeps its audio, even one too short for an automatic recording to keep, and is skipped on start and by *Transcribe
-  the rest* until *Transcribe* on its row (`POST` with `{"name"}`) removes the file.
+  the rest* until *Transcribe* on its row (`POST` with `{"name"}`) removes the file. *Delete* on a stopped, failed or untranscribed row
+  (`POST /settings/meetings/delete {"name"}`) removes its folder; a transcribed meeting is deleted from its folder by
+  hand, since storage upkeep works on those without the lock that guards untranscribed ones.
 - **Relay.** `kumo-relay` owns one `Meetings` per Desktop bridge (`meetings.rs` adapts `Desktop` to `MeetingPage`).
   The Settings page (`GET /settings`, JSON under `/settings/meetings`) installs or removes the module and edits
   `[meetings]` in `relay.toml`; the Settings window's *Start recording automatically* switch flips `auto_start`, and *Start recording now* / *Stop recording*
