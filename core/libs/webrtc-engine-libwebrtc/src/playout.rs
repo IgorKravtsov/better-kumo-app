@@ -5,7 +5,67 @@
 //! the screen") until then. [`PlayoutWatch`] notices it and asks for that restart.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use libwebrtc::audio_stream::native::{NativeAudioStream, NativeAudioStreamOptions};
+use libwebrtc::audio_track::RtcAudioTrack;
+use tokio::runtime::Handle;
+use tokio::task::JoinHandle;
+
+/// Counts the samples the speaker takes from one heard track. A remote track's sinks are fed
+/// as the audio device pulls that track's audio, so the count grows by [`RATE`] a second
+/// while playout keeps pace. (`getStats()` would say the same, but on a Daily call it mostly
+/// lists no inbound audio at all.)
+pub struct Probe {
+    pub key: (String, String),
+    /// Distinguishes one probe from the next in [`PlayoutWatch`].
+    pub id: u64,
+    samples: Arc<AtomicU64>,
+    task: JoinHandle<()>,
+}
+
+impl Probe {
+    pub fn start(runtime: &Handle, key: (String, String), track: RtcAudioTrack, id: u64) -> Self {
+        let samples = Arc::new(AtomicU64::new(0));
+        let count = samples.clone();
+        let task = runtime.spawn(async move {
+            let mut stream = NativeAudioStream::with_options(
+                track,
+                RATE as i32,
+                1,
+                NativeAudioStreamOptions {
+                    queue_size_frames: Some(50),
+                },
+            );
+            while let Some(frame) = stream.next().await {
+                count.fetch_add(u64::from(frame.samples_per_channel), Ordering::Relaxed);
+            }
+        });
+        Self {
+            key,
+            id,
+            samples,
+            task,
+        }
+    }
+
+    pub fn samples(&self) -> u64 {
+        self.samples.load(Ordering::Relaxed)
+    }
+
+    pub fn alive(&self) -> bool {
+        !self.task.is_finished()
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
 
 /// Opus decodes to 48 kHz.
 const RATE: f64 = 48_000.0;

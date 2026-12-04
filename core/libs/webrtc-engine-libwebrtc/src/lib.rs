@@ -168,6 +168,8 @@ pub struct WebRtcEngine {
     taps: tap::Taps,
     /// Restarts a speaker that plays slower than real time.
     playout: Mutex<playout::PlayoutWatch>,
+    /// The heard track whose pace [`Self::playout`] measures.
+    probe: Mutex<Option<playout::Probe>>,
     screen_choice: Mutex<ScreenChoice>,
     /// Remote audio tracks by `(peer, media tag)`, to turn people up or down.
     remote_audio: Mutex<HashMap<(String, String), RtcAudioTrack>>,
@@ -228,6 +230,7 @@ impl WebRtcEngine {
             listener: Mutex::default(),
             taps: tap::Taps::new(runtime.clone()),
             playout: Mutex::default(),
+            probe: Mutex::default(),
             screen_choice: Mutex::default(),
             remote_audio: Mutex::default(),
             audio_rules: Mutex::default(),
@@ -472,16 +475,25 @@ impl WebRtcEngine {
 
     /// Restarts playout when the speaker pulls the heard audio slower than real time (see
     /// [`playout`]): what leaving the call and joining again did by hand.
-    fn watch_playout(&self, stats: &[RtcStats], trace: bool) {
-        let samples = stats
-            .iter()
-            .filter_map(|s| match s {
-                RtcStats::InboundRtp(i) if i.stream.kind == "audio" => {
-                    Some((i.rtc.id.clone(), i.inbound.total_samples_received))
-                }
-                _ => None,
-            })
-            .collect();
+    fn watch_playout(&self, trace: bool) {
+        let samples: HashMap<String, u64> = {
+            let remote = self.remote_audio.lock().expect("remote audio");
+            let mut probe = self.probe.lock().expect("probe");
+            let stale = probe
+                .as_ref()
+                .is_none_or(|p| !p.alive() || !remote.contains_key(&p.key));
+            if stale {
+                let next = probe.as_ref().map_or(0, |p| p.id + 1);
+                *probe = remote.iter().next().map(|(key, track)| {
+                    playout::Probe::start(&self.runtime, key.clone(), track.clone(), next)
+                });
+            }
+            probe
+                .as_ref()
+                .map(|p| (p.id.to_string(), p.samples()))
+                .into_iter()
+                .collect()
+        };
         let verdict = self
             .playout
             .lock()
@@ -847,8 +859,10 @@ impl MediaEngine for WebRtcEngine {
         if trace && (!microphones.is_empty() || !remote.is_empty()) {
             trace_microphone(&stats, &microphones);
         }
-        if !remote.is_empty() {
-            self.watch_playout(&stats, trace);
+        if remote.is_empty() {
+            *self.probe.lock().expect("probe") = None;
+        } else {
+            self.watch_playout(trace);
         }
         let rules = self.audio_rules.lock().expect("audio rules").clone();
         Some(levels_of(&stats, &microphones, &remote, &rules))
