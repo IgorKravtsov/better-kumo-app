@@ -952,6 +952,18 @@ fn avatar_section(app: &App) -> Element<'_, Message> {
             motion::switch(l.badges).on_toggle(|on| Message::Look(Edit::Badges(on))),
         ]
         .align_y(Alignment::Center),
+        row![
+            column![
+                label("Readable names far out").font(theme::MEDIUM),
+                muted(
+                    "Names keep a readable size when you zoom out; off, they shrink with the map"
+                ),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            motion::switch(l.far_names).on_toggle(|on| Message::Look(Edit::FarNames(on))),
+        ]
+        .align_y(Alignment::Center),
     ]
     .spacing(14)
     .padding(16);

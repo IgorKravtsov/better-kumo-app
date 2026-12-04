@@ -85,6 +85,9 @@ pub struct AvatarLook {
     pub plate_opacity: f32,
     pub plate_radius: f32,
     pub badges: bool,
+    /// Names stay readable far out (a floor of size, plates wider than small avatars); off,
+    /// a plate shrinks with its avatar, as the official app's does.
+    pub far_names: bool,
 }
 
 impl Default for AvatarLook {
@@ -159,6 +162,7 @@ impl AvatarLook {
             plate_opacity: 1.0,
             plate_radius: 16.0,
             badges: true,
+            far_names: false,
         }
     }
 
@@ -187,6 +191,7 @@ impl AvatarLook {
             },
             plate_radius: self.plate_radius.clamp(0.0, 24.0),
             badges: self.badges,
+            far_names: self.far_names,
         }
     }
 }
@@ -202,6 +207,7 @@ pub struct Look {
     pub plate: Color,
     pub plate_radius: f32,
     pub badges: bool,
+    pub far_names: bool,
 }
 
 impl Look {
@@ -244,6 +250,7 @@ pub enum Edit {
     PlateOpacity(f32),
     PlateRadius(f32),
     Badges(bool),
+    FarNames(bool),
 }
 
 impl Edit {
@@ -284,6 +291,7 @@ impl AvatarLook {
             Edit::PlateOpacity(v) => self.plate_opacity = v,
             Edit::PlateRadius(v) => self.plate_radius = v,
             Edit::Badges(b) => self.badges = b,
+            Edit::FarNames(b) => self.far_names = b,
         }
     }
 }

@@ -53,11 +53,16 @@ impl App {
                 if modifiers.command() || modifiers.alt() {
                     return Task::none();
                 }
-                // Full screen, Esc leaves it and the arrows go from one presentation to another.
-                if m.present.place.fullscreen {
+                // Over the window or the screen: the arrows go from one presentation to another;
+                // Esc closes the chat over it or leaves full screen.
+                if m.present.viewing.is_some() && m.present.place.fills() {
+                    use crate::present::{Msg, ViewMode};
                     return match key.as_ref() {
-                        Key::Named(Named::Escape) => {
-                            self.update(crate::present::Msg::Fullscreen(false).into())
+                        Key::Named(Named::Escape) if m.present.place.mode == ViewMode::Screen => {
+                            self.update(Msg::Mode(ViewMode::App).into())
+                        }
+                        Key::Named(Named::Escape) if m.present.place.chat => {
+                            self.update(Msg::Chat.into())
                         }
                         Key::Named(Named::ArrowRight) => {
                             self.update(crate::present::Msg::Switch(true).into())

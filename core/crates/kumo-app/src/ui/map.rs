@@ -1808,9 +1808,16 @@ pub fn plate_layout(
     muted: bool,
 ) -> Plate {
     let s = d / AVATAR_SIZE;
-    let max_w = (d * 1.5).max(MIN_PLATE_WIDTH);
-    let dot = if muted { (24.0 * s).max(10.0) } else { 0.0 };
-    let side = (24.0 * s).max(10.0);
+    // Off, everything shrinks with the avatar; on, far out names keep a size to read.
+    let far = look.far_names;
+    let (min_w, min_font, min_side) = if far {
+        (MIN_PLATE_WIDTH, MIN_PLATE_FONT, 10.0)
+    } else {
+        (0.0, 1.0, 0.0)
+    };
+    let max_w = (d * 1.5).max(min_w);
+    let dot = if muted { (24.0 * s).max(min_side) } else { 0.0 };
+    let side = (24.0 * s).max(min_side);
     let pad = side + dot;
     let chars = name.chars().count().max(1) as f32;
     // Inter averages about 0.56 em per character in names; a long name gets a smaller font
@@ -1818,14 +1825,18 @@ pub fn plate_layout(
     // official app cuts it.
     let font = (look.size * s)
         .min((max_w - pad) / (chars * 0.56))
-        .max(MIN_PLATE_FONT);
+        .max(min_font);
     let name = ellipsize(
         name,
         ((max_w - pad) / (font * 0.56)).floor().max(1.0) as usize,
     )
     .into_owned();
     let chars = name.chars().count().max(1) as f32;
-    let h = (font * 1.15 + 18.0 * s).max(font + 8.0);
+    let h = if far {
+        (font * 1.15 + 18.0 * s).max(font + 8.0)
+    } else {
+        font * 1.15 + 18.0 * s
+    };
     let name_w = (chars * font * 0.56 + pad).max(h).min(max_w);
     let fits = ((max_w - side) / (font * 0.56)).floor().max(0.0) as usize;
     let status = (s >= 0.6)
@@ -1874,7 +1885,11 @@ fn faded_name_plate(
         dot,
         status,
     } = plate_layout(name, status, center, d, look, muted);
-    let line = (font * 1.15 + 18.0 * s).max(font + 8.0);
+    let line = if look.far_names {
+        (font * 1.15 + 18.0 * s).max(font + 8.0)
+    } else {
+        font * 1.15 + 18.0 * s
+    };
     let name_y = if status.is_some() {
         rect.y + line / 2.0 - 2.0 * s
     } else {

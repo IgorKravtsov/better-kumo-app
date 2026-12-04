@@ -63,8 +63,11 @@ pub enum Msg {
     PointerLeave,
     PointerDown(f32, f32, f32, f32),
     PointerUp,
-    /// The presentation fills the screen, with nothing else on it (or not).
-    Fullscreen(bool),
+    /// How the presentation is shown: over Kumo's window, in a window of its own, or full
+    /// screen.
+    Mode(ViewMode),
+    /// The chat over a presentation that fills Kumo's window, or not.
+    Chat,
     /// Moving or resizing its window.
     Place(PlaceMsg),
     /// The next (`true`) or previous presentation.
@@ -274,14 +277,35 @@ pub enum PlaceMsg {
 /// The smallest the presentation's window gets.
 pub const MIN_VIEW: iced::Size = iced::Size::new(360.0, 240.0);
 
-/// Where the presentation's window is, and whether it fills the screen: kept from one
-/// presentation to the next, as the official app keeps its window.
+/// How a presentation is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    /// Over all of Kumo's window, with nothing of the office beside it.
+    #[default]
+    App,
+    /// In a window over the map that moves and resizes.
+    Window,
+    /// Over the whole screen (macOS full screen).
+    Screen,
+}
+
+/// How the presentation is shown and where its window is: kept from one presentation to the
+/// next, as the official app keeps its window.
 #[derive(Debug, Clone, Default)]
 pub struct Place {
     /// As moved or resized, in map coordinates; `None`: over the whole map.
     pub rect: Option<iced::Rectangle>,
-    pub fullscreen: bool,
+    pub mode: ViewMode,
+    /// The chat is open over a presentation that fills the window.
+    pub chat: bool,
     drag: Option<PlaceDrag>,
+}
+
+impl Place {
+    /// The presentation fills Kumo's window or the screen.
+    pub fn fills(&self) -> bool {
+        self.mode != ViewMode::Window
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -490,10 +514,11 @@ impl App {
                 if let Some(v) = p.viewing.take() {
                     leave_presentation(&backend, &v, &mut p.throttle, now);
                     p.pointers.clear(&v.presenter);
-                    if p.place.fullscreen {
-                        p.place.fullscreen = false;
+                    if p.place.mode == ViewMode::Screen {
+                        p.place.mode = ViewMode::App;
                         task = set_mode(false);
                     }
+                    p.place.chat = false;
                     // Your own screen's window closed: the share stops with it, if so set.
                     if me.as_ref() == Some(&v.presenter)
                         && self.settings.stop_share_with_view
@@ -569,13 +594,15 @@ impl App {
                     }
                 }
             }
-            Msg::Fullscreen(on) => {
-                let on = on && p.viewing.is_some();
-                if p.place.fullscreen != on {
-                    p.place.fullscreen = on;
-                    task = set_mode(on);
+            Msg::Mode(mode) if p.viewing.is_some() => {
+                let was = p.place.mode;
+                p.place.mode = mode;
+                if (was == ViewMode::Screen) != (mode == ViewMode::Screen) {
+                    task = set_mode(mode == ViewMode::Screen);
                 }
             }
+            Msg::Mode(_) => {}
+            Msg::Chat => p.place.chat = !p.place.chat,
             Msg::Place(d) => p.place.on(d),
             Msg::Switch(_) => {}
             Msg::PointerUp => {

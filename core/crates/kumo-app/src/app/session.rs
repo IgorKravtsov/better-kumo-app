@@ -261,7 +261,12 @@ impl App {
             if show.contains("present") {
                 crate::demo::presentation(&mut main, &mut self.call);
                 self.mark_call_tiles();
-                main.present.place.fullscreen = show.contains("fullscreen");
+                main.present.place.mode = if show.contains("window") {
+                    crate::present::ViewMode::Window
+                } else {
+                    crate::present::ViewMode::App
+                };
+                main.present.place.chat = show.contains("chat");
             }
             if show.contains("sharing") {
                 if let Some(t) = self.call.tiles.iter_mut().find(|t| !t.is_local) {

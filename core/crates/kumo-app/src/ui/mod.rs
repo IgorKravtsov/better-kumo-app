@@ -57,15 +57,31 @@ fn drawer<'a>(content: Element<'a, Message>, width: f32, t: f32) -> Option<Eleme
 
 /// The office is always on screen, as in the official app; chat slides in beside it.
 fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    if let Some(screen) = crate::ui::present::fullscreen(app, m) {
-        return screen;
-    }
     let now = crate::frame_clock::now();
+    // A presentation over the whole window: the chat's panels open over it.
+    if let Some(screen) = crate::ui::present::fill(app, m) {
+        if !m.present.place.chat {
+            return screen;
+        }
+        let panels = row(chat_panels(app, m, 1.0)).height(Length::Fill);
+        return stack![
+            screen,
+            row![opaque(panels), crate::ui::present::chat_toggle(true)]
+        ]
+        .into();
+    }
     let chat_t = anim::progress(&m.chat_panel, now);
+    let mut screen = row(chat_panels(app, m, chat_t)).height(Length::Fill);
+    screen = screen.push(office::view(app, m));
+    shell_layers(app, m, screen, now)
+}
+
+/// The sidebar and the open conversation and thread beside it, `chat_t` of the way open.
+fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Message>> {
+    let now = crate::frame_clock::now();
     let conversation_t = anim::progress(&m.conversation, now) * chat_t;
     let thread_t = anim::progress(&m.thread_panel, now) * conversation_t;
-
-    let mut screen = row![].height(Length::Fill);
+    let mut screen: Vec<Element<'a, Message>> = Vec::new();
     if let Some(d) = drawer(
         row![
             container(sidebar::view(app, m))
@@ -77,7 +93,7 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         theme::SIDEBAR_WIDTH + 1.0,
         chat_t,
     ) {
-        screen = screen.push(d);
+        screen.push(d);
     }
     // Never so wide that the map (and the other panel's handle) leaves the window.
     let (chat_width, thread_width) = crate::chat_state::drawn_widths(
@@ -103,7 +119,7 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             conversation_t,
         )
     {
-        screen = screen.push(d);
+        screen.push(d);
     }
     if let Some(thread) = m.thread.as_ref().filter(|t| t.mode == ThreadMode::Panel)
         && thread_width > 0.0
@@ -119,10 +135,18 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             thread_t,
         )
     {
-        screen = screen.push(d);
+        screen.push(d);
     }
-    screen = screen.push(office::view(app, m));
+    screen
+}
 
+/// The window's office layout with what goes over it: menus, dialogs and the rest.
+fn shell_layers<'a>(
+    app: &'a App,
+    m: &'a Main,
+    screen: iced::widget::Row<'a, Message>,
+    now: web_time::Instant,
+) -> Element<'a, Message> {
     // A map popover also closes on a click in the chat column (the map has its own scrim).
     let screen: Element<_> = if m.map_popover_open() {
         mouse_area(screen).on_press(Message::CloseMenus).into()
