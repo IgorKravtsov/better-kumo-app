@@ -70,13 +70,6 @@ fn config_literals(path: &Path) -> Vec<(String, String)> {
 /// `title` and `description` are what the person wrote on the form; `log` is the excerpt they
 /// looked at and chose to include, or empty. Fails when no browser opened; a log file that could
 /// not be written is only logged.
-fn meeting_target(meeting: MeetingEntry, folder: bool) -> PathBuf {
-    match meeting.transcript {
-        Some(transcript) if !folder => transcript,
-        _ => meeting.dir,
-    }
-}
-
 pub fn open_problem_report(title: &str, description: &str, log: &str) -> anyhow::Result<()> {
     let environment = format!(
         "- Computer: Better Kumo {} on {}",
@@ -111,6 +104,13 @@ pub fn open_problem_report(title: &str, description: &str, log: &str) -> anyhow:
         log_file: log_file.as_deref(),
     }))
     .context("cannot open GitHub in the browser")
+}
+
+fn meeting_target(meeting: MeetingEntry, folder: bool) -> PathBuf {
+    match meeting.transcript {
+        Some(transcript) if !folder => transcript,
+        _ => meeting.dir,
+    }
 }
 use devices::Devices;
 use phone::PhoneActivity;

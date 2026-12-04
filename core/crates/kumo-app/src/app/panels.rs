@@ -51,6 +51,7 @@ impl App {
             Message::OpenSettings => {
                 // Nothing under the dialog stays hovered.
                 m.hovered_message = None;
+                m.card_hover.on = None;
                 m.status_menu.go_mut(false, Instant::now());
                 m.settings_dialog.go_mut(true, Instant::now());
                 let name = backend.session().and_then(|s| s.display_name);

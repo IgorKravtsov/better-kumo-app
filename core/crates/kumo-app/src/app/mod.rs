@@ -340,13 +340,18 @@ impl App {
             | Message::BetterKumoSeen(..)
             | Message::ToggleStartAtLogin) => self.on_desktop_msg(msg),
             Message::OpenRelaySettings => {
-                let open = self.update(Message::OpenSettings);
                 #[cfg(not(target_arch = "wasm32"))]
-                let open = Task::batch([
-                    open,
-                    self.on_relay_pane(crate::relay_pane::Msg::Tab(crate::relay_pane::Tab::Relay)),
-                ]);
-                open
+                {
+                    let open = matches!(&self.screen, Screen::Main(m) if m.settings_dialog.value());
+                    if open {
+                        return self.on_relay_pane(crate::relay_pane::Msg::Tab(
+                            crate::relay_pane::Tab::Relay,
+                        ));
+                    }
+                    // Opening Settings on this tab reads it.
+                    self.relay_pane.tab = crate::relay_pane::Tab::Relay;
+                }
+                self.update(Message::OpenSettings)
             }
             #[cfg(not(target_arch = "wasm32"))]
             Message::RelayPane(m) => self.on_relay_pane(*m),
@@ -640,7 +645,7 @@ impl App {
                 && self.relay_pane.tab == crate::relay_pane::Tab::Relay
             {
                 subs.push(
-                    iced::time::every(crate::relay_pane::poll_every())
+                    iced::time::every(crate::relay_pane::POLL)
                         .map(|_| Message::from(crate::relay_pane::Msg::Poll)),
                 );
             }

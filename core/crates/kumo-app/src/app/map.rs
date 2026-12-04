@@ -76,12 +76,14 @@ impl App {
                     if m.map_card.as_ref() == Some(&id) && h.opened {
                         // A click on a card that opened by itself keeps it.
                         h.opened = false;
+                    } else if m.map_card.as_ref() == Some(&id) {
+                        m.close_card();
                     } else {
-                        m.map_card = (m.map_card.as_ref() != Some(&id)).then_some(id);
+                        m.map_card = Some(id);
                         h.opened = false;
                         h.over_card = false;
+                        h.left = None;
                     }
-                    h.left = None;
                 }
                 MapEvent::Hover(person) => {
                     let h = &mut m.card_hover;
@@ -113,18 +115,24 @@ impl App {
                 }
                 MapEvent::HoverTick => {
                     let now = Instant::now();
-                    let h = &mut m.card_hover;
-                    if let Some((id, since)) = &h.on
-                        && now.saturating_duration_since(*since) >= CardHover::REST
-                        && m.map_card.as_ref() != Some(id)
-                        && (m.map_card.is_none() || h.opened)
-                        && !m.settings_dialog.value()
+                    let rested = m
+                        .card_hover
+                        .on
+                        .as_ref()
+                        .filter(|(_, since)| {
+                            now.saturating_duration_since(*since) >= CardHover::REST
+                        })
+                        .map(|(id, _)| id.clone());
+                    if let Some(id) = rested
+                        && m.card_may_open()
                     {
-                        m.map_card = Some(id.clone());
+                        m.map_card = Some(id);
+                        let h = &mut m.card_hover;
                         h.opened = true;
                         h.over_card = false;
                         h.left = None;
                     }
+                    let h = &mut m.card_hover;
                     if let Some(left) = h.left
                         && now.saturating_duration_since(left) >= CardHover::GRACE
                     {

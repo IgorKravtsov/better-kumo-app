@@ -319,6 +319,10 @@ impl App {
                     },
                 ]);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            self.relay_pane.closed();
+            #[cfg(not(target_arch = "wasm32"))]
+            self.relay_pane.closed();
             self.screen = Screen::Main(Box::new(main));
             let mut calendar = Task::done(Message::Account(crate::account::Msg::CalendarTick));
             if show.contains("cards") {

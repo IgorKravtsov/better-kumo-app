@@ -667,12 +667,18 @@ impl Main {
         self.card_hover = CardHover::default();
     }
 
+    /// The person under the pointer may get their card by resting there.
+    pub fn card_may_open(&self) -> bool {
+        let h = &self.card_hover;
+        h.on.as_ref().is_some_and(|(id, _)| {
+            self.map_card.as_ref() != Some(id)
+                && (self.map_card.is_none() || h.opened)
+                && !self.settings_dialog.value()
+        })
+    }
+
     /// The tick runs only while this holds: a card may open, or one may close.
     pub fn card_waiting(&self) -> bool {
-        let h = &self.card_hover;
-        h.left.is_some()
-            || h.on.as_ref().is_some_and(|(id, _)| {
-                self.map_card.as_ref() != Some(id) && (self.map_card.is_none() || h.opened)
-            })
+        self.card_hover.left.is_some() || self.card_may_open()
     }
 }

@@ -1040,6 +1040,7 @@ impl<'a> FloorView<'a> {
                 if let (Some(from), Some(at)) = (state.pressed, at) {
                     if state.dragging || from.distance(at) > 4.0 {
                         state.dragging = true;
+                        state.hovered = None;
                         if state.drag.is_some() {
                             return Some(Action::request_redraw().and_capture());
                         }
@@ -2242,6 +2243,8 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         match event {
             mouse::Event::WheelScrolled { delta } => {
                 let at = cursor.position_in(bounds)?;
+                // The app forgets who was under the pointer; the next move tells it again.
+                state.hovered = None;
                 let event = match wheel(*delta, state.modifiers) {
                     Wheel::Pan(by) => MapEvent::Pan(by),
                     Wheel::Zoom(factor) => MapEvent::Zoom {

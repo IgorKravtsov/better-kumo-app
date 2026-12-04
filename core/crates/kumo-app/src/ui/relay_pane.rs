@@ -164,11 +164,15 @@ fn phones<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     };
     let shown = p.pairing == Pairing::Shown && !s.codes.is_empty();
     let sub = match p.pairing {
+        Pairing::Hidden if s.phones > 0 || s.phone_seen => {
+            "The codes hold this computer's secret: show them only when no one else sees your \
+             screen."
+        }
         Pairing::Hidden => {
             "The codes hold this computer's secret: show them only when no one else sees your \
              screen. Until the first phone pairs, Kumo answers only this computer."
         }
-        Pairing::Opening => "Opening Kumo to your networks…",
+        Pairing::Opening | Pairing::Reading => "Opening Kumo to your networks…",
         Pairing::Shown if shown => {
             if s.codes.iter().any(|c| c.label == "Tailscale") {
                 "Tailscale works anywhere; Same Wi-Fi only on this network."
@@ -189,7 +193,9 @@ fn phones<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         Pairing::Hidden => small_button("Show the pairing codes", theme::primary)
             .on_press(msg(Msg::StartPairing))
             .into(),
-        Pairing::Opening => small_button("Show the pairing codes", theme::primary).into(),
+        Pairing::Opening | Pairing::Reading => {
+            small_button("Show the pairing codes", theme::primary).into()
+        }
         Pairing::Shown if !shown => small_button("Try again", theme::primary)
             .on_press(msg(Msg::StartPairing))
             .into(),
@@ -923,7 +929,8 @@ fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         place_pick,
         row![
             Space::new().width(Length::Fill),
-            small_button("Add rule", theme::primary).on_press(msg(Msg::AddRule)),
+            small_button("Add rule", theme::primary)
+                .on_press_maybe((!p.adding_rule).then(|| msg(Msg::AddRule))),
         ]
         .into(),
     ]));

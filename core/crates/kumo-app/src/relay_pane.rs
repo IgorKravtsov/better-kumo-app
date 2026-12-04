@@ -77,13 +77,9 @@ pub struct Sizes {
     pub audio_folder: Option<String>,
 }
 
-const POLL: Duration = Duration::from_secs(2);
+pub const POLL: Duration = Duration::from_secs(2);
 const SIZES_EVERY: u32 = 15;
 const MCP_EVERY: u32 = 3;
-
-pub fn poll_every() -> Duration {
-    POLL
-}
 
 #[derive(Debug, Clone)]
 pub struct Meetings {
@@ -156,6 +152,8 @@ pub enum Pairing {
     #[default]
     Hidden,
     Opening,
+    /// Open to the networks; the codes show with the next snapshot.
+    Reading,
     Shown,
 }
 
@@ -198,6 +196,9 @@ pub struct RelayPane {
     run: Option<u64>,
     /// Bumped by every change sent to the Relay: a snapshot read before it is stale.
     edits: u64,
+    /// Changes still running: a snapshot read meanwhile may predate them.
+    pending: u32,
+    pub adding_rule: bool,
     loading: bool,
     mcp_loading: bool,
     polls: u32,
@@ -214,7 +215,7 @@ impl std::fmt::Debug for RelayPane {
 }
 
 impl RelayPane {
-    /// Settings closed.
+    /// Each opening of Settings asks for the codes and the confirmations again.
     pub fn closed(&mut self) {
         self.pairing = Pairing::Hidden;
         self.confirm_remove = false;
@@ -300,6 +301,8 @@ pub enum Msg {
     ReportLog(u64, String),
     Report,
     Done(Section, Result<String, String>),
+    /// Something opened (a folder, a transcript, GitHub): nothing changed.
+    Opened(Section, Result<String, String>),
 }
 
 /// Where an action's result shows; some also settle what was typed once they succeed.
@@ -563,11 +566,27 @@ impl App {
         F: FnOnce(Arc<Relay>) -> Result<String, String> + Send + 'static,
     {
         self.relay_pane.edits += 1;
+        self.relay_pane.pending += 1;
         let Some(relay) = self.relay() else {
             return Task::done(Msg::Done(section, Err(crate::bundled::NOT_RUNNING.into())).into());
         };
         Task::perform(blocking(move || work(relay)), move |r| {
             Msg::Done(section, r.and_then(|r| r)).into()
+        })
+    }
+
+    /// Runs `work`, which changes nothing, off the UI thread and shows its note.
+    fn relay_open<F>(&self, section: Section, work: F) -> Task<Message>
+    where
+        F: FnOnce(Arc<Relay>) -> Result<String, String> + Send + 'static,
+    {
+        let Some(relay) = self.relay() else {
+            return Task::done(
+                Msg::Opened(section, Err(crate::bundled::NOT_RUNNING.into())).into(),
+            );
+        };
+        Task::perform(blocking(move || work(relay)), move |r| {
+            Msg::Opened(section, r.and_then(|r| r)).into()
         })
     }
 
@@ -723,6 +742,10 @@ impl App {
                 snapshot,
             } => {
                 p.loading = false;
+                if p.pending > 0 {
+                    // The change's own `Done` reads again.
+                    return Task::none();
+                }
                 if edits < p.edits {
                     // Read before the last change: it would undo it on screen.
                     return self.relay_poll();
@@ -742,10 +765,10 @@ impl App {
                         tab: p.tab,
                         mcp: p.mcp.take(),
                         mcp_loading: p.mcp_loading,
-                        pairing: p.pairing,
                         polls: p.polls,
                         run: Some(run),
                         edits: p.edits,
+                        log_reads: p.log_reads,
                         ..RelayPane::default()
                     };
                 }
@@ -762,6 +785,9 @@ impl App {
                     p.log_days = s.logs.keep_days.to_string();
                     p.log_mb = s.logs.max_mb.to_string();
                 }
+                if p.pairing == Pairing::Reading {
+                    p.pairing = Pairing::Shown;
+                }
                 p.snapshot = Some(*s);
             }
             Msg::McpLoaded(setup) => {
@@ -773,6 +799,7 @@ impl App {
                     return Task::none();
                 };
                 p.pairing = Pairing::Opening;
+                p.pending += 1;
                 // Only here does the Relay go onto the network: never without this press.
                 return Task::perform(
                     async move {
@@ -785,8 +812,9 @@ impl App {
             }
             Msg::Paired => {
                 if p.pairing == Pairing::Opening {
-                    p.pairing = Pairing::Shown;
+                    p.pairing = Pairing::Reading;
                 }
+                p.pending = p.pending.saturating_sub(1);
                 p.edits += 1;
                 return self.relay_poll();
             }
@@ -817,6 +845,7 @@ impl App {
             Msg::RemoveModule => {
                 p.confirm_remove = false;
                 p.edits += 1;
+                p.pending += 1;
                 let Some(relay) = relay else {
                     return Task::none();
                 };
@@ -870,7 +899,13 @@ impl App {
                     return Task::none();
                 };
                 match p.draft.apply(&m.config) {
-                    Ok(c) => return self.save_meetings(c, Section::Draft),
+                    Ok(c) => {
+                        // A switch pressed before the next snapshot saves over this.
+                        if let Some(m) = p.snapshot.as_mut().and_then(|s| s.meetings.as_mut()) {
+                            m.config = c.clone();
+                        }
+                        return self.save_meetings(c, Section::Draft);
+                    }
                     Err(what) => p.meetings_note = Some((format!("Check {what}."), true)),
                 }
             }
@@ -904,14 +939,14 @@ impl App {
             Msg::FolderChosen(Err(e)) => p.meetings_note = Some((e, true)),
             Msg::DefaultFolder => return self.save_switch(|c| c.folder = None),
             Msg::OpenFolder => {
-                return self.relay_do(Section::List, |r| {
+                return self.relay_open(Section::List, |r| {
                     r.open_meetings_folder()
                         .map(|()| String::new())
                         .map_err(|e| format!("{e:#}"))
                 });
             }
             Msg::OpenMeeting(name, folder) => {
-                return self.relay_do(Section::List, move |r| {
+                return self.relay_open(Section::List, move |r| {
                     r.open_meeting(&name, folder)
                         .map(|()| String::new())
                         .map_err(|e| format!("{e:#}"))
@@ -1003,9 +1038,10 @@ impl App {
             }
             Msg::RuleUnplace(place) => p.rule.places.retain(|x| *x != place),
             Msg::AddRule => {
-                let Some(s) = p.snapshot.as_ref() else {
+                let Some(s) = p.snapshot.as_ref().filter(|_| !p.adding_rule) else {
                     return Task::none();
                 };
+                p.adding_rule = true;
                 let d = &p.rule;
                 let mut rules = s.watch.clone();
                 rules.rules.push(WatchRule {
@@ -1060,6 +1096,7 @@ impl App {
             Msg::DeleteAudio => {
                 p.confirm_delete_audio = false;
                 p.edits += 1;
+                p.pending += 1;
                 // The folder shown: the Relay refuses if the setting changed since.
                 let (Some(relay), Some(folder)) = (
                     relay,
@@ -1123,7 +1160,7 @@ impl App {
                     p.report_note = Some(("The log is too long.".into(), true));
                     return Task::none();
                 }
-                return self.relay_do(Section::Report, move |_| {
+                return self.relay_open(Section::Report, move |_| {
                     kumo_relay::open_problem_report(&title, &body, &log)
                         .map(|()| {
                             "GitHub opened in the browser: add screenshots there and press Submit."
@@ -1132,7 +1169,15 @@ impl App {
                         .map_err(|e| format!("{e:#}"))
                 });
             }
+            Msg::Opened(section, r) => match section {
+                Section::Report => p.report_note = note(r),
+                _ => p.list_note = note(r),
+            },
             Msg::Done(section, r) => {
+                p.pending = p.pending.saturating_sub(1);
+                if section == Section::AddRule {
+                    p.adding_rule = false;
+                }
                 if r.is_ok() {
                     match section {
                         Section::Draft => p.draft_dirty = false,
@@ -1155,9 +1200,8 @@ impl App {
                     Section::Storage | Section::Logs => p.storage_note = n,
                     Section::Report => p.report_note = n,
                 }
-                if matches!(section, Section::Storage | Section::Logs) {
-                    p.polls = 0;
-                }
+                // Sizes and the audio folder are read again too: the change may move them.
+                p.polls = 0;
                 // A poll that started while the action ran may predate its effect.
                 p.edits += 1;
                 return self.relay_poll();
