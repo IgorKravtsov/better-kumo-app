@@ -259,7 +259,45 @@ async fn the_page_lists_recordings_and_opens_only_listed_ones() {
         .await
         .unwrap();
     assert_eq!(outside.status(), 400);
-    page.relay.stop_meeting_now();
+
+    for name in ["../relay.toml", "nope"] {
+        let stray = page
+            .request(reqwest::Method::DELETE, "/settings/meetings/transcribe")
+            .json(&json!({ "name": name }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stray.status(), 400, "{name}");
+    }
+    assert!(page.relay.meeting_recording());
+    let stopped = page
+        .request(reqwest::Method::DELETE, "/settings/meetings/transcribe")
+        .json(&json!({ "name": list[0]["name"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 200);
+    assert!(
+        !page.relay.meeting_recording(),
+        "stopping a live meeting's transcription ends its recording"
+    );
+
+    let forged = page
+        .request(reqwest::Method::POST, "/settings/meetings/delete")
+        .header("origin", "https://evil.example")
+        .json(&json!({ "name": "x" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forged.status(), 403);
+    let outside = page
+        .request(reqwest::Method::POST, "/settings/meetings/delete")
+        .json(&json!({ "name": "../relay.toml" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(outside.status(), 400);
+    assert!(page.dir.path().join("relay.toml").exists());
 }
 
 #[tokio::test]
