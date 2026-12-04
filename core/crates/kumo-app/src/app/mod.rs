@@ -618,6 +618,12 @@ impl App {
             if self.settings.away_when_idle_minutes > 0 {
                 subs.push(iced::time::every(crate::idle::CHECK_EVERY).map(|_| Message::IdleCheck));
             }
+            if m.card_hover.waiting() {
+                subs.push(
+                    iced::time::every(Duration::from_millis(100))
+                        .map(|_| Message::Map(crate::ui::map::MapEvent::HoverTick)),
+                );
+            }
             if m.present.place.dragging() {
                 subs.push(iced::event::listen_with(crate::ui::present::place_events));
             }

@@ -1685,13 +1685,17 @@ fn map_person_card<'a>(
         .max_height((view.height - top - 12.0).max(120.0))
         .style(theme::popover(1.0));
     Some(
-        container(opaque(card))
-            .padding(Padding {
-                left,
-                top,
-                ..Padding::ZERO
-            })
-            .into(),
+        container(
+            iced::widget::mouse_area(opaque(card))
+                .on_enter(Message::Map(MapEvent::CardPointer(true)))
+                .on_exit(Message::Map(MapEvent::CardPointer(false))),
+        )
+        .padding(Padding {
+            left,
+            top,
+            ..Padding::ZERO
+        })
+        .into(),
     )
 }
 

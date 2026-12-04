@@ -302,6 +302,12 @@ pub enum MapEvent {
     Drink,
     /// Build mode.
     Build(MapAction),
+    /// The pointer came onto a person (or off everyone): their card shows if it rests there.
+    Hover(Option<String>),
+    /// The pointer came onto (or left) the person's card.
+    CardPointer(bool),
+    /// Time to see whether the pointer has rested (or gone) long enough.
+    HoverTick,
 }
 
 /// What is in hand in build mode, drawn under the cursor.
@@ -2296,6 +2302,7 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 if furniture != state.hovered_furniture {
                     relight(&mut state.glows, furniture.as_deref(), now);
                 }
+                let person = (hovered != state.hovered).then(|| hovered.clone());
                 if hovered != state.hovered
                     || door != state.hovered_door
                     || furniture != state.hovered_furniture
@@ -2303,6 +2310,9 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                     state.hovered = hovered;
                     state.hovered_door = door;
                     state.hovered_furniture = furniture;
+                    if let Some(person) = person {
+                        return Some(Action::publish(MapEvent::Hover(person)));
+                    }
                     return Some(Action::request_redraw());
                 }
                 None

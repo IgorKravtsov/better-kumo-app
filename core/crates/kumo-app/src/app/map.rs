@@ -6,6 +6,7 @@ use iced::{Point, Size, Task, Vector};
 use kumo_core::ClientOp;
 use kumo_core::ws::{Command, JoinData, Position};
 
+use super::state::CardHover;
 use super::{App, Main, Message, PromptChoice, PromptKind, Screen, SideTab, walk_log};
 use crate::ui::map::{Camera, MapEvent};
 
@@ -68,7 +69,66 @@ impl App {
                     return self.update(Message::Build(crate::build::Msg::Map(action)));
                 }
                 MapEvent::Person(id) => {
-                    m.map_card = (m.map_card.as_ref() != Some(&id)).then_some(id);
+                    let h = &mut m.card_hover;
+                    if m.map_card.as_ref() == Some(&id) && h.opened {
+                        // A click on a card that opened by itself keeps it.
+                        h.opened = false;
+                    } else {
+                        m.map_card = (m.map_card.as_ref() != Some(&id)).then_some(id);
+                        h.opened = false;
+                    }
+                    h.left = None;
+                }
+                MapEvent::Hover(person) => {
+                    let h = &mut m.card_hover;
+                    match person {
+                        Some(id) => {
+                            if m.map_card.as_ref() == Some(&id) {
+                                h.left = None;
+                            } else if h.opened && !h.over_card {
+                                h.left = Some(Instant::now());
+                            }
+                            h.on = Some((id, Instant::now()));
+                        }
+                        None => {
+                            h.on = None;
+                            if h.opened && m.map_card.is_some() && !h.over_card {
+                                h.left = Some(Instant::now());
+                            }
+                        }
+                    }
+                }
+                MapEvent::CardPointer(over) => {
+                    let h = &mut m.card_hover;
+                    h.over_card = over;
+                    if over {
+                        h.left = None;
+                    } else if h.opened && h.on.is_none() {
+                        h.left = Some(Instant::now());
+                    }
+                }
+                MapEvent::HoverTick => {
+                    let now = Instant::now();
+                    let h = &mut m.card_hover;
+                    if let Some((id, since)) = &h.on
+                        && now.saturating_duration_since(*since) >= CardHover::REST
+                        && m.map_card.as_ref() != Some(id)
+                        && (m.map_card.is_none() || h.opened)
+                    {
+                        m.map_card = Some(id.clone());
+                        h.opened = true;
+                        h.left = None;
+                    }
+                    if let Some(left) = h.left
+                        && now.saturating_duration_since(left) >= CardHover::GRACE
+                    {
+                        h.left = None;
+                        let still_on = h.on.as_ref().map(|(id, _)| id) == m.map_card.as_ref();
+                        if h.opened && !h.over_card && !still_on {
+                            m.map_card = None;
+                            h.opened = false;
+                        }
+                    }
                 }
                 MapEvent::Blank => m.map_card = None,
                 MapEvent::ViewScreen(key) => {

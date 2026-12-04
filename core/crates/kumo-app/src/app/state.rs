@@ -257,6 +257,9 @@ pub struct Main {
     pub(super) last_frame: Option<Instant>,
     pub selected_person: Option<String>,
     pub map_card: Option<String>,
+    /// The card opened by itself, the pointer resting on that person: it goes when the pointer
+    /// leaves them and the card ([`CardHover`]).
+    pub card_hover: CardHover,
     pub walk_target: Option<(Point, Instant)>,
     /// When someone took the drink or food in their hand, by census key: it fades in over
     /// [`DRINK_APPEAR`](crate::ui::map::DRINK_APPEAR).
@@ -366,6 +369,7 @@ impl Main {
             last_frame: None,
             selected_person: None,
             map_card: None,
+            card_hover: CardHover::default(),
             walk_target: None,
             sips: HashMap::new(),
             entered: false,
@@ -638,5 +642,29 @@ mod tests {
         assert!(!m.map_popover_open());
         m.close_menus(now);
         assert!(!m.status_open());
+    }
+}
+
+/// A person's card shows after the pointer rests on them for [`CardHover::REST`], as in the
+/// Kumospace app, and goes [`CardHover::GRACE`] after the pointer left both them and the card.
+#[derive(Debug, Default)]
+pub struct CardHover {
+    /// The person under the pointer and since when.
+    pub on: Option<(String, Instant)>,
+    /// The shown card came from resting, not a click.
+    pub opened: bool,
+    /// The pointer is over the card.
+    pub over_card: bool,
+    /// When the pointer left the person and the card.
+    pub left: Option<Instant>,
+}
+
+impl CardHover {
+    pub const REST: std::time::Duration = std::time::Duration::from_millis(700);
+    pub const GRACE: std::time::Duration = std::time::Duration::from_millis(350);
+
+    /// Something to wait for.
+    pub fn waiting(&self) -> bool {
+        self.on.is_some() || self.left.is_some()
     }
 }
