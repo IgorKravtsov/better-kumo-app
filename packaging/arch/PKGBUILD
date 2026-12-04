@@ -1,0 +1,49 @@
+# Maintainer: Igor Kravtsov <86327720+IgorKravtsov@users.noreply.github.com>
+#
+# Built from the release tarball, not from source. The release workflow sets pkgver and the
+# checksums for each release (.github/workflows/release.yml, job "aur"); see packaging/arch/README.md.
+pkgbase=better-kumo-bin
+pkgname=(better-kumo-bin kumo-mcp-bin)
+pkgver=0.2.28
+pkgrel=1
+pkgdesc='Control your Kumospace desktop from your phone'
+arch=(x86_64)
+url='https://github.com/IgorKravtsov/better-kumo-app'
+license=(MIT)
+options=(!strip !debug)
+_raw="https://raw.githubusercontent.com/IgorKravtsov/better-kumo-app/v${pkgver}"
+source=("https://github.com/IgorKravtsov/better-kumo-app/releases/download/v${pkgver}/Better-Kumo-Linux-x64-${pkgver}-webkit.tar.gz"
+        "better-kumo-${pkgver}.desktop::${_raw}/packaging/linux/better-kumo.desktop"
+        "better-kumo-${pkgver}.png::${_raw}/packaging/linux/better-kumo.png"
+        "LICENSE-${pkgver}::${_raw}/LICENSE")
+sha256sums=('30edccf5509cd0dd4899dc73db887ef24ba0e8057c73364a25c990adffa73018'
+            'f73ca2c4c985ee92158456986ad2e78e3c0edc5d3dceed3e9b387c689e4a229e'
+            'f30b686098edc31667245c9f84b694c0fae327917691bc606319b2075138c4aa'
+            'f655beb257cc800cf7ecc04fdca028bcbdbfdb0c1566eb940f8244e281577cdc')
+
+package_better-kumo-bin() {
+  pkgdesc='Tray app that starts Kumospace desktop with phone control and runs the Better Kumo relay (includes kumo-mcp)'
+  depends=(cairo dbus gdk-pixbuf2 glib2 glibc gtk3 hicolor-icon-theme libayatana-appindicator libgcc
+           libsoup3 webkit2gtk-4.1)
+  optdepends=('fuse2: to run the Kumospace AppImage')
+  provides=(better-kumo kumo-mcp)
+  conflicts=(better-kumo kumo-mcp kumo-mcp-bin)
+
+  cd "better-kumo-${pkgver}"
+  install -Dm755 better-kumo "${pkgdir}/usr/bin/better-kumo"
+  install -Dm755 kumo-mcp "${pkgdir}/usr/bin/kumo-mcp"
+  install -Dm644 "${srcdir}/better-kumo-${pkgver}.desktop" "${pkgdir}/usr/share/applications/better-kumo.desktop"
+  install -Dm644 "${srcdir}/better-kumo-${pkgver}.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/better-kumo.png"
+  install -Dm644 "${srcdir}/LICENSE-${pkgver}" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
+
+package_kumo-mcp-bin() {
+  pkgdesc='Kumospace chat for AI agents: the kumo-mcp MCP server and CLI from Better Kumo, without the tray app'
+  depends=(glibc libgcc)
+  provides=(kumo-mcp)
+  conflicts=(kumo-mcp better-kumo-bin)
+
+  cd "better-kumo-${pkgver}"
+  install -Dm755 kumo-mcp "${pkgdir}/usr/bin/kumo-mcp"
+  install -Dm644 "${srcdir}/LICENSE-${pkgver}" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
