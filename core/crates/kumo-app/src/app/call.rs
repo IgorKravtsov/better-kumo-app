@@ -196,7 +196,12 @@ impl App {
             return;
         };
         let me = m.office.map.self_id.clone();
-        for (key, side, pixels) in self.backend.calls.video_frames(&self.call, me.as_deref()) {
+        let (side, layer) = video_size(m.gallery || self.pip.is_some(), m.camera.zoom);
+        for (key, side, pixels) in self
+            .backend
+            .calls
+            .video_frames(&self.call, me.as_deref(), side)
+        {
             m.videos.insert(
                 key,
                 iced::widget::image::Handle::from_rgba(side, side, pixels),
@@ -243,12 +248,16 @@ impl App {
             .map(|b| b.participant_id.clone())
             .into_iter()
             .collect();
-        let wish = (self.backend.calls.session_number(), Some(from), screens);
+        let wish = (
+            self.backend.calls.session_number(),
+            Some(from),
+            screens,
+            layer,
+        );
         if self.camera_wish.as_ref() != Some(&wish) {
-            // The smallest layer is enough for the `calls::THUMB` squares kept.
             self.backend
                 .calls
-                .camera_video(wish.1.clone(), 0, wish.2.clone());
+                .camera_video(wish.1.clone(), layer, wish.2.clone());
             self.camera_wish = Some(wish);
         }
     }
@@ -553,5 +562,35 @@ mod tests {
         assert_eq!(mic_off, vec!["me", "bob", "dan"]);
         call.phase = CallPhase::Joining;
         assert_eq!(call_marks(&call), (vec![], vec![]));
+    }
+}
+
+/// How big others' cameras are kept, in pixels, and the simulcast layer that gives that much:
+/// as large as they are drawn (on a Retina screen), not one size for all. The smallest layer
+/// (about 320×180) cut to 160 px squares was blown up into blocks in the gallery and close up.
+fn video_size(large: bool, zoom: f32) -> (u32, u8) {
+    let drawn = if large {
+        720.0
+    } else {
+        crate::ui::map::avatar_side(zoom) * 2.0
+    };
+    let side = (drawn.ceil() as u32).clamp(crate::calls::THUMB, 720);
+    let layer = match side {
+        0..=200 => 0,
+        201..=400 => 1,
+        _ => 2,
+    };
+    (side, layer)
+}
+
+#[cfg(test)]
+mod video_size_tests {
+    #[test]
+    fn cameras_come_as_large_as_they_are_drawn() {
+        assert_eq!(super::video_size(true, 0.5), (720, 2), "the gallery");
+        let (far, layer) = super::video_size(false, 0.1);
+        assert_eq!((far, layer), (crate::calls::THUMB, 0), "small on the map");
+        let (near, layer) = super::video_size(false, 3.0);
+        assert!(near > 400 && layer == 2, "close up: {near}");
     }
 }

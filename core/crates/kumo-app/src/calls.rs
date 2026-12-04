@@ -103,10 +103,16 @@ impl Calls {
 
     /// New video frames since the last call, by census key: the people whose camera is on in
     /// `view`, and `me` with your own camera.
-    pub fn video_frames(&self, view: &CallView, me: Option<&str>) -> Vec<(String, u32, Vec<u8>)> {
+    /// Others' pictures are squares of `side` pixels (or their frame's height, if smaller).
+    pub fn video_frames(
+        &self,
+        view: &CallView,
+        me: Option<&str>,
+        side: u32,
+    ) -> Vec<(String, u32, Vec<u8>)> {
         #[cfg(not(feature = "calls"))]
         {
-            let _ = (view, me);
+            let _ = (view, me, side);
             Vec::new()
         }
         #[cfg(feature = "calls")]
@@ -147,7 +153,7 @@ impl Calls {
                         continue;
                     }
                     if let Some((side, px)) =
-                        square_thumb(frame.width, frame.height, &frame.data, THUMB)
+                        square_thumb(frame.width, frame.height, &frame.data, side)
                     {
                         out.push((key.clone(), side, px));
                     }
@@ -751,17 +757,13 @@ pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u
     if side == 0 || rgba.len() < (width * height * 4) as usize {
         return None;
     }
-    let out = side.min(max);
     let (x0, y0) = ((width - side) / 2, (height - side) / 2);
-    let mut pixels = Vec::with_capacity((out * out * 4) as usize);
-    for y in 0..out {
-        let sy = y0 + y * side / out;
-        for x in 0..out {
-            let sx = x0 + x * side / out;
-            let i = ((sy * width + sx) * 4) as usize;
-            pixels.extend_from_slice(&rgba[i..i + 4]);
-        }
+    let mut square = Vec::with_capacity((side * side * 4) as usize);
+    for y in y0..y0 + side {
+        let row = ((y * width + x0) * 4) as usize;
+        square.extend_from_slice(&rgba[row..row + (side * 4) as usize]);
     }
+    let (out, _, pixels) = scaled(side, side, &square, max)?;
     Some((out, pixels))
 }
 

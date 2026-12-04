@@ -83,6 +83,7 @@ pub struct App {
         Option<u64>,
         Option<std::collections::BTreeSet<String>>,
         std::collections::BTreeSet<String>,
+        u8,
     )>,
     /// Message cards at the top right (see `cards`).
     pub cards: crate::cards::Cards,
