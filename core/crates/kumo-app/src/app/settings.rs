@@ -202,6 +202,7 @@ impl App {
                     SettingKey::SoundEffects => &mut s.sound_effects,
                     SettingKey::AmbientSounds => &mut s.ambient_sounds,
                     SettingKey::Broadcasts => &mut s.watch_broadcasts,
+                    SettingKey::StopShareWithView => &mut s.stop_share_with_view,
                 };
                 *flag = !*flag;
                 s.save(&self.backend.data_dir);

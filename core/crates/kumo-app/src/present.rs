@@ -93,12 +93,36 @@ impl From<Msg> for Message {
     }
 }
 
+/// Frames kept under the newest one while it uploads.
+const EARLIER: usize = 2;
+
+impl Viewing {
+    /// Shows a new frame, keeping the last ones under it (of the same size only: another
+    /// size would be stretched to this one's place).
+    fn show(&mut self, w: u32, h: u32, px: Vec<u8>) {
+        match self.frame.take() {
+            Some((old, ow, oh)) if (ow, oh) == (w, h) => {
+                self.earlier.push(old);
+                if self.earlier.len() > EARLIER {
+                    self.earlier.remove(0);
+                }
+            }
+            _ => self.earlier.clear(),
+        }
+        self.frame = Some((Handle::from_rgba(w, h, px), w, h));
+    }
+}
+
 /// The presentation being watched.
 #[derive(Debug, Clone)]
 pub struct Viewing {
     /// The presenter's census key (`presenterId`).
     pub presenter: String,
     pub frame: Option<(Handle, u32, u32)>,
+    /// The frames before it, oldest first, drawn under it: iced uploads a new picture in the
+    /// background and draws nothing for it until it is in, so without them each new frame of
+    /// a large screen flashed the window empty.
+    pub earlier: Vec<Handle>,
     /// Your pointer is shown to the others.
     pub pointer_on: bool,
     pub drawing: bool,
@@ -321,6 +345,7 @@ impl App {
                 p.viewing = Some(Viewing {
                     presenter: key,
                     frame: None,
+                    earlier: Vec::new(),
                     pointer_on: false,
                     drawing: false,
                     hover: None,
@@ -331,6 +356,13 @@ impl App {
                 if let Some(v) = p.viewing.take() {
                     leave_presentation(&backend, &v, &mut p.throttle, now);
                     p.pointers.clear(&v.presenter);
+                    // Your own screen's window closed: the share stops with it, if so set.
+                    if me.as_ref() == Some(&v.presenter)
+                        && self.settings.stop_share_with_view
+                        && backend.calls.sharing_screen()
+                    {
+                        task = Task::done(Message::ToggleScreenShare);
+                    }
                 }
             }
             Msg::TogglePointer => {
@@ -631,7 +663,7 @@ impl App {
         };
         if m.office.map.self_id.as_ref() == Some(&v.presenter) {
             if let Some((w, h, px)) = self.backend.calls.own_screen_frame(PRESENTATION_WIDTH) {
-                v.frame = Some((Handle::from_rgba(w, h, px), w, h));
+                v.show(w, h, px);
             }
             return;
         }
@@ -652,7 +684,7 @@ impl App {
             return;
         };
         if let Some((w, h, px)) = self.backend.calls.screen_frame(&peer, PRESENTATION_WIDTH) {
-            v.frame = Some((Handle::from_rgba(w, h, px), w, h));
+            v.show(w, h, px);
         }
     }
 
@@ -709,6 +741,29 @@ pub const TICK: Duration = pointer::SEND_EVERY_DRAWING;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earlier_frames_stay_under_a_new_one_until_the_size_changes() {
+        let mut v = Viewing {
+            presenter: "anna".into(),
+            frame: None,
+            earlier: Vec::new(),
+            pointer_on: false,
+            drawing: false,
+            hover: None,
+        };
+        for _ in 0..4 {
+            v.show(2, 1, vec![0; 8]);
+        }
+        assert_eq!(v.earlier.len(), EARLIER, "the last two under the newest");
+        let newest = v.frame.as_ref().unwrap().0.id();
+        assert!(v.earlier.iter().all(|h| h.id() != newest));
+        v.show(4, 2, vec![0; 32]);
+        assert!(
+            v.earlier.is_empty(),
+            "another size is not stretched under it"
+        );
+    }
 
     #[test]
     fn pinned_people_come_first_in_pin_order() {

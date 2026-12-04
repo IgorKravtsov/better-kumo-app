@@ -305,4 +305,5 @@ pub enum SettingKey {
     SoundEffects,
     AmbientSounds,
     Broadcasts,
+    StopShareWithView,
 }

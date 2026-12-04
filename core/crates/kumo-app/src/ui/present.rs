@@ -107,6 +107,7 @@ pub fn presentation<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message
     let body: Element<_> = match &v.frame {
         Some((handle, w, h)) => Canvas::new(Overlay {
             handle,
+            earlier: &v.earlier,
             size: Size::new(*w as f32, *h as f32),
             pointers: &m.present.pointers,
             presenter: &v.presenter,
@@ -142,6 +143,7 @@ pub fn presentation<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message
 /// The screen with the pointers on it. Mouse positions go out as fractions of the picture.
 struct Overlay<'a> {
     handle: &'a iced::widget::image::Handle,
+    earlier: &'a [iced::widget::image::Handle],
     size: Size,
     pointers: &'a Pointers,
     presenter: &'a str,
@@ -224,7 +226,10 @@ impl canvas::Program<Message> for Overlay<'_> {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let r = self.fit(bounds.size());
-        frame.draw_image(r, canvas::Image::new(self.handle.clone()));
+        // Oldest first: the newest picture that is in is the one on top.
+        for handle in self.earlier.iter().chain([self.handle]) {
+            frame.draw_image(r, canvas::Image::new(handle.clone()));
+        }
         let to = |x: f64, y: f64| Point::new(r.x + x as f32 * r.width, r.y + y as f32 * r.height);
         for stroke in self.pointers.strokes(self.presenter) {
             let path = Path::new(|b| {

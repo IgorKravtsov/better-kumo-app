@@ -1123,6 +1123,7 @@ pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::Cal
     main.present.viewing = Some(crate::present::Viewing {
         presenter,
         frame: Some((iced::widget::image::Handle::from_rgba(w, h, px), w, h)),
+        earlier: Vec::new(),
         pointer_on: true,
         drawing: false,
         hover: Some((0.42, 0.5)),

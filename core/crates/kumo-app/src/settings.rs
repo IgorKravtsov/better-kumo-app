@@ -110,6 +110,8 @@ pub struct Settings {
     /// See and hear Broadcasts (Agora audience). On by default, as in the Kumospace app: viewers
     /// are not shown to anyone, unlike being in the call.
     pub watch_broadcasts: bool,
+    /// Closing the window that shows your own shared screen stops sharing it.
+    pub stop_share_with_view: bool,
     /// "Keep both" when the Better Kumo tray app runs: no more asking. While it runs, it keeps
     /// the phones and agents and Kumo's own Relay waits.
     pub keep_better_kumo: bool,
@@ -165,6 +167,7 @@ impl Default for Settings {
             join_calls: true,
             calls_on_by_default: true,
             watch_broadcasts: true,
+            stop_share_with_view: true,
             keep_better_kumo: false,
             mic_device: None,
             speaker_device: None,
