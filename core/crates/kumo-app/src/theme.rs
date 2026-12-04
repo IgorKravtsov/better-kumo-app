@@ -779,6 +779,27 @@ pub fn bare_input(_: &Theme, _: text_input::Status) -> text_input::Style {
     }
 }
 
+/// A text editor that looks as [`input`] does.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn editor(_: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let tk = t();
+    let focused = matches!(status, text_editor::Status::Focused { .. });
+    text_editor::Style {
+        background: Background::Color(tk.field),
+        border: border(
+            if focused {
+                alpha(tk.primary, 0.7)
+            } else {
+                tk.input
+            },
+            RADIUS,
+        ),
+        placeholder: tk.subtle,
+        value: tk.foreground,
+        selection: alpha(tk.primary, 0.3),
+    }
+}
+
 /// The composer's editor: no box of its own, the card around it is the field.
 pub fn bare_editor(_: &Theme, _: text_editor::Status) -> text_editor::Style {
     let tk = t();

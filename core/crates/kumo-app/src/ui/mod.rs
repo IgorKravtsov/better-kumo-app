@@ -13,6 +13,8 @@ pub mod office;
 pub mod popup;
 pub mod present;
 pub mod reactions;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod relay_pane;
 pub mod settings;
 pub mod sidebar;
 pub mod sign_in;

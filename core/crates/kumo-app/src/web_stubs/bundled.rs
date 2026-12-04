@@ -3,14 +3,6 @@
 
 use std::path::PathBuf;
 
-/// What Settings reads of the Relay's status (`kumo_relay::RelayStatus` natively).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RelayStatus {
-    pub phones: usize,
-    pub ntfy: bool,
-    pub chat_online: bool,
-}
-
 pub fn better_kumo_running() -> bool {
     false
 }
@@ -30,16 +22,8 @@ pub struct Bundled {}
 impl Bundled {
     pub fn stop(&self) {}
 
-    pub fn status(&self) -> Option<RelayStatus> {
-        None
-    }
-
     pub fn error(&self) -> Option<String> {
         Some("Phones and AI agents connect through the desktop app (Kumo for macOS, Windows or Linux).".into())
-    }
-
-    pub fn settings_url(&self) -> Option<String> {
-        None
     }
 
     pub fn local_recording(&self) -> Option<crate::present::LocalRecording> {

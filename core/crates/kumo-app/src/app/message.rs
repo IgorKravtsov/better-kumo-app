@@ -96,8 +96,10 @@ pub enum Message {
     CloseSharePicker,
     /// Mutes someone's microphone (census key; members and up).
     MuteParticipant(String),
-    /// Opens one of the Relay's pages (Settings, pairing) in the browser.
-    OpenRelayPage(&'static str),
+    /// Settings → Phones and agents.
+    OpenRelaySettings,
+    #[cfg(not(target_arch = "wasm32"))]
+    RelayPane(Box<crate::relay_pane::Msg>),
     Look(crate::look::Edit),
     /// The avatar look stopped changing: a slider was let go (`None`), or the edit numbered
     /// so was the last for a moment.

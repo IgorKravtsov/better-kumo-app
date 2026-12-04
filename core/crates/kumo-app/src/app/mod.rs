@@ -136,7 +136,11 @@ pub struct App {
     gif_ticked: Option<Instant>,
     /// Better Kumo was running at the last look (`check_better_kumo`): Settings shows it
     /// without reading the process list on each draw.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub better_kumo_running: bool,
+    /// Settings → Phones and agents.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub relay_pane: crate::relay_pane::RelayPane,
 }
 
 impl App {
@@ -187,6 +191,8 @@ impl App {
             backdrop: None,
             gif_ticked: None,
             better_kumo_running: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            relay_pane: Default::default(),
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
@@ -332,8 +338,18 @@ impl App {
             | Message::BetterKumoGone
             | Message::KeepBetterKumo
             | Message::BetterKumoSeen(..)
-            | Message::ToggleStartAtLogin
-            | Message::OpenRelayPage(..)) => self.on_desktop_msg(msg),
+            | Message::ToggleStartAtLogin) => self.on_desktop_msg(msg),
+            Message::OpenRelaySettings => {
+                let open = self.update(Message::OpenSettings);
+                #[cfg(not(target_arch = "wasm32"))]
+                let open = Task::batch([
+                    open,
+                    self.on_relay_pane(crate::relay_pane::Msg::Tab(crate::relay_pane::Tab::Relay)),
+                ]);
+                open
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::RelayPane(m) => self.on_relay_pane(*m),
             msg @ (Message::UpdateCheck(..)
             | Message::UpdateChecked(..)
             | Message::UpdateInstall
@@ -617,6 +633,13 @@ impl App {
             }
             if self.settings.away_when_idle_minutes > 0 {
                 subs.push(iced::time::every(crate::idle::CHECK_EVERY).map(|_| Message::IdleCheck));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if m.settings_dialog.value() && self.relay_pane.tab == crate::relay_pane::Tab::Relay {
+                subs.push(
+                    iced::time::every(Duration::from_secs(2))
+                        .map(|_| Message::from(crate::relay_pane::Msg::Poll)),
+                );
             }
             if m.card_hover.waiting() {
                 subs.push(

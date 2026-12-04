@@ -166,38 +166,31 @@ impl Bundled {
         self.error.lock().ok()?.clone()
     }
 
-    fn running_relay(&self) -> Option<Arc<Relay>> {
+    pub fn relay(&self) -> Option<Arc<Relay>> {
         self.relay.lock().ok()?.clone()
     }
 
     /// The meetings recorder (Better Kumo's local recording); `None` without a running Relay.
     pub fn local_recording(&self) -> Option<crate::present::LocalRecording> {
-        let relay = self.running_relay()?;
+        let relay = self.relay()?;
         let status = relay.meetings()?;
         Some(local_recording(&status, relay.meetings_auto_start()))
     }
 
     /// Starts a local recording now, as the Relay's Settings → Meetings does.
     pub fn start_local_recording(&self) -> Result<(), String> {
-        let relay = self.running_relay().ok_or(NOT_RUNNING)?;
+        let relay = self.relay().ok_or(NOT_RUNNING)?;
         relay.start_meeting_now().map_err(|e| format!("{e:#}"))
     }
 
     pub fn stop_local_recording(&self) -> Result<(), String> {
-        let relay = self.running_relay().ok_or(NOT_RUNNING)?;
+        let relay = self.relay().ok_or(NOT_RUNNING)?;
         relay.stop_meeting_now();
         Ok(())
     }
-
-    /// The Relay's own pages, served on loopback (Settings, pairing).
-    pub fn settings_url(&self) -> Option<String> {
-        let relay = self.relay.lock().ok()?.clone()?;
-        let port = relay.config()?.port();
-        Some(format!("http://127.0.0.1:{port}/settings"))
-    }
 }
 
-const NOT_RUNNING: &str = "Phones and agents (the bundled Relay) are not running";
+pub const NOT_RUNNING: &str = "Phones and agents (the bundled Relay) are not running";
 
 /// The meetings service's status as the dock's Record shows it.
 fn local_recording(

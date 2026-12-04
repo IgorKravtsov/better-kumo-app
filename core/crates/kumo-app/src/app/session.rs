@@ -49,6 +49,10 @@ impl App {
             let now = Instant::now();
             if show.contains("settings") {
                 main.settings_dialog.go_mut(true, now);
+                #[cfg(not(target_arch = "wasm32"))]
+                if show.contains("relay") {
+                    self.relay_pane = crate::relay_pane::demo();
+                }
             }
             if show.contains("fonts") {
                 self.font_picker = Some(crate::os::env("KUMO_DEMO_FONTS").unwrap_or_default());

@@ -19,6 +19,8 @@ use crate::ui::popup::popup;
 use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle, tip};
 
 pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
+#[cfg(not(target_arch = "wasm32"))]
+const RELAY_SCROLL: iced::widget::Id = iced::widget::Id::new("settings-relay");
 
 pub(crate) fn setting_row<'a>(
     title: &'a str,
@@ -532,76 +534,6 @@ fn hex_row<'a>(
     .into()
 }
 
-/// Settings → Phones and AI agents: Better Kumo's Relay, running inside Kumo.
-fn bundled_section(app: &App) -> Element<'_, Message> {
-    let b = &app.backend.bundled;
-    let status = b.status();
-    let (state, detail) = match (&status, b.error()) {
-        (Some(st), _) => (
-            "Running in Kumo".to_string(),
-            format!(
-                "{} phone{} paired · ntfy {} · chat {}",
-                st.phones,
-                if st.phones == 1 { "" } else { "s" },
-                if st.ntfy { "on" } else { "off" },
-                if st.chat_online {
-                    "online"
-                } else {
-                    "connecting"
-                }
-            ),
-        ),
-        (None, Some(e)) => ("Not running".to_string(), e),
-        (None, None) if app.better_kumo_conflict || app.better_kumo_running => (
-            "Better Kumo is running".to_string(),
-            "Quit Better Kumo to move phones and agents to Kumo.".to_string(),
-        ),
-        (None, None) => ("Starting…".to_string(), String::new()),
-    };
-    let link = |label: &'static str, fragment: &'static str| {
-        button(text(label).size(theme::TEXT).font(theme::MEDIUM))
-            .padding([6, 12])
-            .style(theme::outline)
-            .on_press_maybe(status.is_some().then_some(Message::OpenRelayPage(fragment)))
-    };
-    let mut rows = vec![
-        setting_row(
-            "Status",
-            format!("{state}. {detail}"),
-            Space::new().width(0),
-        ),
-        setting_row(
-            "Phones",
-            "Pair the Better Kumo app on iPhone or Android: notifications, chat, the office.",
-            link("Pair a phone", "#phones"),
-        ),
-        setting_row(
-            "Everything else",
-            "Notifications per status, ntfy, AI agents (MCP), webhooks, meetings: the Better Kumo settings page.",
-            link("Open", ""),
-        ),
-    ];
-    if app.better_kumo_running && status.is_none() {
-        rows.push(setting_row(
-            "Better Kumo",
-            "The tray app is running and holds the phone connection.",
-            button(
-                text("Quit Better Kumo")
-                    .size(theme::TEXT)
-                    .font(theme::MEDIUM),
-            )
-            .padding([6, 12])
-            .style(theme::primary)
-            .on_press(Message::QuitBetterKumo),
-        ));
-    }
-    section(
-        "Phones and AI agents",
-        "Better Kumo is built in: no tray app needed.",
-        rows,
-    )
-}
-
 /// Settings → This computer: start at login, the tray, idle, updates.
 fn desktop_section(app: &App) -> Element<'_, Message> {
     let s = &app.settings;
@@ -1015,7 +947,10 @@ pub fn dialog<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     container(column![
         container(
             row![
-                heading("Settings", 18.0).width(Length::Fill),
+                heading("Settings", 18.0),
+                Space::new().width(16),
+                tabs(app),
+                Space::new().width(Length::Fill),
                 icon_button(Icon::X, Some(Message::CloseSettings), "Close"),
             ]
             .align_y(Alignment::Center)
@@ -1028,6 +963,31 @@ pub fn dialog<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     .max_height(760)
     .style(theme::popover(1.0))
     .into()
+}
+
+/// Kumo's own settings and Phones and agents (the bundled Relay's).
+#[cfg(not(target_arch = "wasm32"))]
+fn tabs(app: &App) -> Element<'_, Message> {
+    use crate::relay_pane::{Msg, Tab};
+    let tab = |title: &'static str, which: Tab| {
+        let on = app.relay_pane.tab == which;
+        button(
+            text(title)
+                .size(theme::TEXT)
+                .font(if on { theme::SEMIBOLD } else { theme::MEDIUM }),
+        )
+        .padding([5, 12])
+        .style(if on { theme::outline } else { theme::ghost })
+        .on_press(Message::from(Msg::Tab(which)))
+    };
+    row![tab("Kumo", Tab::Kumo), tab("Phones and agents", Tab::Relay)]
+        .spacing(4)
+        .into()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn tabs(_: &App) -> Element<'_, Message> {
+    Space::new().width(0).into()
 }
 
 /// Where a sound comes from, as the Sounds section offers it.
@@ -1265,6 +1225,19 @@ fn sound_source(app: &App, sound: Sound) -> Element<'_, Message> {
 }
 
 fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.relay_pane.tab == crate::relay_pane::Tab::Relay {
+        let mut content = column![].spacing(24);
+        for s in crate::ui::relay_pane::sections(app) {
+            content = content.push(s);
+        }
+        return scrollable(container(content.push(Space::new().height(24))).padding([20, 20]))
+            .id(RELAY_SCROLL)
+            .height(Length::Shrink)
+            .width(Length::Fill)
+            .style(theme::scrollbar)
+            .into();
+    }
     let s = &app.settings;
     let switch = |title: &'a str, hint: &'a str, on: bool, key: SettingKey| {
         setting_row(
@@ -1285,7 +1258,6 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         column![
             appearance_section(app),
             avatar_section(app),
-            bundled_section(app),
             desktop_section(app),
             section(
                 "Notifications",

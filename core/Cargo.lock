@@ -4036,7 +4036,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo",
- "tao",
  "tempfile",
  "tokio",
  "tray-icon",
@@ -4050,7 +4049,6 @@ dependencies = [
  "webrtc-engine",
  "webrtc-engine-libwebrtc",
  "winresource",
- "wry",
  "zbus 5.19.0",
 ]
 

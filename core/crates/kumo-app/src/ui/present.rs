@@ -762,7 +762,7 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
 
     // Better Kumo's local recording (the bundled Relay's meetings service).
     let now_ms = kumo_core::platform::now_ms() as i64;
-    let meetings_page = || Some(Message::OpenRelayPage("#meetings"));
+    let meetings_page = || Some(Message::OpenRelaySettings);
     let (lines, act): (Vec<Element<_>>, Option<Element<_>>) = match &p.local {
         None => (vec![subtle(local_unavailable(app)).into()], None),
         Some(l) if !l.installed() => (
@@ -820,7 +820,7 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 button(text("Meetings settings").size(theme::TEXT_XS))
                     .padding(0)
                     .style(theme::link)
-                    .on_press(Message::OpenRelayPage("#meetings")),
+                    .on_press(Message::OpenRelaySettings),
             )
             .padding([0, 8]),
         );

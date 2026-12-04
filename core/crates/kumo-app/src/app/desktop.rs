@@ -235,19 +235,6 @@ impl App {
                     Err(e) => self.toast("Start at login", e),
                 }
             }
-            Message::OpenRelayPage(fragment) => match self.backend.bundled.settings_url() {
-                Some(url) => {
-                    let url = format!("{url}{fragment}");
-                    if let Err(e) = crate::page_window::open(&url) {
-                        eprintln!("kumo: page window: {e}");
-                        crate::os::open_url(url);
-                    }
-                }
-                None => self.toast(
-                    "Phones and agents are not running",
-                    "Close Better Kumo, or see Settings for the reason.",
-                ),
-            },
             Message::Resized(id, width) => {
                 if Some(id) == self.window {
                     self.window_width = Some(width);
