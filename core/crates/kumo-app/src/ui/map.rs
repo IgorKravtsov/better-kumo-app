@@ -1907,7 +1907,10 @@ fn faded_name_plate(
         color,
         size,
         line_height: iced::widget::text::LineHeight::Relative(1.2),
-        font: iced::Font { weight, ..look.font },
+        font: iced::Font {
+            weight,
+            ..look.font
+        },
         max_width: f32::INFINITY,
         align_x: alignment::Horizontal::Center.into(),
         align_y: alignment::Vertical::Top,
