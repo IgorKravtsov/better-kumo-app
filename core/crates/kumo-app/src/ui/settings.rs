@@ -1394,13 +1394,22 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                             .style(theme::pick)
                             .menu_style(theme::pick_menu)
                     };
-                    let mut devices = vec![switch(
-                        "Closing your screen's window stops sharing",
-                        "When you share your screen, Kumo shows it to you in a window. Closing \
+                    let mut devices = vec![
+                        switch(
+                            "Mirror videos",
+                            "Cameras show as in a mirror, as in the Kumospace app. Others see your \
+                     camera as it is.",
+                            s.mirror_videos,
+                            SettingKey::MirrorVideos,
+                        ),
+                        switch(
+                            "Closing your screen's window stops sharing",
+                            "When you share your screen, Kumo shows it to you in a window. Closing \
                      that window stops the share; off, the share goes on without it.",
-                        s.stop_share_with_view,
-                        SettingKey::StopShareWithView,
-                    )];
+                            s.stop_share_with_view,
+                            SettingKey::StopShareWithView,
+                        ),
+                    ];
                     if !mics.is_empty() {
                         devices.push(setting_row(
                             "Microphone",

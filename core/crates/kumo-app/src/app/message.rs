@@ -306,4 +306,5 @@ pub enum SettingKey {
     AmbientSounds,
     Broadcasts,
     StopShareWithView,
+    MirrorVideos,
 }

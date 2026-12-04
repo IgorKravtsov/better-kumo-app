@@ -93,6 +93,8 @@ pub struct Settings {
     /// The card in the map's top left corner: Floor, room and how many are online. Off by
     /// default; while the office connects it shows anyway.
     pub show_place: bool,
+    /// Cameras (yours and everyone's) show as in a mirror, as the official app's default.
+    pub mirror_videos: bool,
     pub zoom: f32,
     /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
     pub theme: String,
@@ -161,6 +163,7 @@ impl Default for Settings {
             show_minimap: false,
             backdrop: Backdrop::default(),
             show_place: false,
+            mirror_videos: true,
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),

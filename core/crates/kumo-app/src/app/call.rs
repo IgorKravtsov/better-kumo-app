@@ -197,11 +197,12 @@ impl App {
         };
         let me = m.office.map.self_id.clone();
         let (side, layer) = video_size(m.gallery || self.pip.is_some(), m.camera.zoom);
-        for (key, side, pixels) in self
-            .backend
-            .calls
-            .video_frames(&self.call, me.as_deref(), side)
-        {
+        for (key, side, pixels) in self.backend.calls.video_frames(
+            &self.call,
+            me.as_deref(),
+            side,
+            self.settings.mirror_videos,
+        ) {
             m.videos.insert(
                 key,
                 iced::widget::image::Handle::from_rgba(side, side, pixels),

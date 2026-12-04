@@ -109,10 +109,11 @@ impl Calls {
         view: &CallView,
         me: Option<&str>,
         side: u32,
+        mirrored: bool,
     ) -> Vec<(String, u32, Vec<u8>)> {
         #[cfg(not(feature = "calls"))]
         {
-            let _ = (view, me, side);
+            let _ = (view, me, side, mirrored);
             Vec::new()
         }
         #[cfg(feature = "calls")]
@@ -152,9 +153,12 @@ impl Calls {
                     if seen.insert(key.clone(), frame.seq) == Some(frame.seq) {
                         continue;
                     }
-                    if let Some((side, px)) =
+                    if let Some((side, mut px)) =
                         square_thumb(frame.width, frame.height, &frame.data, side)
                     {
+                        if mirrored {
+                            mirror(side, &mut px);
+                        }
                         out.push((key.clone(), side, px));
                     }
                 }
@@ -162,7 +166,9 @@ impl Calls {
             if let (Some(me), Ok(capture)) = (me, self.camera.lock())
                 && let Some((side, mut px)) = capture.as_ref().and_then(|c| c.take_thumb())
             {
-                mirror(side, &mut px);
+                if mirrored {
+                    mirror(side, &mut px);
+                }
                 out.push((me.to_string(), side, px));
             }
             out
@@ -990,8 +996,9 @@ mod tests {
     }
 }
 
-/// Flips a square RGBA picture left to right: you see your own camera as in a mirror, as in the
-/// official app; the video sent to others stays as the camera takes it.
+/// Flips a square RGBA picture left to right: everyone's camera shows as in a mirror, as the
+/// official app's "Mirror videos" (on by default) shows them; the video sent to others stays as
+/// the camera takes it.
 #[cfg_attr(not(feature = "calls"), allow(dead_code))]
 fn mirror(side: u32, px: &mut [u8]) {
     for row in px.chunks_exact_mut(side as usize * 4) {
