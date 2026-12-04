@@ -426,16 +426,6 @@ impl App {
                     m.share_picker = None;
                 }
             }
-            Message::ToggleSound => {
-                if let Screen::Main(m) = &self.screen
-                    && let Some(me) = m.office.map.me()
-                {
-                    // The web client sends the sound's current state: on means "deafen me".
-                    self.backend.send(ClientOp::DeafenSelf {
-                        is_deafened: !me.deafened,
-                    });
-                }
-            }
             Message::MuteParticipant(key) => {
                 self.backend
                     .send(ClientOp::MuteParticipant { muted_id: key });

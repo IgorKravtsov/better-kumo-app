@@ -94,8 +94,6 @@ pub enum Message {
     /// Shares this screen or window (`None`: the system's picker).
     ShareScreen(Option<crate::calls::ShareSource>),
     CloseSharePicker,
-    /// Your sound off or on (`deafenSelf`).
-    ToggleSound,
     /// Mutes someone's microphone (census key; members and up).
     MuteParticipant(String),
     /// Opens one of the Relay's pages (Settings, pairing) in the browser.
@@ -162,6 +160,8 @@ pub enum Message {
         note: bool,
     },
     StatusNoteInput(String),
+    /// The status message's typing paused: saved if no key came since edit `n`.
+    StatusTyped(u64),
     StatusNoteSave,
     StatusNoteClose,
     Emote(String),

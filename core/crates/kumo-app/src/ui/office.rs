@@ -184,24 +184,6 @@ pub(super) fn mic_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> 
     )
 }
 
-/// The web client's "Sound" (`deafenSelf`): you hear nobody while it is off.
-pub(super) fn sound_item<'a>(m: &'a Main, compact: bool) -> Element<'a, Message> {
-    let off = m.office.map.me().is_some_and(|a| a.deafened);
-    dock_item(
-        if off { Icon::VolumeX } else { Icon::VolumeTwo },
-        "Sound",
-        if off { t().destructive } else { t().foreground },
-        m.office.map.me().map(|_| Message::ToggleSound),
-        false,
-        Some(if off {
-            "Turn sounds back on"
-        } else {
-            "Turn sounds off: hear nobody"
-        }),
-        compact,
-    )
-}
-
 /// Present's picker: a screen or a window, as the official desktop app offers them.
 fn share_picker<'a>(sources: &'a [crate::calls::ShareSource]) -> Element<'a, Message> {
     let choice = |glyph: Icon, title: String, msg: Message| -> Element<'a, Message> {
@@ -884,7 +866,6 @@ fn map_view<'a>(
         row![
             camera_item(app, compact),
             mic_item(app, compact),
-            sound_item(m, compact),
             status_item,
             dock_item(
                 Icon::Smile,

@@ -398,7 +398,6 @@ impl App {
             | Message::ToggleScreenShare
             | Message::ShareScreen(..)
             | Message::CloseSharePicker
-            | Message::ToggleSound
             | Message::MuteParticipant(..)) => self.on_call_msg(msg),
             Message::Key(event) => self.on_key(event),
             Message::TogglePip => self.toggle_pip(),
@@ -477,6 +476,7 @@ impl App {
             | Message::StatusMenuSave
             | Message::QuickStatus { .. }
             | Message::StatusNoteInput(..)
+            | Message::StatusTyped(..)
             | Message::StatusNoteSave
             | Message::StatusNoteClose
             | Message::Emote(..)

@@ -276,6 +276,8 @@ pub struct Main {
     pub status_menu: Animation<bool>,
     /// The status message input a status shortcut opens (`status_note`).
     pub status_note: Option<crate::status_note::StatusNote>,
+    /// Edits to a status message so far; the last one is saved once typing pauses.
+    pub status_edits: u64,
     /// Your status banner: shown while `banner_open`, and kept as it was while it slides
     /// away after you return.
     pub status_banner: Option<StatusBanner>,
@@ -377,6 +379,7 @@ impl Main {
             status_message: String::new(),
             status_menu: anim::toggle(false, anim::QUICK),
             status_note: None,
+            status_edits: 0,
             people_panel: anim::toggle(false, anim::PANEL),
             thread_panel: anim::toggle(false, anim::PANEL),
             camera_goal: None,

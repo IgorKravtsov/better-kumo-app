@@ -1632,17 +1632,23 @@ impl<'a> FloorView<'a> {
             // Kumo knows a microphone is off only from its own call, so only people in it get
             // the dot: none means "on" or "unknown", never a guess.
             let muted = self.mic_off.contains(&a.id);
-            let plate = faded_name_plate(frame, display_name(a), center, d, &look, alpha, muted);
+            // A status message only once its name is clearly there.
             let message = self
                 .people
                 .get(&a.id)
+                .filter(|_| alpha >= 0.5)
                 .map_or("", |p| p.status_message.as_str());
-            // A status message only once its name is clearly there.
-            if alpha >= 0.5
-                && let Some(bottom) = status_plate(frame, message, center.x, plate, d, &look)
-            {
-                below = bottom + 2.0 * (d / AVATAR_SIZE);
-            }
+            let plate = faded_name_plate(
+                frame,
+                display_name(a),
+                message,
+                center,
+                d,
+                &look,
+                alpha,
+                muted,
+            );
+            below = below.max(plate.y + plate.height + 2.0 * (d / AVATAR_SIZE));
         }
         if let Some(words) = a.network.and_then(|q| q.label()) {
             network_note(frame, words, center, d, below);
@@ -1757,7 +1763,7 @@ pub fn name_plate(
     d: f32,
     look: &crate::look::Look,
 ) -> Rectangle {
-    faded_name_plate(frame, name, center, d, look, 1.0, false)
+    faded_name_plate(frame, name, "", center, d, look, 1.0, false)
 }
 
 /// The narrowest a plate gets when zoomed far out, where the avatar is tiny but the name
@@ -1776,21 +1782,34 @@ pub fn ellipsize(name: &str, max: usize) -> std::borrow::Cow<'_, str> {
     cut.into()
 }
 
-/// A plate as [`name_plate`] draws it, faded to `alpha`; `muted` adds the web client's red dot
-/// with a crossed-out microphone after the name (24 px, 4 px from the name and the edge).
-fn faded_name_plate(
-    frame: &mut Frame,
+/// A plate's layout: its box, the name cut to fit and its font, the mic dot's side and the
+/// status message's line, if any.
+pub struct Plate {
+    pub rect: Rectangle,
+    pub name: String,
+    pub font: f32,
+    /// The name line's width, the mic dot included.
+    pub name_w: f32,
+    pub dot: f32,
+    pub status: Option<String>,
+}
+
+/// Lays out a plate as [`faded_name_plate`] draws it. A status message goes on a second line
+/// inside the same plate, as the official app writes it, once the avatar is big enough to read
+/// it.
+pub fn plate_layout(
     name: &str,
+    status: &str,
     center: Point,
     d: f32,
     look: &crate::look::Look,
-    alpha: f32,
     muted: bool,
-) -> Rectangle {
+) -> Plate {
     let s = d / AVATAR_SIZE;
     let max_w = (d * 1.5).max(MIN_PLATE_WIDTH);
     let dot = if muted { (24.0 * s).max(10.0) } else { 0.0 };
-    let pad = 24.0 * s + dot;
+    let side = 24.0 * s;
+    let pad = side + dot;
     let chars = name.chars().count().max(1) as f32;
     // Inter averages about 0.56 em per character in names; a long name gets a smaller font
     // rather than spilling out of the plate, and below the smallest font an ellipsis, as the
@@ -1801,35 +1820,95 @@ fn faded_name_plate(
     let name = ellipsize(
         name,
         ((max_w - pad) / (font * 0.56)).floor().max(1.0) as usize,
-    );
+    )
+    .into_owned();
     let chars = name.chars().count().max(1) as f32;
     let h = (font * 1.15 + 18.0 * s).max(font + 8.0);
-    let w = (chars * font * 0.56 + pad).max(h).min(max_w);
+    let name_w = (chars * font * 0.56 + pad).max(h).min(max_w);
+    let fits = ((max_w - side) / (font * 0.56)).floor().max(0.0) as usize;
+    let status = (s >= 0.6)
+        .then(|| crate::status_note::short(status, fits))
+        .flatten();
+    let (w, h) = match &status {
+        Some(line) => (
+            name_w
+                .max(line.chars().count() as f32 * font * 0.56 + side)
+                .min(max_w),
+            h + font * 1.3 - 4.0 * s,
+        ),
+        None => (name_w, h),
+    };
     let top = center.y + d / 2.0 - 6.0 * s;
+    Plate {
+        rect: Rectangle::new(Point::new(center.x - w / 2.0, top), Size::new(w, h)),
+        name,
+        font,
+        name_w,
+        dot,
+        status,
+    }
+}
+
+/// A plate as [`name_plate`] draws it, faded to `alpha`, with `status` on a second line;
+/// `muted` adds the web client's red dot with a crossed-out microphone after the name (24 px,
+/// 4 px from the name and the edge).
+#[allow(clippy::too_many_arguments)]
+fn faded_name_plate(
+    frame: &mut Frame,
+    name: &str,
+    status: &str,
+    center: Point,
+    d: f32,
+    look: &crate::look::Look,
+    alpha: f32,
+    muted: bool,
+) -> Rectangle {
+    let s = d / AVATAR_SIZE;
+    let Plate {
+        rect,
+        name,
+        font,
+        name_w,
+        dot,
+        status,
+    } = plate_layout(name, status, center, d, look, muted);
+    let line = (font * 1.15 + 18.0 * s).max(font + 8.0);
+    let name_y = if status.is_some() {
+        rect.y + line / 2.0 - 2.0 * s
+    } else {
+        rect.y + line / 2.0
+    };
     frame.fill(
         &Path::rounded_rectangle(
-            Point::new(center.x - w / 2.0, top),
-            Size::new(w, h),
-            (look.plate_radius * s).min(h / 2.0).into(),
+            rect.position(),
+            rect.size(),
+            (look.plate_radius * s).min(line / 2.0).into(),
         ),
         look.plate.scale_alpha(alpha),
     );
     if muted {
-        let at = Point::new(center.x + w / 2.0 - 4.0 * s - dot / 2.0, top + h / 2.0);
+        let at = Point::new(center.x + name_w / 2.0 - 4.0 * s - dot / 2.0, name_y);
         mic_off_dot(frame, at, dot, alpha);
     }
-    frame.fill_text(Text {
-        content: name.into_owned(),
-        position: Point::new(center.x - dot / 2.0, top + h / 2.0),
-        color: look.text.scale_alpha(alpha),
+    let text = |content: String, y: f32, color: Color| Text {
+        content,
+        position: Point::new(center.x, y),
+        color,
         size: text_size(font),
         font: look.font,
         max_width: f32::INFINITY,
         align_x: alignment::Horizontal::Center.into(),
         align_y: alignment::Vertical::Center,
         ..Text::default()
-    });
-    Rectangle::new(Point::new(center.x - w / 2.0, top), Size::new(w, h))
+    };
+    let mut first = text(name, name_y, look.text.scale_alpha(alpha));
+    first.position.x -= dot / 2.0;
+    frame.fill_text(first);
+    if let Some(status) = status {
+        let y = rect.y + line - 8.0 * s + font * 0.65;
+        frame.fill_text(text(status, y, look.text.scale_alpha(alpha)));
+    }
+    rect
 }
 
 /// A red dot `side` across with a white, filled microphone struck through, in the manner of
@@ -1871,62 +1950,6 @@ fn mic_off_dot(frame: &mut Frame, at: Point, side: f32, alpha: f32) {
     let slash = Path::line(p(5.0, 26.0), p(26.0, 5.0));
     frame.stroke(&slash, line(5.0, red));
     frame.stroke(&slash, line(2.0, white));
-}
-
-/// Where the status message goes under a name plate: its text (one line, cut to fit), font
-/// size and box. `None` without a message, or when the avatar is too small to read it.
-pub fn status_plate_layout(
-    message: &str,
-    center_x: f32,
-    plate: Rectangle,
-    d: f32,
-) -> Option<(String, f32, Rectangle)> {
-    let s = d / AVATAR_SIZE;
-    let font = 11.0 * s;
-    if font < 7.0 {
-        return None;
-    }
-    let pad = 10.0 * s;
-    let max_w = d * 1.5;
-    let fits = ((max_w - 2.0 * pad) / (font * 0.56)).floor().max(0.0) as usize;
-    let line = crate::status_note::short(message, fits)?;
-    let w = line.chars().count() as f32 * font * 0.56 + 2.0 * pad;
-    let h = font + 8.0 * s;
-    let top = plate.y + plate.height + 2.0 * s;
-    Some((
-        line,
-        font,
-        Rectangle::new(Point::new(center_x - w / 2.0, top), Size::new(w, h)),
-    ))
-}
-
-/// The status message under the name plate, smaller and a little lighter than the plate;
-/// returns its bottom edge.
-fn status_plate(
-    frame: &mut Frame,
-    message: &str,
-    center_x: f32,
-    plate: Rectangle,
-    d: f32,
-    look: &crate::look::Look,
-) -> Option<f32> {
-    let (line, font, r) = status_plate_layout(message, center_x, plate, d)?;
-    frame.fill(
-        &Path::rounded_rectangle(r.position(), r.size(), (r.height / 2.0).into()),
-        theme::alpha(look.plate, 0.85),
-    );
-    frame.fill_text(Text {
-        content: line,
-        position: Point::new(center_x, r.y + r.height / 2.0),
-        color: theme::alpha(look.text, 0.9),
-        size: text_size(font),
-        font: look.font,
-        max_width: f32::INFINITY,
-        align_x: alignment::Horizontal::Center.into(),
-        align_y: alignment::Vertical::Center,
-        ..Text::default()
-    });
-    Some(r.y + r.height)
 }
 
 /// "Slow connection" / "Poor connection" under the name plate (and the status message, from
@@ -2521,27 +2544,35 @@ mod tests {
     }
 
     #[test]
-    fn the_status_message_sits_under_the_name_plate_and_fits() {
+    fn the_status_message_is_a_second_line_of_the_name_plate() {
         let d = AVATAR_SIZE;
-        let plate = Rectangle::new(Point::new(-60.0, 74.0), Size::new(120.0, 34.0));
-        let (line, font, r) = status_plate_layout("lunch", 0.0, plate, d).unwrap();
-        assert_eq!(line, "lunch");
-        assert!((font - 11.0).abs() < 1e-3);
+        let look = crate::look::AvatarLook::official().resolve();
+        let at = Point::ORIGIN;
+        let bare = plate_layout("Ann", "", at, d, &look, false);
+        let with = plate_layout("Ann", "lunch", at, d, &look, false);
+        assert_eq!(with.status.as_deref(), Some("lunch"));
+        assert_eq!(with.rect.y, bare.rect.y, "the same plate, grown downwards");
+        assert!(with.rect.height > bare.rect.height);
         assert!(
-            (r.x + r.width / 2.0).abs() < 1e-3,
+            (with.rect.x + with.rect.width / 2.0).abs() < 1e-3,
             "centred under the avatar"
         );
-        assert!(r.y >= plate.y + plate.height, "below the plate");
         let long = "a very long status message that would run far past the avatar's sides";
-        let (line, _, r) = status_plate_layout(long, 0.0, plate, d).unwrap();
-        assert!(line.ends_with('…'));
+        let wide = plate_layout("Ann", long, at, d, &look, true);
+        assert!(wide.status.unwrap().ends_with('…'));
         assert!(
-            r.width <= d * 1.5 + 0.5,
+            wide.rect.width <= d * 1.5 + 0.5,
             "never wider than the name plate may be"
         );
-        assert!(status_plate_layout("   ", 0.0, plate, d).is_none());
         assert!(
-            status_plate_layout("lunch", 0.0, plate, d * 0.3).is_none(),
+            plate_layout("Ann", "   ", at, d, &look, false)
+                .status
+                .is_none()
+        );
+        assert!(
+            plate_layout("Ann", "lunch", at, d * 0.3, &look, false)
+                .status
+                .is_none(),
             "too small to read when zoomed out"
         );
     }

@@ -86,8 +86,13 @@ impl App {
                     m.emote_query.clear();
                 }
             }
-            Message::StatusNote(s) => m.status_message = s,
+            Message::StatusNote(s) => {
+                m.status_message = s;
+                return typed(m, &backend);
+            }
             Message::SetStatus(availability) => {
+                // A pause timer still running must not save over this.
+                m.status_edits += 1;
                 backend.send(ClientOp::SetUserStatus(crate::status_note::user_change(
                     availability,
                     &m.status_message,
@@ -117,14 +122,34 @@ impl App {
             Message::StatusNoteInput(s) => {
                 if let Some(n) = m.status_note.as_mut() {
                     n.draft = s;
+                    return typed(m, &backend);
                 }
             }
             Message::StatusNoteSave => {
+                m.status_edits += 1;
                 if let Some(n) = m.status_note.take() {
                     backend.send(ClientOp::SetUserStatus(n.change()));
                 }
             }
-            Message::StatusNoteClose => m.status_note = None,
+            Message::StatusNoteClose => {
+                m.status_edits += 1;
+                m.status_note = None;
+            }
+            Message::StatusTyped(n) if n == m.status_edits => {
+                let me = m.office.me();
+                let change = match &m.status_note {
+                    Some(note) => note.change(),
+                    None => crate::status_note::user_change(
+                        crate::status_note::availability(
+                            me.map_or("", |p| p.availability.as_str()),
+                        ),
+                        &m.status_message,
+                    ),
+                };
+                if me.is_some_and(|p| p.status_message.trim() != change.message) {
+                    backend.send(ClientOp::SetUserStatus(change));
+                }
+            }
             Message::Emote(emoji) => backend.send(ClientOp::Emote { emoji }),
             Message::EmoteQuery(q) => m.emote_query = q,
             Message::EmoteGroup(i) => {
@@ -198,4 +223,20 @@ fn read_audio_devices(backend: std::sync::Arc<crate::backend::Backend>) -> Task<
 #[cfg(target_arch = "wasm32")]
 fn read_audio_devices(_: std::sync::Arc<crate::backend::Backend>) -> Task<Message> {
     Task::none()
+}
+
+/// How long typing in a status message pauses before the message is saved.
+const STATUS_PAUSE: std::time::Duration = std::time::Duration::from_millis(800);
+
+/// Counts an edit to a status message and saves it once typing pauses, without Enter.
+fn typed(m: &mut super::Main, backend: &crate::backend::Backend) -> Task<Message> {
+    m.status_edits += 1;
+    let n = m.status_edits;
+    Task::perform(
+        backend.run(async {
+            kumo_core::platform::time::sleep(STATUS_PAUSE).await;
+            Ok(())
+        }),
+        move |_: Result<(), String>| Message::StatusTyped(n),
+    )
 }
