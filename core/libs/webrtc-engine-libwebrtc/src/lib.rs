@@ -14,6 +14,7 @@
 //! - Audio taps: remote audio as PCM while someone asks ([`AudioTap`]).
 //! - Audio levels: the microphone's and each remote track's, from libwebrtc's stats.
 
+mod playout;
 mod tap;
 
 pub use tap::AudioTap;
@@ -165,6 +166,8 @@ pub struct WebRtcEngine {
     remote_video: Mutex<HashMap<(String, String), RemoteVideo>>,
     listener: Mutex<Option<FrameListener>>,
     taps: tap::Taps,
+    /// Restarts a speaker that plays slower than real time.
+    playout: Mutex<playout::PlayoutWatch>,
     screen_choice: Mutex<ScreenChoice>,
     /// Remote audio tracks by `(peer, media tag)`, to turn people up or down.
     remote_audio: Mutex<HashMap<(String, String), RtcAudioTrack>>,
@@ -224,6 +227,7 @@ impl WebRtcEngine {
             remote_video: Mutex::default(),
             listener: Mutex::default(),
             taps: tap::Taps::new(runtime.clone()),
+            playout: Mutex::default(),
             screen_choice: Mutex::default(),
             remote_audio: Mutex::default(),
             audio_rules: Mutex::default(),
@@ -463,6 +467,39 @@ impl WebRtcEngine {
     fn sync_mic_live(&self, local: &HashMap<String, LocalTrack>) {
         if let Some(tap) = self.taps.tap() {
             tap.microphone_live(self.microphone_live(local));
+        }
+    }
+
+    /// Restarts playout when the speaker pulls the heard audio slower than real time (see
+    /// [`playout`]): what leaving the call and joining again did by hand.
+    fn watch_playout(&self, stats: &[RtcStats], trace: bool) {
+        let samples = stats
+            .iter()
+            .filter_map(|s| match s {
+                RtcStats::InboundRtp(i) if i.stream.kind == "audio" => {
+                    Some((i.rtc.id.clone(), i.inbound.total_samples_received))
+                }
+                _ => None,
+            })
+            .collect();
+        let verdict = self
+            .playout
+            .lock()
+            .expect("playout")
+            .sample(std::time::Instant::now(), samples);
+        match verdict {
+            playout::Verdict::Restart(rate) => {
+                eprintln!(
+                    "webrtc: the speaker plays at {:.0} % of real time; restarting playout",
+                    rate * 100.0
+                );
+                self.factory.set_adm_playout_enabled(false);
+                self.factory.set_adm_playout_enabled(true);
+            }
+            playout::Verdict::Rate(rate) if trace => {
+                eprintln!("webrtc: playout at {:.0} % of real time", rate * 100.0)
+            }
+            _ => {}
         }
     }
 
@@ -806,8 +843,12 @@ impl MediaEngine for WebRtcEngine {
                 }
             }
         }
-        if std::env::var_os("DAILY_SFU_TRACE").is_some() && !microphones.is_empty() {
+        let trace = std::env::var_os("DAILY_SFU_TRACE").is_some();
+        if trace && (!microphones.is_empty() || !remote.is_empty()) {
             trace_microphone(&stats, &microphones);
+        }
+        if !remote.is_empty() {
+            self.watch_playout(&stats, trace);
         }
         let rules = self.audio_rules.lock().expect("audio rules").clone();
         Some(levels_of(&stats, &microphones, &remote, &rules))
