@@ -765,8 +765,8 @@ pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u
     Some((out, pixels))
 }
 
-/// A frame shrunk to at most `max_width` pixels wide (nearest neighbour; a presentation is
-/// shown at about that size).
+/// A frame shrunk to at most `max_width` pixels wide. Each pixel is the average of the ones it
+/// stands for: picking one of them instead tore up the small text of a shared screen.
 pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
     if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
         return None;
@@ -782,13 +782,28 @@ pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u
         max_width,
         (height as u64 * max_width as u64 / width as u64).max(1) as u32,
     );
+    let span = |i: u32, out: u32, of: u32| {
+        let a = (u64::from(i) * u64::from(of) / u64::from(out)) as u32;
+        let b = ((u64::from(i) + 1) * u64::from(of) / u64::from(out)) as u32;
+        (a, b.max(a + 1).min(of))
+    };
     let mut pixels = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
-        let sy = y * height / h;
+        let (y0, y1) = span(y, h, height);
         for x in 0..w {
-            let sx = x * width / w;
-            let i = ((sy * width + sx) * 4) as usize;
-            pixels.extend_from_slice(&rgba[i..i + 4]);
+            let (x0, x1) = span(x, w, width);
+            let mut sum = [0u32; 4];
+            for sy in y0..y1 {
+                let row = (sy * width) as usize * 4;
+                for sx in x0..x1 {
+                    let i = row + sx as usize * 4;
+                    for c in 0..4 {
+                        sum[c] += u32::from(rgba[i + c]);
+                    }
+                }
+            }
+            let n = (y1 - y0) * (x1 - x0);
+            pixels.extend(sum.iter().map(|v| ((v + n / 2) / n) as u8));
         }
     }
     Some((w, h, pixels))
@@ -901,6 +916,21 @@ mod tests {
                 ..Avatar::default()
             },
         )
+    }
+
+    #[test]
+    fn a_frame_shrinks_by_averaging_and_a_small_one_stays_as_it_is() {
+        // 4×2: black and white columns; halved, each pixel is their grey.
+        let px: Vec<u8> = (0..8)
+            .flat_map(|i| {
+                let v = if i % 2 == 0 { 0 } else { 255 };
+                [v, v, v, 255]
+            })
+            .collect();
+        let (w, h, out) = scaled(4, 2, &px, 2).unwrap();
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&out[..4], &[128, 128, 128, 255]);
+        assert_eq!(scaled(4, 2, &px, 4).unwrap().2, px);
     }
 
     #[test]

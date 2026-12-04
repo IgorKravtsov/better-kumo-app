@@ -16,7 +16,7 @@ use kumo_core::ws::{ClientOp, Presenter};
 use crate::app::{App, Message, Screen};
 
 /// A presentation is shown at most this wide (pixels of the frame kept).
-pub const PRESENTATION_WIDTH: u32 = 1600;
+pub const PRESENTATION_WIDTH: u32 = 2560;
 /// The pointer colours offered (the web client has a free colour picker; these are its
 /// default grey and five clear ones).
 pub const COLORS: [&str; 6] = [
@@ -113,7 +113,12 @@ impl Viewing {
                     self.earlier.remove(0);
                 }
             }
-            _ => self.earlier.clear(),
+            _ => {
+                self.earlier.clear();
+                if std::env::var_os("DAILY_SFU_TRACE").is_some() {
+                    eprintln!("kumo: presentation frames {w}×{h}");
+                }
+            }
         }
         self.frame = Some((Handle::from_rgba(w, h, px), w, h));
     }
