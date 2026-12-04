@@ -131,6 +131,9 @@ pub enum Message {
     ShowWindow,
     Frame(Instant),
     Tick,
+    /// The window is alive (see `hang_watch`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Heartbeat,
     DismissToast(u64),
     Card(crate::cards::Msg),
     OpenUrl(String),

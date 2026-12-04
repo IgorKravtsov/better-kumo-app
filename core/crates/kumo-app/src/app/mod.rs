@@ -237,6 +237,8 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         crate::frame_trace::message(&message);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::hang_watch::beat();
         if let Screen::Main(m) = &mut self.screen
             && matches!(
                 message,
@@ -422,6 +424,7 @@ impl App {
                 self.tick();
                 Task::none()
             }
+            Message::Heartbeat => Task::none(),
             Message::Card(msg) => self.on_card(msg),
             Message::Backdrop(msg) => self.on_backdrop(msg),
             Message::DismissToast(id) => {
@@ -547,6 +550,8 @@ impl App {
             Subscription::run(backend::events).map(Message::Backend),
             Subscription::run(crate::desktop::events).map(Message::Desktop),
             window::close_requests().map(Message::CloseRequested),
+            #[cfg(not(target_arch = "wasm32"))]
+            iced::time::every(crate::hang_watch::BEAT).map(|_| Message::Heartbeat),
             iced::system::theme_changes().map(Message::SystemTheme),
             iced::event::listen_with(|event, _status, id| match event {
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),

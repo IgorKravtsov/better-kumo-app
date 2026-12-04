@@ -29,6 +29,8 @@ mod fonts;
 mod frame_clock;
 mod frame_trace;
 mod glide;
+#[cfg(not(target_arch = "wasm32"))]
+mod hang_watch;
 mod icons;
 mod idle;
 mod images;
@@ -67,6 +69,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() -> iced::Result {
     memory::return_freed_memory_at_once();
     webrtc_log::install();
+    hang_watch::start();
     let args: Vec<String> = std::env::args().collect();
     // Started by the Kumo an update replaced: let it quit first.
     updater::wait_for_previous(&args);
