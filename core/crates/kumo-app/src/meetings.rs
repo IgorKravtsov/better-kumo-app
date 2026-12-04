@@ -112,7 +112,8 @@ fn tick(r: Reading, known: &mut HashMap<String, (String, String)>) -> Value {
     let people: Vec<_> = view
         .tiles
         .iter()
-        .filter(|t| !t.is_local && t.in_call)
+        // You in another app (the official one beside Kumo) are not someone you meet.
+        .filter(|t| !t.is_local && t.in_call && me.is_none_or(|m| m.key != t.key))
         .collect();
     for t in &people {
         if let Some(peer) = &t.participant_id {
@@ -347,6 +348,26 @@ mod tests {
             ],
             ..CallView::idle()
         }
+    }
+
+    #[test]
+    fn you_in_the_official_app_beside_kumo_are_not_someone_you_meet() {
+        let view = CallView {
+            phase: CallPhase::Joined,
+            mic_on: true,
+            tiles: vec![
+                tile("me", "p-me", true, true),
+                tile("me", "p-me-official", false, true),
+            ],
+            ..CallView::idle()
+        };
+        let t = parse_tick(tick(
+            reading(view, "Office", 0, vec![]),
+            &mut HashMap::new(),
+        ))
+        .unwrap();
+        assert!(t.people.is_empty());
+        assert!(t.earshot().is_empty());
     }
 
     #[test]

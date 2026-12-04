@@ -237,7 +237,11 @@ impl App {
             }
             Message::OpenRelayPage(fragment) => match self.backend.bundled.settings_url() {
                 Some(url) => {
-                    crate::os::open_url(format!("{url}{fragment}"));
+                    let url = format!("{url}{fragment}");
+                    if let Err(e) = crate::page_window::open(&url) {
+                        eprintln!("kumo: page window: {e}");
+                        crate::os::open_url(url);
+                    }
                 }
                 None => self.toast(
                     "Phones and agents are not running",

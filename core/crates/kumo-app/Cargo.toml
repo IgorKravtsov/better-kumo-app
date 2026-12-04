@@ -93,6 +93,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tray-icon = "0.26.1"
+# The bundled Relay's pages in a window of their own (page_window.rs), as Better Kumo has them.
+tao = "0.37.2"
+wry = "0.57.4"
 
 # The tray on Linux: StatusNotifierItem over D-Bus, without GTK (tray.rs).
 [target.'cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))'.dependencies]

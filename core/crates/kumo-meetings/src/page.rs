@@ -35,8 +35,15 @@ pub struct PageTick {
 }
 
 impl PageTick {
+    /// The people in the call with you. You in another app (the official one beside Kumo)
+    /// share your id and are not company: a call with only yourself records nothing.
     pub fn earshot(&self) -> Group {
-        self.people.iter().map(|p| p.id.clone()).collect()
+        let me = self.me.as_ref().map(|m| m.id.as_str());
+        self.people
+            .iter()
+            .filter(|p| Some(p.id.as_str()) != me)
+            .map(|p| p.id.clone())
+            .collect()
     }
 }
 
@@ -123,6 +130,18 @@ pub async fn read(page: &dyn MeetingPage, capture: bool) -> anyhow::Result<PageT
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn you_in_another_app_are_not_company() {
+        let tick = parse_tick(json!({
+            "inCall": true,
+            "me": { "id": "u-me", "name": "Igor" },
+            "people": [{ "id": "u-me", "name": "Igor" }],
+            "zone": "Office", "capturing": 0, "error": null, "chunks": []
+        }))
+        .unwrap();
+        assert!(tick.earshot().is_empty());
+    }
 
     #[test]
     fn reads_the_people_heard_and_their_audio() {

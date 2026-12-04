@@ -42,6 +42,7 @@ mod meetings;
 mod memory;
 mod notify;
 mod os;
+mod page_window;
 mod paths;
 mod pick;
 mod present;
@@ -67,10 +68,15 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> iced::Result {
+    let args: Vec<String> = std::env::args().collect();
+    // Kumo's window for the Relay's pages, started by Kumo itself.
+    if args.get(1).map(String::as_str) == Some(page_window::ARG) {
+        page_window::run(args.get(2).map_or("", String::as_str));
+        return Ok(());
+    }
     memory::return_freed_memory_at_once();
     webrtc_log::install();
     hang_watch::start();
-    let args: Vec<String> = std::env::args().collect();
     // Started by the Kumo an update replaced: let it quit first.
     updater::wait_for_previous(&args);
     // One Kumo per data folder: a second launch (a `kumospace://` link on Windows and Linux,
