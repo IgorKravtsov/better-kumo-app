@@ -1050,6 +1050,25 @@ pub fn recordings() -> Vec<kumo_core::recording::Recording> {
 /// stamp on it (`KUMO_DEMO_SHOW=gallery,present`).
 pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::CallView) {
     use kumo_core::space::pointer::{CursorPosition, CursorUpdate, Stamp};
+    // Nobody in earshot: the first other person on the Floor joins the made-up call.
+    if !call.tiles.iter().any(|t| !t.is_local)
+        && let Some(a) = main.office.map.avatars_here().find(|a| !a.is_self)
+    {
+        call.phase = kumo_core::call::CallPhase::Joined;
+        call.tiles.push(kumo_core::call::CallTile {
+            key: a.id.clone(),
+            participant_id: Some(a.id.clone()),
+            name: a.name.clone(),
+            avatar: a.avatar_url.clone(),
+            presence: kumo_core::desktop::Presence::Offline,
+            is_local: false,
+            in_call: true,
+            mic_on: true,
+            has_camera: false,
+            has_screen: false,
+            speaking: false,
+        });
+    }
     let Some(tile) = call.tiles.iter_mut().find(|t| !t.is_local) else {
         return;
     };

@@ -1030,19 +1030,8 @@ fn map_view<'a>(
                 .into(),
         );
     }
-    if let Some(screen) = crate::ui::present::presentation(app, m) {
-        layers.push(
-            container(screen)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(Padding {
-                    top: 64.0,
-                    bottom: 96.0,
-                    left: 24.0,
-                    right: 24.0,
-                })
-                .into(),
-        );
+    if let Some(screen) = crate::ui::present::presentation(app, m, view_size) {
+        layers.push(screen);
     }
     if let Some(window) = crate::ui::broadcast::window(app, m, view_size) {
         layers.push(window);

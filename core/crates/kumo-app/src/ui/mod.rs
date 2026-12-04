@@ -57,6 +57,9 @@ fn drawer<'a>(content: Element<'a, Message>, width: f32, t: f32) -> Option<Eleme
 
 /// The office is always on screen, as in the official app; chat slides in beside it.
 fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    if let Some(screen) = crate::ui::present::fullscreen(app, m) {
+        return screen;
+    }
     let now = crate::frame_clock::now();
     let chat_t = anim::progress(&m.chat_panel, now);
     let conversation_t = anim::progress(&m.conversation, now) * chat_t;

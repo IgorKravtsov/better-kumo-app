@@ -53,6 +53,21 @@ impl App {
                 if modifiers.command() || modifiers.alt() {
                     return Task::none();
                 }
+                // Full screen, Esc leaves it and the arrows go from one presentation to another.
+                if m.present.place.fullscreen {
+                    return match key.as_ref() {
+                        Key::Named(Named::Escape) => {
+                            self.update(crate::present::Msg::Fullscreen(false).into())
+                        }
+                        Key::Named(Named::ArrowRight) => {
+                            self.update(crate::present::Msg::Switch(true).into())
+                        }
+                        Key::Named(Named::ArrowLeft) => {
+                            self.update(crate::present::Msg::Switch(false).into())
+                        }
+                        _ => Task::none(),
+                    };
+                }
                 if key == Key::Named(Named::Escape) {
                     m.selected_person = None;
                     m.shown = None;

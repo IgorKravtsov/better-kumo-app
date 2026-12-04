@@ -63,6 +63,12 @@ pub enum Msg {
     PointerLeave,
     PointerDown(f32, f32, f32, f32),
     PointerUp,
+    /// The presentation fills the screen, with nothing else on it (or not).
+    Fullscreen(bool),
+    /// Moving or resizing its window.
+    Place(PlaceMsg),
+    /// The next (`true`) or previous presentation.
+    Switch(bool),
     /// Sends a waiting pointer position and drops finished stamps.
     PointerTick,
     /// Present while calls are off: offers to join the call.
@@ -248,8 +254,103 @@ impl LocalRecording {
     }
 }
 
+/// Moving or resizing the presentation's window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlaceMsg {
+    /// By its title, from where it is drawn now.
+    Start(iced::Rectangle),
+    /// By its bottom right corner, from where it is drawn now.
+    Resize(iced::Rectangle),
+    /// The cursor, in window coordinates.
+    Move(iced::Point),
+    End,
+}
+
+/// The smallest the presentation's window gets.
+pub const MIN_VIEW: iced::Size = iced::Size::new(360.0, 240.0);
+
+/// Where the presentation's window is, and whether it fills the screen: kept from one
+/// presentation to the next, as the official app keeps its window.
+#[derive(Debug, Clone, Default)]
+pub struct Place {
+    /// As moved or resized, in map coordinates; `None`: over the whole map.
+    pub rect: Option<iced::Rectangle>,
+    pub fullscreen: bool,
+    drag: Option<PlaceDrag>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PlaceDrag {
+    resize: bool,
+    /// The cursor where the drag started; known at the first move after the press.
+    anchor: Option<iced::Point>,
+    from: iced::Rectangle,
+}
+
+impl Place {
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn on(&mut self, msg: PlaceMsg) {
+        match msg {
+            PlaceMsg::Start(from) | PlaceMsg::Resize(from) => {
+                self.drag = Some(PlaceDrag {
+                    resize: matches!(msg, PlaceMsg::Resize(_)),
+                    anchor: None,
+                    from,
+                });
+            }
+            PlaceMsg::Move(p) => {
+                let Some(d) = self.drag.as_mut() else { return };
+                let Some(a) = d.anchor else {
+                    d.anchor = Some(p);
+                    return;
+                };
+                let (dx, dy) = (p.x - a.x, p.y - a.y);
+                let f = d.from;
+                self.rect = Some(if d.resize {
+                    iced::Rectangle {
+                        width: (f.width + dx).max(MIN_VIEW.width),
+                        height: (f.height + dy).max(MIN_VIEW.height),
+                        ..f
+                    }
+                } else {
+                    iced::Rectangle {
+                        x: f.x + dx,
+                        y: f.y + dy,
+                        ..f
+                    }
+                });
+            }
+            PlaceMsg::End => self.drag = None,
+        }
+    }
+
+    /// Where it is drawn on a map of `map` size: as placed, kept inside the map; at first
+    /// over the map clear of its buttons and the dock.
+    pub fn frame(&self, map: iced::Size) -> iced::Rectangle {
+        let r = self.rect.unwrap_or(iced::Rectangle {
+            x: 24.0,
+            y: 64.0,
+            width: map.width - 48.0,
+            height: map.height - 160.0,
+        });
+        let width = r.width.max(MIN_VIEW.width).min(map.width).max(0.0);
+        let height = r.height.max(MIN_VIEW.height).min(map.height).max(0.0);
+        iced::Rectangle {
+            x: r.x.clamp(0.0, (map.width - width).max(0.0)),
+            y: r.y.clamp(0.0, (map.height - height).max(0.0)),
+            width,
+            height,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Present {
+    /// Where the presentation's window is.
+    pub place: Place,
     /// Pinned people (census keys), in the order they were pinned.
     pub pinned: Vec<String>,
     pub viewing: Option<Viewing>,
@@ -318,6 +419,34 @@ impl App {
         if let Msg::JoinCall = msg {
             return self.join_call_from_offer();
         }
+        if let Msg::Switch(next) = msg {
+            let Screen::Main(m) = &self.screen else {
+                return Task::none();
+            };
+            let Some(current) = m.present.viewing.as_ref().map(|v| v.presenter.as_str()) else {
+                return Task::none();
+            };
+            let list = &self.presenting;
+            let n = list.len();
+            if n < 2 {
+                return Task::none();
+            }
+            let i = list.iter().position(|k| k == current).unwrap_or(0);
+            let key = list[if next { (i + 1) % n } else { (i + n - 1) % n }].clone();
+            return self.update_present(Msg::View(key));
+        }
+        let window = self.main_window();
+        let set_mode = move |full: bool| match window {
+            Some(id) => iced::window::set_mode(
+                id,
+                if full {
+                    iced::window::Mode::Fullscreen
+                } else {
+                    iced::window::Mode::Windowed
+                },
+            ),
+            None => Task::none(),
+        };
         let Screen::Main(m) = &mut self.screen else {
             return Task::none();
         };
@@ -356,12 +485,16 @@ impl App {
                 if let Some(v) = p.viewing.take() {
                     leave_presentation(&backend, &v, &mut p.throttle, now);
                     p.pointers.clear(&v.presenter);
+                    if p.place.fullscreen {
+                        p.place.fullscreen = false;
+                        task = set_mode(false);
+                    }
                     // Your own screen's window closed: the share stops with it, if so set.
                     if me.as_ref() == Some(&v.presenter)
                         && self.settings.stop_share_with_view
                         && backend.calls.sharing_screen()
                     {
-                        task = Task::done(Message::ToggleScreenShare);
+                        task = Task::batch([task, Task::done(Message::ToggleScreenShare)]);
                     }
                 }
             }
@@ -431,6 +564,15 @@ impl App {
                     }
                 }
             }
+            Msg::Fullscreen(on) => {
+                let on = on && p.viewing.is_some();
+                if p.place.fullscreen != on {
+                    p.place.fullscreen = on;
+                    task = set_mode(on);
+                }
+            }
+            Msg::Place(d) => p.place.on(d),
+            Msg::Switch(_) => {}
             Msg::PointerUp => {
                 if let Some(v) = p.viewing.as_mut()
                     && v.drawing
@@ -741,6 +883,30 @@ pub const TICK: Duration = pointer::SEND_EVERY_DRAWING;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_presentation_window_moves_and_resizes_and_stays_on_the_map() {
+        let map = iced::Size::new(1000.0, 700.0);
+        let mut place = Place::default();
+        let first = place.frame(map);
+        assert_eq!((first.x, first.y), (24.0, 64.0), "over the map at first");
+        place.on(PlaceMsg::Start(first));
+        place.on(PlaceMsg::Move(iced::Point::new(100.0, 100.0)));
+        place.on(PlaceMsg::Move(iced::Point::new(60.0, 130.0)));
+        place.on(PlaceMsg::End);
+        let moved = place.frame(map);
+        assert_eq!((moved.x, moved.y), (0.0, 94.0), "kept inside on the left");
+        place.on(PlaceMsg::Resize(moved));
+        place.on(PlaceMsg::Move(iced::Point::new(500.0, 500.0)));
+        place.on(PlaceMsg::Move(iced::Point::new(-900.0, 500.0)));
+        place.on(PlaceMsg::End);
+        let small = place.frame(map);
+        assert_eq!(small.width, MIN_VIEW.width, "no smaller than the smallest");
+        assert!(!place.dragging());
+        // A smaller map later: still all on it.
+        let tiny = place.frame(iced::Size::new(300.0, 200.0));
+        assert!(tiny.x >= 0.0 && tiny.y >= 0.0 && tiny.width <= 300.0 && tiny.height <= 200.0);
+    }
 
     #[test]
     fn earlier_frames_stay_under_a_new_one_until_the_size_changes() {

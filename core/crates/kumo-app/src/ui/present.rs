@@ -12,7 +12,7 @@ use kumo_core::space::pointer::{PointerStyle, Pointers};
 
 use crate::app::{App, Main, Message};
 use crate::icons::{Icon, icon};
-use crate::present::{COLORS, DockMenu, EMOJI, Msg};
+use crate::present::{COLORS, DockMenu, EMOJI, Msg, PlaceMsg};
 use crate::theme::{self, t};
 use crate::ui::widgets::{muted, subtle, tip};
 
@@ -25,9 +25,68 @@ fn hex(s: &str) -> Color {
     })
 }
 
-/// The presentation being watched, over the map; `None` when none is.
-pub fn presentation<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
+/// The presentation being watched, filling the window with nothing else on it, when it is
+/// put full screen.
+pub fn fullscreen<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
+    let v = m
+        .present
+        .viewing
+        .as_ref()
+        .filter(|_| m.present.place.fullscreen)?;
+    Some(
+        container(screen(app, m, v, true))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_: &Theme| container::Style {
+                background: Some(Color::BLACK.into()),
+                ..container::Style::default()
+            })
+            .into(),
+    )
+}
+
+/// The picture with the pointers on it, or why there is none yet.
+fn screen<'a>(
+    app: &'a App,
+    m: &'a Main,
+    v: &'a crate::present::Viewing,
+    fullscreen: bool,
+) -> Element<'a, Message> {
+    match &v.frame {
+        Some((handle, w, h)) => Canvas::new(Overlay {
+            handle,
+            earlier: &v.earlier,
+            size: Size::new(*w as f32, *h as f32),
+            pointers: &m.present.pointers,
+            presenter: &v.presenter,
+            me: m.office.map.self_id.as_deref(),
+            pointer_on: v.pointer_on,
+            hover: v.hover,
+            style: &m.present.style,
+            now: Instant::now(),
+            fullscreen,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+        None => container(muted(
+            if crate::calls::AVAILABLE && app.settings.join_calls {
+                "Waiting for the screen…"
+            } else {
+                "Turn on calls in Settings → Calls to see the screen"
+            },
+        ))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into(),
+    }
+}
+
+/// The presentation being watched, in a window over the map that moves by its title and
+/// resizes by its corner; `None` when none is.
+pub fn presentation<'a>(app: &'a App, m: &'a Main, map: Size) -> Option<Element<'a, Message>> {
     let v = m.present.viewing.as_ref()?;
+    let frame = m.present.place.frame(map);
     let name = m
         .office
         .people
@@ -38,15 +97,48 @@ pub fn presentation<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message
     } else {
         "Show pointer"
     };
-    let mut header = row![
-        icon(Icon::Presentation, 15.0, t().primary),
-        text(format!("{name}'s screen"))
-            .size(theme::TEXT)
-            .font(theme::MEDIUM),
-        Space::new().width(Length::Fill),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    let dragging = m.present.place.dragging();
+    let title = iced::widget::mouse_area(
+        container(
+            row![
+                icon(Icon::Presentation, 15.0, t().primary),
+                text(format!("{name}'s screen"))
+                    .size(theme::TEXT)
+                    .font(theme::MEDIUM)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(30)
+        .center_y(30)
+        .clip(true),
+    )
+    .on_press(Msg::Place(PlaceMsg::Start(frame)).into())
+    .interaction(if dragging {
+        mouse::Interaction::Grabbing
+    } else {
+        mouse::Interaction::Grab
+    });
+    let mut header = row![title].spacing(8).align_y(Alignment::Center);
+    // More than one presentation: one button each, to go from one to another.
+    if app.presenting.len() > 1 {
+        for key in &app.presenting {
+            let who = m
+                .office
+                .people
+                .get(key)
+                .map_or("Someone", |p| p.name.as_str());
+            let first = who.split_whitespace().next().unwrap_or(who);
+            header = header.push(
+                button(text(first).size(theme::TEXT_SM))
+                    .padding([4, 9])
+                    .style(theme::segment(*key == v.presenter))
+                    .on_press(Msg::View(key.clone()).into()),
+            );
+        }
+    }
     if v.pointer_on {
         for c in COLORS {
             let selected = m.present.style == PointerStyle::Color(c.to_string());
@@ -100,44 +192,58 @@ pub fn presentation<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message
             iced::widget::tooltip::Position::Bottom,
         ))
         .push(crate::ui::widgets::icon_button(
+            Icon::Maximize,
+            Some(Msg::Fullscreen(true).into()),
+            "Full screen (Esc leaves it; ← → go to the other presentations)",
+        ))
+        .push(crate::ui::widgets::icon_button(
             Icon::X,
             Some(Msg::CloseView.into()),
             "Close",
         ));
-    let body: Element<_> = match &v.frame {
-        Some((handle, w, h)) => Canvas::new(Overlay {
-            handle,
-            earlier: &v.earlier,
-            size: Size::new(*w as f32, *h as f32),
-            pointers: &m.present.pointers,
-            presenter: &v.presenter,
-            me: m.office.map.self_id.as_deref(),
-            pointer_on: v.pointer_on,
-            hover: v.hover,
-            style: &m.present.style,
-            now: Instant::now(),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into(),
-        None => container(muted(
-            if crate::calls::AVAILABLE && app.settings.join_calls {
-                "Waiting for the screen…"
-            } else {
-                "Turn on calls in Settings → Calls to see the screen"
-            },
-        ))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .into(),
-    };
-    Some(opaque(
-        container(column![header, body].spacing(10))
+    let grip = iced::widget::mouse_area(Space::new().width(16).height(16))
+        .on_press(Msg::Place(PlaceMsg::Resize(frame)).into())
+        .interaction(mouse::Interaction::ResizingDiagonallyDown);
+    let window = opaque(iced::widget::stack![
+        container(column![header, screen(app, m, v, false)].spacing(10))
             .padding(12)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::popover(1.0)),
-    ))
+        container(grip)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_right(Length::Fill)
+            .align_bottom(Length::Fill),
+    ]);
+    Some(
+        container(container(window).width(frame.width).height(frame.height))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(iced::Padding {
+                top: frame.y,
+                left: frame.x,
+                ..iced::Padding::ZERO
+            })
+            .into(),
+    )
+}
+
+/// While the window is moved or resized: every cursor move and the release, wherever the
+/// cursor is.
+pub fn place_events(
+    event: iced::Event,
+    _: iced::event::Status,
+    _: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Some(Msg::Place(PlaceMsg::Move(position)).into())
+        }
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+        | iced::Event::Mouse(mouse::Event::CursorLeft) => Some(Msg::Place(PlaceMsg::End).into()),
+        _ => None,
+    }
 }
 
 /// The screen with the pointers on it. Mouse positions go out as fractions of the picture.
@@ -152,7 +258,19 @@ struct Overlay<'a> {
     hover: Option<(f32, f32)>,
     style: &'a PointerStyle,
     now: Instant,
+    fullscreen: bool,
 }
+
+/// What the screen's canvas remembers: whether the cursor is over the picture, and the last
+/// click, for a double click.
+#[derive(Default)]
+struct OverlayState {
+    inside: bool,
+    clicked: Option<Instant>,
+}
+
+/// Two clicks within this are a double click.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl Overlay<'_> {
     /// Where the picture sits in the canvas (fitted, centred).
@@ -174,11 +292,11 @@ impl Overlay<'_> {
 }
 
 impl canvas::Program<Message> for Overlay<'_> {
-    type State = bool;
+    type State = OverlayState;
 
     fn update(
         &self,
-        inside: &mut bool,
+        state: &mut OverlayState,
         event: &iced::Event,
         bounds: Rectangle,
         cursor: Cursor,
@@ -188,20 +306,35 @@ impl canvas::Program<Message> for Overlay<'_> {
         };
         match event {
             mouse::Event::CursorMoved { .. } => match self.at(bounds, cursor) {
-                Some((x, y, r)) => {
-                    *inside = true;
-                    let _ = r;
+                Some((x, y, _)) => {
+                    state.inside = true;
                     Some(Action::publish(Msg::PointerMove(x, y).into()))
                 }
-                None if *inside => {
-                    *inside = false;
+                None if state.inside => {
+                    state.inside = false;
                     Some(Action::publish(Msg::PointerLeave.into()))
                 }
                 None => None,
             },
-            mouse::Event::CursorLeft if *inside => {
-                *inside = false;
+            mouse::Event::CursorLeft if state.inside => {
+                state.inside = false;
                 Some(Action::publish(Msg::PointerLeave.into()))
+            }
+            // Without your pointer on it, a double click puts it full screen and back.
+            mouse::Event::ButtonPressed(mouse::Button::Left)
+                if !self.pointer_on && cursor.is_over(bounds) =>
+            {
+                let now = Instant::now();
+                if state
+                    .clicked
+                    .is_some_and(|at| now.saturating_duration_since(at) < DOUBLE_CLICK)
+                {
+                    state.clicked = None;
+                    Some(Action::publish(Msg::Fullscreen(!self.fullscreen).into()).and_capture())
+                } else {
+                    state.clicked = Some(now);
+                    None
+                }
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) if self.pointer_on => {
                 let (x, y, r) = self.at(bounds, cursor)?;
@@ -218,7 +351,7 @@ impl canvas::Program<Message> for Overlay<'_> {
 
     fn draw(
         &self,
-        _: &bool,
+        _: &OverlayState,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
@@ -277,7 +410,12 @@ impl canvas::Program<Message> for Overlay<'_> {
         vec![frame.into_geometry()]
     }
 
-    fn mouse_interaction(&self, _: &bool, bounds: Rectangle, cursor: Cursor) -> mouse::Interaction {
+    fn mouse_interaction(
+        &self,
+        _: &OverlayState,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> mouse::Interaction {
         if self.pointer_on && self.at(bounds, cursor).is_some() {
             mouse::Interaction::Hidden
         } else {

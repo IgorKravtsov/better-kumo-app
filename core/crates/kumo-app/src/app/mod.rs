@@ -228,6 +228,11 @@ impl App {
         }
     }
 
+    /// Kumo's main window, once open.
+    pub(crate) fn main_window(&self) -> Option<window::Id> {
+        self.window
+    }
+
     pub fn view(&self, id: window::Id) -> Element<'_, Message> {
         if Some(id) == self.pip {
             return ui::call_bar::view(self);
@@ -611,6 +616,9 @@ impl App {
             }
             if self.settings.away_when_idle_minutes > 0 {
                 subs.push(iced::time::every(crate::idle::CHECK_EVERY).map(|_| Message::IdleCheck));
+            }
+            if m.present.place.dragging() {
+                subs.push(iced::event::listen_with(crate::ui::present::place_events));
             }
             if m.broadcast.dragging() {
                 subs.push(iced::event::listen_with(crate::ui::broadcast::drag_events));

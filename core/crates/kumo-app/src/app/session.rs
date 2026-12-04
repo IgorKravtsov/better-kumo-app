@@ -260,6 +260,8 @@ impl App {
             }
             if show.contains("present") {
                 crate::demo::presentation(&mut main, &mut self.call);
+                self.mark_call_tiles();
+                main.present.place.fullscreen = show.contains("fullscreen");
             }
             if show.contains("sharing") {
                 if let Some(t) = self.call.tiles.iter_mut().find(|t| !t.is_local) {
