@@ -1090,12 +1090,19 @@ pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::Cal
         }
     }
     let now = web_time::Instant::now();
-    let others: Vec<(String, String)> = call
+    let mut others: Vec<(String, String)> = call
         .tiles
         .iter()
         .filter(|t| !t.is_local && t.key != presenter)
         .map(|t| (t.key.clone(), t.name.clone()))
         .collect();
+    // Nobody else watching: two made-up viewers, one drawing and one stamping.
+    if others.is_empty() {
+        others = vec![
+            ("demo-viewer-1".into(), "Dana Viewer".into()),
+            ("demo-viewer-2".into(), "Lee Viewer".into()),
+        ];
+    }
     let mut updates = Vec::new();
     for (i, (key, name)) in others.iter().take(2).enumerate() {
         let at = |x: f64, y: f64, drawing: bool, emoji: Option<&str>| CursorPosition {

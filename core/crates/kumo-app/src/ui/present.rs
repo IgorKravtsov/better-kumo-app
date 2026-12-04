@@ -56,7 +56,7 @@ pub fn fill<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
 
 /// The Chat button at the bottom of a presentation that fills the window.
 pub fn chat_toggle<'a>(chat_open: bool) -> Element<'a, Message> {
-    container(
+    let chat = container(
         button(
             row![
                 icon(
@@ -74,33 +74,44 @@ pub fn chat_toggle<'a>(chat_open: bool) -> Element<'a, Message> {
             .align_y(Alignment::Center),
         )
         .padding([8, 12])
-        .style(theme::outline)
+        .style(theme::ghost)
         .on_press(Msg::Chat.into()),
     )
-    .height(Length::Fill)
-    .padding(14)
-    .align_bottom(Length::Fill)
-    .into()
+    // Solid, as the dock's Chat: the picture under it may be any colour.
+    .padding(3)
+    .style(theme::floating);
+    container(chat)
+        .height(Length::Fill)
+        .padding(14)
+        .align_bottom(Length::Fill)
+        .into()
 }
 
 /// The picture with the pointers on it, or why there is none yet.
 fn screen<'a>(app: &'a App, m: &'a Main, v: &'a crate::present::Viewing) -> Element<'a, Message> {
     match &v.frame {
-        Some((handle, w, h)) => Canvas::new(Overlay {
-            handle,
-            earlier: &v.earlier,
-            size: Size::new(*w as f32, *h as f32),
-            pointers: &m.present.pointers,
-            presenter: &v.presenter,
-            me: m.office.map.self_id.as_deref(),
-            pointer_on: v.pointer_on,
-            hover: v.hover,
-            style: &m.present.style,
-            now: Instant::now(),
-            mode: m.present.place.mode,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
+        Some((handle, w, h)) => iced::widget::stack![
+            Canvas::new(Picture {
+                handle,
+                earlier: &v.earlier,
+                size: Size::new(*w as f32, *h as f32),
+            })
+            .width(Length::Fill)
+            .height(Length::Fill),
+            Canvas::new(Overlay {
+                size: Size::new(*w as f32, *h as f32),
+                pointers: &m.present.pointers,
+                presenter: &v.presenter,
+                me: m.office.map.self_id.as_deref(),
+                pointer_on: v.pointer_on,
+                hover: v.hover,
+                style: &m.present.style,
+                now: Instant::now(),
+                mode: m.present.place.mode,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
+        ]
         .into(),
         None => container(muted(
             if crate::calls::AVAILABLE && app.settings.join_calls {
@@ -318,9 +329,46 @@ pub fn place_events(
 }
 
 /// The screen with the pointers on it. Mouse positions go out as fractions of the picture.
-struct Overlay<'a> {
+/// The shared screen itself. The pointers and drawings are a canvas of their own over it
+/// ([`Overlay`]): iced draws a layer's images over its lines and shapes, which hid them.
+struct Picture<'a> {
     handle: &'a iced::widget::image::Handle,
     earlier: &'a [iced::widget::image::Handle],
+    size: Size,
+}
+
+impl canvas::Program<Message> for Picture<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let r = fit(self.size, bounds.size());
+        // Oldest first: the newest picture that is in is the one on top.
+        for handle in self.earlier.iter().chain([self.handle]) {
+            frame.draw_image(r, canvas::Image::new(handle.clone()));
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Where a picture of `size` sits in `bounds` (fitted, centred).
+fn fit(size: Size, bounds: Size) -> Rectangle {
+    let scale = (bounds.width / size.width).min(bounds.height / size.height);
+    let (w, h) = (size.width * scale, size.height * scale);
+    Rectangle::new(
+        Point::new((bounds.width - w) / 2.0, (bounds.height - h) / 2.0),
+        Size::new(w, h),
+    )
+}
+
+struct Overlay<'a> {
     size: Size,
     pointers: &'a Pointers,
     presenter: &'a str,
@@ -346,12 +394,7 @@ const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 impl Overlay<'_> {
     /// Where the picture sits in the canvas (fitted, centred).
     fn fit(&self, bounds: Size) -> Rectangle {
-        let scale = (bounds.width / self.size.width).min(bounds.height / self.size.height);
-        let (w, h) = (self.size.width * scale, self.size.height * scale);
-        Rectangle::new(
-            Point::new((bounds.width - w) / 2.0, (bounds.height - h) / 2.0),
-            Size::new(w, h),
-        )
+        fit(self.size, bounds)
     }
 
     fn at(&self, bounds: Rectangle, cursor: Cursor) -> Option<(f32, f32, Rectangle)> {
@@ -433,12 +476,8 @@ impl canvas::Program<Message> for Overlay<'_> {
         bounds: Rectangle,
         _: Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
         let r = self.fit(bounds.size());
-        // Oldest first: the newest picture that is in is the one on top.
-        for handle in self.earlier.iter().chain([self.handle]) {
-            frame.draw_image(r, canvas::Image::new(handle.clone()));
-        }
+        let mut frame = Frame::new(renderer, bounds.size());
         let to = |x: f64, y: f64| Point::new(r.x + x as f32 * r.width, r.y + y as f32 * r.height);
         for stroke in self.pointers.strokes(self.presenter) {
             let path = Path::new(|b| {
