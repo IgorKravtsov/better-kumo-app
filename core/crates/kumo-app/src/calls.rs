@@ -508,6 +508,19 @@ impl Calls {
         let _ = (from, layer, screens);
     }
 
+    /// The latest frame of your own screen share, as [`Self::screen_frame`].
+    pub fn own_screen_frame(&self, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+        #[cfg(feature = "calls")]
+        {
+            self.screen_frame(webrtc_engine_libwebrtc::LOCAL_PEER, max_width)
+        }
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = max_width;
+            None
+        }
+    }
+
     /// The latest frame of someone's screen share (their Daily participant id), at most
     /// `max_width` pixels wide: `(width, height, rgba)`.
     pub fn screen_frame(&self, peer: &str, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {

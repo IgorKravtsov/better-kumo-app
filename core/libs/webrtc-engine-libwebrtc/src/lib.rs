@@ -44,6 +44,7 @@ use libwebrtc::video_frame::{I420Buffer, VideoFormatType, VideoFrame, VideoRotat
 use libwebrtc::video_source::VideoResolution;
 use libwebrtc::video_source::native::NativeVideoSource;
 use libwebrtc::video_stream::native::NativeVideoStream;
+use libwebrtc::video_track::RtcVideoTrack;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
@@ -144,6 +145,9 @@ struct LocalTrack {
     video: Option<NativeVideoSource>,
     stop: Option<Arc<AtomicBool>>,
 }
+
+/// The peer id [`WebRtcEngine::latest_frame`] keeps your own screen share under.
+pub const LOCAL_PEER: &str = "";
 
 struct RemoteVideo {
     latest: Arc<Mutex<Latest>>,
@@ -397,6 +401,35 @@ impl WebRtcEngine {
             .latest
             .clone();
         Latest::rgba(&slot)
+    }
+
+    /// Keeps the last frame of `video` under `(peer_id, media_tag)` for [`Self::latest_frame`].
+    fn watch_video(&self, peer_id: &str, media_tag: &str, video: RtcVideoTrack) {
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        let (slot, key) = (latest.clone(), (peer_id.to_string(), media_tag.to_string()));
+        let listener = self.listener.lock().expect("listener").clone();
+        let (peer, tag) = key.clone();
+        let task = self.runtime.spawn(async move {
+            let mut stream = NativeVideoStream::new(video);
+            while let Some(frame) = stream.next().await {
+                *slot.lock().expect("frame") = Latest {
+                    seq: FRAME_SEQ.fetch_add(1, Ordering::Relaxed),
+                    native: Some(frame.buffer),
+                    rgba: None,
+                };
+                if let Some(listener) = &listener {
+                    listener(&peer, &tag);
+                }
+            }
+        });
+        if let Some(old) = self
+            .remote_video
+            .lock()
+            .expect("remote video")
+            .insert(key, RemoteVideo { latest, task })
+        {
+            old.task.abort();
+        }
     }
 
     /// Feeds a camera frame (RGBA) to the camera tracks, when the camera is on.
@@ -666,6 +699,10 @@ impl MediaEngine for WebRtcEngine {
             LocalSource::Screen => self.open_screen()?,
         };
         let track = local.track.clone();
+        if let (LocalSource::Screen, MediaStreamTrack::Video(video)) = (local.source, &track) {
+            // Your own presentation, to show you what the others see.
+            self.watch_video(LOCAL_PEER, "screen-video", video.clone());
+        }
         let mut open = self.local.lock().expect("local");
         open.insert(track.id(), local);
         self.sync_mic_live(&open);
@@ -689,6 +726,9 @@ impl MediaEngine for WebRtcEngine {
         let mut open = self.local.lock().expect("local");
         if let Some(t) = open.remove(track_id) {
             t.track.set_enabled(false);
+            if t.source == LocalSource::Screen {
+                self.remote_track_removed(LOCAL_PEER, "screen-video");
+            }
             if let Some(stop) = t.stop {
                 stop.store(true, Ordering::Relaxed);
             }
@@ -715,31 +755,7 @@ impl MediaEngine for WebRtcEngine {
                 return;
             }
         };
-        let latest = Arc::new(Mutex::new(Latest::default()));
-        let (slot, key) = (latest.clone(), (peer_id.to_string(), media_tag.to_string()));
-        let listener = self.listener.lock().expect("listener").clone();
-        let (peer, tag) = key.clone();
-        let task = self.runtime.spawn(async move {
-            let mut stream = NativeVideoStream::new(video);
-            while let Some(frame) = stream.next().await {
-                *slot.lock().expect("frame") = Latest {
-                    seq: FRAME_SEQ.fetch_add(1, Ordering::Relaxed),
-                    native: Some(frame.buffer),
-                    rgba: None,
-                };
-                if let Some(listener) = &listener {
-                    listener(&peer, &tag);
-                }
-            }
-        });
-        if let Some(old) = self
-            .remote_video
-            .lock()
-            .expect("remote video")
-            .insert(key, RemoteVideo { latest, task })
-        {
-            old.task.abort();
-        }
+        self.watch_video(peer_id, media_tag, video);
     }
 
     fn remote_track_removed(&self, peer_id: &str, media_tag: &str) {
@@ -1001,6 +1017,15 @@ fn sum_packets(stats: &[RtcStats]) -> PacketCounts {
     c
 }
 
+/// A cumulative delay (seconds) per emitted sample, in milliseconds.
+fn per_sample_ms(total: f64, count: u64) -> f64 {
+    if count == 0 {
+        0.0
+    } else {
+        total / count as f64 * 1000.0
+    }
+}
+
 fn trace_microphone(stats: &[RtcStats], microphones: &HashSet<String>) {
     static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if !CALLS.fetch_add(1, Ordering::Relaxed).is_multiple_of(20) {
@@ -1018,6 +1043,29 @@ fn trace_microphone(stats: &[RtcStats], microphones: &HashSet<String>) {
             RtcStats::OutboundRtp(o) if o.stream.kind == "audio" => eprintln!(
                 "webrtc: outbound audio: {} bytes, {} packets",
                 o.sent.bytes_sent, o.sent.packets_sent
+            ),
+            // What you hear: a garbled voice shows as concealed samples (made up for packets
+            // that came late or not at all) and a jitter buffer far from its target.
+            RtcStats::InboundRtp(i) if i.stream.kind == "audio" => eprintln!(
+                "webrtc: inbound audio {} (mid {}): level {:.4}, {} packets, {} lost, jitter {:.3} s, \
+                 concealed {}/{} samples in {} events, buffer {:.0}/{:.0} ms",
+                i.inbound.track_identifier,
+                i.inbound.mid,
+                i.inbound.audio_level,
+                i.received.packets_received,
+                i.received.packets_lost,
+                i.received.jitter,
+                i.inbound.concealed_samples,
+                i.inbound.total_samples_received,
+                i.inbound.concealment_events,
+                per_sample_ms(
+                    i.inbound.jitter_buffer_delay,
+                    i.inbound.jitter_buffer_emitted_count
+                ),
+                per_sample_ms(
+                    i.inbound.jitter_buffer_target_delay,
+                    i.inbound.jitter_buffer_emitted_count
+                ),
             ),
             _ => {}
         }

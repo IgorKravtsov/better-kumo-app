@@ -163,8 +163,15 @@ impl App {
                 .iter()
                 .filter(|t| t.has_screen && !t.is_local);
             let far = self.call.beyond.iter().filter(|b| b.has_screen);
+            let own = match &self.screen {
+                Screen::Main(m) if self.backend.calls.sharing_screen() => {
+                    m.office.map.self_id.clone()
+                }
+                _ => None,
+            };
             near.map(|t| t.key.clone())
                 .chain(far.map(|b| b.key.clone()))
+                .chain(own)
                 .collect()
         } else {
             Vec::new()
@@ -407,6 +414,12 @@ impl App {
                 if self.backend.calls.sharing_screen() {
                     self.backend.calls.set_screen_share(false);
                     self.announce_presenting(false);
+                    if let Screen::Main(m) = &self.screen
+                        && m.present.viewing.as_ref().map(|v| &v.presenter)
+                            == m.office.map.self_id.as_ref()
+                    {
+                        return self.update(crate::present::Msg::CloseView.into());
+                    }
                 } else if let Screen::Main(m) = &mut self.screen {
                     m.share_picker = match m.share_picker {
                         Some(_) => None,
@@ -420,6 +433,13 @@ impl App {
                 }
                 self.backend.calls.share(&self.backend, source);
                 self.announce_presenting(true);
+                // As in the official app, you see what you present, and the others' pointers
+                // and drawings on it.
+                if let Screen::Main(m) = &self.screen
+                    && let Some(me) = m.office.map.self_id.clone()
+                {
+                    return self.update(crate::present::Msg::View(me).into());
+                }
             }
             Message::CloseSharePicker => {
                 if let Screen::Main(m) = &mut self.screen {

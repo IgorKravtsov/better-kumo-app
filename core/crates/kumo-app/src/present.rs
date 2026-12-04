@@ -314,7 +314,10 @@ impl App {
                 if let Some(v) = p.viewing.take() {
                     leave_presentation(&backend, &v, &mut p.throttle, now);
                 }
-                backend.send(pointer::join(&key));
+                // Your own presentation needs no joining: you present it.
+                if me.as_ref() != Some(&key) {
+                    backend.send(pointer::join(&key));
+                }
                 p.viewing = Some(Viewing {
                     presenter: key,
                     frame: None,
@@ -626,6 +629,12 @@ impl App {
         let Some(v) = m.present.viewing.as_mut() else {
             return;
         };
+        if m.office.map.self_id.as_ref() == Some(&v.presenter) {
+            if let Some((w, h, px)) = self.backend.calls.own_screen_frame(PRESENTATION_WIDTH) {
+                v.frame = Some((Handle::from_rgba(w, h, px), w, h));
+            }
+            return;
+        }
         let Some(peer) = self
             .call
             .tiles
