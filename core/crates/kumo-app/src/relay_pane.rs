@@ -217,6 +217,9 @@ impl std::fmt::Debug for RelayPane {
 impl RelayPane {
     /// Each opening of Settings asks for the codes and the confirmations again.
     pub fn closed(&mut self) {
+        if self.demo {
+            return;
+        }
         self.pairing = Pairing::Hidden;
         self.confirm_remove = false;
         self.confirm_delete_audio = false;
@@ -560,7 +563,7 @@ impl App {
     }
 
     /// Runs `work` on the Relay off the UI thread, then refreshes with its note in `section`.
-    /// Every change goes through here, so a snapshot read before it is dropped.
+    /// It counts the change in `edits` and `pending`, as the hand-made changes do themselves.
     fn relay_do<F>(&mut self, section: Section, work: F) -> Task<Message>
     where
         F: FnOnce(Arc<Relay>) -> Result<String, String> + Send + 'static,
@@ -594,7 +597,8 @@ impl App {
     pub fn relay_poll(&mut self) -> Task<Message> {
         let run = self.backend.bundled.run();
         let p = &mut self.relay_pane;
-        if p.demo || p.loading {
+        // While a change runs a read would be dropped: its `Done` reads again.
+        if p.demo || p.loading || p.pending > 0 {
             return Task::none();
         }
         let edits = p.edits;
@@ -844,11 +848,11 @@ impl App {
             Msg::ConfirmRemove(on) => p.confirm_remove = on,
             Msg::RemoveModule => {
                 p.confirm_remove = false;
-                p.edits += 1;
-                p.pending += 1;
                 let Some(relay) = relay else {
                     return Task::none();
                 };
+                p.edits += 1;
+                p.pending += 1;
                 return Task::perform(
                     async move {
                         relay
@@ -1095,8 +1099,6 @@ impl App {
             Msg::ConfirmDeleteAudio(on) => p.confirm_delete_audio = on,
             Msg::DeleteAudio => {
                 p.confirm_delete_audio = false;
-                p.edits += 1;
-                p.pending += 1;
                 // The folder shown: the Relay refuses if the setting changed since.
                 let (Some(relay), Some(folder)) = (
                     relay,
@@ -1106,6 +1108,8 @@ impl App {
                 ) else {
                     return Task::none();
                 };
+                p.edits += 1;
+                p.pending += 1;
                 return Task::perform(
                     async move {
                         relay

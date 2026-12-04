@@ -1040,7 +1040,6 @@ impl<'a> FloorView<'a> {
                 if let (Some(from), Some(at)) = (state.pressed, at) {
                     if state.dragging || from.distance(at) > 4.0 {
                         state.dragging = true;
-                        state.hovered = None;
                         if state.drag.is_some() {
                             return Some(Action::request_redraw().and_capture());
                         }
@@ -2278,6 +2277,7 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 if let (Some(from), Some(at)) = (state.pressed, at) {
                     if state.dragging || from.distance(at) > 4.0 {
                         state.dragging = true;
+                        state.hovered = None;
                         state.pressed = Some(at);
                         return Some(Action::publish(MapEvent::Pan(at - from)).and_capture());
                     }

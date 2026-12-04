@@ -23,7 +23,7 @@ impl App {
                     anchor,
                     size,
                 } => {
-                    m.card_hover.on = None;
+                    m.card_hover.moved();
                     m.map_view.set(size);
                     let me = m
                         .follow_me
@@ -38,8 +38,7 @@ impl App {
                     m.redraw_map();
                 }
                 MapEvent::Pan(delta) => {
-                    // What was under the pointer moves away: no card opens for it.
-                    m.card_hover.on = None;
+                    m.card_hover.moved();
                     m.follow_me = false;
                     m.still = None;
                     let (camera, goal) = panned(m.camera, m.camera_goal, delta);

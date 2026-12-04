@@ -106,12 +106,6 @@ pub fn open_problem_report(title: &str, description: &str, log: &str) -> anyhow:
     .context("cannot open GitHub in the browser")
 }
 
-fn meeting_target(meeting: MeetingEntry, folder: bool) -> PathBuf {
-    match meeting.transcript {
-        Some(transcript) if !folder => transcript,
-        _ => meeting.dir,
-    }
-}
 use devices::Devices;
 use phone::PhoneActivity;
 use push::{Apns, Ntfy, Outcome};
@@ -1421,6 +1415,13 @@ async fn own_loopback(
                  its pages: quit it or change `listen` in relay.toml ({e})"
             )
         })
+}
+
+fn meeting_target(meeting: MeetingEntry, folder: bool) -> PathBuf {
+    match meeting.transcript {
+        Some(transcript) if !folder => transcript,
+        _ => meeting.dir,
+    }
 }
 
 #[cfg(test)]

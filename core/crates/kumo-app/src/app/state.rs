@@ -659,6 +659,16 @@ pub struct CardHover {
 impl CardHover {
     pub const REST: std::time::Duration = std::time::Duration::from_millis(700);
     pub const GRACE: std::time::Duration = std::time::Duration::from_millis(350);
+
+    /// The map moved under the pointer: the person may no longer be there. A card opened by
+    /// resting starts to go; the canvas reports who is under the pointer at its next move,
+    /// which keeps it if they still are.
+    pub fn moved(&mut self) {
+        self.on = None;
+        if self.opened && !self.over_card {
+            self.left = Some(Instant::now());
+        }
+    }
 }
 
 impl Main {
