@@ -59,7 +59,10 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
         .route("/settings/meetings/folder", post(choose_meetings_folder))
         .route("/settings/meetings/folder/open", post(open_meetings_folder))
         .route("/settings/meetings/list", get(meeting_list))
-        .route("/settings/meetings/transcribe", post(transcribe_meetings))
+        .route(
+            "/settings/meetings/transcribe",
+            post(transcribe_meetings).delete(stop_transcribing_meeting),
+        )
         .route("/settings/meetings/open", post(open_meeting))
         .route("/settings/storage", get(storage).put(put_storage))
         .route(
@@ -530,13 +533,42 @@ async fn listed(relay: &Arc<Relay>) -> LocalResult<Vec<kumo_meetings::MeetingEnt
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))
 }
 
+#[derive(serde::Deserialize)]
+struct NamedMeeting {
+    name: String,
+}
+
+/// With no body, every meeting still waiting for a transcript except the stopped ones; with
+/// `{"name"}`, that one meeting, stopped or not.
 async fn transcribe_meetings(
     State(s): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> LocalResult<Json<Vec<kumo_meetings::MeetingEntry>>> {
     local_call(&peer, &headers, s.config.port())?;
-    s.relay.transcribe_pending_meetings().map_err(rejected)?;
+    if body.is_empty() {
+        s.relay.transcribe_pending_meetings().map_err(rejected)?;
+    } else {
+        let NamedMeeting { name } = serde_json::from_slice(&body)
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
+        s.relay.transcribe_meeting(&name).map_err(rejected)?;
+    }
+    Ok(Json(listed(&s.relay).await?))
+}
+
+async fn stop_transcribing_meeting(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> LocalResult<Json<Vec<kumo_meetings::MeetingEntry>>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let NamedMeeting { name } = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
+    s.relay
+        .stop_meeting_transcription(&name)
+        .map_err(rejected)?;
     Ok(Json(listed(&s.relay).await?))
 }
 

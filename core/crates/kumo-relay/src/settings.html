@@ -741,6 +741,7 @@ const STATES = {
   transcribing: "Transcribing",
   queued: "Waiting in line",
   failed: "Failed",
+  stopped: "Stopped",
   not_transcribed: "Not transcribed",
   done: "Transcribed",
 };
@@ -788,7 +789,31 @@ function meetingRow(m) {
     });
     return b;
   };
+  // Stop keeps the recording and leaves it untranscribed, also after a restart, until Transcribe.
+  const transcription = (label, method, hint) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "secondary";
+    b.textContent = label;
+    b.title = hint;
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      $("list-message").textContent = "";
+      try {
+        showList(await call({ method, path: "/settings/meetings/transcribe", body: { name: m.name } }));
+      } catch (e) {
+        b.disabled = false;
+        $("list-message").textContent = String(e.message || e);
+        $("list-message").className = "message error";
+      }
+    });
+    return b;
+  };
   side.append(badge);
+  const state = m.state.state;
+  if (state === "recording") side.append(transcription("Stop, don't transcribe", "DELETE", "Stops the recording and keeps it without a transcript"));
+  if (state === "transcribing" || state === "queued") side.append(transcription("Stop transcribing", "DELETE", "Keeps the recording without a transcript; Transcribe brings it back"));
+  if (state === "stopped") side.append(transcription("Transcribe", "POST", "Transcribes this meeting"));
   if (m.transcript) side.append(button("Open", m.transcript, false));
   side.append(button("Folder", m.dir, true));
   row.append(text, side);
