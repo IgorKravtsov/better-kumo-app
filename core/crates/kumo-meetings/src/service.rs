@@ -141,8 +141,9 @@ struct Inner {
     capturing: bool,
     model_requested: bool,
     queued: HashSet<PathBuf>,
-    /// One per queued meeting; set to true when the person stops its transcription.
     cancels: HashMap<PathBuf, watch::Sender<bool>>,
+    /// A cancelled reservation must release before a replacement can claim its directory.
+    resume: HashSet<PathBuf>,
     transcribing: Option<PathBuf>,
     failed: HashMap<PathBuf, String>,
     earshot: Group,
@@ -173,6 +174,7 @@ impl Meetings {
                 model_requested: false,
                 queued: HashSet::new(),
                 cancels: HashMap::new(),
+                resume: HashSet::new(),
                 transcribing: None,
                 failed: HashMap::new(),
                 earshot: Group::new(),
@@ -223,22 +225,32 @@ impl Meetings {
         Ok(())
     }
 
-    /// Transcribes this one meeting, also one whose transcription was stopped.
     pub fn transcribe_meeting(self: &Arc<Self>, name: &str) -> anyhow::Result<()> {
         if !self.module_ready() {
             anyhow::bail!("install the meetings module first");
         }
         let dir = self.meeting_dir(name)?;
-        match std::fs::remove_file(dir.join(STOPPED_FILE)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(e).with_context(|| format!("cannot change {}", dir.display()));
+        {
+            let mut inner = self.inner();
+            match std::fs::remove_file(dir.join(STOPPED_FILE)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(e).with_context(|| format!("cannot change {}", dir.display()));
+                }
+                _ => {}
             }
-            _ => {}
+            if inner.cancels.get(&dir).is_some_and(|c| *c.borrow()) {
+                inner.resume.insert(dir);
+                return Ok(());
+            }
         }
+        self.transcribe_dir(&dir)
+    }
+
+    fn transcribe_dir(self: &Arc<Self>, dir: &Path) -> anyhow::Result<()> {
         if dir.join(TRANSCRIPT_FILE).exists() {
             return Ok(());
         }
-        let recorded = RecordedMeeting::load(&dir)?;
+        let recorded = RecordedMeeting::load(dir)?;
         let (_, pending) = self.inner().claim(vec![recorded]);
         for recorded in pending {
             self.run(recorded);
@@ -246,32 +258,36 @@ impl Meetings {
         Ok(())
     }
 
-    /// Stops transcribing the meeting, or keeps it from being transcribed when it is still waiting
-    /// or being recorded (the recording then stops). Its recording stays, and it is not
-    /// transcribed again, not even after a restart, until the person asks for this meeting.
+    /// The marker changes only under the lock `claim` checks it under, so the marker, the
+    /// reservation and a pending resume always agree.
     pub fn stop_transcribing(self: &Arc<Self>, name: &str) -> anyhow::Result<()> {
         let dir = self.meeting_dir(name)?;
-        std::fs::write(dir.join(STOPPED_FILE), b"")
-            .with_context(|| format!("cannot change {}", dir.display()))?;
-        let live = {
-            let inner = self.inner();
+        let events = {
+            let mut inner = self.inner();
+            std::fs::write(dir.join(STOPPED_FILE), b"")
+                .with_context(|| format!("cannot change {}", dir.display()))?;
+            inner.resume.remove(&dir);
             if let Some(cancel) = inner.cancels.get(&dir) {
                 cancel.send_replace(true);
             }
-            inner.recording.as_ref().is_some_and(|r| r.dir() == dir)
+            if inner.recording.as_ref().is_some_and(|r| r.dir() == dir) {
+                inner.stop_recording()
+            } else {
+                Vec::new()
+            }
         };
-        if live {
-            self.stop_now();
-        }
+        self.handle(events);
         Ok(())
     }
 
     fn meeting_dir(&self, name: &str) -> anyhow::Result<PathBuf> {
-        let plain = !name.is_empty()
-            && name != "."
-            && name != ".."
-            && !name.contains(['/', '\\'])
-            && Path::new(name).components().count() == 1;
+        // A Windows drive prefix such as `C:x` is one component too, but not a Normal one.
+        let mut parts = Path::new(name).components();
+        let plain = !name.contains(['/', '\\'])
+            && matches!(
+                (parts.next(), parts.next()),
+                (Some(std::path::Component::Normal(part)), None) if part == name
+            );
         let dir = self.folder().join(name);
         if !plain || !dir.join(MEETING_FILE).exists() {
             anyhow::bail!("no meeting named \"{name}\"");
@@ -567,17 +583,7 @@ impl Meetings {
     }
 
     pub fn stop_now(self: &Arc<Self>) {
-        let events: Vec<Event> = {
-            let mut inner = self.inner();
-            let earshot = inner.earshot.clone();
-            match inner.detector.stop_now(&earshot) {
-                Decision::Stop { keep, .. } => {
-                    inner.status.activity = Activity::Listening;
-                    inner.finish(keep).into_iter().collect()
-                }
-                _ => Vec::new(),
-            }
-        };
+        let events = self.inner().stop_recording();
         self.handle(events);
     }
 
@@ -592,12 +598,12 @@ impl Meetings {
             "meetings: downloading the speech model {}",
             model.file_name()
         );
-        let result = download(&model, &self.models_dir, |percent| {
+        // A stopped transcription drops this future mid-download.
+        let _clear = ClearDownload(self);
+        download(&model, &self.models_dir, |percent| {
             self.inner().status.model_download = Some(percent);
         })
-        .await;
-        self.inner().status.model_download = None;
-        result
+        .await
     }
 
     fn handle(self: &Arc<Self>, events: Vec<Event>) {
@@ -631,15 +637,14 @@ impl Meetings {
         let me = self.clone();
         self.runtime.spawn(async move {
             let dir = recorded.dir.clone();
-            let mut reservation = Reservation {
+            // Releases the meeting, and starts an asked-for resume, also when the job panics.
+            let reservation = Reservation {
                 meetings: me.clone(),
-                dir: Some(dir.clone()),
+                dir: dir.clone(),
             };
             let cancel = me.inner().cancels.get(&dir).map(|c| c.subscribe());
             let result = me.transcribe(recorded, cancel).await;
-            reservation.dir = None;
             let mut inner = me.inner();
-            inner.release(&dir);
             match result {
                 Err(e) if e.is::<Stopped>() => {
                     eprintln!("meetings: stopped transcribing {}", dir.display());
@@ -653,10 +658,12 @@ impl Meetings {
                 }
                 Err(e) => {
                     eprintln!("meetings: transcribing {} failed: {e:#}", dir.display());
-                    inner.failed.insert(dir, format!("{e:#}"));
+                    inner.failed.insert(dir.clone(), format!("{e:#}"));
                     inner.status.problem = Some(format!("transcription failed: {e:#}"));
                 }
             }
+            drop(inner);
+            drop(reservation);
         });
     }
 
@@ -768,7 +775,11 @@ impl Inner {
         let mut pending = Vec::new();
         for recorded in candidates {
             let dir = recorded.dir.clone();
-            if Some(&dir) == live.as_ref() || self.queued.contains(&dir) || !dir.exists() {
+            if Some(&dir) == live.as_ref()
+                || self.queued.contains(&dir)
+                || !dir.exists()
+                || dir.join(STOPPED_FILE).exists()
+            {
                 continue;
             }
             let still_empty = recorded.meeting.tracks.is_empty()
@@ -855,14 +866,29 @@ impl Inner {
         Ok(())
     }
 
+    fn stop_recording(&mut self) -> Vec<Event> {
+        let earshot = self.earshot.clone();
+        match self.detector.stop_now(&earshot) {
+            Decision::Stop { keep, .. } => {
+                self.status.activity = Activity::Listening;
+                self.finish(keep).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn finish(&mut self, keep: bool) -> Option<Event> {
         let recording = self.recording.take()?;
         let dir = recording.dir().to_path_buf();
         match recording.finish() {
+            // Stop transcribing promised to keep it, even one too short for an automatic recording.
+            Ok(recorded)
+                if !recorded.meeting.tracks.is_empty()
+                    && recorded.dir.join(STOPPED_FILE).exists() =>
+            {
+                None
+            }
             Ok(recorded) if keep && !recorded.meeting.tracks.is_empty() => {
-                if recorded.dir.join(STOPPED_FILE).exists() {
-                    return None;
-                }
                 self.reserve(&recorded.dir);
                 Some(Event::Transcribe(recorded))
             }
@@ -908,15 +934,31 @@ impl Inner {
     }
 }
 
+struct ClearDownload<'a>(&'a Meetings);
+
+impl Drop for ClearDownload<'_> {
+    fn drop(&mut self) {
+        self.0.inner().status.model_download = None;
+    }
+}
+
 struct Reservation {
     meetings: Arc<Meetings>,
-    dir: Option<PathBuf>,
+    dir: PathBuf,
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        if let Some(dir) = &self.dir {
-            self.meetings.inner().release(dir);
+        let again = {
+            let mut inner = self.meetings.inner();
+            inner.release(&self.dir);
+            inner.resume.remove(&self.dir)
+        };
+        if again && let Err(e) = self.meetings.transcribe_dir(&self.dir) {
+            eprintln!(
+                "meetings: cannot transcribe {} again: {e:#}",
+                self.dir.display()
+            );
         }
     }
 }
@@ -937,7 +979,6 @@ fn untranscribed(folder: &Path) -> Vec<RecordedMeeting> {
         .collect()
 }
 
-/// The person stopped this meeting's transcription.
 #[derive(Debug)]
 struct Stopped;
 
@@ -949,7 +990,6 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
-/// `work`, unless the meeting's transcription is stopped first.
 async fn until<T>(
     cancel: &Option<watch::Receiver<bool>>,
     work: impl Future<Output = anyhow::Result<T>>,
@@ -1603,7 +1643,6 @@ mod tests {
         assert!(dir.exists(), "the meeting stays for the next try");
     }
 
-    /// Hangs the first time until it is dropped, the way a killed Whisper never finishes.
     #[derive(Default)]
     struct HangsFirst {
         started: std::sync::atomic::AtomicBool,
@@ -1671,7 +1710,6 @@ mod tests {
         assert_eq!(rig.meetings.status().transcribing, 0);
         assert_eq!(rig.meetings.status().problem, None);
 
-        // Neither a restart nor Transcribe the rest picks it up again.
         rig.meetings.transcribe_pending().unwrap();
         assert_eq!(rig.meetings.status().transcribing, 0);
         assert_eq!(
@@ -1716,7 +1754,84 @@ mod tests {
         assert_eq!(list[0].state, MeetingState::Stopped);
         assert_eq!(rig.meetings.status().transcribing, 0);
         assert!(rig.meetings.stop_transcribing("../x").is_err());
+        assert!(rig.meetings.stop_transcribing("C:x").is_err());
         assert!(rig.meetings.stop_transcribing("nope").is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stopping_a_recording_too_short_to_keep_still_keeps_it() {
+        let mut rig = Rig::new();
+        rig.meetings.set_config(MeetingsConfig {
+            min_speech_seconds: 600,
+            ..rig.meetings.config()
+        });
+        for _ in 0..3 {
+            rig.second(&[ANNA], true).await;
+        }
+        let list = rig.meetings.meetings().unwrap();
+        assert_eq!(list[0].state, MeetingState::Recording);
+        rig.meetings.stop_transcribing(&list[0].name).unwrap();
+        let list = rig.meetings.meetings().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].state, MeetingState::Stopped);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transcribe_right_after_stop_still_transcribes() {
+        let rig = Rig::new();
+        let name = "2026-11-18 10-00";
+        recorded_meeting(&rig.folder, name);
+        let jobs = rig.meetings.jobs.lock().await;
+        rig.meetings.recover();
+        rig.meetings.stop_transcribing(name).unwrap();
+        rig.meetings.transcribe_meeting(name).unwrap();
+        drop(jobs);
+        rig.settled(&MeetingState::Done).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resume_asked_for_while_the_stopped_job_ends_runs_even_if_it_panicked() {
+        let rig = Rig::new();
+        let name = "2026-11-18 10-00";
+        let dir = recorded_meeting(&rig.folder, name);
+        {
+            let mut inner = rig.meetings.inner();
+            assert!(inner.reserve(&dir));
+            inner.cancels[&dir].send_replace(true);
+        }
+        rig.meetings.transcribe_meeting(name).unwrap();
+        assert!(rig.meetings.inner().resume.contains(&dir));
+        let meetings = rig.meetings.clone();
+        let job = dir.clone();
+        let unwound = std::thread::spawn(move || {
+            let _reservation = Reservation { meetings, dir: job };
+            panic!("the job crashed");
+        })
+        .join();
+        assert!(unwound.is_err());
+        rig.settled(&MeetingState::Done).await;
+        assert!(rig.meetings.inner().resume.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_dropped_midway_clears_its_progress() {
+        let rig = Rig::new();
+        rig.meetings.inner().status.model_download = Some(40);
+        drop(ClearDownload(&rig.meetings));
+        assert_eq!(rig.meetings.status().model_download, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_scan_from_before_the_stop_does_not_claim_the_meeting() {
+        let rig = Rig::new();
+        let name = "2026-11-18 10-00";
+        let dir = recorded_meeting(&rig.folder, name);
+        let stale = untranscribed(&rig.folder);
+        assert_eq!(stale.len(), 1);
+        rig.meetings.stop_transcribing(name).unwrap();
+        let (empty, pending) = rig.meetings.inner().claim(stale);
+        assert!(empty.is_empty() && pending.is_empty());
+        assert!(dir.join(AUDIO_DIR).exists());
     }
 
     #[test]

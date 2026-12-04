@@ -7,8 +7,7 @@ use serde::Serialize;
 use crate::recording::{MEETING_FILE, RecordedMeeting};
 use crate::transcript::TRANSCRIPT_FILE;
 
-/// In a meeting's folder: the person stopped its transcription, so it is not transcribed again
-/// until they ask for that meeting.
+/// A file, not memory, so a stopped meeting stays stopped across restarts.
 pub const STOPPED_FILE: &str = "transcription-stopped";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

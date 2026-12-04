@@ -278,7 +278,8 @@ one-time Whisper model download.
   without a transcript (the app quit) is transcribed on the next start, unless the person stopped its transcription:
   *Stop transcribing* on the Recordings list (`DELETE /settings/meetings/transcribe {"name"}`) kills the transcriber
   or takes the Meeting out of the line (on a Meeting still being recorded it ends the recording too) and leaves a
-  `transcription-stopped` file in its folder. Such a Meeting keeps its audio and is skipped on start and by *Transcribe
+  `transcription-stopped` file in its folder (a transcript written before the stop landed is kept as usual). Such a
+  Meeting keeps its audio, even one too short for an automatic recording to keep, and is skipped on start and by *Transcribe
   the rest* until *Transcribe* on its row (`POST` with `{"name"}`) removes the file.
 - **Relay.** `kumo-relay` owns one `Meetings` per Desktop bridge (`meetings.rs` adapts `Desktop` to `MeetingPage`).
   The Settings page (`GET /settings`, JSON under `/settings/meetings`) installs or removes the module and edits

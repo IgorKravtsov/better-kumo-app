@@ -274,7 +274,7 @@
     <button id="transcribe" hidden>Transcribe the rest</button>
   </div>
   <div class="message" id="list-message"></div>
-  <div class="message" id="open-message"></div>
+  <div class="message" id="action-message"></div>
 </section>
 </section>
 
@@ -789,7 +789,6 @@ function meetingRow(m) {
     });
     return b;
   };
-  // Stop keeps the recording and leaves it untranscribed, also after a restart, until Transcribe.
   const transcription = (label, method, hint) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -798,13 +797,13 @@ function meetingRow(m) {
     b.title = hint;
     b.addEventListener("click", async () => {
       b.disabled = true;
-      $("list-message").textContent = "";
+      $("action-message").textContent = "";
       try {
         showList(await call({ method, path: "/settings/meetings/transcribe", body: { name: m.name } }));
       } catch (e) {
         b.disabled = false;
-        $("list-message").textContent = String(e.message || e);
-        $("list-message").className = "message error";
+        $("action-message").textContent = String(e.message || e);
+        $("action-message").className = "message error";
       }
     });
     return b;
@@ -846,14 +845,14 @@ async function refreshList() {
   }
 }
 
-// Not in list-message: the next list poll would clear a failure to open.
+// Not in list-message: the next list poll would clear a failed action.
 async function openFrom(request) {
-  $("open-message").textContent = "";
+  $("action-message").textContent = "";
   try {
     await call(request);
   } catch (e) {
-    $("open-message").textContent = String(e.message || e);
-    $("open-message").className = "message error";
+    $("action-message").textContent = String(e.message || e);
+    $("action-message").className = "message error";
   }
 }
 

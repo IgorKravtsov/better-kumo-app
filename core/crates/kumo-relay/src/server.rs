@@ -538,8 +538,6 @@ struct NamedMeeting {
     name: String,
 }
 
-/// With no body, every meeting still waiting for a transcript except the stopped ones; with
-/// `{"name"}`, that one meeting, stopped or not.
 async fn transcribe_meetings(
     State(s): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
