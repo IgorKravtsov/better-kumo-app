@@ -72,6 +72,7 @@ impl App {
                     && !m.settings_dialog.value()
                     && let Some((anchor, size)) = crate::ui::map::pointer()
                 {
+                    crate::ui::map::rehover();
                     return self.update_main(Message::Map(MapEvent::Zoom {
                         factor: (1.0 + magnification).clamp(0.5, 2.0),
                         anchor,

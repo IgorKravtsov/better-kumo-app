@@ -267,6 +267,14 @@ pub fn wheel(delta: mouse::ScrollDelta, modifiers: iced::keyboard::Modifiers) ->
 /// which reaches the app outside the canvas (macOS).
 static POINTER: std::sync::Mutex<Option<(Point, Size)>> = std::sync::Mutex::new(None);
 
+/// A pinch zoomed the map past the canvas: at its next move it reports who is under the pointer
+/// even if that did not change, so a card that started to go stays.
+static REHOVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn rehover() {
+    REHOVER.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn pointer() -> Option<(Point, Size)> {
     POINTER.lock().ok().and_then(|p| *p)
 }
@@ -2282,6 +2290,9 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                         return Some(Action::publish(MapEvent::Pan(at - from)).and_capture());
                     }
                     return None;
+                }
+                if REHOVER.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    state.hovered = None;
                 }
                 let hovered = at
                     .and_then(|p| self.avatar_under(size, p))

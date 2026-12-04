@@ -321,8 +321,6 @@ impl App {
             }
             #[cfg(not(target_arch = "wasm32"))]
             self.relay_pane.closed();
-            #[cfg(not(target_arch = "wasm32"))]
-            self.relay_pane.closed();
             self.screen = Screen::Main(Box::new(main));
             let mut calendar = Task::done(Message::Account(crate::account::Msg::CalendarTick));
             if show.contains("cards") {
@@ -435,6 +433,8 @@ impl App {
             .backend
             .with_chat(|c| c.channels().unwrap_or_default())
             .unwrap_or_default();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.relay_pane.closed();
         self.screen = Screen::Main(Box::new(main));
         if crate::bundled::better_kumo_running() {
             self.better_kumo_conflict = !self.settings.keep_better_kumo;
