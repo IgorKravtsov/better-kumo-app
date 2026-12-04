@@ -1,9 +1,8 @@
-//! Settings → Phones and agents: what the bundled Relay's own Settings page did (pairing a
-//! phone, meetings, their recordings, AI agents, storage, a problem report), drawn by Kumo in
-//! its Settings dialog. It calls the Relay running in this process directly; the page's HTTP
-//! calls were only for a browser.
+//! Settings → Phones and agents: the bundled Relay's settings, drawn by Kumo and calling the
+//! Relay in this process.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use iced::Task;
 use iced::widget::{svg, text_editor};
@@ -16,7 +15,6 @@ use kumo_relay::mcp_setup::McpSetup;
 
 use crate::app::{App, Message};
 
-/// The Settings dialog's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
@@ -36,12 +34,21 @@ pub enum Os {
 /// A section's last result line: (text, is an error).
 pub type Note = Option<(String, bool)>;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PairCode {
     pub label: &'static str,
     pub url: String,
     pub link: String,
     pub qr: svg::Handle,
+}
+
+/// The link holds the Relay's secret.
+impl std::fmt::Debug for PairCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairCode")
+            .field("label", &self.label)
+            .finish()
+    }
 }
 
 /// What the Relay says, read off the UI thread.
@@ -57,11 +64,25 @@ pub struct Snapshot {
     pub ai_note: AiNote,
     pub outdated: Option<String>,
     pub watch: WatchRules,
-    pub places: Vec<Place>,
+    pub places: Vec<PlaceChoice>,
     pub logs: LogsConfig,
+    pub sizes: Sizes,
+}
+
+/// The slow part of a snapshot (it walks folders), read every [`SIZES_EVERY`] polls.
+#[derive(Debug, Clone, Default)]
+pub struct Sizes {
     pub log_bytes: u64,
     pub audio: Option<AudioUsage>,
     pub audio_folder: Option<String>,
+}
+
+const POLL: Duration = Duration::from_secs(2);
+const SIZES_EVERY: u32 = 15;
+const MCP_EVERY: u32 = 3;
+
+pub fn poll_every() -> Duration {
+    POLL
 }
 
 #[derive(Debug, Clone)]
@@ -73,7 +94,8 @@ pub struct Meetings {
     pub folder: String,
 }
 
-/// The meetings settings being edited: numbers as typed.
+/// The meetings settings that wait for Save: numbers as typed, and the language and model
+/// (a new model is a download of up to 1.6 GB).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeetingsDraft {
     pub settle: String,
@@ -81,6 +103,8 @@ pub struct MeetingsDraft {
     pub quiet: String,
     pub min_speech: String,
     pub audio_days: String,
+    pub language: String,
+    pub model: String,
 }
 
 impl MeetingsDraft {
@@ -91,10 +115,12 @@ impl MeetingsDraft {
             quiet: c.quiet_stop_seconds.to_string(),
             min_speech: c.min_speech_seconds.to_string(),
             audio_days: c.audio_days.to_string(),
+            language: c.language.clone(),
+            model: c.model.clone(),
         }
     }
 
-    /// The config with these numbers, or which one is not a number in range.
+    /// The config with these values, or which number is out of range.
     pub fn apply(&self, c: &MeetingsConfig) -> Result<MeetingsConfig, &'static str> {
         let num = |s: &str, lo: u64, hi: u64, what: &'static str| {
             s.trim()
@@ -104,23 +130,33 @@ impl MeetingsDraft {
                 .ok_or(what)
         };
         let mut c = c.clone();
-        c.settle_seconds = num(&self.settle, 0, 600, "the wait before recording")?;
-        c.alone_stop_seconds = num(&self.alone, 0, 600, "the time alone")?;
-        c.quiet_stop_seconds = num(&self.quiet, 10, 3600, "the silence")?;
-        c.min_speech_seconds = num(&self.min_speech, 0, 600, "the least speech")?;
-        c.audio_days = num(&self.audio_days, 0, 3650, "the days to keep audio")?;
+        c.settle_seconds = num(&self.settle, 0, 600, "the wait before recording (0–600 s)")?;
+        c.alone_stop_seconds = num(&self.alone, 0, 600, "the time alone (0–600 s)")?;
+        c.quiet_stop_seconds = num(&self.quiet, 10, 3600, "the silence (10–3600 s)")?;
+        c.min_speech_seconds = num(&self.min_speech, 0, 600, "the least speech (0–600 s)")?;
+        c.audio_days = num(&self.audio_days, 0, 3650, "the days to keep audio (0–3650)")?;
+        c.language = self.language.clone();
+        c.model = self.model.clone();
         Ok(c)
     }
 }
 
-/// A watch rule being made.
 #[derive(Debug, Clone, Default)]
 pub struct RuleDraft {
     pub label: String,
     pub kinds: Vec<EventKind>,
     pub people: Vec<Who>,
-    pub places: Vec<Place>,
+    pub places: Vec<PlaceChoice>,
     pub query: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pairing {
+    /// The codes are hidden: they hold the Relay's secret, and Kumo's window is often shared.
+    #[default]
+    Hidden,
+    Opening,
+    Shown,
 }
 
 #[derive(Default)]
@@ -129,15 +165,15 @@ pub struct RelayPane {
     pub snapshot: Option<Snapshot>,
     pub mcp: Option<Arc<McpSetup>>,
     pub load_error: Option<String>,
-    /// Pairing was asked for in this run of the dialog (the Relay goes onto the network).
-    pub pairing_opened: bool,
+    /// Reset when Settings closes, so each opening shows the codes only on request.
+    pub pairing: Pairing,
     pub draft: MeetingsDraft,
-    /// The draft is ahead of the saved settings.
     pub draft_dirty: bool,
     pub module_note: Note,
     pub meetings_note: Note,
     pub list_note: Note,
     pub confirm_remove: bool,
+    pub confirm_delete_audio: bool,
     pub agents_note: Note,
     pub note_text: String,
     pub note_text_dirty: bool,
@@ -151,14 +187,22 @@ pub struct RelayPane {
     pub watch_note: Note,
     pub log_days: String,
     pub log_mb: String,
+    pub logs_dirty: bool,
     pub storage_note: Note,
     pub report_title: String,
     pub report_body: text_editor::Content,
     pub report_include: bool,
     pub report_log: Option<String>,
     pub report_note: Note,
-    /// The relay the shown state came from: another run starts afresh.
-    relay: Option<usize>,
+    /// The Relay run the shown state came from (`Bundled::run`).
+    run: Option<u64>,
+    /// Bumped by every change sent to the Relay: a snapshot read before it is stale.
+    edits: u64,
+    loading: bool,
+    mcp_loading: bool,
+    polls: u32,
+    /// Only the newest read of the log for a report counts.
+    log_reads: u64,
     /// Made-up state for screenshots (`KUMO_DEMO_SHOW=relay`): nothing is read.
     demo: bool,
 }
@@ -169,15 +213,36 @@ impl std::fmt::Debug for RelayPane {
     }
 }
 
+impl RelayPane {
+    /// Settings closed.
+    pub fn closed(&mut self) {
+        self.pairing = Pairing::Hidden;
+        self.confirm_remove = false;
+        self.confirm_delete_audio = false;
+    }
+}
+
+/// Which "Add a person" field a search is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Search {
+    Note,
+    Rule,
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     Tab(Tab),
     Poll,
-    Loaded(Result<Box<Snapshot>, String>),
+    Loaded {
+        run: u64,
+        edits: u64,
+        snapshot: Result<Box<Snapshot>, String>,
+    },
     McpLoaded(Arc<McpSetup>),
     StartPairing,
     Paired,
     Copy(String),
+    Uncopy(String),
     // Meetings
     InstallModule,
     RemoveModule,
@@ -198,6 +263,7 @@ pub enum Msg {
     DiscardMeetings,
     ChooseFolder,
     FolderChosen(Result<Option<String>, String>),
+    DefaultFolder,
     OpenFolder,
     OpenMeeting(String, bool),
     TranscribeRest,
@@ -207,43 +273,48 @@ pub enum Msg {
     NoteText(String),
     SaveNoteText,
     DefaultNoteText,
-    NoteQuery(String),
+    Query(Search, String),
+    Found(Search, String, Vec<Who>),
     Exclude(Who),
-    Unexclude(usize),
+    Unexclude(String),
     RemoteOs(Os),
     RemoteCodex(bool),
     RuleLabel(String),
     RuleKind(EventKind, bool),
-    RuleQuery(String),
     RulePerson(Who),
-    RuleUnperson(usize),
+    RuleUnperson(String),
     RulePlace(PlaceChoice),
-    RuleUnplace(usize),
+    RuleUnplace(PlaceChoice),
     AddRule,
-    RemoveRule(usize),
+    RemoveRule(WatchRule),
     // Storage
     LogDays(String),
     LogMb(String),
     SaveLogs,
+    ConfirmDeleteAudio(bool),
     DeleteAudio,
     // Report
     ReportTitle(String),
     ReportBody(text_editor::Action),
     ReportInclude(bool),
-    ReportLog(String),
+    ReportLog(u64, String),
     Report,
-    /// A section's action finished: refresh and show its note.
     Done(Section, Result<String, String>),
 }
 
+/// Where an action's result shows; some also settle what was typed once they succeed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Module,
     Meetings,
+    Draft,
     List,
     Agents,
+    Note,
     Watch,
+    AddRule,
     Storage,
+    Logs,
     Report,
 }
 
@@ -277,15 +348,25 @@ pub const MODELS: [Choice; 5] = [
 
 /// A floor or room for a watch rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlaceChoice(pub Place);
+pub struct PlaceChoice {
+    pub place: Place,
+    pub floor: bool,
+}
+
+impl PlaceChoice {
+    fn name(&self) -> &str {
+        if self.place.name.is_empty() {
+            &self.place.id
+        } else {
+            &self.place.name
+        }
+    }
+}
 
 impl std::fmt::Display for PlaceChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.name.is_empty() {
-            &self.0.id
-        } else {
-            &self.0.name
-        })
+        let kind = if self.floor { "Floor" } else { "Room" };
+        write!(f, "{kind} · {}", self.name())
     }
 }
 
@@ -306,14 +387,15 @@ pub fn kind_name(k: EventKind) -> &'static str {
     }
 }
 
+pub fn who_name(w: &Who) -> &str {
+    if w.name.is_empty() {
+        &w.user_id
+    } else {
+        &w.name
+    }
+}
+
 pub fn describe(rule: &WatchRule) -> String {
-    let named = |w: &Who| {
-        if w.name.is_empty() {
-            w.user_id.clone()
-        } else {
-            w.name.clone()
-        }
-    };
     let what = if rule.kinds.is_empty() {
         "Anything".to_string()
     } else {
@@ -328,7 +410,11 @@ pub fn describe(rule: &WatchRule) -> String {
     } else {
         format!(
             "from {}",
-            rule.people.iter().map(named).collect::<Vec<_>>().join(", ")
+            rule.people
+                .iter()
+                .map(who_name)
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     };
     let mut parts = vec![what, who];
@@ -337,7 +423,11 @@ pub fn describe(rule: &WatchRule) -> String {
             "in {}",
             rule.places
                 .iter()
-                .map(|p| PlaceChoice(p.clone()).to_string())
+                .map(|p| if p.name.is_empty() {
+                    p.id.as_str()
+                } else {
+                    p.name.as_str()
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -345,13 +435,30 @@ pub fn describe(rule: &WatchRule) -> String {
     parts.join(" · ")
 }
 
+/// What to tell an agent so it uses the saved rules (`watch` is its `kumo-mcp watch` command).
+pub fn watch_prompt(watch: &str) -> String {
+    format!(
+        "Run `{watch}` once as a background command whose output lines reach you as they arrive \
+         (in Claude Code: under Monitor) and keep it running. If you were set up with your own \
+         kumo-mcp options (another account or space), use the command check_events gives \
+         instead. If it stops (for example because I removed my last watched rule), tell me why. \
+         For each event it prints, do what its rule is for: answer messages as me (if unsure, say \
+         I will get back soon), and tell me in my notes channel when someone I watch arrives."
+    )
+}
+
+/// The page's limits on a report (`kumo-relay`'s server).
+const REPORT_TITLE: usize = 256;
+const REPORT_TEXT: usize = 100_000;
+const REPORT_LOG: usize = 1_000_000;
+
 impl From<Msg> for Message {
     fn from(m: Msg) -> Self {
         Message::RelayPane(Box::new(m))
     }
 }
 
-fn snapshot(relay: &Arc<Relay>, old: Option<Vec<PairCode>>) -> Snapshot {
+fn codes(relay: &Relay, old: Option<Vec<PairCode>>) -> (Vec<PairCode>, usize) {
     let port = relay.config().map(|c| c.port());
     let addresses = port.map(|p| relay.pair_addresses(p)).unwrap_or_default();
     let reusable = old.filter(|old| {
@@ -373,9 +480,27 @@ fn snapshot(relay: &Arc<Relay>, old: Option<Vec<PairCode>>) -> Snapshot {
             .collect(),
         None => Vec::new(),
     });
+    let reachable = port.map_or(0, |p| kumo_relay::network::pair_addresses(p).len());
+    (codes, reachable)
+}
+
+fn sizes(relay: &Relay) -> Sizes {
+    Sizes {
+        log_bytes: kumo_relay::diagnostics::log_bytes(&kumo_relay::diagnostics::log_path()),
+        audio: relay.meeting_audio_usage(),
+        audio_folder: relay
+            .meetings_config()
+            .map(|c| c.folder().display().to_string()),
+    }
+}
+
+/// `old_codes` and `old_sizes` are reused when given: the codes while the addresses stay, the
+/// sizes between their own reads.
+fn snapshot(relay: &Relay, old_codes: Option<Vec<PairCode>>, old_sizes: Option<Sizes>) -> Snapshot {
+    let (codes, addresses) = codes(relay, old_codes);
     let status = relay.meetings();
     let config = relay.meetings_config();
-    let meetings = status.zip(config.clone()).map(|(status, config)| Meetings {
+    let meetings = status.zip(config).map(|(status, config)| Meetings {
         recording: relay.meeting_recording(),
         summary: status.summary(kumo_core::platform::now_ms() as i64),
         folder: config.folder().display().to_string(),
@@ -383,10 +508,10 @@ fn snapshot(relay: &Arc<Relay>, old: Option<Vec<PairCode>>) -> Snapshot {
         config,
     });
     let places = relay.places();
-    let log = kumo_relay::diagnostics::log_path();
+    let place = |floor: bool| move |place: Place| PlaceChoice { place, floor };
     Snapshot {
         codes,
-        addresses: port.map_or(0, |p| kumo_relay::network::pair_addresses(p).len()),
+        addresses,
         phone_seen: relay.phone_seen(),
         phones: relay.status().phones,
         list: if meetings.is_some() {
@@ -399,11 +524,14 @@ fn snapshot(relay: &Arc<Relay>, old: Option<Vec<PairCode>>) -> Snapshot {
         ai_note: relay.ai_note(),
         outdated: relay.stale_mcp().map(|m| m.notice()),
         watch: relay.watch_rules(),
-        places: places.floors.into_iter().chain(places.rooms).collect(),
+        places: places
+            .floors
+            .into_iter()
+            .map(place(true))
+            .chain(places.rooms.into_iter().map(place(false)))
+            .collect(),
         logs: relay.logs_config(),
-        log_bytes: kumo_relay::diagnostics::log_bytes(&log),
-        audio: relay.meeting_audio_usage(),
-        audio_folder: config.map(|c| c.folder().display().to_string()),
+        sizes: old_sizes.unwrap_or_else(|| sizes(relay)),
     }
 }
 
@@ -415,60 +543,110 @@ fn note(r: Result<String, String>) -> Note {
     .filter(|(s, _)| !s.is_empty())
 }
 
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 impl App {
     fn relay(&self) -> Option<Arc<Relay>> {
         self.backend.bundled.relay()
     }
 
     /// Runs `work` on the Relay off the UI thread, then refreshes with its note in `section`.
-    fn relay_do<F>(&self, section: Section, work: F) -> Task<Message>
+    /// Every change goes through here, so a snapshot read before it is dropped.
+    fn relay_do<F>(&mut self, section: Section, work: F) -> Task<Message>
     where
         F: FnOnce(Arc<Relay>) -> Result<String, String> + Send + 'static,
     {
+        self.relay_pane.edits += 1;
         let Some(relay) = self.relay() else {
+            return Task::done(Msg::Done(section, Err(crate::bundled::NOT_RUNNING.into())).into());
+        };
+        Task::perform(blocking(move || work(relay)), move |r| {
+            Msg::Done(section, r.and_then(|r| r)).into()
+        })
+    }
+
+    /// Reads a snapshot unless one is already on its way.
+    pub fn relay_poll(&mut self) -> Task<Message> {
+        let run = self.backend.bundled.run();
+        let p = &mut self.relay_pane;
+        if p.demo || p.loading {
             return Task::none();
-        };
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || work(relay))
-                    .await
-                    .unwrap_or_else(|e| Err(e.to_string()))
-            },
-            move |r| Msg::Done(section, r).into(),
-        )
-    }
-
-    pub fn relay_poll(&self) -> Task<Message> {
+        }
+        let edits = p.edits;
         let Some(relay) = self.relay() else {
-            return Task::done(Msg::Loaded(Err(crate::bundled::NOT_RUNNING.into())).into());
+            return Task::done(
+                Msg::Loaded {
+                    run,
+                    edits,
+                    snapshot: Err(crate::bundled::NOT_RUNNING.into()),
+                }
+                .into(),
+            );
         };
-        let old = self.relay_pane.snapshot.as_ref().map(|s| s.codes.clone());
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || Box::new(snapshot(&relay, old)))
-                    .await
-                    .map_err(|e| e.to_string())
+        let p = &mut self.relay_pane;
+        p.loading = true;
+        let same_run = p.run == Some(run);
+        let old = p.snapshot.as_ref().filter(|_| same_run);
+        let old_codes = old.map(|s| s.codes.clone());
+        let old_sizes = old
+            .filter(|_| !p.polls.is_multiple_of(SIZES_EVERY))
+            .map(|s| s.sizes.clone());
+        p.polls = p.polls.wrapping_add(1);
+        let mcp = (p.polls % MCP_EVERY == 1).then(|| self.relay_mcp());
+        let read = Task::perform(
+            blocking(move || Box::new(snapshot(&relay, old_codes, old_sizes))),
+            move |snapshot| {
+                Msg::Loaded {
+                    run,
+                    edits,
+                    snapshot,
+                }
+                .into()
             },
-            |r| Msg::Loaded(r).into(),
+        );
+        match mcp {
+            Some(mcp) => Task::batch([read, mcp]),
+            None => read,
+        }
+    }
+
+    /// The agents set up on this computer; read again while the tab shows, since the user
+    /// runs the commands it gives.
+    fn relay_mcp(&mut self) -> Task<Message> {
+        let p = &mut self.relay_pane;
+        if p.demo || p.mcp_loading {
+            return Task::none();
+        }
+        p.mcp_loading = true;
+        Task::perform(
+            blocking(|| {
+                let mut setup = kumo_relay::mcp_setup::current();
+                kumo_relay::mcp_setup::probe(&mut setup.remote);
+                setup
+            }),
+            |s| {
+                Msg::McpLoaded(Arc::new(
+                    s.unwrap_or_else(|_| kumo_relay::mcp_setup::current()),
+                ))
+                .into()
+            },
         )
     }
 
-    fn relay_mcp(&self) -> Task<Message> {
-        Task::perform(
-            async {
-                tokio::task::spawn_blocking(|| {
-                    let mut setup = kumo_relay::mcp_setup::current();
-                    kumo_relay::mcp_setup::probe(&mut setup.remote);
-                    setup
-                })
-                .await
-                .unwrap_or_else(|_| kumo_relay::mcp_setup::current())
-            },
-            |s| Msg::McpLoaded(Arc::new(s)).into(),
-        )
+    /// Settings opened on this tab, or the tab chosen: read everything afresh.
+    pub fn relay_tab_shown(&mut self) -> Task<Message> {
+        self.relay_pane.copied = None;
+        self.relay_pane.polls = 0;
+        Task::batch([self.relay_poll(), self.relay_mcp()])
     }
 
-    fn save_meetings(&self, config: MeetingsConfig, section: Section) -> Task<Message> {
+    fn save_meetings(&mut self, config: MeetingsConfig, section: Section) -> Task<Message> {
         self.relay_do(section, move |r| {
             r.set_meetings_config(config)
                 .map(|()| "Saved".into())
@@ -476,24 +654,55 @@ impl App {
         })
     }
 
-    fn save_note(&self, enabled: bool, text: String, exclude: Option<Vec<Who>>) -> Task<Message> {
-        self.relay_do(Section::Agents, move |r| {
-            let note = AiNote {
-                enabled,
-                text,
-                exclude: Vec::new(),
-            };
+    fn save_note(&mut self, section: Section, exclude: Option<Vec<Who>>) -> Task<Message> {
+        let p = &self.relay_pane;
+        let note = AiNote {
+            enabled: p.snapshot.as_ref().is_some_and(|s| s.ai_note.enabled),
+            text: p.note_text.clone(),
+            exclude: Vec::new(),
+        };
+        self.relay_do(section, move |r| {
             r.set_ai_note(note, exclude)
                 .map(|_| String::new())
                 .map_err(|e| format!("cannot save the AI note: {e}"))
         })
     }
 
-    fn save_rules(&self, rules: WatchRules) -> Task<Message> {
-        self.relay_do(Section::Watch, move |r| {
+    fn save_rules(&mut self, section: Section, rules: WatchRules) -> Task<Message> {
+        if let Some(s) = self.relay_pane.snapshot.as_mut() {
+            s.watch = rules.clone();
+        }
+        self.relay_do(section, move |r| {
             r.set_watch_rules(&rules)
                 .map(|_| String::new())
                 .map_err(|e| format!("cannot save the watch rules: {e}"))
+        })
+    }
+
+    /// Saves one switch over the saved settings, so numbers still being typed are not applied
+    /// with it.
+    fn save_switch(&mut self, change: impl FnOnce(&mut MeetingsConfig)) -> Task<Message> {
+        let Some(m) = self
+            .relay_pane
+            .snapshot
+            .as_mut()
+            .and_then(|s| s.meetings.as_mut())
+        else {
+            return Task::none();
+        };
+        change(&mut m.config);
+        let c = m.config.clone();
+        self.save_meetings(c, Section::Meetings)
+    }
+
+    fn search(&self, search: Search, query: String) -> Task<Message> {
+        let Some(relay) = self.relay().filter(|_| query.trim().chars().count() >= 2) else {
+            return Task::done(Msg::Found(search, query, Vec::new()).into());
+        };
+        let q = query.clone();
+        // A database query behind the chat store's lock: not on the UI thread.
+        Task::perform(blocking(move || relay.find_people(&q)), move |found| {
+            Msg::Found(search, query, found.unwrap_or_default()).into()
         })
     }
 
@@ -501,31 +710,42 @@ impl App {
         let relay = self.relay();
         let p = &mut self.relay_pane;
         match msg {
-            Msg::Poll | Msg::Tab(_) if p.demo => {
-                if let Msg::Tab(tab) = msg {
-                    p.tab = tab;
-                }
-            }
             Msg::Tab(tab) => {
                 p.tab = tab;
                 if tab == Tab::Relay {
-                    p.copied = None;
-                    return Task::batch([self.relay_poll(), self.relay_mcp()]);
+                    return self.relay_tab_shown();
                 }
             }
             Msg::Poll => return self.relay_poll(),
-            Msg::Loaded(Err(e)) => {
-                p.snapshot = None;
-                p.load_error = Some(e);
-            }
-            Msg::Loaded(Ok(s)) => {
-                let run = relay.clone().map(|r| Arc::as_ptr(&r) as usize);
-                if run != p.relay {
-                    // Another Relay (another space or account): nothing typed carries over.
-                    let tab = p.tab;
+            Msg::Loaded {
+                run,
+                edits,
+                snapshot,
+            } => {
+                p.loading = false;
+                if edits < p.edits {
+                    // Read before the last change: it would undo it on screen.
+                    return self.relay_poll();
+                }
+                let s = match snapshot {
+                    Ok(s) => s,
+                    Err(e) => {
+                        p.snapshot = None;
+                        p.load_error = Some(e);
+                        return Task::none();
+                    }
+                };
+                if p.run != Some(run) {
+                    // Another Relay (another space or account): nothing typed carries over. The
+                    // agents set up on this computer are the same.
                     *p = RelayPane {
-                        tab,
-                        relay: run,
+                        tab: p.tab,
+                        mcp: p.mcp.take(),
+                        mcp_loading: p.mcp_loading,
+                        pairing: p.pairing,
+                        polls: p.polls,
+                        run: Some(run),
+                        edits: p.edits,
                         ..RelayPane::default()
                     };
                 }
@@ -538,18 +758,22 @@ impl App {
                 if !p.note_text_dirty {
                     p.note_text = s.ai_note.text.clone();
                 }
-                if p.log_days.is_empty() {
+                if !p.logs_dirty {
                     p.log_days = s.logs.keep_days.to_string();
                     p.log_mb = s.logs.max_mb.to_string();
                 }
                 p.snapshot = Some(*s);
             }
-            Msg::McpLoaded(setup) => p.mcp = Some(setup),
+            Msg::McpLoaded(setup) => {
+                p.mcp_loading = false;
+                p.mcp = Some(setup);
+            }
             Msg::StartPairing => {
-                let Some(relay) = relay.clone() else {
+                let Some(relay) = relay else {
                     return Task::none();
                 };
-                p.pairing_opened = true;
+                p.pairing = Pairing::Opening;
+                // Only here does the Relay go onto the network: never without this press.
                 return Task::perform(
                     async move {
                         if let Some(config) = relay.config().cloned() {
@@ -559,10 +783,27 @@ impl App {
                     |()| Msg::Paired.into(),
                 );
             }
-            Msg::Paired => return self.relay_poll(),
+            Msg::Paired => {
+                if p.pairing == Pairing::Opening {
+                    p.pairing = Pairing::Shown;
+                }
+                p.edits += 1;
+                return self.relay_poll();
+            }
             Msg::Copy(text) => {
                 p.copied = Some(text.clone());
-                return iced::clipboard::write(text);
+                let back = text.clone();
+                return Task::batch([
+                    iced::clipboard::write(text),
+                    Task::perform(crate::os::sleep(Duration::from_millis(1500)), move |_| {
+                        Msg::Uncopy(back.clone()).into()
+                    }),
+                ]);
+            }
+            Msg::Uncopy(text) => {
+                if p.copied.as_ref() == Some(&text) {
+                    p.copied = None;
+                }
             }
             Msg::InstallModule => {
                 p.module_note = None;
@@ -575,7 +816,8 @@ impl App {
             Msg::ConfirmRemove(on) => p.confirm_remove = on,
             Msg::RemoveModule => {
                 p.confirm_remove = false;
-                let Some(relay) = relay.clone() else {
+                p.edits += 1;
+                let Some(relay) = relay else {
                     return Task::none();
                 };
                 return Task::perform(
@@ -606,58 +848,30 @@ impl App {
                     }
                 });
             }
-            Msg::AutoStart(_)
-            | Msg::Announce(_)
-            | Msg::KeepAudio(_)
-            | Msg::Compress(_)
-            | Msg::Language(_)
-            | Msg::Model(_) => {
-                // A switch saves only itself over the saved settings, so numbers still being
-                // typed are not applied with it.
-                let Some(mut c) = p
-                    .snapshot
-                    .as_ref()
-                    .and_then(|s| s.meetings.as_ref())
-                    .map(|m| m.config.clone())
-                else {
-                    return Task::none();
-                };
-                match msg {
-                    Msg::AutoStart(on) => c.auto_start = on,
-                    Msg::Announce(on) => c.announce = on,
-                    Msg::KeepAudio(on) => c.keep_audio = on,
-                    Msg::Compress(on) => c.compress_audio = on,
-                    Msg::Language(Choice(v, _)) => c.language = v.into(),
-                    Msg::Model(Choice(v, _)) => c.model = v.into(),
-                    _ => {}
-                }
-                if let Some(m) = p.snapshot.as_mut().and_then(|s| s.meetings.as_mut()) {
-                    m.config = c.clone();
-                }
-                return self.save_meetings(c, Section::Meetings);
-            }
-            Msg::Settle(v) | Msg::Alone(v) | Msg::Quiet(v) | Msg::MinSpeech(v)
+            Msg::AutoStart(on) => return self.save_switch(|c| c.auto_start = on),
+            Msg::Announce(on) => return self.save_switch(|c| c.announce = on),
+            Msg::KeepAudio(on) => return self.save_switch(|c| c.keep_audio = on),
+            Msg::Compress(on) => return self.save_switch(|c| c.compress_audio = on),
+            Msg::Language(Choice(v, _)) => (p.draft.language, p.draft_dirty) = (v.into(), true),
+            Msg::Model(Choice(v, _)) => (p.draft.model, p.draft_dirty) = (v.into(), true),
+            Msg::Settle(v)
+            | Msg::Alone(v)
+            | Msg::Quiet(v)
+            | Msg::MinSpeech(v)
+            | Msg::AudioDays(v)
                 if v.chars().any(|c| !c.is_ascii_digit()) => {}
             Msg::Settle(v) => (p.draft.settle, p.draft_dirty) = (v, true),
             Msg::Alone(v) => (p.draft.alone, p.draft_dirty) = (v, true),
             Msg::Quiet(v) => (p.draft.quiet, p.draft_dirty) = (v, true),
             Msg::MinSpeech(v) => (p.draft.min_speech, p.draft_dirty) = (v, true),
-            Msg::AudioDays(v) if v.chars().all(|c| c.is_ascii_digit()) => {
-                (p.draft.audio_days, p.draft_dirty) = (v, true);
-            }
-            Msg::AudioDays(_) => {}
+            Msg::AudioDays(v) => (p.draft.audio_days, p.draft_dirty) = (v, true),
             Msg::SaveMeetings => {
                 let Some(m) = p.snapshot.as_ref().and_then(|s| s.meetings.as_ref()) else {
                     return Task::none();
                 };
                 match p.draft.apply(&m.config) {
-                    Ok(c) => {
-                        p.draft_dirty = false;
-                        return self.save_meetings(c, Section::Meetings);
-                    }
-                    Err(what) => {
-                        p.meetings_note = Some((format!("Check {what}."), true));
-                    }
+                    Ok(c) => return self.save_meetings(c, Section::Draft),
+                    Err(what) => p.meetings_note = Some((format!("Check {what}."), true)),
                 }
             }
             Msg::DiscardMeetings => {
@@ -685,47 +899,22 @@ impl App {
             }
             Msg::FolderChosen(Ok(None)) => {}
             Msg::FolderChosen(Ok(Some(folder))) => {
-                if let Some(mut c) = p
-                    .snapshot
-                    .as_ref()
-                    .and_then(|s| s.meetings.as_ref())
-                    .map(|m| m.config.clone())
-                {
-                    c.folder = Some(folder.into());
-                    return self.save_meetings(c, Section::Meetings);
-                }
+                return self.save_switch(|c| c.folder = Some(folder.into()));
             }
             Msg::FolderChosen(Err(e)) => p.meetings_note = Some((e, true)),
+            Msg::DefaultFolder => return self.save_switch(|c| c.folder = None),
             Msg::OpenFolder => {
                 return self.relay_do(Section::List, |r| {
-                    let folder = r
-                        .meetings_folder()
-                        .ok_or("meetings need Kumo's calls".to_string())?;
-                    std::fs::create_dir_all(&folder)
-                        .map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
-                    if !folder.is_dir() {
-                        return Err(format!("{} is not a folder", folder.display()));
-                    }
-                    open::that_detached(&folder)
+                    r.open_meetings_folder()
                         .map(|()| String::new())
-                        .map_err(|e| format!("cannot open {}: {e}", folder.display()))
+                        .map_err(|e| format!("{e:#}"))
                 });
             }
             Msg::OpenMeeting(name, folder) => {
                 return self.relay_do(Section::List, move |r| {
-                    let m = r
-                        .meeting_list()
-                        .map_err(|e| format!("{e:#}"))?
-                        .into_iter()
-                        .find(|m| m.name == name)
-                        .ok_or(format!("no meeting named \u{201c}{name}\u{201d}"))?;
-                    let path = match m.transcript {
-                        Some(t) if !folder => t,
-                        _ => m.dir,
-                    };
-                    open::that_detached(&path)
+                    r.open_meeting(&name, folder)
                         .map(|()| String::new())
-                        .map_err(|e| format!("cannot open {}: {e}", path.display()))
+                        .map_err(|e| format!("{e:#}"))
                 });
             }
             Msg::TranscribeRest => {
@@ -746,52 +935,49 @@ impl App {
                 });
             }
             Msg::NoteOn(on) => {
-                let text = p.note_text.clone();
                 if let Some(s) = p.snapshot.as_mut() {
                     s.ai_note.enabled = on;
                 }
-                p.note_text_dirty = false;
-                return self.save_note(on, text, None);
+                // The text goes with it: as typed, so it is saved too.
+                return self.save_note(Section::Note, None);
             }
             Msg::NoteText(t) => {
                 p.note_text = t;
                 p.note_text_dirty = true;
             }
-            Msg::SaveNoteText | Msg::DefaultNoteText => {
-                if matches!(msg, Msg::DefaultNoteText) {
-                    p.note_text = kumo_core::desktop::DEFAULT_AI_NOTE.to_string();
+            Msg::SaveNoteText => return self.save_note(Section::Note, None),
+            Msg::DefaultNoteText => {
+                p.note_text = kumo_core::desktop::DEFAULT_AI_NOTE.to_string();
+                return self.save_note(Section::Note, None);
+            }
+            Msg::Query(search, q) => {
+                match search {
+                    Search::Note => p.note_query = q.clone(),
+                    Search::Rule => p.rule.query = q.clone(),
                 }
-                p.note_text_dirty = false;
-                let on = p.snapshot.as_ref().is_some_and(|s| s.ai_note.enabled);
-                let text = p.note_text.clone();
-                return self.save_note(on, text, None);
+                return self.search(search, q);
             }
-            Msg::NoteQuery(q) => {
-                p.note_found = match relay.clone() {
-                    Some(r) if q.trim().len() >= 2 => r.find_people(&q),
-                    _ => Vec::new(),
-                };
-                p.note_query = q;
-            }
+            Msg::Found(search, q, found) => match search {
+                Search::Note if p.note_query == q => p.note_found = found,
+                Search::Rule if p.rule.query == q => p.rule_found = found,
+                _ => {}
+            },
             Msg::Exclude(_) | Msg::Unexclude(_) => {
                 let Some(s) = p.snapshot.as_mut() else {
                     return Task::none();
                 };
-                let mut list = s.ai_note.exclude.clone();
+                let list = &mut s.ai_note.exclude;
                 match msg {
                     Msg::Exclude(who) if !list.iter().any(|w| w.user_id == who.user_id) => {
                         list.push(who);
                     }
-                    Msg::Unexclude(i) if i < list.len() => {
-                        list.remove(i);
-                    }
+                    Msg::Unexclude(id) => list.retain(|w| w.user_id != id),
                     _ => {}
                 }
-                s.ai_note.exclude = list.clone();
+                let list = list.clone();
                 p.note_query.clear();
                 p.note_found.clear();
-                let (on, text) = (s.ai_note.enabled, p.note_text.clone());
-                return self.save_note(on, text, Some(list));
+                return self.save_note(Section::Agents, Some(list));
             }
             Msg::RemoteOs(os) => p.remote_os = os,
             Msg::RemoteCodex(on) => p.remote_codex = on,
@@ -802,13 +988,6 @@ impl App {
                     p.rule.kinds.push(k);
                 }
             }
-            Msg::RuleQuery(q) => {
-                p.rule_found = match relay.clone() {
-                    Some(r) if q.trim().len() >= 2 => r.find_people(&q),
-                    _ => Vec::new(),
-                };
-                p.rule.query = q;
-            }
             Msg::RulePerson(who) => {
                 if !p.rule.people.iter().any(|w| w.user_id == who.user_id) {
                     p.rule.people.push(who);
@@ -816,49 +995,43 @@ impl App {
                 p.rule.query.clear();
                 p.rule_found.clear();
             }
-            Msg::RuleUnperson(i) if i < p.rule.people.len() => {
-                p.rule.people.remove(i);
-            }
-            Msg::RulePlace(PlaceChoice(place)) => {
+            Msg::RuleUnperson(id) => p.rule.people.retain(|w| w.user_id != id),
+            Msg::RulePlace(place) => {
                 if !p.rule.places.contains(&place) {
                     p.rule.places.push(place);
                 }
             }
-            Msg::RuleUnplace(i) if i < p.rule.places.len() => {
-                p.rule.places.remove(i);
-            }
-            Msg::RuleUnperson(_) | Msg::RuleUnplace(_) => {}
+            Msg::RuleUnplace(place) => p.rule.places.retain(|x| *x != place),
             Msg::AddRule => {
                 let Some(s) = p.snapshot.as_ref() else {
                     return Task::none();
                 };
+                let d = &p.rule;
                 let mut rules = s.watch.clone();
-                let d = std::mem::take(&mut p.rule);
-                p.rule_found.clear();
                 rules.rules.push(WatchRule {
                     label: d.label.trim().to_string(),
                     kinds: EventKind::ALL
                         .into_iter()
                         .filter(|k| d.kinds.contains(k))
                         .collect(),
-                    people: d.people,
-                    places: d.places,
+                    people: d.people.clone(),
+                    places: d.places.iter().map(|c| c.place.clone()).collect(),
                 });
-                return self.save_rules(rules);
+                return self.save_rules(Section::AddRule, rules);
             }
-            Msg::RemoveRule(i) => {
+            Msg::RemoveRule(rule) => {
                 let Some(s) = p.snapshot.as_ref() else {
                     return Task::none();
                 };
                 let mut rules = s.watch.clone();
-                if i < rules.rules.len() {
+                if let Some(i) = rules.rules.iter().position(|r| *r == rule) {
                     rules.rules.remove(i);
                 }
-                return self.save_rules(rules);
+                return self.save_rules(Section::Watch, rules);
             }
-            Msg::LogDays(v) if v.chars().all(|c| c.is_ascii_digit()) => p.log_days = v,
-            Msg::LogMb(v) if v.chars().all(|c| c.is_ascii_digit()) => p.log_mb = v,
-            Msg::LogDays(_) | Msg::LogMb(_) => {}
+            Msg::LogDays(v) | Msg::LogMb(v) if v.chars().any(|c| !c.is_ascii_digit()) => {}
+            Msg::LogDays(v) => (p.log_days, p.logs_dirty) = (v, true),
+            Msg::LogMb(v) => (p.log_mb, p.logs_dirty) = (v, true),
             Msg::SaveLogs => {
                 let days = p
                     .log_days
@@ -877,16 +1050,22 @@ impl App {
                     ));
                     return Task::none();
                 };
-                return self.relay_do(Section::Storage, move |r| {
+                return self.relay_do(Section::Logs, move |r| {
                     r.set_logs_config(LogsConfig { keep_days, max_mb })
-                        .map(|()| "Saved".into())
+                        .map(|()| "Saved. Applies within 10 minutes.".into())
                         .map_err(|e| format!("{e:#}"))
                 });
             }
+            Msg::ConfirmDeleteAudio(on) => p.confirm_delete_audio = on,
             Msg::DeleteAudio => {
+                p.confirm_delete_audio = false;
+                p.edits += 1;
+                // The folder shown: the Relay refuses if the setting changed since.
                 let (Some(relay), Some(folder)) = (
-                    relay.clone(),
-                    p.snapshot.as_ref().and_then(|s| s.audio_folder.clone()),
+                    relay,
+                    p.snapshot
+                        .as_ref()
+                        .and_then(|s| s.sizes.audio_folder.clone()),
                 ) else {
                     return Task::none();
                 };
@@ -906,28 +1085,44 @@ impl App {
                     |r| Msg::Done(Section::Storage, r).into(),
                 );
             }
-            Msg::ReportTitle(t) => p.report_title = t,
+            Msg::ReportTitle(t) => p.report_title = t.chars().take(REPORT_TITLE).collect(),
             Msg::ReportBody(action) => p.report_body.perform(action),
             Msg::ReportInclude(on) => {
                 p.report_include = on;
-                if on && p.report_log.is_none() {
-                    let Some(relay) = relay.clone() else {
+                p.report_log = None;
+                p.log_reads += 1;
+                if on {
+                    let Some(relay) = relay else {
                         return Task::none();
                     };
-                    return Task::perform(async move { relay.redacted_log().await }, |log| {
-                        Msg::ReportLog(log).into()
+                    let read = p.log_reads;
+                    return Task::perform(async move { relay.redacted_log().await }, move |log| {
+                        Msg::ReportLog(read, log).into()
                     });
                 }
             }
-            Msg::ReportLog(log) => p.report_log = Some(log),
+            Msg::ReportLog(read, log) => {
+                if read == p.log_reads && p.report_include {
+                    p.report_log = Some(log);
+                }
+            }
             Msg::Report => {
                 let title = p.report_title.clone();
                 let body = p.report_body.text();
+                // Exactly what was shown, and only with the switch on.
                 let log = if p.report_include {
                     p.report_log.clone().unwrap_or_default()
                 } else {
                     String::new()
                 };
+                if title.len() + body.len() > REPORT_TEXT {
+                    p.report_note = Some(("The description is too long.".into(), true));
+                    return Task::none();
+                }
+                if log.len() > REPORT_LOG {
+                    p.report_note = Some(("The log is too long.".into(), true));
+                    return Task::none();
+                }
                 return self.relay_do(Section::Report, move |_| {
                     kumo_relay::open_problem_report(&title, &body, &log)
                         .map(|()| {
@@ -938,16 +1133,33 @@ impl App {
                 });
             }
             Msg::Done(section, r) => {
+                if r.is_ok() {
+                    match section {
+                        Section::Draft => p.draft_dirty = false,
+                        Section::Note => p.note_text_dirty = false,
+                        Section::AddRule => {
+                            p.rule = RuleDraft::default();
+                            p.rule_found.clear();
+                        }
+                        Section::Logs => p.logs_dirty = false,
+                        _ => {}
+                    }
+                }
                 let n = note(r);
                 match section {
                     Section::Module => p.module_note = n,
-                    Section::Meetings => p.meetings_note = n,
+                    Section::Meetings | Section::Draft => p.meetings_note = n,
                     Section::List => p.list_note = n,
-                    Section::Agents => p.agents_note = n,
-                    Section::Watch => p.watch_note = n,
-                    Section::Storage => p.storage_note = n,
+                    Section::Agents | Section::Note => p.agents_note = n,
+                    Section::Watch | Section::AddRule => p.watch_note = n,
+                    Section::Storage | Section::Logs => p.storage_note = n,
                     Section::Report => p.report_note = n,
                 }
+                if matches!(section, Section::Storage | Section::Logs) {
+                    p.polls = 0;
+                }
+                // A poll that started while the action ran may predate its effect.
+                p.edits += 1;
                 return self.relay_poll();
             }
         }
@@ -1041,12 +1253,14 @@ pub fn demo() -> RelayPane {
         },
         places: vec![],
         logs: LogsConfig::default(),
-        log_bytes: 3_400_000,
-        audio: Some(AudioUsage {
-            bytes: 210_000_000,
-            meetings: 2,
-        }),
-        audio_folder: Some("/tmp".into()),
+        sizes: Sizes {
+            log_bytes: 3_400_000,
+            audio: Some(AudioUsage {
+                bytes: 210_000_000,
+                meetings: 2,
+            }),
+            audio_folder: Some("/tmp".into()),
+        },
     };
     let agent = |agent: &'static str, added: bool| AgentSetup {
         agent,
@@ -1092,6 +1306,7 @@ pub fn demo() -> RelayPane {
         snapshot: Some(snapshot),
         mcp: Some(Arc::new(mcp)),
         draft,
+        pairing: Pairing::Shown,
         demo: true,
         ..RelayPane::default()
     }
@@ -1107,7 +1322,7 @@ mod tests {
         let mut d = MeetingsDraft::of(&c);
         assert_eq!(d.apply(&c).unwrap(), c);
         d.quiet = "5".into();
-        assert_eq!(d.apply(&c), Err("the silence"));
+        assert_eq!(d.apply(&c), Err("the silence (10–3600 s)"));
         d.quiet = "60".into();
         d.audio_days = "30".into();
         assert_eq!(d.apply(&c).unwrap().audio_days, 30);

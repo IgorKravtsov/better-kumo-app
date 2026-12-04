@@ -264,7 +264,7 @@ impl App {
                     | Message::MuteParticipant(_)
             )
         {
-            m.map_card = None;
+            m.close_card();
         }
         crate::frame_trace::time(crate::frame_trace::Span::Update, || {
             let task = self.handle(message);
@@ -635,13 +635,16 @@ impl App {
                 subs.push(iced::time::every(crate::idle::CHECK_EVERY).map(|_| Message::IdleCheck));
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if m.settings_dialog.value() && self.relay_pane.tab == crate::relay_pane::Tab::Relay {
+            if self.focused
+                && m.settings_dialog.value()
+                && self.relay_pane.tab == crate::relay_pane::Tab::Relay
+            {
                 subs.push(
-                    iced::time::every(Duration::from_secs(2))
+                    iced::time::every(crate::relay_pane::poll_every())
                         .map(|_| Message::from(crate::relay_pane::Msg::Poll)),
                 );
             }
-            if m.card_hover.waiting() {
+            if m.card_waiting() {
                 subs.push(
                     iced::time::every(Duration::from_millis(100))
                         .map(|_| Message::Map(crate::ui::map::MapEvent::HoverTick)),

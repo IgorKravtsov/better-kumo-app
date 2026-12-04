@@ -2266,6 +2266,10 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                     .filter(|f| f.behavior == "soundEffect")?;
                 Some(Action::publish(MapEvent::FurnitureSettings(f.id.clone())).and_capture())
             }
+            mouse::Event::CursorLeft if state.hovered.is_some() => {
+                state.hovered = None;
+                Some(Action::publish(MapEvent::Hover(None)))
+            }
             mouse::Event::CursorMoved { .. } => {
                 let at = cursor.position_in(bounds);
                 if let (Some(from), Some(at)) = (state.pressed, at) {
@@ -2302,7 +2306,10 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 if furniture != state.hovered_furniture {
                     relight(&mut state.glows, furniture.as_deref(), now);
                 }
-                let person = (hovered != state.hovered).then(|| hovered.clone());
+                // Your own card does not open by itself; a click still shows it.
+                let me = self.map.me().map(|a| a.id.as_str());
+                let person = (hovered != state.hovered)
+                    .then(|| hovered.clone().filter(|id| Some(id.as_str()) != me));
                 if hovered != state.hovered
                     || door != state.hovered_door
                     || furniture != state.hovered_furniture

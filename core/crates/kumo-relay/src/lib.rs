@@ -70,6 +70,13 @@ fn config_literals(path: &Path) -> Vec<(String, String)> {
 /// `title` and `description` are what the person wrote on the form; `log` is the excerpt they
 /// looked at and chose to include, or empty. Fails when no browser opened; a log file that could
 /// not be written is only logged.
+fn meeting_target(meeting: MeetingEntry, folder: bool) -> PathBuf {
+    match meeting.transcript {
+        Some(transcript) if !folder => transcript,
+        _ => meeting.dir,
+    }
+}
+
 pub fn open_problem_report(title: &str, description: &str, log: &str) -> anyhow::Result<()> {
     let environment = format!(
         "- Computer: Better Kumo {} on {}",
@@ -628,6 +635,31 @@ impl Relay {
 
     pub fn meetings_folder(&self) -> Option<PathBuf> {
         self.meetings.as_ref().map(|m| m.folder())
+    }
+
+    /// Opens the meetings folder in the file manager, making it first. Blocks: the folder can be
+    /// on a network drive that stalls.
+    pub fn open_meetings_folder(&self) -> anyhow::Result<()> {
+        let folder = self
+            .meetings_folder()
+            .context("meetings need the Kumospace app or Kumo")?;
+        std::fs::create_dir_all(&folder)
+            .with_context(|| format!("cannot create {}", folder.display()))?;
+        // The folder setting takes any path: never open a file that sits there.
+        anyhow::ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+        open::that_detached(&folder).with_context(|| format!("cannot open {}", folder.display()))
+    }
+
+    /// Opens a listed meeting's transcript, or its folder (`folder`, or no transcript yet). Only
+    /// meetings in the list can be named, so no other path is ever opened.
+    pub fn open_meeting(&self, name: &str, folder: bool) -> anyhow::Result<()> {
+        let meeting = self
+            .meeting_list()?
+            .into_iter()
+            .find(|m| m.name == name)
+            .with_context(|| format!("no meeting named \"{name}\""))?;
+        let path = meeting_target(meeting, folder);
+        open::that_detached(&path).with_context(|| format!("cannot open {}", path.display()))
     }
 
     pub fn meetings_config(&self) -> Option<MeetingsConfig> {

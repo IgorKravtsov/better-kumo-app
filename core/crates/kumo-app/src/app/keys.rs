@@ -78,7 +78,7 @@ impl App {
                     m.shown = None;
                     m.shortcuts_open = false;
                     m.gallery = false;
-                    m.map_card = None;
+                    m.close_card();
                     m.close_menus(Instant::now());
                     return Task::none();
                 }
@@ -87,7 +87,7 @@ impl App {
                 {
                     m.follow_me = true;
                     m.walk_target = None;
-                    m.map_card = None;
+                    m.close_card();
                     self.backend.send(ClientOp::Command(Command::walk(d, true)));
                 }
             }

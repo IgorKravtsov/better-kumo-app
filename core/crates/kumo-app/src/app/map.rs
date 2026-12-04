@@ -23,6 +23,7 @@ impl App {
                     anchor,
                     size,
                 } => {
+                    m.card_hover.on = None;
                     m.map_view.set(size);
                     let me = m
                         .follow_me
@@ -37,6 +38,8 @@ impl App {
                     m.redraw_map();
                 }
                 MapEvent::Pan(delta) => {
+                    // What was under the pointer moves away: no card opens for it.
+                    m.card_hover.on = None;
                     m.follow_me = false;
                     m.still = None;
                     let (camera, goal) = panned(m.camera, m.camera_goal, delta);
@@ -52,7 +55,7 @@ impl App {
                             m.walk_sent = Some(Instant::now());
                         }
                         m.walk_target = Some((p, Instant::now()));
-                        m.map_card = None;
+                        m.close_card();
                     }
                 }
                 MapEvent::Door { zone, wall } => {
@@ -76,6 +79,7 @@ impl App {
                     } else {
                         m.map_card = (m.map_card.as_ref() != Some(&id)).then_some(id);
                         h.opened = false;
+                        h.over_card = false;
                     }
                     h.left = None;
                 }
@@ -114,9 +118,11 @@ impl App {
                         && now.saturating_duration_since(*since) >= CardHover::REST
                         && m.map_card.as_ref() != Some(id)
                         && (m.map_card.is_none() || h.opened)
+                        && !m.settings_dialog.value()
                     {
                         m.map_card = Some(id.clone());
                         h.opened = true;
+                        h.over_card = false;
                         h.left = None;
                     }
                     if let Some(left) = h.left
@@ -130,7 +136,7 @@ impl App {
                         }
                     }
                 }
-                MapEvent::Blank => m.map_card = None,
+                MapEvent::Blank => m.close_card(),
                 MapEvent::ViewScreen(key) => {
                     return self.update(crate::present::Msg::View(key).into());
                 }

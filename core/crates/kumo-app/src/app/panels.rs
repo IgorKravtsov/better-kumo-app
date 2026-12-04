@@ -62,10 +62,20 @@ impl App {
                 } else {
                     Task::none()
                 };
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.relay_pane.tab == crate::relay_pane::Tab::Relay {
+                    return Task::batch([
+                        self.check_better_kumo(),
+                        devices,
+                        self.relay_tab_shown(),
+                    ]);
+                }
                 return Task::batch([self.check_better_kumo(), devices]);
             }
             Message::CloseSettings => {
                 m.settings_dialog.go_mut(false, Instant::now());
+                #[cfg(not(target_arch = "wasm32"))]
+                self.relay_pane.closed();
                 // Closing the dialog drops an unsaved theme and puts the chosen one back.
                 if self.theme_editor.take().is_some() {
                     crate::theme::set_tokens(crate::themes::resolve(

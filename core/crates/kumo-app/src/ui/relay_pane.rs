@@ -9,7 +9,8 @@ use iced::{Alignment, Element, Font, Length};
 
 use crate::app::{App, Message};
 use crate::relay_pane::{
-    Choice, LANGUAGES, MODELS, Msg, Note, Os, PlaceChoice, RelayPane, Snapshot, describe, kind_name,
+    Choice, LANGUAGES, MODELS, Msg, Note, Os, Pairing, PlaceChoice, RelayPane, Search, Snapshot,
+    describe, kind_name, watch_prompt, who_name,
 };
 use crate::theme::{self, t};
 use crate::ui::motion;
@@ -77,17 +78,17 @@ fn number<'a>(
     )
 }
 
-/// A command to run, with Copy.
-fn command<'a>(p: &'a RelayPane, cmd: &'a str) -> Element<'a, Message> {
-    let copied = p.copied.as_deref() == Some(cmd);
+fn command<'a>(p: &'a RelayPane, cmd: impl Into<String>) -> Element<'a, Message> {
+    let cmd: String = cmd.into();
+    let copied = p.copied.as_ref() == Some(&cmd);
     container(
         row![
-            text(cmd)
+            text(cmd.clone())
                 .size(theme::TEXT_SM)
                 .font(Font::MONOSPACE)
                 .width(Length::Fill),
             small_button(if copied { "Copied" } else { "Copy" }, theme::outline)
-                .on_press(msg(Msg::Copy(cmd.to_string()))),
+                .on_press(msg(Msg::Copy(cmd))),
         ]
         .spacing(10)
         .align_y(Alignment::Center),
@@ -105,10 +106,10 @@ fn block<'a>(items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
         .into()
 }
 
-/// The status row Settings had: running, phones, chat.
 fn status(app: &App) -> Element<'_, Message> {
     let b = &app.backend.bundled;
-    let (state, detail) = match (b.status(), b.error()) {
+    let running = b.status();
+    let (state, detail) = match (&running, b.error()) {
         (Some(st), _) => (
             "Running in Kumo".to_string(),
             format!(
@@ -139,7 +140,7 @@ fn status(app: &App) -> Element<'_, Message> {
         },
         Space::new().width(0),
     )];
-    if app.better_kumo_running && b.status().is_none() {
+    if app.better_kumo_running && running.is_none() {
         rows.push(setting_row(
             "Better Kumo",
             "The tray app is running and holds the phone connection.",
@@ -154,7 +155,6 @@ fn status(app: &App) -> Element<'_, Message> {
 }
 
 fn phones<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
-    let seen = s.phone_seen || s.phones > 0;
     let title = if s.phone_seen {
         "A phone has reached Kumo"
     } else if s.phones > 0 {
@@ -162,44 +162,46 @@ fn phones<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     } else {
         "Waiting for a phone…"
     };
-    let sub = if !s.codes.is_empty() {
-        if s.codes.iter().any(|c| c.label == "Tailscale") {
-            "Tailscale works anywhere; Same Wi-Fi only on this network."
-        } else {
-            "Without Tailscale the phone reaches this computer only on this Wi-Fi."
+    let shown = p.pairing == Pairing::Shown && !s.codes.is_empty();
+    let sub = match p.pairing {
+        Pairing::Hidden => {
+            "The codes hold this computer's secret: show them only when no one else sees your \
+             screen. Until the first phone pairs, Kumo answers only this computer."
         }
-    } else if !p.pairing_opened {
-        "Until the first phone pairs, Kumo answers only this computer; the codes let phones on \
-         your networks reach it."
-    } else if s.addresses == 0 {
-        "This computer isn't on a network a phone can reach. Connect it to Wi-Fi or turn on \
-         Tailscale, then try again."
-    } else {
-        "Kumo could not listen on this computer's network addresses; another program may use \
-         its port. The log names the address."
+        Pairing::Opening => "Opening Kumo to your networks…",
+        Pairing::Shown if shown => {
+            if s.codes.iter().any(|c| c.label == "Tailscale") {
+                "Tailscale works anywhere; Same Wi-Fi only on this network."
+            } else {
+                "Without Tailscale the phone reaches this computer only on this Wi-Fi."
+            }
+        }
+        Pairing::Shown if s.addresses == 0 => {
+            "This computer isn't on a network a phone can reach. Connect it to Wi-Fi or turn on \
+             Tailscale, then try again."
+        }
+        Pairing::Shown => {
+            "Kumo could not listen on this computer's network addresses; another program may use \
+             its port. The log names the address."
+        }
     };
-    let mut rows = vec![setting_row(
-        title,
-        sub,
-        if s.codes.is_empty() {
-            Element::from(
-                small_button(
-                    if p.pairing_opened {
-                        "Try again"
-                    } else {
-                        "Show the pairing codes"
-                    },
-                    theme::primary,
-                )
-                .on_press(msg(Msg::StartPairing)),
-            )
-        } else if seen {
-            muted("✓").into()
+    let control: Element<'a, Message> = match p.pairing {
+        Pairing::Hidden => small_button("Show the pairing codes", theme::primary)
+            .on_press(msg(Msg::StartPairing))
+            .into(),
+        Pairing::Opening => small_button("Show the pairing codes", theme::primary).into(),
+        Pairing::Shown if !shown => small_button("Try again", theme::primary)
+            .on_press(msg(Msg::StartPairing))
+            .into(),
+        Pairing::Shown => muted(if s.phone_seen || s.phones > 0 {
+            "✓"
         } else {
-            Space::new().width(0).into()
-        },
-    )];
-    if !s.codes.is_empty() {
+            ""
+        })
+        .into(),
+    };
+    let mut rows = vec![setting_row(title, sub, control)];
+    if shown {
         let codes = row(s.codes.iter().map(|c| {
             let copied = p.copied.as_deref() == Some(c.link.as_str());
             column![
@@ -311,16 +313,20 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     .on_press_maybe(ready.then(|| msg(Msg::Record)));
     let mut rows = vec![
         setting_row("Recording", m.summary.as_str(), record),
-        switch(
+        setting_row(
             "Start recording automatically",
             "When the same people stay in earshot. A recording started by hand runs until you \
              stop it.",
-            c.auto_start,
-            Msg::AutoStart,
+            if ready {
+                motion::switch(c.auto_start).on_toggle(|v| msg(Msg::AutoStart(v)))
+            } else {
+                motion::switch(c.auto_start)
+            },
         ),
         number(
             "Start when the same people stay for",
-            "Someone walking past is never recorded.",
+            "These four apply only to recordings that start automatically. Someone walking \
+             past is never recorded.",
             &d.settle,
             "s",
             Msg::Settle,
@@ -339,7 +345,7 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             "A fixed language is more accurate than Automatic.",
             pick_list(
                 LANGUAGES,
-                LANGUAGES.iter().find(|l| l.0 == c.language).cloned(),
+                LANGUAGES.iter().find(|l| l.0 == d.language).cloned(),
                 |l: Choice| msg(Msg::Language(l)),
             )
             .text_size(theme::TEXT)
@@ -351,7 +357,7 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             "A larger model is more accurate and slower. Changing it downloads the new one.",
             pick_list(
                 MODELS,
-                MODELS.iter().find(|l| l.0 == c.model).cloned(),
+                MODELS.iter().find(|l| l.0 == d.model).cloned(),
                 |l: Choice| msg(Msg::Model(l)),
             )
             .text_size(theme::TEXT)
@@ -395,6 +401,8 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             },
             row![
                 small_button("Choose…", theme::outline).on_press(msg(Msg::ChooseFolder)),
+                small_button("Default", theme::outline)
+                    .on_press_maybe(c.folder.is_some().then(|| msg(Msg::DefaultFolder))),
                 small_button("Open", theme::outline).on_press(msg(Msg::OpenFolder)),
             ]
             .spacing(6),
@@ -613,22 +621,12 @@ fn agents<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
 fn ai_note<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     let n = &s.ai_note;
     let mut exclude = row![].spacing(6);
-    for (i, w) in n.exclude.iter().enumerate() {
+    for w in &n.exclude {
         exclude = exclude.push(
-            button(
-                text(format!(
-                    "{}  ×",
-                    if w.name.is_empty() {
-                        &w.user_id
-                    } else {
-                        &w.name
-                    }
-                ))
-                .size(theme::TEXT_SM),
-            )
-            .padding([3, 10])
-            .style(theme::outline)
-            .on_press(msg(Msg::Unexclude(i))),
+            button(text(format!("{}  ×", who_name(w))).size(theme::TEXT_SM))
+                .padding([3, 10])
+                .style(theme::outline)
+                .on_press(msg(Msg::Unexclude(w.user_id.clone()))),
         );
     }
     let found = column(p.note_found.iter().take(6).map(|w| {
@@ -675,7 +673,7 @@ fn ai_note<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                 .into(),
                 exclude.wrap().into(),
                 text_input("Add a person: type a name", &p.note_query)
-                    .on_input(|v| msg(Msg::NoteQuery(v)))
+                    .on_input(|v| msg(Msg::Query(Search::Note, v)))
                     .size(theme::TEXT)
                     .padding([5, 8])
                     .style(theme::input)
@@ -837,7 +835,7 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
 
 fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     let mut rows: Vec<Element<'a, Message>> = Vec::new();
-    for (i, rule) in s.watch.rules.iter().enumerate() {
+    for rule in &s.watch.rules {
         rows.push(setting_row(
             if rule.label.trim().is_empty() {
                 "Rule"
@@ -845,7 +843,8 @@ fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                 rule.label.as_str()
             },
             describe(rule),
-            small_button("Remove", theme::ghost_danger).on_press(msg(Msg::RemoveRule(i))),
+            small_button("Remove", theme::ghost_danger)
+                .on_press(msg(Msg::RemoveRule(rule.clone()))),
         ));
     }
     let d = &p.rule;
@@ -859,17 +858,27 @@ fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     }))
     .spacing(12)
     .wrap();
-    let chips = |names: Vec<String>, remove: fn(usize) -> Msg| {
-        row(names.into_iter().enumerate().map(move |(i, n)| {
-            button(text(format!("{n}  ×")).size(theme::TEXT_SM))
-                .padding([3, 10])
-                .style(theme::outline)
-                .on_press(msg(remove(i)))
-                .into()
-        }))
-        .spacing(6)
-        .wrap()
+    let chip = |name: String, remove: Msg| -> Element<'a, Message> {
+        button(text(format!("{name}  ×")).size(theme::TEXT_SM))
+            .padding([3, 10])
+            .style(theme::outline)
+            .on_press(msg(remove))
+            .into()
     };
+    let people = row(d.people.iter().map(|w| {
+        chip(
+            who_name(w).to_string(),
+            Msg::RuleUnperson(w.user_id.clone()),
+        )
+    }))
+    .spacing(6)
+    .wrap();
+    let places = row(d
+        .places
+        .iter()
+        .map(|pl| chip(pl.to_string(), Msg::RuleUnplace(pl.clone()))))
+    .spacing(6)
+    .wrap();
     let found = column(p.rule_found.iter().take(6).map(|w| {
         button(text(&w.name).size(theme::TEXT))
             .width(Length::Fill)
@@ -878,7 +887,18 @@ fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             .on_press(msg(Msg::RulePerson(w.clone())))
             .into()
     }));
-    let places: Vec<PlaceChoice> = s.places.iter().cloned().map(PlaceChoice).collect();
+    let place_pick: Element<'a, Message> = if s.places.is_empty() {
+        muted("Floors and rooms show here once Kumo is in the office.").into()
+    } else {
+        pick_list(s.places.as_slice(), None::<PlaceChoice>, |pl| {
+            msg(Msg::RulePlace(pl))
+        })
+        .placeholder("Add a floor or room")
+        .text_size(theme::TEXT)
+        .style(theme::pick)
+        .menu_style(theme::pick_menu)
+        .into()
+    };
     rows.push(block(vec![
         label("New rule").font(theme::SEMIBOLD).into(),
         text_input("Name, e.g. \u{201c}Amy writes\u{201d}", &d.label)
@@ -890,48 +910,30 @@ fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         muted("What (none ticked: anything)").into(),
         kinds.into(),
         muted("From (nobody: anyone)").into(),
-        chips(
-            d.people
-                .iter()
-                .map(|w| {
-                    if w.name.is_empty() {
-                        w.user_id.clone()
-                    } else {
-                        w.name.clone()
-                    }
-                })
-                .collect(),
-            Msg::RuleUnperson,
-        )
-        .into(),
+        people.into(),
         text_input("Add a person: type a name", &d.query)
-            .on_input(|v| msg(Msg::RuleQuery(v)))
+            .on_input(|v| msg(Msg::Query(Search::Rule, v)))
             .size(theme::TEXT)
             .padding([5, 8])
             .style(theme::input)
             .into(),
         found.into(),
         muted("Where (none: anywhere)").into(),
-        chips(
-            d.places
-                .iter()
-                .map(|pl| PlaceChoice(pl.clone()).to_string())
-                .collect(),
-            Msg::RuleUnplace,
-        )
-        .into(),
-        pick_list(places, None::<PlaceChoice>, |pl| msg(Msg::RulePlace(pl)))
-            .placeholder("Add a floor or room")
-            .text_size(theme::TEXT)
-            .style(theme::pick)
-            .menu_style(theme::pick_menu)
-            .into(),
+        places.into(),
+        place_pick,
         row![
             Space::new().width(Length::Fill),
             small_button("Add rule", theme::primary).on_press(msg(Msg::AddRule)),
         ]
         .into(),
     ]));
+    if let Some(setup) = &p.mcp {
+        rows.push(block(vec![
+            label("Tell your agent").font(theme::SEMIBOLD).into(),
+            muted("Paste this to an agent so it watches with these rules:").into(),
+            command(p, watch_prompt(&setup.watch)),
+        ]));
+    }
     rows.extend(note_line(&p.watch_note));
     section(
         "Saved watch rules",
@@ -967,12 +969,10 @@ fn storage<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         .spacing(6)
         .align_y(Alignment::Center)
     };
-    let changed =
-        p.log_days != s.logs.keep_days.to_string() || p.log_mb != s.logs.max_mb.to_string();
     let mut rows = vec![
         setting_row(
             "Keep the log for",
-            format!("The log takes {} now.", size(s.log_bytes)),
+            format!("The log takes {} now.", size(s.sizes.log_bytes)),
             field(&p.log_days, "days", Msg::LogDays),
         ),
         setting_row(
@@ -981,7 +981,7 @@ fn storage<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             field(&p.log_mb, "MB", Msg::LogMb),
         ),
     ];
-    if changed {
+    if p.logs_dirty {
         rows.push(
             container(row![
                 Space::new().width(Length::Fill),
@@ -991,17 +991,36 @@ fn storage<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             .into(),
         );
     }
-    if let Some(a) = &s.audio {
+    if let Some(a) = &s.sizes.audio {
+        let folder = s.sizes.audio_folder.as_deref().unwrap_or("");
+        let control: Element<'a, Message> = if p.confirm_delete_audio {
+            row![
+                small_button("Cancel", theme::ghost).on_press(msg(Msg::ConfirmDeleteAudio(false))),
+                small_button("Delete", theme::ghost_danger).on_press(msg(Msg::DeleteAudio)),
+            ]
+            .spacing(6)
+            .into()
+        } else {
+            small_button("Delete audio", theme::ghost_danger)
+                .on_press_maybe((a.meetings > 0).then(|| msg(Msg::ConfirmDeleteAudio(true))))
+                .into()
+        };
         rows.push(setting_row(
             "Meeting audio",
-            format!(
-                "{} in {} meeting{}.",
-                size(a.bytes),
-                a.meetings,
-                if a.meetings == 1 { "" } else { "s" }
-            ),
-            small_button("Delete audio", theme::ghost_danger)
-                .on_press_maybe((a.meetings > 0).then(|| msg(Msg::DeleteAudio))),
+            if p.confirm_delete_audio {
+                format!(
+                    "Delete the audio of every transcribed meeting in {folder}? The transcripts \
+                     stay. This cannot be undone."
+                )
+            } else {
+                format!(
+                    "{} in {} meeting{}.",
+                    size(a.bytes),
+                    a.meetings,
+                    if a.meetings == 1 { "" } else { "s" }
+                )
+            },
+            control,
         ));
     }
     rows.extend(note_line(&p.storage_note));
@@ -1069,7 +1088,6 @@ fn report(p: &RelayPane) -> Element<'_, Message> {
     )
 }
 
-/// The tab's sections.
 pub fn sections(app: &App) -> Vec<Element<'_, Message>> {
     let p = &app.relay_pane;
     let mut out = vec![status(app)];

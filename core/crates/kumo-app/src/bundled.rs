@@ -93,6 +93,11 @@ impl Bundled {
             + 1
     }
 
+    /// Which run is current: a new one (another space or account) has a new number.
+    pub fn run(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn current(&self, generation: u64) -> bool {
         self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation
     }
