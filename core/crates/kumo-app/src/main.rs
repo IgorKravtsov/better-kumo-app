@@ -101,6 +101,17 @@ fn main() -> iced::Result {
     run()
 }
 
+fn ui_scale() -> f32 {
+    static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SCALE.get_or_init(|| {
+        std::env::var("KUMO_UI_SCALE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .filter(|s: &f32| *s > 0.1)
+            .unwrap_or(1.0)
+    })
+}
+
 fn run() -> iced::Result {
     // A daemon: the main window, and the call's pop-out window beside it.
     let mut app = iced::daemon(app::App::boot, app::App::update, app::App::view);
@@ -111,6 +122,9 @@ fn run() -> iced::Result {
         .subscription(app::App::subscription)
         .theme(|_: &app::App, _| theme::theme())
         .default_font(theme::FONT)
+        // `KUMO_UI_SCALE=0.5` on a Retina screen draws as a display without Retina scaling
+        // does, for checking how small text looks there.
+        .scale_factor(|_: &app::App, _| ui_scale())
         // MSAA costs a 4×-sampled window-sized buffer (~100 MB on a retina screen); avatars and
         // their rings are images with soft edges instead.
         .antialiasing(false)

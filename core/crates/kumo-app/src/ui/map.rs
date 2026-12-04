@@ -501,7 +501,13 @@ pub fn draw_rounded_image(
 
 /// Half-pixel steps: every new size is rasterised glyph by glyph, which held zooms to 60 fps.
 fn text_size(px: f32) -> iced::Pixels {
-    ((px * 2.0).round() / 2.0).into()
+    // Small text in whole pixels: on a display without Retina scaling a half-pixel size
+    // blurs every glyph.
+    if px < 14.0 {
+        px.round().into()
+    } else {
+        ((px * 2.0).round() / 2.0).into()
+    }
 }
 
 /// An avatar's side on screen at `zoom`.
@@ -1768,9 +1774,10 @@ pub fn name_plate(
 
 /// The narrowest a plate gets when zoomed far out, where the avatar is tiny but the name
 /// should still be readable.
-const MIN_PLATE_WIDTH: f32 = 96.0;
+/// Far out a plate widens past its avatar so a name fits in full.
+const MIN_PLATE_WIDTH: f32 = 140.0;
 /// Far out a name stays this big: smaller, unhinted glyphs break up into grey specks.
-const MIN_PLATE_FONT: f32 = 10.0;
+const MIN_PLATE_FONT: f32 = 12.0;
 /// Under this a name is drawn a weight heavier, so its thin strokes keep whole pixels.
 const SMALL_PLATE_FONT: f32 = 12.0;
 
@@ -1811,7 +1818,7 @@ pub fn plate_layout(
     let s = d / AVATAR_SIZE;
     let max_w = (d * 1.5).max(MIN_PLATE_WIDTH);
     let dot = if muted { (24.0 * s).max(10.0) } else { 0.0 };
-    let side = 24.0 * s;
+    let side = (24.0 * s).max(10.0);
     let pad = side + dot;
     let chars = name.chars().count().max(1) as f32;
     // Inter averages about 0.56 em per character in names; a long name gets a smaller font
@@ -2718,11 +2725,12 @@ mod tests {
     }
 
     #[test]
-    fn floor_text_sizes_go_in_half_pixels() {
+    fn small_floor_text_goes_in_whole_pixels_and_larger_in_half_pixels() {
         assert_eq!(text_size(11.0), iced::Pixels(11.0));
-        assert_eq!(text_size(11.2), iced::Pixels(11.0));
-        assert_eq!(text_size(11.3), iced::Pixels(11.5));
-        assert_eq!(text_size(11.8), iced::Pixels(12.0));
+        assert_eq!(text_size(11.3), iced::Pixels(11.0));
+        assert_eq!(text_size(11.6), iced::Pixels(12.0));
+        assert_eq!(text_size(16.2), iced::Pixels(16.0));
+        assert_eq!(text_size(16.3), iced::Pixels(16.5));
     }
 
     #[test]
