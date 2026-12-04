@@ -297,10 +297,59 @@ async fn settings_page(
     axum::response::Html<&'static str>,
 )> {
     local_page(&peer, &headers, "/settings")?;
-    Ok((
-        NO_FRAMES,
-        axum::response::Html(include_str!("settings.html")),
-    ))
+    Ok((NO_FRAMES, axum::response::Html(settings_html())))
+}
+
+/// The Settings page as the app this Relay runs in names itself: Kumo runs it inside itself and
+/// has its own settings, Better Kumo's tray menu has the rest. The iPhone app stays Better Kumo.
+fn settings_html() -> &'static str {
+    static PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        page_for(
+            include_str!("settings.html"),
+            crate::mcp_setup::runs_in_kumo(),
+        )
+    });
+    &PAGE
+}
+
+/// Where Kumo's page says more than its name in place of Better Kumo's.
+const IN_KUMO: [(&str, &str); 5] = [
+    (
+        "<h2>Meetings need the Kumospace desktop app</h2>",
+        "<h2>Meetings need Kumo in the office</h2>",
+    ),
+    (
+        "Recordings need the Kumospace desktop app on this computer.",
+        "Recordings need Kumo in the office.",
+    ),
+    (
+        "The Kumospace status and the setup guide are in Better Kumo's Settings window: its menu → <b>Settings…</b>",
+        "Start at login and updates are in Kumo itself: <b>Settings</b> → <b>This computer</b>.",
+    ),
+    (
+        "Needs Better Kumo installed there; the command uses the kumo-mcp inside the app (installed with Homebrew, plain <code>kumo-mcp</code> works too).",
+        "Needs Kumo installed there; the command uses the kumo-mcp inside the app.",
+    ),
+    (
+        "the APT package puts kumo-mcp on the PATH; from the tarball, use the kumo-mcp next to better-kumo.",
+        "the APT package puts kumo-mcp in <code>/usr/lib/kumo</code>; from the tarball, use the kumo-mcp next to kumo.",
+    ),
+];
+
+/// The iPhone app is Better Kumo whichever desktop app runs the Relay.
+const PHONE_APP: &str = "on iPhone in Better Kumo";
+
+fn page_for(html: &str, kumo: bool) -> String {
+    if !kumo {
+        return html.to_owned();
+    }
+    let page = IN_KUMO.iter().fold(html.to_owned(), |page, (from, to)| {
+        page.replacen(from, to, 1)
+    });
+    page.split(PHONE_APP)
+        .map(|part| part.replace("Better Kumo", "Kumo"))
+        .collect::<Vec<_>>()
+        .join(PHONE_APP)
 }
 
 #[derive(serde::Serialize)]
@@ -633,7 +682,7 @@ async fn open_meetings_folder(
     local_call(&peer, &headers, s.config.port())?;
     let folder = s.relay.meetings_folder().ok_or((
         StatusCode::CONFLICT,
-        "meetings need the Kumospace desktop app".into(),
+        "meetings need the Kumospace app or Kumo".into(),
     ))?;
     // The folder can be on a network drive that stalls.
     tokio::task::spawn_blocking(move || {
@@ -1413,6 +1462,7 @@ async fn desktop_status(
     let change = UserStatusChange {
         availability: request.availability,
         message,
+        set_by: None,
     };
     send_then_state(&d, ClientOp::SetUserStatus(change)).await
 }
@@ -1560,6 +1610,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn inside_kumo_the_settings_page_names_kumo() {
+        let html = include_str!("settings.html");
+        for (from, _) in super::IN_KUMO {
+            assert!(html.contains(from), "no longer on the page: {from}");
+        }
+        assert_eq!(super::page_for(html, false), html);
+        let kumo = super::page_for(html, true);
+        assert!(kumo.contains("<title>Kumo settings</title>"));
+        assert!(kumo.contains(r"%LOCALAPPDATA%\Programs\Kumo</code>"));
+        // Only the phone app is still Better Kumo.
+        assert_eq!(kumo.matches("Better Kumo").count(), 1);
+        assert!(kumo.contains(super::PHONE_APP));
+    }
 
     fn bearer(token: Option<&str>) -> HeaderMap {
         let mut headers = HeaderMap::new();

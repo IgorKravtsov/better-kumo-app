@@ -1,8 +1,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
-use tokio::runtime::Handle;
+use crate::platform::{Runtime, Task, spawn_on};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
 
 use super::machine::{CallMachine, Effect, Input};
 use super::ports::{CallPorts, MediaSink};
@@ -10,7 +9,7 @@ use super::types::{CallSource, CallView};
 
 pub struct CallSession {
     driver: Arc<Driver>,
-    pump: JoinHandle<()>,
+    pump: Task,
 }
 
 struct Driver {
@@ -19,11 +18,11 @@ struct Driver {
     view: Mutex<CallView>,
     ports: CallPorts,
     inputs: mpsc::UnboundedSender<Input>,
-    runtime: Handle,
+    runtime: Runtime,
 }
 
 impl CallSession {
-    pub fn start(source: CallSource, ports: CallPorts, runtime: Handle) -> Self {
+    pub fn start(source: CallSource, ports: CallPorts, runtime: Runtime) -> Self {
         let (inputs, rx) = mpsc::unbounded_channel();
         let driver = Arc::new(Driver {
             source,
@@ -33,7 +32,7 @@ impl CallSession {
             inputs,
             runtime: runtime.clone(),
         });
-        let pump = runtime.spawn(pump(Arc::downgrade(&driver), rx));
+        let pump = spawn_on(&runtime, pump(Arc::downgrade(&driver), rx));
         driver.start();
         if source == CallSource::Office {
             driver.office_changed();
@@ -170,16 +169,19 @@ impl Driver {
             }
             Effect::Schedule { after, timer } => {
                 self.reply(async move {
-                    tokio::time::sleep(after).await;
+                    crate::platform::time::sleep(after).await;
                     Some(Input::Timer(timer))
                 });
             }
         }
     }
 
-    fn reply(&self, work: impl Future<Output = Option<Input>> + Send + 'static) {
+    fn reply(
+        &self,
+        work: impl Future<Output = Option<Input>> + crate::platform::MaybeSend + 'static,
+    ) {
         let inputs = self.inputs.clone();
-        self.runtime.spawn(async move {
+        spawn_on(&self.runtime, async move {
             if let Some(input) = work.await {
                 let _ = inputs.send(input);
             }

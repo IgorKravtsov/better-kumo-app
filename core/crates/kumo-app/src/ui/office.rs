@@ -1,0 +1,1819 @@
+//! The Office: the Floor full-bleed with the official app's controls floating over it — the
+//! call dock at the bottom centre, Chat at the bottom left, view controls down the top right —
+//! drawn in T3 Code's style, and a people panel that slides in from the right.
+
+use std::collections::BTreeMap;
+use web_time::Instant;
+
+use iced::widget::{
+    Canvas, Space, button, column, container, float, mouse_area, opaque, row, scrollable, stack,
+    text, text_input, tooltip,
+};
+use iced::{Alignment, Color, Element, Length, Padding, Vector, alignment, color};
+use kumo_core::calendar::MeetingTarget;
+use kumo_core::space::{Person, SessionChat};
+use kumo_core::ws::AccessDecision;
+
+use crate::anim;
+use crate::app::{
+    Anchor, App, Main, MapMenu, Message, PasswordPrompt, Prompt, PromptChoice, PromptKind,
+    SettingKey, SideTab,
+};
+use crate::icons::{Icon, icon};
+use crate::theme::{self, t};
+use crate::ui::map::{FloorView, Layer, MapEvent};
+use crate::ui::minimap::{self, MiniMap};
+use crate::ui::sidebar::{search_field, status_menu};
+use crate::ui::widgets::{avatar_with_status, badge, clock, dot, label, muted, subtle, tip, vline};
+
+/// Narrower maps get an icon-only dock.
+const COMPACT_BELOW: f32 = 860.0;
+
+/// Where the dock may start: right of the Chat button (14 margin, 70 card, 8 gap).
+const CHAT_BUTTON_EDGE: f32 = 92.0;
+
+/// The dock's height: icons only, or icons over labels.
+fn dock_height(compact: bool) -> f32 {
+    if compact { 46.0 } else { 62.0 }
+}
+
+/// How many of Present, Record, Gallery and Pop-out fit in the dock beside the Chat button;
+/// the first six items always show. Below the compact width each item is 40 wide.
+fn dock_extras(compact: bool, width: f32) -> usize {
+    if !compact {
+        return 4;
+    }
+    let room = width - CHAT_BUTTON_EDGE - 14.0;
+    let base = 6.0 + 6.0 * 40.0 + 5.0 * 2.0;
+    (((room - base) / 42.0).floor().max(0.0) as usize).min(4)
+}
+
+pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    let t = anim::progress(&m.people_panel, Instant::now());
+    let map =
+        iced::widget::responsive(move |size| map_view(app, m, size.width < COMPACT_BELOW, size));
+    let mut body = row![map].height(Length::Fill);
+    if t > 0.001 {
+        body = body.push(
+            container(row![vline(), panel(app, m)])
+                .width(theme::PANEL_WIDTH * t)
+                .height(Length::Fill)
+                .clip(true),
+        );
+    }
+    body.into()
+}
+
+/// A square button of the right-hand column (the official app's 32 px view controls).
+fn view_button<'a>(
+    glyph: Icon,
+    msg: Option<Message>,
+    hint: &'a str,
+    selected: bool,
+) -> Element<'a, Message> {
+    view_button_tip(glyph, msg, hint, selected, tooltip::Position::Left)
+}
+
+fn view_button_tip<'a>(
+    glyph: Icon,
+    msg: Option<Message>,
+    hint: &'a str,
+    selected: bool,
+    position: tooltip::Position,
+) -> Element<'a, Message> {
+    let color = if msg.is_some() {
+        t().foreground
+    } else {
+        t().subtle
+    };
+    tip(
+        button(
+            container(icon(glyph, 16.0, color))
+                .center_x(32)
+                .center_y(32),
+        )
+        .padding(0)
+        .style(theme::floating_button(selected))
+        .on_press_maybe(msg),
+        hint,
+        position,
+    )
+}
+
+fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
+    container(content).padding(3).style(theme::floating)
+}
+
+/// A dock item: an icon over a label, like the official app's call bar.
+#[allow(clippy::too_many_arguments)]
+/// Why a call button does nothing yet, or `None` when it works.
+pub(super) fn call_hint(app: &App) -> Option<&'static str> {
+    use kumo_core::call::CallPhase;
+    if !crate::calls::AVAILABLE {
+        return Some("This build of Kumo has no calls");
+    }
+    if !app.settings.join_calls {
+        return Some("Turn on calls in Settings → Calls");
+    }
+    match app.call.phase {
+        CallPhase::Joined => None,
+        CallPhase::Failed { .. } => Some("The call failed; it tries again"),
+        _ => Some("Joining the call…"),
+    }
+}
+
+pub(super) fn mic_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+    let hint = call_hint(app);
+    let on = hint.is_none() && app.call.mic_on;
+    dock_item(
+        if on { Icon::Mic } else { Icon::MicOff },
+        "Mic",
+        if on { t().foreground } else { t().destructive },
+        hint.is_none().then_some(Message::ToggleMic),
+        false,
+        hint,
+        compact,
+    )
+}
+
+/// The web client's "Sound" (`deafenSelf`): you hear nobody while it is off.
+pub(super) fn sound_item<'a>(m: &'a Main, compact: bool) -> Element<'a, Message> {
+    let off = m.office.map.me().is_some_and(|a| a.deafened);
+    dock_item(
+        if off { Icon::VolumeX } else { Icon::VolumeTwo },
+        "Sound",
+        if off { t().destructive } else { t().foreground },
+        m.office.map.me().map(|_| Message::ToggleSound),
+        false,
+        Some(if off {
+            "Turn sounds back on"
+        } else {
+            "Turn sounds off: hear nobody"
+        }),
+        compact,
+    )
+}
+
+/// Present's picker: a screen or a window, as the official desktop app offers them.
+fn share_picker<'a>(sources: &'a [crate::calls::ShareSource]) -> Element<'a, Message> {
+    let choice = |glyph: Icon, title: String, msg: Message| -> Element<'a, Message> {
+        button(
+            row![
+                icon(glyph, 14.0, t().muted),
+                text(title)
+                    .size(theme::TEXT_SM)
+                    .wrapping(text::Wrapping::None)
+                    .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([7, 10])
+        .style(theme::row(false))
+        .on_press(msg)
+        .into()
+    };
+    let mut list = column![
+        row![
+            text("Share your screen")
+                .size(theme::TEXT)
+                .font(theme::SEMIBOLD)
+                .width(Length::Fill),
+            button(icon(Icon::X, 14.0, t().muted))
+                .padding(4)
+                .style(theme::floating_button(false))
+                .on_press(Message::CloseSharePicker),
+        ]
+        .align_y(Alignment::Center)
+    ]
+    .spacing(2)
+    .width(320);
+    let screens: Vec<_> = sources.iter().filter(|s| !s.window).collect();
+    let windows: Vec<_> = sources.iter().filter(|s| s.window).collect();
+    if cfg!(target_os = "macos") || screens.is_empty() {
+        list = list.push(choice(
+            Icon::Monitor,
+            if cfg!(target_os = "macos") {
+                "Choose with macOS…".into()
+            } else {
+                "Your screen".into()
+            },
+            Message::ShareScreen(None),
+        ));
+    }
+    if !screens.is_empty() {
+        list = list.push(subtle("Screens"));
+        for s in screens {
+            list = list.push(choice(
+                Icon::Monitor,
+                s.title.clone(),
+                Message::ShareScreen(Some(s.clone())),
+            ));
+        }
+    }
+    if !windows.is_empty() {
+        list = list.push(subtle("Windows"));
+        for s in windows {
+            list = list.push(choice(
+                Icon::PanelRight,
+                s.title.clone(),
+                Message::ShareScreen(Some(s.clone())),
+            ));
+        }
+    }
+    opaque(
+        container(scrollable(list).spacing(4))
+            .padding(8)
+            .max_height(420)
+            .style(theme::popover(1.0)),
+    )
+}
+
+/// A Broadcast or presentation on now, when Kumo does not show it ("Watch Broadcasts" off,
+/// the browser, no Agora channel): its window (`ui::broadcast`) does otherwise.
+fn broadcast_banner<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
+    if m.broadcast.visible() {
+        return None;
+    }
+    let b = m.office.broadcasts.first()?;
+    let name = m
+        .office
+        .people
+        .get(&b.host_id)
+        .map_or("Someone", |p| p.name.as_str());
+    let what = match b.kind {
+        kumo_core::space::BroadcastKind::Camera => "Broadcasting now",
+        kumo_core::space::BroadcastKind::Screen => "Presenting now",
+    };
+    Some(
+        card(
+            row![
+                icon(Icon::Presentation, 14.0, t().primary),
+                text(format!("{what}: {name}"))
+                    .size(theme::TEXT_SM)
+                    .font(theme::MEDIUM),
+                subtle(
+                    if crate::calls::AVAILABLE && !app.settings.watch_broadcasts {
+                        "turn on Watch Broadcasts in Settings to see it"
+                    } else {
+                        "watch it in the Kumospace app"
+                    }
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([7, 12])
+        .into(),
+    )
+}
+
+pub(super) fn camera_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+    let hint = call_hint(app);
+    let on = hint.is_none() && app.backend.calls.camera_on();
+    dock_item(
+        if on { Icon::Video } else { Icon::VideoOff },
+        "Camera",
+        if on { t().foreground } else { t().destructive },
+        hint.is_none().then_some(Message::ToggleCamera),
+        false,
+        hint,
+        compact,
+    )
+}
+
+/// The official app's Picture-in-Picture: the call in a small window above other windows.
+fn pop_out_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+    let hint = call_hint(app);
+    dock_item(
+        Icon::PictureInPictureTwo,
+        "Pop-out",
+        if hint.is_none() {
+            t().foreground
+        } else {
+            t().subtle
+        },
+        hint.is_none().then_some(Message::TogglePip),
+        app.pip.is_some(),
+        hint.or(Some("The call in a small window above the others")),
+        compact,
+    )
+}
+
+fn gallery_item<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Message> {
+    let hint = call_hint(app);
+    dock_item(
+        Icon::LayoutGrid,
+        "Gallery",
+        if hint.is_none() {
+            t().foreground
+        } else {
+            t().subtle
+        },
+        hint.is_none().then_some(Message::ToggleGallery),
+        m.gallery,
+        hint,
+        compact,
+    )
+}
+
+/// Everyone in the call as tiles: their video, or their photo, with name and mic. Pinned
+/// people come first and larger, as in the official app.
+fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    let in_call = app.call.tiles.iter().filter(|t| t.in_call);
+    let ordered = m.present.order(in_call, |t| t.key.as_str());
+    let tiles = ordered.into_iter().map(|tile| {
+        let pinned = m.present.is_pinned(&tile.key);
+        let (w, h) = if pinned {
+            (416.0, 312.0)
+        } else {
+            (200.0, 150.0)
+        };
+        let picture: Element<_> = match m.videos.get(&tile.key) {
+            Some(video) => iced::widget::image(video.clone())
+                .width(w)
+                .height(h)
+                .content_fit(iced::ContentFit::Cover)
+                .border_radius(8)
+                .into(),
+            None => container(crate::ui::widgets::avatar(
+                &app.images,
+                &tile.avatar,
+                &tile.name,
+                72.0,
+            ))
+            .center_x(w)
+            .center_y(h)
+            .into(),
+        };
+        let mic = icon(
+            if tile.mic_on { Icon::Mic } else { Icon::MicOff },
+            14.0,
+            if tile.mic_on {
+                t().foreground
+            } else {
+                t().destructive
+            },
+        );
+        let pin = crate::ui::widgets::icon_button(
+            if pinned { Icon::PinOff } else { Icon::Pin },
+            Some(crate::present::Msg::TogglePin(tile.key.clone()).into()),
+            if pinned { "Unpin" } else { "Pin" },
+        );
+        let mut name = row![
+            mic,
+            text(&tile.name)
+                .size(theme::TEXT_SM)
+                .wrapping(text::Wrapping::None)
+                .width(Length::Fill)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if tile.has_screen && !tile.is_local {
+            name = name.push(crate::ui::widgets::icon_button(
+                Icon::Presentation,
+                Some(crate::present::Msg::View(tile.key.clone()).into()),
+                "View their screen",
+            ));
+        }
+        let name = name.push(pin);
+        let speaking = tile.speaking;
+        container(column![picture, name].spacing(6).width(w))
+            .padding(6)
+            .style(move |_: &iced::Theme| container::Style {
+                background: Some(t().card.into()),
+                border: iced::Border {
+                    color: if speaking {
+                        Color::from_rgb(0.18, 0.75, 0.38)
+                    } else {
+                        t().border
+                    },
+                    width: if speaking { 2.0 } else { 1.0 },
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into()
+    });
+    let grid = iced::widget::row(tiles).spacing(10).wrap();
+    opaque(
+        container(scrollable(grid).spacing(4))
+            .padding(12)
+            .max_width(4.0 * (200.0 + 22.0) + 24.0)
+            .style(theme::popover(1.0)),
+    )
+}
+
+fn present_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
+    use crate::ui::present::CallReady;
+    let ready = crate::ui::present::call_ready(app);
+    if ready == CallReady::Off {
+        // Calls are off: Present offers to join the call.
+        return dock_item(
+            Icon::Presentation,
+            "Present",
+            t().foreground,
+            Some(crate::present::Msg::OfferJoin.into()),
+            false,
+            Some("Join the call to present"),
+            compact,
+        );
+    }
+    let hint = call_hint(app);
+    let on = hint.is_none() && app.backend.calls.sharing_screen();
+    dock_item(
+        if on {
+            Icon::MonitorUp
+        } else {
+            Icon::Presentation
+        },
+        if on { "Stop" } else { "Present" },
+        if on {
+            t().primary
+        } else if hint.is_none() {
+            t().foreground
+        } else {
+            t().subtle
+        },
+        hint.is_none().then_some(Message::ToggleScreenShare),
+        on,
+        hint,
+        compact,
+    )
+}
+
+pub(super) fn dock_item<'a>(
+    glyph: Icon,
+    label_text: &'a str,
+    color: Color,
+    msg: Option<Message>,
+    selected: bool,
+    hint: Option<&'a str>,
+    compact: bool,
+) -> Element<'a, Message> {
+    let fg = if msg.is_some() {
+        t().foreground
+    } else {
+        t().subtle
+    };
+    let content: Element<_> = if compact {
+        container(icon(glyph, 18.0, color))
+            .center_x(40)
+            .center_y(40)
+            .into()
+    } else {
+        column![
+            icon(glyph, 18.0, color),
+            text(label_text)
+                .size(theme::TEXT_XS)
+                .font(theme::MEDIUM)
+                .color(fg)
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+    };
+    let hint = if compact {
+        hint.or(Some(label_text))
+    } else {
+        hint
+    };
+    let item = button(content)
+        .width(if compact { 40 } else { 64 })
+        .padding(if compact { 0 } else { 7 })
+        .style(theme::floating_button(selected))
+        .on_press_maybe(msg);
+    match hint {
+        Some(h) => tip(item, h, tooltip::Position::Top),
+        None => item.into(),
+    }
+}
+
+fn map_view<'a>(
+    app: &'a App,
+    m: &'a Main,
+    compact: bool,
+    view_size: iced::Size,
+) -> Element<'a, Message> {
+    let map = &m.office.map;
+    if map.current_floor().is_none() || !m.floor_ready {
+        let msg = if m.office.connected {
+            "Loading the floor…"
+        } else {
+            "Connecting to the office…"
+        };
+        return stack![
+            container(muted(msg))
+                .center(Length::Fill)
+                .style(theme::map_bg),
+            chat_button(m),
+        ]
+        .into();
+    }
+    let role = m.office.my_role();
+    let host = kumo_core::admin::is_admin(role) || role == Some("floorManager");
+    let can_build = kumo_core::space::build::can_build(role);
+    let layer = |layer: Layer| -> Element<'a, MapEvent> {
+        Canvas::new(FloorView {
+            map,
+            images: &app.images,
+            videos: &m.videos,
+            speaking: &app.speaking,
+            people: &m.office.people,
+            mic_off: &app.mic_off,
+            camera: m.camera,
+            floor_cache: &m.floor_cache,
+            overhead_cache: &m.overhead_cache,
+            positions: &m.positions,
+            selected: m.selected_person.as_deref(),
+            show_names: app.settings.show_names,
+            show_rooms: app.settings.show_rooms,
+            walk_target: m.walk_target.map(|(p, at)| (p, at.elapsed().as_secs_f32())),
+            double_click_to_walk: app.settings.double_click_to_walk,
+            layer,
+            host,
+            build: m.build.on.then(|| crate::ui::map::BuildView {
+                tab: m.build.tab,
+                selected: m.build.selected.as_deref(),
+                selected_zone: m.build.selected_zone.as_deref(),
+                tool: m.build.tool.is_some(),
+                wall_tool: matches!(m.build.tool, Some(crate::build::Tool::Wall { .. })),
+                ghost: m.build.ghost(),
+            }),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    };
+    let canvas = stack![
+        layer(Layer::Floor),
+        layer(Layer::People),
+        layer(Layer::Overhead),
+        layer(Layer::Labels)
+    ];
+
+    // Top left: where you are.
+    let room = map
+        .me()
+        .and_then(|me| me.zone_id.as_ref())
+        .and_then(|z| map.zones.get(z))
+        .map_or("Common area".to_string(), |z| z.name.clone());
+    let floor = map.current_floor().map_or("", |f| f.name.as_str());
+    let place = card(
+        row![
+            text(floor).size(theme::TEXT).font(theme::SEMIBOLD),
+            subtle(room),
+            subtle("·"),
+            if m.office.connected {
+                subtle(format!(
+                    "{} online",
+                    m.office.people.values().filter(|p| !p.pending).count()
+                ))
+            } else {
+                text("Connecting…").size(theme::TEXT_XS).color(t().mention)
+            },
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([7, 12]);
+    let mut top_left = column![].spacing(8);
+    if app.settings.show_place || !m.office.connected {
+        top_left = top_left.push(place);
+    }
+    if let Some(banner) = broadcast_banner(app, m) {
+        top_left = top_left.push(banner);
+    }
+    if let Some(chip) = follow_chip(m) {
+        top_left = top_left.push(chip);
+    }
+
+    // Top right: view controls, one column, as in the official app.
+    let people_open = m.people_panel.value();
+    let floors_open = m.map_menu == Some(MapMenu::Floors);
+    let mut controls = column![].spacing(8).align_x(Alignment::End);
+    if map.floors.len() > 1 {
+        // The open list sits on the left, where the hint would cover it.
+        controls = controls.push(card(view_button_tip(
+            Icon::Layers,
+            Some(Message::ToggleMapMenu(MapMenu::Floors)),
+            "Floors",
+            floors_open,
+            if floors_open {
+                tooltip::Position::Bottom
+            } else {
+                tooltip::Position::Left
+            },
+        )));
+    }
+    if let Some((zone, _)) = map.my_door() {
+        let (glyph, hint) = if zone.open {
+            (Icon::DoorOpen, "Close the Door (O)")
+        } else {
+            (Icon::DoorClosed, "Open the Door (O)")
+        };
+        controls = controls.push(card(view_button(
+            glyph,
+            Some(Message::ToggleMyDoor),
+            hint,
+            !zone.open,
+        )));
+    }
+    if can_build {
+        controls = controls.push(card(view_button(
+            Icon::Hammer,
+            Some(Message::Build(crate::build::Msg::Toggle)),
+            if m.build.on {
+                "Leave build mode (E)"
+            } else {
+                "Build mode (E)"
+            },
+            m.build.on,
+        )));
+    }
+    controls = controls
+        .push(card(view_button(
+            Icon::Users,
+            Some(Message::TogglePeople),
+            "People and Nearby Chat",
+            people_open,
+        )))
+        .push(card(view_button(
+            Icon::Tag,
+            Some(Message::ToggleSetting(crate::app::SettingKey::RoomNames)),
+            if app.settings.show_rooms {
+                "Hide room names"
+            } else {
+                "Show room names"
+            },
+            app.settings.show_rooms,
+        )))
+        .push(card(view_button(
+            Icon::Map,
+            Some(Message::ToggleMiniMap),
+            if app.settings.show_minimap {
+                "Hide the mini-map (M)"
+            } else {
+                "Show the mini-map (M)"
+            },
+            app.settings.show_minimap,
+        )))
+        .push(card(view_button(
+            Icon::LocateFixed,
+            Some(Message::CenterOnMe),
+            "Center on me",
+            false,
+        )))
+        .push(card(
+            column![
+                view_button(Icon::Plus, Some(Message::ZoomBy(1.25)), "Zoom in", false),
+                view_button(
+                    Icon::Minus,
+                    Some(Message::ZoomBy(1.0 / 1.25)),
+                    "Zoom out",
+                    false
+                ),
+            ]
+            .spacing(2),
+        ))
+        .push(card(view_button(
+            Icon::Keyboard,
+            Some(Message::ToggleShortcuts),
+            "Keyboard shortcuts (?)",
+            m.shortcuts_open,
+        )));
+    let right: Element<_> = controls.into();
+    // The floors list is its own layer, above the scrim that closes popovers.
+    let mut floors_list = None;
+    if floors_open {
+        let list = column(map.floors.iter().map(|f| {
+            let current = map.current_floor_id() == Some(f.id.as_str());
+            button(
+                row![
+                    icon(Icon::Layers, 14.0, t().muted),
+                    label(&f.name).width(Length::Fill),
+                    if current {
+                        Element::from(dot(t().primary, 7.0, Color::TRANSPARENT))
+                    } else {
+                        Space::new().into()
+                    },
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(theme::row(current))
+            .on_press(Message::ChangeFloor(f.id.clone()))
+            .into()
+        }))
+        .spacing(2)
+        .width(220);
+        floors_list = Some(
+            container(
+                container(opaque(list))
+                    .padding(6)
+                    .style(theme::popover(1.0)),
+            )
+            .width(Length::Fill)
+            .padding(Padding {
+                // Left of the controls column: a 32 px button in a 3 px card, 8 apart.
+                right: 12.0 + 38.0 + 8.0,
+                ..Padding::new(12.0)
+            })
+            .align_x(alignment::Horizontal::Right),
+        );
+    }
+
+    // Bottom centre: the call dock.
+    let me = m.office.me();
+    let status = me.map_or("", |p| p.availability.as_str());
+    let status_icon: Element<_> = stack![
+        icon(Icon::User, 18.0, t().foreground),
+        container(dot(theme::availability(status), 7.0, t().floating))
+            .width(21)
+            .height(21)
+            .align_x(alignment::Horizontal::Right)
+            .align_y(alignment::Vertical::Bottom),
+    ]
+    .into();
+    let status_content: Element<_> = if compact {
+        container(status_icon).center_x(40).center_y(40).into()
+    } else {
+        column![
+            status_icon,
+            text(theme::availability_label(status))
+                .size(theme::TEXT_XS)
+                .color(t().foreground)
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+    };
+    let status_item = button(status_content)
+        .width(if compact { 40 } else { 72 })
+        .padding(if compact { 0 } else { 7 })
+        .style(theme::floating_button(
+            m.status_open() && m.status_anchor == Anchor::Dock,
+        ))
+        .on_press(Message::ToggleStatus(Anchor::Dock));
+    let reactions_open = m.map_menu == Some(MapMenu::Reactions);
+    let hand_raised = map.me().is_some_and(|a| a.hand_raised);
+    let dock = card(
+        row![
+            camera_item(app, compact),
+            mic_item(app, compact),
+            sound_item(m, compact),
+            status_item,
+            dock_item(
+                Icon::Smile,
+                "React",
+                t().foreground,
+                Some(Message::ToggleMapMenu(MapMenu::Reactions)),
+                reactions_open,
+                None,
+                compact
+            ),
+            dock_item(
+                Icon::Hand,
+                if hand_raised { "Lower" } else { "Hand" },
+                if hand_raised {
+                    color!(0xc9a800)
+                } else {
+                    t().foreground
+                },
+                Some(Message::ToggleHand),
+                hand_raised,
+                Some(if hand_raised {
+                    "Lower your hand"
+                } else {
+                    "Raise your hand"
+                }),
+                compact
+            ),
+        ]
+        .extend(
+            [
+                present_item(app, compact),
+                crate::ui::present::record_item(app, m, compact),
+                gallery_item(app, m, compact),
+                pop_out_item(app, compact),
+            ]
+            .into_iter()
+            .take(dock_extras(compact, view_size.width)),
+        )
+        .spacing(2),
+    );
+
+    let mut layers: Vec<Element<_>> = vec![
+        container(Element::from(canvas).map(Message::Map))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true)
+            .style(theme::map_bg)
+            .into(),
+        container(top_left)
+            .width(Length::Fill)
+            .padding(12)
+            .align_x(alignment::Horizontal::Left)
+            .into(),
+        container(right)
+            .width(Length::Fill)
+            .padding(12)
+            .align_x(alignment::Horizontal::Right)
+            .into(),
+        container(dock)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                // Clear of the Chat button: beside it when narrow, centred between equal margins
+                // otherwise.
+                left: CHAT_BUTTON_EDGE,
+                right: if compact { 14.0 } else { CHAT_BUTTON_EDGE },
+                top: 14.0,
+                bottom: 14.0,
+            })
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Bottom)
+            .into(),
+        chat_button(m),
+    ];
+    if app.settings.show_minimap {
+        let mini = Canvas::new(MiniMap {
+            map,
+            positions: &m.positions,
+            camera: m.camera,
+            view: view_size,
+        })
+        .width(minimap::WIDTH)
+        .height(minimap::height(map));
+        layers.push(
+            container(card(mini))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                // Above the dock, which it would cover on all but very wide maps.
+                .padding(Padding {
+                    bottom: 14.0 + dock_height(compact) + 8.0,
+                    ..Padding::new(14.0)
+                })
+                .align_x(alignment::Horizontal::Right)
+                .align_y(alignment::Vertical::Bottom)
+                .into(),
+        );
+    }
+    if m.build.on {
+        layers.push(
+            container(crate::ui::build::panel(app, m))
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 64.0,
+                    left: 12.0,
+                    bottom: 90.0,
+                    right: 0.0,
+                })
+                .into(),
+        );
+    }
+    if let Some(card) = crate::ui::build::shown(app, m) {
+        layers.push(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 180.0,
+                    bottom: 96.0,
+                    ..Padding::ZERO
+                })
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .into(),
+        );
+    }
+    if m.gallery && app.call.phase == kumo_core::call::CallPhase::Joined {
+        layers.push(
+            container(gallery(app, m))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    // Below the prompts (knocks, follow requests, calendar reminders) at the top.
+                    top: 64.0f32.max(20.0 + m.prompts.len() as f32 * 56.0),
+                    bottom: 96.0,
+                    left: 24.0,
+                    right: 24.0,
+                })
+                .center_x(Length::Fill)
+                .into(),
+        );
+    }
+    if let Some(screen) = crate::ui::present::presentation(app, m) {
+        layers.push(
+            container(screen)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 64.0,
+                    bottom: 96.0,
+                    left: 24.0,
+                    right: 24.0,
+                })
+                .into(),
+        );
+    }
+    if let Some(window) = crate::ui::broadcast::window(app, m, view_size) {
+        layers.push(window);
+    }
+    if let Some(chip) = crate::ui::present::recording_chip(m) {
+        layers.push(
+            container(chip)
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 14.0,
+                    ..Padding::ZERO
+                })
+                .align_x(alignment::Horizontal::Center)
+                .into(),
+        );
+    }
+    if !m.prompts.is_empty() {
+        layers.push(
+            container(column(m.prompts.iter().map(|p| prompt_card(m, p))).spacing(8))
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 12.0,
+                    ..Padding::ZERO
+                })
+                .align_x(alignment::Horizontal::Center)
+                .into(),
+        );
+    }
+
+    // Popovers above the dock.
+    let above_dock = |content: Element<'a, Message>| -> Element<'a, Message> {
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                bottom: 88.0,
+                ..Padding::ZERO
+            })
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Bottom)
+            .into()
+    };
+    // A click anywhere outside the open popover closes it (and only does that).
+    if m.map_popover_open() {
+        layers.push(
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                .on_press(Message::CloseMenus)
+                .on_right_press(Message::CloseMenus)
+                .into(),
+        );
+    }
+    if let Some(list) = floors_list {
+        layers.push(list.into());
+    }
+    if let Some(sources) = &m.share_picker {
+        layers.push(above_dock(share_picker(sources)));
+    }
+    if let Some(menu) = crate::ui::present::dock_menu(app, m) {
+        layers.push(above_dock(menu));
+    }
+    if let Some(n) = &m.status_note {
+        layers.push(above_dock(opaque(crate::ui::sidebar::status_note_card(n))));
+    }
+    if reactions_open {
+        layers.push(above_dock(opaque(crate::ui::reactions::menu(m))));
+    }
+    let status_t = anim::progress(&m.status_menu, Instant::now());
+    if status_t > 0.001 && m.status_anchor == Anchor::Dock {
+        let menu = float(opaque(status_menu(m, status_t)))
+            .translate(move |_, _| Vector::new(0.0, (1.0 - status_t) * 6.0));
+        layers.push(above_dock(menu.into()));
+    }
+    stack(layers).into()
+}
+
+/// Bottom left: the official app's Chat button, here showing and hiding the chat column.
+fn chat_button(m: &Main) -> Element<'_, Message> {
+    let open = m.chat_panel.value();
+    let unread = m.unread_total();
+    let mentions: u64 = m.channels.iter().map(|c| c.mentions).sum();
+    // A fixed box: the icon stays centred and the count sits on its top-right corner.
+    let mut glyph = stack![
+        container(icon(Icon::MessageCircle, 18.0, t().foreground))
+            .center_x(Length::Fixed(44.0))
+            .center_y(Length::Fixed(20.0))
+    ];
+    if unread > 0 {
+        glyph = glyph.push(
+            container(float(badge(unread, mentions > 0)).translate(|_, _| Vector::new(0.0, -7.0)))
+                .width(Length::Fixed(44.0))
+                .height(Length::Fixed(20.0))
+                .padding(Padding {
+                    left: 24.0,
+                    ..Padding::ZERO
+                })
+                .align_x(alignment::Horizontal::Left)
+                .align_y(alignment::Vertical::Top),
+        );
+    }
+    let item = button(
+        column![
+            glyph,
+            text("Chat")
+                .size(theme::TEXT_XS)
+                .font(theme::MEDIUM)
+                .color(t().foreground)
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .width(64)
+    .padding([7, 0])
+    .style(theme::floating_button(open))
+    .on_press(Message::ToggleChat);
+    container(card(item))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(14)
+        .align_x(alignment::Horizontal::Left)
+        .align_y(alignment::Vertical::Bottom)
+        .into()
+}
+
+fn panel<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    let tab = |label: &'static str, side: SideTab| {
+        button(
+            text(label)
+                .size(theme::TEXT_SM)
+                .font(theme::MEDIUM)
+                .width(Length::Fill)
+                .center(),
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .style(theme::segment(m.side == side))
+        .on_press(Message::Side(side))
+    };
+    let tabs = container(
+        row![
+            tab("People", SideTab::People),
+            tab("Nearby & Public", SideTab::Talk)
+        ]
+        .spacing(2),
+    )
+    .padding(2)
+    .style(|_| container::Style {
+        background: Some(theme::tint(0.03).into()),
+        border: iced::Border {
+            color: theme::t().border,
+            width: 1.0,
+            radius: theme::RADIUS.into(),
+        },
+        ..container::Style::default()
+    });
+    let body = match m.side {
+        SideTab::People => people(app, m),
+        SideTab::Talk => talk(m),
+    };
+    container(column![tabs, body].spacing(12))
+        .width(theme::PANEL_WIDTH - 1.0)
+        .height(Length::Fill)
+        .padding(12)
+        .style(theme::sidebar)
+        .into()
+}
+
+fn place_name(m: &Main, p: &Person) -> String {
+    let floor = p
+        .floor_id
+        .as_ref()
+        .and_then(|f| m.office.map.floors.iter().find(|x| &x.id == f))
+        .map(|f| f.name.clone());
+    let zone = p.zone_id.as_ref().and_then(|z| {
+        m.office
+            .map
+            .zones
+            .get(z)
+            .map(|z| z.name.clone())
+            .or_else(|| m.office.zones.get(z).map(|z| z.name.clone()))
+    });
+    match (zone, floor) {
+        (Some(z), Some(f)) => format!("{z} · {f}"),
+        (Some(z), None) => z,
+        (None, Some(f)) => f,
+        (None, None) => "Lobby".into(),
+    }
+}
+
+fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    let q = m.people_query.trim().to_lowercase();
+    let mut groups: BTreeMap<(u8, String), Vec<&Person>> = BTreeMap::new();
+    let my_floor = m.office.map.current_floor_id();
+    for p in m.office.people.values() {
+        if p.pending || (!q.is_empty() && !p.name.to_lowercase().contains(&q)) {
+            continue;
+        }
+        let floor_name = p
+            .floor_id
+            .as_ref()
+            .and_then(|f| m.office.map.floors.iter().find(|x| &x.id == f))
+            .map(|f| f.name.clone());
+        let key = match (&p.floor_id, floor_name) {
+            (Some(f), Some(name)) if Some(f.as_str()) == my_floor => (0, name),
+            (_, Some(name)) => (1, name),
+            _ => (2, "Lobby".to_string()),
+        };
+        groups.entry(key).or_default().push(p);
+    }
+    let mut list = column![].spacing(1);
+    if kumo_core::admin::is_admin(m.office.my_role()) {
+        let pending = m.office.pending();
+        if !pending.is_empty() {
+            list = list.push(group_title("Asking to join", pending.len()));
+            for p in pending {
+                list = list.push(access_row(app, p));
+            }
+        }
+    }
+    let viewer = app.backend.session().and_then(|s| s.email);
+    for ((_, title), mut people) in groups {
+        people.sort_by(|a, b| {
+            (
+                !a.is_self,
+                a.availability != "available",
+                a.name.to_lowercase(),
+            )
+                .cmp(&(
+                    !b.is_self,
+                    b.availability != "available",
+                    b.name.to_lowercase(),
+                ))
+        });
+        list = list.push(group_title(title, people.len()));
+        for p in people {
+            let selected = m.selected_person.as_deref() == Some(p.key.as_str());
+            let room = p
+                .zone_id
+                .as_ref()
+                .and_then(|z| m.office.map.zones.get(z))
+                .map(|z| z.name.clone());
+            let name = if p.is_self {
+                format!("{} (you)", p.name)
+            } else {
+                p.name.clone()
+            };
+            let mut line = row![text(name).size(theme::TEXT).wrapping(text::Wrapping::None)]
+                .spacing(5)
+                .align_y(Alignment::Center);
+            if p.calendar_event.is_some() {
+                line = line.push(tip(
+                    icon(Icon::Calendar, 12.0, theme::t().muted),
+                    "In a meeting",
+                    tooltip::Position::Top,
+                ));
+            }
+            let mut info = column![line];
+            if let Some(note) = crate::status_note::short(&p.status_message, 40) {
+                info = info.push(
+                    text(note)
+                        .size(theme::TEXT_SM)
+                        .color(theme::t().muted)
+                        .wrapping(text::Wrapping::None),
+                );
+            }
+            if let Some(room) = room {
+                info = info.push(subtle(room));
+            }
+            list = list.push(
+                button(
+                    row![
+                        avatar_with_status(
+                            &app.images,
+                            &p.avatar_url,
+                            &p.name,
+                            &p.availability,
+                            26.0,
+                            theme::t().card
+                        ),
+                        info.spacing(0),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([5, 6])
+                .style(theme::row(selected))
+                .on_press(Message::SelectPerson(if selected {
+                    None
+                } else {
+                    Some(p.key.clone())
+                })),
+            );
+            if selected {
+                // "Mute" for members and up, while the person's microphone is on in the call.
+                let mic_on = app
+                    .call
+                    .tiles
+                    .iter()
+                    .any(|t| t.key == p.key && t.in_call && t.mic_on);
+                let mute = (mic_on && kumo_core::admin::can_mute_others(m.office.my_role()))
+                    .then(|| Message::MuteParticipant(p.key.clone()));
+                list = list.push(person_card(m, p, viewer.as_deref(), mute));
+            }
+        }
+    }
+    column![
+        search_field("Search people", &m.people_query, Message::PeopleQuery),
+        scrollable(list)
+            .height(Length::Fill)
+            .style(theme::scrollbar),
+    ]
+    .spacing(8)
+    .into()
+}
+
+/// Someone's status and place in their card, then their status message when they have one.
+fn status_lines<'a>(m: &Main, p: &Person) -> Element<'a, Message> {
+    let mut lines = column![muted(format!(
+        "{} · {}",
+        theme::availability_label(&p.availability),
+        place_name(m, p)
+    ))]
+    .spacing(4);
+    if let Some(note) = crate::status_note::short(&p.status_message, 200) {
+        lines = lines.push(
+            text(format!("“{note}”"))
+                .size(theme::TEXT)
+                .color(theme::t().foreground),
+        );
+    }
+    lines.into()
+}
+
+fn group_title<'a>(title: impl text::IntoFragment<'a>, count: usize) -> Element<'a, Message> {
+    container(
+        row![
+            text(title)
+                .size(theme::TEXT_SM)
+                .font(theme::MEDIUM)
+                .color(theme::t().subtle)
+                .width(Length::Fill),
+            subtle(count.to_string()),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 6])
+    .into()
+}
+
+/// Someone waiting at the door, with the web client's ✕ (deny) and ✓ (let in).
+fn access_row<'a>(app: &'a App, p: &'a Person) -> Element<'a, Message> {
+    let answer = |glyph: Icon, hint: &'static str, d: AccessDecision, primary: bool| {
+        tip(
+            button(icon(
+                glyph,
+                13.0,
+                if primary {
+                    theme::on(theme::t().primary)
+                } else {
+                    theme::t().muted
+                },
+            ))
+            .padding(5)
+            .style(if primary {
+                theme::primary
+            } else {
+                theme::outline
+            })
+            .on_press(Message::Account(crate::account::Msg::Access(
+                p.key.clone(),
+                d,
+            ))),
+            hint,
+            tooltip::Position::Top,
+        )
+    };
+    container(
+        row![
+            avatar_with_status(
+                &app.images,
+                &p.avatar_url,
+                &p.name,
+                &p.availability,
+                26.0,
+                theme::t().card
+            ),
+            column![
+                text(&p.name)
+                    .size(theme::TEXT)
+                    .wrapping(text::Wrapping::None),
+                subtle("Waiting to be let in"),
+            ]
+            .width(Length::Fill),
+            answer(Icon::X, "Deny", AccessDecision::Deny, false),
+            answer(Icon::Check, "Let in", AccessDecision::Approve, true),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 6])
+    .into()
+}
+
+/// "Today" on a profile card: the person's meetings from `sharedCalendar` (members see them,
+/// as in the web client), past ones left out.
+fn calendar_lines<'a>(
+    m: &'a Main,
+    p: &'a Person,
+    viewer: Option<&str>,
+) -> Option<Element<'a, Message>> {
+    let member = kumo_core::admin::can_invite(m.office.my_role()) || m.office.my_role().is_none();
+    let events = m.office.shared_calendar.get(&p.uid)?;
+    if !member {
+        return None;
+    }
+    let now = jiff::Zoned::now();
+    let today = kumo_core::calendar::today(events, &now);
+    let left: Vec<_> = today
+        .into_iter()
+        .filter(|e| e.end().is_none_or(|end| end > now.timestamp()))
+        .take(4)
+        .collect();
+    let clock_of = |t: Option<jiff::Timestamp>| {
+        t.map(|t| {
+            t.to_zoned(now.time_zone().clone())
+                .strftime("%-I:%M %p")
+                .to_string()
+        })
+        .unwrap_or_default()
+    };
+    let mut lines = column![
+        row![
+            icon(Icon::Calendar, 13.0, t().muted),
+            text("Today").size(theme::TEXT_SM).font(theme::MEDIUM),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+    ]
+    .spacing(4);
+    if left.is_empty() {
+        lines = lines.push(subtle("No upcoming events"));
+    }
+    for e in left {
+        lines = lines.push(
+            row![
+                subtle(clock_of(e.start())).width(64),
+                text(e.title_for(viewer))
+                    .size(theme::TEXT_SM)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(6),
+        );
+    }
+    Some(lines.into())
+}
+
+fn person_card<'a>(
+    m: &'a Main,
+    p: &'a Person,
+    viewer: Option<&str>,
+    mute: Option<Message>,
+) -> Element<'a, Message> {
+    let job = m
+        .office
+        .profiles
+        .get(&p.uid)
+        .and_then(|pr| pr.job_title.clone())
+        .filter(|j| !j.trim().is_empty());
+    let meeting = p.calendar_event.as_ref().map(|e| {
+        let until = kumo_core::calendar::parse_time(&e.end_time)
+            .map(|t| {
+                t.to_zoned(jiff::tz::TimeZone::system())
+                    .strftime(" until %-I:%M %p")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        format!("In a meeting{until}")
+    });
+    let mut head = column![].spacing(2);
+    if let Some(job) = job {
+        head = head.push(label(job));
+    }
+    if let Some(meeting) = meeting {
+        head = head.push(muted(meeting));
+    }
+    let calendar = calendar_lines(m, p, viewer);
+    if p.is_self {
+        let mut col = column![head].spacing(8);
+        if let Some(c) = calendar {
+            col = col.push(c);
+        }
+        return container(col)
+            .padding(10)
+            .width(Length::Fill)
+            .style(theme::card)
+            .into();
+    }
+    let map = &m.office.map;
+    let me = map.self_id.as_deref();
+    let i_follow = map.me().and_then(|a| a.following.as_deref()) == Some(p.key.as_str());
+    let follows_me =
+        me.is_some() && map.avatars.get(&p.key).and_then(|a| a.following.as_deref()) == me;
+    // The web client follows only people on your Floor.
+    let same_floor = p.floor_id.is_some() && p.floor_id.as_deref() == map.current_floor_id();
+    let act = |glyph: Icon, label: &'static str, msg: Option<Message>| {
+        button(
+            row![
+                icon(glyph, 13.0, theme::t().muted),
+                text(label).size(theme::TEXT_SM)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([6, 8])
+        .style(theme::outline)
+        .on_press_maybe(msg)
+    };
+    let follow = if follows_me {
+        act(
+            Icon::Users,
+            "Unfollow me",
+            Some(Message::RemoveFollower(p.key.clone())),
+        )
+    } else if i_follow {
+        act(
+            Icon::Users,
+            "Unfollow",
+            Some(Message::StopFollowing(p.key.clone())),
+        )
+    } else {
+        act(
+            Icon::Users,
+            "Follow",
+            same_floor.then(|| Message::Follow(p.key.clone())),
+        )
+    };
+    let mut last_row = row![act(
+        Icon::Hand,
+        "Request follow",
+        (same_floor && !follows_me).then(|| Message::RequestFollow(p.key.clone())),
+    )]
+    .spacing(6);
+    if let Some(msg) = mute {
+        last_row = last_row.push(act(Icon::MicOff, "Mute", Some(msg)));
+    }
+    let mut extra = column![].spacing(8);
+    if let Some(c) = calendar {
+        extra = extra.push(c);
+    }
+    container(
+        column![
+            head,
+            status_lines(m, p),
+            row![
+                act(
+                    Icon::MessageCircle,
+                    "Message",
+                    Some(Message::OpenDirect(p.uid.clone()))
+                ),
+                act(
+                    Icon::LocateFixed,
+                    "Go to",
+                    Some(Message::GoTo(p.key.clone()))
+                ),
+            ]
+            .spacing(6),
+            row![
+                follow,
+                act(Icon::Bell, "Nudge", Some(Message::Nudge(p.key.clone()))),
+            ]
+            .spacing(6),
+            last_row,
+            extra,
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Fill)
+    .style(theme::card)
+    .into()
+}
+
+fn talk(m: &Main) -> Element<'_, Message> {
+    let public = m.session_public;
+    let wanted = if public {
+        SessionChat::Public
+    } else {
+        SessionChat::Nearby
+    };
+    let lines = column(
+        m.session
+            .iter()
+            .filter(|l| l.chat == wanted || l.chat == SessionChat::Private)
+            .map(|l| {
+                column![
+                    row![
+                        text(&l.sender)
+                            .size(theme::TEXT)
+                            .font(theme::SEMIBOLD)
+                            .color(if l.mine {
+                                theme::t().primary_hover
+                            } else {
+                                theme::t().foreground
+                            }),
+                        subtle(clock(l.at)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    label(&l.text),
+                ]
+                .spacing(2)
+                .into()
+            }),
+    )
+    .spacing(12);
+    let earshot = m.office.map.in_earshot().len();
+    let hint = if public {
+        "Everyone in the space sees Public Chat. Nothing is kept."
+    } else if earshot == 0 {
+        "Nobody is in earshot. Walk up to someone or into their room."
+    } else {
+        "People in earshot see Nearby Chat. Nothing is kept."
+    };
+    let seg = |label: &'static str, on: bool| {
+        button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([4, 10])
+            .style(theme::segment(on == public))
+            .on_press(Message::SessionPublic(on))
+    };
+    column![
+        row![seg("Nearby", false), seg("Public", true)].spacing(4),
+        subtle(hint),
+        scrollable(lines)
+            .height(Length::Fill)
+            .anchor_bottom()
+            .style(theme::scrollbar),
+        container(
+            text_input(
+                if public {
+                    "Message everyone"
+                } else {
+                    "Message people nearby"
+                },
+                &m.session_draft
+            )
+            .on_input(Message::SessionDraft)
+            .on_submit(Message::SessionSend)
+            .size(theme::TEXT)
+            .padding([9, 12])
+            .style(theme::bare_input)
+        )
+        .style(theme::composer),
+    ]
+    .spacing(10)
+    .into()
+}
+
+/// Under "where you are": whom you follow, and who follows you, with a way out of each.
+fn follow_chip(m: &Main) -> Option<Element<'_, Message>> {
+    let map = &m.office.map;
+    let small = |label: &'static str, msg: Message| {
+        button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([3, 8])
+            .style(theme::outline)
+            .on_press(msg)
+    };
+    let mut lines = column![].spacing(6);
+    let mut any = false;
+    if let Some(leader) = map.following() {
+        any = true;
+        lines = lines.push(
+            row![
+                icon(Icon::Users, 14.0, t().primary),
+                text(format!("Following {}", leader.name)).size(theme::TEXT_SM),
+                small("Stop", Message::StopFollowing(leader.id.clone())),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    let followers = map.followers();
+    if let Some(first) = followers.first() {
+        any = true;
+        let who = match followers.len() {
+            1 => format!("{} is following you", first.name),
+            n => format!("{n} people are following you"),
+        };
+        let mut line = row![
+            icon(Icon::Users, 14.0, t().muted),
+            text(who).size(theme::TEXT_SM),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if followers.len() == 1 {
+            line = line.push(small(
+                "Unfollow me",
+                Message::RemoveFollower(first.id.clone()),
+            ));
+        }
+        lines = lines.push(line);
+    }
+    any.then(|| card(lines).padding([6, 10]).into())
+}
+
+/// A knock or a follow request, with the official app's actions.
+fn prompt_card<'a>(m: &'a Main, p: &'a Prompt) -> Element<'a, Message> {
+    let choice = |label: &'static str, c: PromptChoice, primary: bool| {
+        button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([5, 10])
+            .style(if primary {
+                theme::primary
+            } else {
+                theme::outline
+            })
+            .on_press(Message::Prompt(p.id, c))
+    };
+    let (glyph, title, accept) = match &p.kind {
+        PromptKind::Knock { zone, .. } => {
+            let mine = m
+                .office
+                .map
+                .my_door()
+                .filter(|(z, _)| !z.open && zone.as_deref().is_none_or(|k| k == z.id));
+            (
+                Icon::DoorClosed,
+                format!("{} knocked on the Door", p.name),
+                mine.map(|_| "Open Door"),
+            )
+        }
+        PromptKind::Follow => (
+            Icon::Users,
+            format!("{} requested you to follow", p.name),
+            Some("Follow"),
+        ),
+        PromptKind::Meeting { target, .. } => (
+            Icon::Calendar,
+            p.name.clone(),
+            target.as_ref().map(|t| match t {
+                MeetingTarget::Zone { .. } => "Go to Room",
+                MeetingTarget::Floor(_) | MeetingTarget::KumospaceUrl(_) => "Go to",
+                MeetingTarget::Video(_) => "Join Meeting",
+            }),
+        ),
+    };
+    let heading = text(title).size(theme::TEXT).font(theme::MEDIUM);
+    let heading: Element<'a, Message> = match &p.kind {
+        PromptKind::Meeting { line, .. } => column![heading, subtle(line.clone())]
+            .spacing(1)
+            .width(Length::Fill)
+            .into(),
+        _ => heading.width(Length::Fill).into(),
+    };
+    let mut actions = row![].spacing(6);
+    if !p.uid.is_empty() {
+        actions = actions.push(choice("Message", PromptChoice::Message, false));
+    }
+    if let Some(label) = accept {
+        actions = actions.push(choice(label, PromptChoice::Accept, true));
+    }
+    container(opaque(
+        row![
+            icon(glyph, 16.0, t().primary),
+            heading,
+            actions,
+            button(icon(Icon::X, 14.0, t().muted))
+                .padding(4)
+                .style(theme::plain)
+                .on_press(Message::Prompt(p.id, PromptChoice::Dismiss)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    ))
+    .padding([8, 12])
+    .width(460)
+    .style(theme::popover(1.0))
+    .into()
+}
+
+/// `ROOM_PASSWORD_REQUIRED`: the official app's "This Floor requires a password".
+pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
+    let mut body = column![
+        text("This Floor requires a password")
+            .size(theme::TITLE)
+            .font(theme::SEMIBOLD),
+    ]
+    .spacing(12)
+    .width(360);
+    if p.wrong {
+        body = body.push(
+            text("That password is not right. Try again.")
+                .size(theme::TEXT_SM)
+                .color(t().destructive),
+        );
+    }
+    body = body.push(
+        container(
+            text_input("Password", &p.draft)
+                .secure(true)
+                .on_input(Message::PasswordDraft)
+                .on_submit(Message::SubmitPassword)
+                .size(theme::TEXT)
+                .padding([9, 12])
+                .style(theme::bare_input),
+        )
+        .style(theme::composer),
+    );
+    body = body.push(
+        row![
+            Space::new().width(Length::Fill),
+            button(text("Cancel").size(theme::TEXT).font(theme::MEDIUM))
+                .padding([7, 14])
+                .style(theme::outline)
+                .on_press(Message::CancelPassword),
+            button(text("Join").size(theme::TEXT).font(theme::MEDIUM))
+                .padding([7, 14])
+                .style(theme::primary)
+                .on_press_maybe((!p.draft.is_empty()).then_some(Message::SubmitPassword)),
+        ]
+        .spacing(8),
+    );
+    container(body)
+        .padding(20)
+        .style(theme::popover(1.0))
+        .into()
+}
+
+/// The shortcuts Kumo has, laid out like the official app's "Keyboard shortcuts" window.
+pub const SHORTCUTS: [(&str, &str); 16] = [
+    ("W A S D / arrows", "Walk"),
+    ("+ / −", "Zoom in / out"),
+    ("Scroll / two fingers", "Move the map"),
+    ("Pinch / Ctrl + scroll", "Zoom"),
+    ("H", "Go Home"),
+    ("O", "Open or close the Door of your room"),
+    ("M", "Show or hide the mini-map"),
+    ("C", "Show or hide Chat"),
+    ("F", "Find people"),
+    (":", "Reactions"),
+    ("3", "Set status to Available"),
+    ("4", "Set status to Away"),
+    ("5", "Set status to Focusing"),
+    ("Esc", "Close menus"),
+    ("?", "Show keyboard shortcuts"),
+    ("Double-click", "Walk there (Settings → Office)"),
+];
+
+pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
+    let key = |k: &'static str| {
+        container(text(k).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([2, 8])
+            .style(theme::card)
+    };
+    let rows = column(SHORTCUTS.iter().map(|(k, what)| {
+        row![
+            container(key(k)).width(150),
+            text(*what).size(theme::TEXT).width(Length::Fill),
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    }))
+    .spacing(8);
+    let mut body = column![
+        row![
+            text("Keyboard shortcuts")
+                .size(theme::TITLE)
+                .font(theme::SEMIBOLD)
+                .width(Length::Fill),
+            button(icon(Icon::X, 14.0, t().muted))
+                .padding(4)
+                .style(theme::plain)
+                .on_press(Message::ToggleShortcuts),
+        ]
+        .align_y(Alignment::Center),
+        rows,
+    ]
+    .spacing(14)
+    .width(420);
+    if !app.settings.keyboard_shortcuts {
+        body = body.push(
+            row![
+                muted("Single-key shortcuts are off.").width(Length::Fill),
+                button(text("Turn on").size(theme::TEXT_SM).font(theme::MEDIUM))
+                    .padding([4, 10])
+                    .style(theme::outline)
+                    .on_press(Message::ToggleSetting(SettingKey::Shortcuts)),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    container(body)
+        .padding(20)
+        .style(theme::popover(1.0))
+        .into()
+}

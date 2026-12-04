@@ -1,0 +1,849 @@
+//! Calls, as the official app has them: on a Floor you are in its Daily call, and you hear the
+//! people in earshot (your room, or near you outside rooms). `kumo-core`'s call machine (the one
+//! the phones use) runs it; `kumo-daily` is the media, with no browser engine.
+//!
+//! The office hands out the Floor's Daily credentials in its `room` frame. Being in the call is
+//! visible to colleagues, so it waits for the "Join calls" setting.
+//!
+//! Without the `calls` feature the ports below are never built and `start` does nothing.
+#![cfg_attr(not(feature = "calls"), allow(dead_code, unused_imports))]
+
+use std::sync::{Arc, Mutex, Weak};
+
+use kumo_core::call::{
+    CallChanges, CallPorts, CallSession, CallSource, CallView, CallZone, Credentials, Grant,
+    HandoffFailure, Mate, OfficeCallSource, RelayCalls, RenewOutcome,
+};
+use kumo_core::desktop::Presence;
+use kumo_core::space::SpaceState;
+
+use crate::backend::{Backend, Event};
+
+/// Is Kumo built with calls (the `calls` feature)?
+pub const AVAILABLE: bool = cfg!(feature = "calls");
+
+/// What the mic and camera buttons say in a build without calls.
+#[cfg_attr(feature = "calls", allow(dead_code))]
+pub const UNAVAILABLE: &str = if cfg!(target_arch = "wasm32") {
+    "Calls are not in the browser version yet: use Kumo for macOS, Windows or Linux to talk and see people."
+} else {
+    "This Kumo is built without calls."
+};
+
+#[derive(Default)]
+pub struct Calls {
+    session: Mutex<Option<CallSession>>,
+    #[cfg(feature = "calls")]
+    media: Mutex<Option<Arc<Media>>>,
+    #[cfg(feature = "calls")]
+    engine: Mutex<Option<Arc<kumo_daily::media::WebRtcEngine>>>,
+    #[cfg(feature = "calls")]
+    camera: Mutex<Option<crate::camera::Capture>>,
+    /// The last remote frame shown per tile (and `screen:<peer>`), to skip ones already shown.
+    #[cfg(feature = "calls")]
+    seen: Mutex<std::collections::HashMap<String, u64>>,
+    /// Broadcasts watched as Agora audience, by `crate::broadcast::Wanted::key`, with their
+    /// client's generation; dropping one leaves its channel.
+    #[cfg(feature = "calls")]
+    broadcasts: Mutex<std::collections::HashMap<String, (u64, kumo_agora::Audience)>>,
+    screen: std::sync::atomic::AtomicBool,
+    /// A phone took the call over (the Relay's handoff); Kumo stays out until it gives it back.
+    handed_off: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "calls")]
+type Media = kumo_daily::port::DailyMedia<kumo_daily::media::WebRtcEngine>;
+
+impl Calls {
+    pub fn view(&self) -> CallView {
+        self.session
+            .lock()
+            .ok()
+            .and_then(|s| s.as_ref().map(CallSession::view))
+            .unwrap_or_default()
+    }
+
+    pub fn active(&self) -> bool {
+        self.session.lock().is_ok_and(|s| s.is_some())
+    }
+
+    pub fn handed_off(&self) -> bool {
+        self.handed_off.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A phone takes the call: Kumo leaves it and stays out until `reclaim`.
+    pub fn hand_off(&self) {
+        self.handed_off
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.leave();
+    }
+
+    /// The phone is done; Kumo may join again (it does on the next office update when calls are
+    /// on). False when no phone had it.
+    pub fn reclaim(&self) -> bool {
+        self.handed_off
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// New video frames since the last call, by census key: the people whose camera is on in
+    /// `view`, and `me` with your own camera.
+    pub fn video_frames(&self, view: &CallView, me: Option<&str>) -> Vec<(String, u32, Vec<u8>)> {
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = (view, me);
+            Vec::new()
+        }
+        #[cfg(feature = "calls")]
+        {
+            let mut out = Vec::new();
+            let Ok(mut seen) = self.seen.lock() else {
+                return out;
+            };
+            seen.retain(|key, _| match key.strip_prefix("screen:") {
+                Some(peer) => view
+                    .tiles
+                    .iter()
+                    .any(|t| t.participant_id.as_deref() == Some(peer)),
+                None => view.tiles.iter().any(|t| t.key == *key),
+            });
+            let engine = self.engine.lock().ok().and_then(|e| e.clone());
+            if let Some(engine) = engine {
+                for tile in view.tiles.iter().filter(|t| t.has_camera && !t.is_local) {
+                    let Some(peer) = &tile.participant_id else {
+                        continue;
+                    };
+                    let Some(frame) = engine.latest_frame(peer, "cam-video") else {
+                        continue;
+                    };
+                    if seen.insert(tile.key.clone(), frame.seq) == Some(frame.seq) {
+                        continue;
+                    }
+                    if let Some((side, px)) =
+                        square_thumb(frame.width, frame.height, &frame.data, THUMB)
+                    {
+                        out.push((tile.key.clone(), side, px));
+                    }
+                }
+            }
+            if let (Some(me), Ok(capture)) = (me, self.camera.lock())
+                && let Some((side, px)) = capture.as_ref().and_then(|c| c.take_thumb())
+            {
+                out.push((me.to_string(), side, px));
+            }
+            out
+        }
+    }
+
+    /// The call's audio for meetings, 16 kHz mono, by Daily participant (`None`: you), since
+    /// the last poll. `capture` keeps the taps running; `false` stops them.
+    pub fn heard(&self, capture: bool) -> Vec<crate::meetings::Heard> {
+        #[cfg(feature = "calls")]
+        {
+            let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) else {
+                return Vec::new();
+            };
+            engine.listen(capture);
+            engine
+                .take_heard()
+                .into_iter()
+                .map(|c| crate::meetings::Heard {
+                    peer_id: c.peer_id,
+                    at_ms: c.at_ms,
+                    samples: c.samples,
+                })
+                .collect()
+        }
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = capture;
+            Vec::new()
+        }
+    }
+
+    /// Why meetings could not capture a voice since the last poll (your microphone did not open).
+    pub fn meeting_error(&self) -> Option<String> {
+        #[cfg(feature = "calls")]
+        return self
+            .engine
+            .lock()
+            .ok()
+            .and_then(|e| e.clone())
+            .and_then(|e| e.take_heard_error());
+        #[cfg(not(feature = "calls"))]
+        None
+    }
+
+    /// How many voices meetings capture now (remote people and your microphone).
+    pub fn capturing(&self) -> usize {
+        #[cfg(feature = "calls")]
+        return self
+            .engine
+            .lock()
+            .ok()
+            .and_then(|e| e.clone())
+            .map_or(0, |e| e.capturing());
+        #[cfg(not(feature = "calls"))]
+        0
+    }
+
+    pub fn sharing_screen(&self) -> bool {
+        self.screen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Joins the Floor's call once the office has given its credentials.
+    #[cfg(not(feature = "calls"))]
+    pub fn start(&self, _: &Arc<Backend>) {}
+
+    /// The microphones and speakers by name, or none in a build without calls.
+    #[cfg(feature = "calls")]
+    pub fn devices(&self, backend: &Arc<Backend>) -> (Vec<String>, Vec<String>) {
+        let engine = self.engine(backend);
+        let names = |list: Vec<kumo_daily::media::AudioDevice>| {
+            list.into_iter().map(|d| d.name).collect::<Vec<_>>()
+        };
+        (
+            names(engine.recording_devices()),
+            names(engine.playout_devices()),
+        )
+    }
+
+    #[cfg(not(feature = "calls"))]
+    pub fn devices(&self, _: &Arc<Backend>) -> (Vec<String>, Vec<String>) {
+        (Vec::new(), Vec::new())
+    }
+
+    /// Uses these devices by name; `None` or a name no longer there keeps the current one.
+    pub fn use_devices(&self, backend: &Arc<Backend>, mic: Option<&str>, speaker: Option<&str>) {
+        #[cfg(feature = "calls")]
+        {
+            let engine = self.engine(backend);
+            if let Some(d) =
+                mic.and_then(|n| engine.recording_devices().into_iter().find(|d| d.name == n))
+            {
+                engine.set_recording_device(&d.guid);
+            }
+            if let Some(d) =
+                speaker.and_then(|n| engine.playout_devices().into_iter().find(|d| d.name == n))
+            {
+                engine.set_playout_device(&d.guid);
+            }
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (backend, mic, speaker);
+    }
+
+    /// libwebrtc's engine, made on first use (it costs memory, so not before calls are on).
+    #[cfg(feature = "calls")]
+    fn engine(&self, backend: &Arc<Backend>) -> Arc<kumo_daily::media::WebRtcEngine> {
+        let mut slot = self.engine.lock().expect("engine");
+        slot.get_or_insert_with(|| kumo_daily::media::WebRtcEngine::new(backend.handle()))
+            .clone()
+    }
+
+    /// Joins the Floor's call once the office has given its credentials.
+    #[cfg(feature = "calls")]
+    pub fn start(&self, backend: &Arc<Backend>) {
+        let Ok(mut slot) = self.session.lock() else {
+            return;
+        };
+        if slot.is_some() {
+            return;
+        }
+        let Ok(mut media) = self.media.lock() else {
+            return;
+        };
+        let media = media
+            .get_or_insert_with(|| {
+                let media = kumo_daily::port::DailyMedia::new(
+                    backend.handle(),
+                    backend.http.clone(),
+                    Some(self.engine(backend)),
+                );
+                let weak = Arc::downgrade(backend);
+                media.set_recording_listener(Some(Arc::new(move |news| {
+                    use crate::present::RecordingNews;
+                    use kumo_daily::recording::RecordingEvent as E;
+                    let news = match news {
+                        E::Started {
+                            recording_id,
+                            instance_id,
+                            started_by,
+                            recorded,
+                        } => RecordingNews::Started {
+                            recording_id,
+                            instance_id,
+                            started_by,
+                            recorded,
+                        },
+                        E::Stopped { instance_id } => RecordingNews::Stopped { instance_id },
+                        E::Error {
+                            instance_id,
+                            message,
+                        } => RecordingNews::Error {
+                            instance_id,
+                            message,
+                        },
+                    };
+                    if let Some(b) = weak.upgrade() {
+                        b.notify(Event::Recording(news));
+                    }
+                })));
+                Arc::new(media)
+            })
+            .clone();
+        let weak = Arc::downgrade(backend);
+        let ports = CallPorts {
+            media,
+            office: Arc::new(Office(weak.clone())),
+            relay: Arc::new(NoRelay),
+            changes: Arc::new(Changes(weak)),
+        };
+        let _rt = backend.handle().enter();
+        *slot = Some(CallSession::start(
+            CallSource::Office,
+            ports,
+            backend.handle(),
+        ));
+    }
+
+    pub fn leave(&self) {
+        self.screen
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(feature = "calls")]
+        if let Ok(mut c) = self.camera.lock() {
+            *c = None;
+        }
+        if let Some(session) = self.session.lock().ok().and_then(|mut s| s.take()) {
+            session.leave();
+        }
+    }
+
+    pub fn set_mic(&self, on: bool) {
+        if let Ok(s) = self.session.lock()
+            && let Some(s) = s.as_ref()
+        {
+            s.set_mic(on);
+        }
+    }
+
+    /// The camera on or off: its track in the call, and the capture that feeds it.
+    pub fn set_camera(&self, backend: &Arc<Backend>, on: bool) {
+        #[cfg(not(feature = "calls"))]
+        let _ = backend;
+        if let Ok(s) = self.session.lock()
+            && let Some(s) = s.as_ref()
+        {
+            s.set_camera(on);
+        }
+        #[cfg(feature = "calls")]
+        if let Ok(mut capture) = self.camera.lock() {
+            *capture = None;
+            let engine = self.engine.lock().ok().and_then(|e| e.clone());
+            if on && let Some(engine) = engine {
+                let weak = Arc::downgrade(backend);
+                *capture = Some(crate::camera::Capture::start(engine, move |problem| {
+                    if let Some(b) = weak.upgrade() {
+                        b.notify(Event::CallProblem(problem));
+                    }
+                }));
+            }
+        }
+    }
+
+    pub fn camera_on(&self) -> bool {
+        #[cfg(feature = "calls")]
+        return self.camera.lock().is_ok_and(|c| c.is_some());
+        #[cfg(not(feature = "calls"))]
+        false
+    }
+
+    /// The screens and windows Present can share (empty without calls, or where the system
+    /// lists none).
+    pub fn share_sources(&self, backend: &Arc<Backend>) -> Vec<ShareSource> {
+        #[cfg(feature = "calls")]
+        {
+            self.engine(backend)
+                .screen_sources()
+                .into_iter()
+                .map(|s| ShareSource {
+                    window: s.window,
+                    id: s.id,
+                    title: s.title,
+                })
+                .collect()
+        }
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = backend;
+            Vec::new()
+        }
+    }
+
+    /// Shares a screen or window (`None`: the system's own picker, or the main screen).
+    pub fn share(&self, backend: &Arc<Backend>, source: Option<ShareSource>) {
+        #[cfg(feature = "calls")]
+        self.engine(backend).set_screen_choice(match source {
+            Some(s) => kumo_daily::media::ScreenChoice::Source(kumo_daily::media::ScreenSource {
+                window: s.window,
+                id: s.id,
+                title: s.title,
+            }),
+            None => kumo_daily::media::ScreenChoice::System,
+        });
+        #[cfg(not(feature = "calls"))]
+        let _ = (backend, source);
+        self.set_screen_share(true);
+    }
+
+    /// Whom you hear among the people in earshot, as the web client sets each one's volume:
+    /// nobody when your sound is off (deafened), and not the camera presenters of a Broadcast
+    /// (by census key; their voice comes with the Broadcast).
+    pub fn set_audio_rules(&self, view: &CallView, deafened: bool, presenters: &[&str]) {
+        #[cfg(feature = "calls")]
+        if let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) {
+            let silenced = view
+                .tiles
+                .iter()
+                .filter(|t| !t.is_local && presenters.contains(&t.key.as_str()))
+                .filter_map(|t| t.participant_id.clone())
+                .collect();
+            engine.set_audio_rules(deafened, silenced);
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (view, deafened, presenters);
+    }
+
+    pub fn set_screen_share(&self, on: bool) {
+        self.screen.store(on, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(feature = "calls")]
+        if let Ok(m) = self.media.lock()
+            && let Some(m) = m.as_ref()
+        {
+            m.set_screen_share(on);
+        }
+    }
+
+    /// The latest frame of someone's screen share (their Daily participant id), at most
+    /// `max_width` pixels wide: `(width, height, rgba)`.
+    pub fn screen_frame(&self, peer: &str, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+        #[cfg(feature = "calls")]
+        {
+            let engine = self.engine.lock().ok().and_then(|e| e.clone())?;
+            let frame = engine.latest_frame(peer, "screen-video")?;
+            let key = format!("screen:{peer}");
+            if let Ok(mut seen) = self.seen.lock()
+                && seen.insert(key, frame.seq) == Some(frame.seq)
+            {
+                return None;
+            }
+            scaled(frame.width, frame.height, &frame.data, max_width)
+        }
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = (peer, max_width);
+            None
+        }
+    }
+
+    /// Starts a cloud recording of the call (Daily's, as Kumospace records); false when not
+    /// in a call.
+    pub fn start_recording(&self, instance_id: &str) -> bool {
+        #[cfg(feature = "calls")]
+        return self
+            .media
+            .lock()
+            .ok()
+            .and_then(|m| m.clone())
+            .is_some_and(|m| m.start_recording(instance_id));
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = instance_id;
+            false
+        }
+    }
+
+    pub fn stop_recording(&self, instance_id: &str) {
+        #[cfg(feature = "calls")]
+        if let Some(m) = self.media.lock().ok().and_then(|m| m.clone()) {
+            m.stop_recording(instance_id);
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = instance_id;
+    }
+
+    /// Watches these Broadcasts (joining their Agora channels as audience on the call's
+    /// engine) and leaves any other.
+    pub fn sync_broadcasts(&self, backend: &Arc<Backend>, watch: &[crate::broadcast::Watch]) {
+        #[cfg(feature = "calls")]
+        {
+            let Ok(mut open) = self.broadcasts.lock() else {
+                return;
+            };
+            open.retain(|key, (generation, _)| {
+                watch
+                    .iter()
+                    .any(|w| &w.wanted.key == key && w.generation == *generation)
+            });
+            for crate::broadcast::Watch {
+                wanted: w,
+                generation,
+            } in watch
+            {
+                let generation = *generation;
+                if open.contains_key(&w.key) {
+                    continue;
+                }
+                let mut options = kumo_agora::AudienceOptions::new(
+                    &w.channel.app_id,
+                    &w.channel.channel,
+                    &w.channel.token,
+                    &w.uid,
+                    &crate::broadcast::peer_prefix(w.kind, generation),
+                );
+                options.access_points.http = backend.http.clone();
+                let engine = self.engine(backend);
+                let _rt = backend.handle().enter();
+                let (audience, mut events) = kumo_agora::Audience::join(engine, options);
+                let weak = Arc::downgrade(backend);
+                let key = w.key.clone();
+                backend.handle().spawn(async move {
+                    while let Some(e) = events.recv().await {
+                        let Some(backend) = weak.upgrade() else { break };
+                        if let Some(event) = viewer_event(e) {
+                            backend.notify(Event::Broadcast {
+                                key: key.clone(),
+                                generation,
+                                event,
+                            });
+                        }
+                    }
+                });
+                open.insert(w.key.clone(), (generation, audience));
+            }
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (backend, watch);
+    }
+
+    /// Takes the office's state again at `at` (a Broadcast hold's deadline), news or not.
+    pub fn wake_broadcasts_at(&self, backend: &Arc<Backend>, at: web_time::Instant) {
+        #[cfg(feature = "calls")]
+        {
+            let weak = Arc::downgrade(backend);
+            backend.handle().spawn(async move {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
+                if let Some(backend) = weak.upgrade() {
+                    backend.notify(Event::SpaceChanged);
+                }
+            });
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (backend, at);
+    }
+
+    /// Leaves one Broadcast, so the next [`Self::sync_broadcasts`] joins it again.
+    pub fn forget_broadcast(&self, key: &str) {
+        #[cfg(feature = "calls")]
+        if let Ok(mut open) = self.broadcasts.lock() {
+            open.remove(key);
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = key;
+    }
+
+    /// Leaves every Broadcast (signing out).
+    pub fn stop_broadcasts(&self) {
+        #[cfg(feature = "calls")]
+        if let Ok(mut open) = self.broadcasts.lock() {
+            open.clear();
+        }
+    }
+
+    /// Broadcasts' audio off (your sound off, or muted) or on.
+    pub fn set_broadcast_muted(&self, muted: bool) {
+        #[cfg(feature = "calls")]
+        if let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) {
+            engine.set_group_muted(crate::broadcast::PEER_PREFIX, muted);
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = muted;
+    }
+
+    /// A Broadcast presenter's newest picture (their engine peer id), at most `max_width`
+    /// wide, when it is a new one: `(width, height, rgba)`.
+    pub fn broadcast_frame(&self, peer: &str, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+        #[cfg(feature = "calls")]
+        {
+            let engine = self.engine.lock().ok().and_then(|e| e.clone())?;
+            let frame = engine.latest_frame(peer, kumo_agora::client::VIDEO_TAG)?;
+            if let Ok(mut seen) = self.seen.lock()
+                && seen.insert(format!("broadcast:{peer}"), frame.seq) == Some(frame.seq)
+            {
+                return None;
+            }
+            scaled(frame.width, frame.height, &frame.data, max_width)
+        }
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = (peer, max_width);
+            None
+        }
+    }
+
+    /// The office moved on (people walked, credentials arrived): who to hear may have changed.
+    pub fn office_changed(&self) {
+        if let Ok(s) = self.session.lock()
+            && let Some(s) = s.as_ref()
+        {
+            s.office_changed();
+        }
+    }
+}
+
+/// kumo-agora's news as the Broadcast window takes it.
+#[cfg(feature = "calls")]
+fn viewer_event(e: kumo_agora::AudienceEvent) -> Option<crate::broadcast::ViewerEvent> {
+    use crate::broadcast::{TrackView, ViewerEvent};
+    use kumo_agora::AudienceEvent as A;
+    Some(match e {
+        A::Connecting => ViewerEvent::Connecting,
+        A::Connected => ViewerEvent::Connected,
+        A::Reconnecting { .. } => ViewerEvent::Reconnecting,
+        A::Tracks(tracks) => ViewerEvent::Tracks(
+            tracks
+                .into_iter()
+                .map(|t| TrackView {
+                    user: t.user,
+                    video: t.kind == kumo_agora::Kind::Video,
+                    peer_id: t.peer_id,
+                    muted: t.muted,
+                })
+                .collect(),
+        ),
+        // Kumospace's web client does not renew Broadcast tokens either.
+        A::TokenWillExpire => return None,
+        A::Ended { reason } => ViewerEvent::Ended(reason),
+    })
+}
+
+/// A screen or a window that Present can share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareSource {
+    pub window: bool,
+    pub id: u64,
+    pub title: String,
+}
+
+/// Video in an avatar: a square from the middle of the frame, at most `max` pixels a side
+/// (avatars are small; a full frame per person costs memory and upload time for nothing).
+pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u32, Vec<u8>)> {
+    let side = width.min(height);
+    if side == 0 || rgba.len() < (width * height * 4) as usize {
+        return None;
+    }
+    let out = side.min(max);
+    let (x0, y0) = ((width - side) / 2, (height - side) / 2);
+    let mut pixels = Vec::with_capacity((out * out * 4) as usize);
+    for y in 0..out {
+        let sy = y0 + y * side / out;
+        for x in 0..out {
+            let sx = x0 + x * side / out;
+            let i = ((sy * width + sx) * 4) as usize;
+            pixels.extend_from_slice(&rgba[i..i + 4]);
+        }
+    }
+    Some((out, pixels))
+}
+
+/// A frame shrunk to at most `max_width` pixels wide (nearest neighbour; a presentation is
+/// shown at about that size).
+pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
+        return None;
+    }
+    if width <= max_width {
+        return Some((
+            width,
+            height,
+            rgba[..(width * height * 4) as usize].to_vec(),
+        ));
+    }
+    let (w, h) = (
+        max_width,
+        (height as u64 * max_width as u64 / width as u64).max(1) as u32,
+    );
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let sy = y * height / h;
+        for x in 0..w {
+            let sx = x * width / w;
+            let i = ((sy * width + sx) * 4) as usize;
+            pixels.extend_from_slice(&rgba[i..i + 4]);
+        }
+    }
+    Some((w, h, pixels))
+}
+
+/// The side of a video thumbnail; avatars are 80 px on screen at most, so 2× for retina.
+pub const THUMB: u32 = 160;
+
+/// Who you hear, as the official app decides it: everyone in your room, or, outside rooms,
+/// everyone within the Floor's audio range who is outside rooms too.
+pub fn earshot_zone(state: &SpaceState) -> CallZone {
+    let mate = |a: &kumo_core::space::Avatar| Mate {
+        key: a.id.clone(),
+        name: a.name.clone(),
+        avatar: a.avatar_url.clone(),
+        presence: Presence::of(a.availability.parse().ok(), false),
+    };
+    let map = &state.map;
+    let me = map.me();
+    let room_name = me
+        .and_then(|m| m.zone_id.as_ref())
+        .and_then(|z| map.zones.get(z))
+        .map(|z| z.name.clone())
+        .or_else(|| map.current_floor().map(|f| f.name.clone()))
+        .unwrap_or_default();
+    CallZone {
+        room_name,
+        me: me.map(mate),
+        mates: map.in_earshot().into_iter().map(mate).collect(),
+    }
+}
+
+struct Office(Weak<Backend>);
+
+impl OfficeCallSource for Office {
+    fn credentials(&self) -> Option<Credentials> {
+        self.0.upgrade()?.space_snapshot_quiet()?.call_credentials()
+    }
+
+    fn zone(&self) -> CallZone {
+        self.0
+            .upgrade()
+            .and_then(|b| b.space_snapshot_quiet())
+            .map(|s| earshot_zone(&s))
+            .unwrap_or_default()
+    }
+
+    fn refresh_token(&self) {
+        if let Some(b) = self.0.upgrade() {
+            b.send(kumo_core::ClientOp::RefreshDailyToken);
+        }
+    }
+
+    /// Leaving the call doesn't leave the office: Kumo is the office.
+    fn leave(&self) {}
+}
+
+/// Kumo is the desktop; there is no other one to take a call over from.
+struct NoRelay;
+
+impl RelayCalls for NoRelay {
+    fn handoff(&self) -> kumo_core::platform::BoxFuture<'static, Result<Grant, HandoffFailure>> {
+        Box::pin(async { Err(HandoffFailure::Unreachable) })
+    }
+
+    fn renew(&self, _: String) -> kumo_core::platform::BoxFuture<'static, RenewOutcome> {
+        Box::pin(async { RenewOutcome::Unreachable })
+    }
+
+    fn reclaim(&self, _: String) -> kumo_core::platform::BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+
+    fn zone(&self) -> kumo_core::platform::BoxFuture<'static, Option<CallZone>> {
+        Box::pin(async { None })
+    }
+}
+
+struct Changes(Weak<Backend>);
+
+impl CallChanges for Changes {
+    fn call_changed(&self) {
+        if let Some(b) = self.0.upgrade() {
+            b.notify(Event::CallChanged);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kumo_core::space::{Avatar, FloorMap};
+
+    fn avatar(id: &str, x: f64, zone: Option<&str>, is_self: bool) -> (String, Avatar) {
+        (
+            id.into(),
+            Avatar {
+                id: id.into(),
+                uid: format!("uid-{id}"),
+                name: id.to_uppercase(),
+                avatar_url: String::new(),
+                availability: "available".into(),
+                x,
+                y: 0.0,
+                zone_id: zone.map(Into::into),
+                floor_id: None,
+                emoji: None,
+                hand_raised: false,
+                is_self,
+                ..Avatar::default()
+            },
+        )
+    }
+
+    #[test]
+    fn video_thumbs_are_the_middle_square_scaled_down() {
+        // 4×2: left column red, middle two green, right column blue.
+        let px = |r, g, b| [r, g, b, 255u8];
+        let row: Vec<u8> = [px(255, 0, 0), px(0, 255, 0), px(0, 255, 0), px(0, 0, 255)].concat();
+        let frame = [row.clone(), row].concat();
+        let (side, out) = square_thumb(4, 2, &frame, 160).unwrap();
+        assert_eq!(side, 2);
+        assert!(
+            out.chunks(4).all(|p| p == [0, 255, 0, 255]),
+            "only the middle"
+        );
+        let big = vec![7u8; 640 * 480 * 4];
+        let (side, out) = square_thumb(640, 480, &big, 160).unwrap();
+        assert_eq!((side, out.len()), (160, 160 * 160 * 4));
+        assert!(square_thumb(4, 4, &[0; 3], 160).is_none());
+    }
+
+    #[test]
+    fn hears_the_people_near_you_outside_rooms_and_your_room_inside_one() {
+        let mut map = FloorMap {
+            self_id: Some("me".into()),
+            ..FloorMap::default()
+        };
+        map.avatars = [
+            avatar("me", 0.0, None, true),
+            avatar("near", 50.0, None, false),
+            avatar("far", 100_000.0, None, false),
+            avatar("in-room", 10.0, Some("z"), false),
+        ]
+        .into_iter()
+        .collect();
+        let state = SpaceState {
+            map: map.clone(),
+            ..SpaceState::default()
+        };
+        let zone = earshot_zone(&state);
+        let keys: Vec<_> = zone.mates.iter().map(|m| m.key.as_str()).collect();
+        assert_eq!(keys, ["near"]);
+        assert_eq!(zone.me.map(|m| m.name), Some("ME".into()));
+
+        map.avatars.get_mut("me").unwrap().zone_id = Some("z".into());
+        let state = SpaceState {
+            map,
+            ..SpaceState::default()
+        };
+        let keys: Vec<_> = earshot_zone(&state)
+            .mates
+            .iter()
+            .map(|m| m.key.clone())
+            .collect();
+        assert_eq!(keys, ["in-room"]);
+    }
+}

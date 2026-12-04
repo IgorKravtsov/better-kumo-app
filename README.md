@@ -84,6 +84,15 @@ Sign in with **Sign in with browser**, or with a sign-in link from a computer th
 
 Android shows notifications itself by default (**This phone**). Switch to ntfy in the same place if you prefer it.
 
+**Optional: Kumo, a native Kumospace client for the computer** (no browser engine; it doesn't need Better Kumo or
+Kumospace desktop). From the same release: `brew install --cask kumo` on macOS (after the tap above) or
+`Kumo-macOS-<arm64|x64>-<version>.zip`; `Kumo-Windows-x64-<version>-Setup.exe` on Windows; `sudo apt install kumo`
+(same APT repository) or `kumo_<version>_amd64.deb` on Linux. Details: [install guide §6.8](docs/install.md#68-kumo-the-native-kumospace-client-optional).
+
+**Kumo in a web browser:** the same client also builds for the browser (`scripts/build-kumo-web.sh`, then serve
+`dist/kumo-web/`; `?demo` opens a demo Floor). Office and chat work there; calls are desktop only for now. See
+[install guide §6.9](docs/install.md#69-kumo-in-a-web-browser).
+
 ## How it works
 
 ```mermaid
@@ -138,6 +147,7 @@ Prerequisites (full list in the [install guide](docs/install.md#2-build-machine-
 cd core && cargo test                                  # the whole core: protocol, chat, relay, calls
 cargo run -p kumo-cli -- --help                        # the core from a terminal: login, channels, tail-chat …
 cargo run -p kumo-relay --example demo_relay           # a relay with a made-up office, for UI work and screenshots
+cargo run -p kumo-app                                  # Kumo, the native desktop client (iced), work in progress
 
 scripts/build-core-ios.sh && (cd apps/ios && xcodegen generate && open Kumowatch.xcodeproj)
 scripts/build-core-android.sh && (cd apps/android && ./gradlew :app:installDebug)

@@ -938,6 +938,8 @@ impl KumoApp {
                 mirroring: self.mirroring.clone(),
                 calls: self.calls.clone(),
             }),
+            invite_token: None,
+            guest_name: None,
         }));
         if holder.floor_names.is_empty() {
             let api = self.api.clone();

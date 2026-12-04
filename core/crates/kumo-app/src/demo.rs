@@ -1,0 +1,896 @@
+//! Offline Floor for development: `KUMO_DEMO_FLOOR=<dir> kumo` draws a Floor from JSON dumps of
+//! the Kumospace desktop app's Redux store (`space.spaceConfig`, `space.zones`,
+//! `space.furniture`, `users.usersMap`, as `kumo-cdp.mjs state <path>` prints them), without
+//! signing in or connecting. Nothing is sent anywhere.
+
+use std::path::Path;
+
+use kumo_core::ClientOp;
+use kumo_core::chat::{ChannelRow, MemberRow, MessageRow, MessageState, ReactionRow};
+use kumo_core::space::SpaceState;
+use kumo_core::ws::{Command, ServerOp};
+use serde_json::{Value, json};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub const ENV: &str = "KUMO_DEMO_FLOOR";
+
+/// `KUMO_DEMO_FLOOR=builtin` (or `?demo` on the browser build's page): a small made-up Floor
+/// built into Kumo instead of the dumps, so the demo needs no files.
+pub const BUILTIN: &str = "builtin";
+
+pub fn dir() -> Option<std::path::PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var_os(ENV).map(Into::into)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web::query("demo").map(|_| BUILTIN.into())
+    }
+}
+
+fn read(dir: &Path, name: &str) -> Value {
+    if dir == Path::new(BUILTIN) {
+        return builtin(name);
+    }
+    std::fs::read_to_string(dir.join(name))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// The built-in Floor: four rooms around an open area, and a few colleagues.
+fn builtin(name: &str) -> Value {
+    let room = |id: &str, name: &str, x: i32, y: i32, w: i32, h: i32, open: bool| {
+        json!({"id": id, "x": x, "y": y, "width": w, "height": h, "displayName": name,
+        "status": if open { "open" } else { "closed" }, "type": "office",
+        "wallSegments": [
+            {"id": format!("{id}-n"), "x": 0, "y": 0, "width": w, "height": 24, "behavior": {"type": "none"}},
+            {"id": format!("{id}-w"), "x": 0, "y": 0, "width": 24, "height": h, "behavior": {"type": "none"}},
+            {"id": format!("{id}-e"), "x": w - 24, "y": 0, "width": 24, "height": h, "behavior": {"type": "none"}},
+            {"id": format!("{id}-s1"), "x": 0, "y": h - 24, "width": w / 2 - 60, "height": 24, "behavior": {"type": "none"}},
+            {"id": format!("{id}-door"), "x": w / 2 - 60, "y": h - 24, "width": 120, "height": 24, "behavior": {"type": "door"}},
+            {"id": format!("{id}-s2"), "x": w / 2 + 60, "y": h - 24, "width": w / 2 - 60, "height": 24, "behavior": {"type": "none"}}
+        ]})
+    };
+    let person = |id: &str, name: &str, x: i32, y: i32, zone: Option<&str>, availability: &str| {
+        json!({"id": id, "type": "user", "x": x, "y": y, "zoneId": zone, "roomName": "demo-floor",
+            "name": name, "userStatus": {"availability": availability}})
+    };
+    match name {
+        "spaceConfig.json" => json!({"uid": "demo", "rooms": [{
+            "id": "demo-floor", "displayName": "Demo floor", "width": 2400, "height": 1600,
+            "audioRange": 400
+        }]}),
+        "zones.json" => {
+            let rooms = [
+                room("rose", "Rose Office", 200, 150, 600, 450, true),
+                room("oak", "Oak Room", 900, 150, 600, 450, false),
+                room("pine", "Pine Room", 1600, 150, 600, 450, true),
+                room("lounge", "Lounge", 900, 1000, 700, 450, true),
+            ];
+            Value::Object(
+                rooms
+                    .into_iter()
+                    .map(|z| (z["id"].as_str().unwrap_or_default().to_string(), z))
+                    .collect(),
+            )
+        }
+        "usersMap.json" => {
+            let mut me = person(SELF_ID, "You", 1200, 800, None, "available");
+            me["self"] = json!(true);
+            let people = [
+                me,
+                person("amy", "Amy Lee", 400, 350, Some("rose"), "available"),
+                person("bob", "Bob Stone", 520, 380, Some("rose"), "available"),
+                person("cleo", "Cleo Park", 1150, 350, Some("oak"), "focusing"),
+                person("dan", "Dan Ruiz", 1800, 400, Some("pine"), "away"),
+                person("eve", "Eve Moss", 1150, 1250, Some("lounge"), "available"),
+                person("finn", "Finn Hale", 1700, 850, None, "available"),
+            ];
+            Value::Object(
+                people
+                    .into_iter()
+                    .map(|p| (p["id"].as_str().unwrap_or_default().to_string(), p))
+                    .collect(),
+            )
+        }
+        _ => Value::Null,
+    }
+}
+
+fn op(name: &str, data: Value) -> Option<ServerOp> {
+    ServerOp::parse(&json!({"op": name, "data": data}).to_string()).ok()
+}
+
+pub fn load(dir: &Path) -> SpaceState {
+    let mut state = SpaceState {
+        connected: true,
+        ..SpaceState::default()
+    };
+    let users = read(dir, "usersMap.json");
+    let entities: Vec<Value> = users
+        .as_object()
+        .map(|m| m.values().cloned().collect())
+        .unwrap_or_default();
+    let census: serde_json::Map<String, Value> = entities
+        .iter()
+        .filter_map(|e| Some((e["id"].as_str()?.to_string(), e.clone())))
+        .collect();
+    let furniture: Vec<Value> = read(dir, "furniture.json")
+        .as_object()
+        .map(|m| m.values().cloned().collect())
+        .unwrap_or_default();
+    let ops = [
+        op("config", read(dir, "spaceConfig.json")),
+        op("census", Value::Object(census)),
+        op("entities", Value::Array(entities)),
+        op("zones", json!({"created": read(dir, "zones.json")})),
+        op("furniture", json!({"furniture": furniture})),
+    ];
+    for op in ops.into_iter().flatten() {
+        state.apply(op);
+    }
+    account_extras(&mut state);
+    state
+}
+
+/// The demo user's address, for working out which demo meetings are theirs.
+pub const EMAIL: &str = "you@demo.invalid";
+
+fn first_zone(dir: &Path) -> Option<String> {
+    read(dir, "zones.json")
+        .as_object()?
+        .values()
+        .filter_map(|z| z["id"].as_str().map(String::from))
+        .next_back()
+}
+
+fn at(minutes: i64) -> String {
+    (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(minutes)).to_string()
+}
+
+/// Made-up profile, calendar and admin data, so those screens show something offline: you are
+/// an admin, a guest waits at the door, people have job titles and meetings.
+fn account_extras(state: &mut SpaceState) {
+    use std::sync::Arc;
+
+    use kumo_core::calendar::{CensusCalendarEvent, events_of};
+    use kumo_core::profile::UserProfile;
+
+    let me_key = state.me().map(|p| p.key.clone());
+    let self_uid = state.self_uid.get_or_insert_with(|| SELF_ID.into()).clone();
+    for p in state.people.values_mut() {
+        if p.uid.is_empty() {
+            p.uid = if Some(&p.key) == me_key.as_ref() {
+                self_uid.clone()
+            } else {
+                p.key.clone()
+            };
+        }
+    }
+    if state.roles.is_empty() {
+        state.roles = Arc::new([(self_uid.clone(), "admin".to_string())].into());
+    }
+    if state.settings.display_name.is_empty() {
+        state.settings.display_name = "Demo floor".into();
+        state.settings.description = "Where the demo team works".into();
+        state.settings.privacy = Some(kumo_core::admin::Privacy::Closed);
+        state.settings.allow_guests_present = true;
+    }
+    let other = state
+        .people
+        .values()
+        .filter(|p| !p.is_self)
+        .map(|p| p.uid.clone())
+        .min();
+    let profile = |job: &str, phone: &str, about: &str| UserProfile {
+        job_title: Some(job.into()),
+        phone_number: Some(phone.into()),
+        description: Some(about.into()),
+    };
+    let profiles = Arc::make_mut(&mut state.profiles);
+    profiles.insert(
+        self_uid.clone(),
+        profile(
+            "Product designer",
+            "",
+            "Floors, furniture and the odd emoji.",
+        ),
+    );
+    if let Some(uid) = &other {
+        profiles.insert(
+            uid.clone(),
+            profile("Engineer", "+1 (555) 010-2030", "Ask me about calls."),
+        );
+        let events = events_of(&json!([
+            {"id": "o1", "summary": "Planning", "startTime": at(-15), "endTime": at(30)},
+            {"id": "o2", "summary": "1:1", "startTime": at(60), "endTime": at(90),
+             "isPrivate": true, "shouldShowAsBusy": true, "organizerEmail": "someone@demo.invalid"},
+            {"id": "o3", "summary": "Retro", "startTime": at(150), "endTime": at(210)},
+        ]));
+        Arc::make_mut(&mut state.shared_calendar).insert(uid.clone(), events);
+        if let Some(p) = state.people.values_mut().find(|p| &p.uid == uid) {
+            p.calendar_event = Some(CensusCalendarEvent {
+                name: Some("Planning".into()),
+                start_time: at(-15),
+                end_time: at(30),
+                ..CensusCalendarEvent::default()
+            });
+        }
+    }
+    // Status messages, on the map and in the people list.
+    for p in state.people.values_mut() {
+        if !p.status_message.is_empty() {
+            continue;
+        }
+        if p.is_self {
+            p.status_message = "Reviewing the new floor plan".into();
+        } else if Some(&p.uid) == other.as_ref() {
+            p.status_message = "Lunch with the team, back at 2 — ping me on chat".into();
+        }
+    }
+    state.people.insert(
+        "demo-guest".into(),
+        kumo_core::space::Person {
+            key: "demo-guest".into(),
+            uid: "demo-guest".into(),
+            name: "Jordan Visitor".into(),
+            avatar_url: String::new(),
+            availability: "available".into(),
+            idle: false,
+            zone_id: None,
+            floor_id: None,
+            is_self: false,
+            pending: true,
+            calendar_event: None,
+            status_message: String::new(),
+        },
+    );
+}
+
+/// Your demo calendar: a meeting going on, one starting in three minutes in a room of the
+/// demo Floor, and a video call later.
+pub fn calendar_events() -> Vec<Value> {
+    let zone = dir().and_then(|d| first_zone(&d));
+    let mut soon = json!({
+        "id": "m2", "summary": "Team sync", "startTime": at(3), "endTime": at(33),
+        "organizerEmail": EMAIL, "location": "Main room"
+    });
+    if let Some(z) = zone {
+        soon["kumoRoom"] = json!({"spaceName": "demo", "zoneId": z});
+    }
+    vec![
+        json!({"id": "m1", "summary": "Design review", "startTime": at(-10), "endTime": at(20),
+               "organizerEmail": EMAIL, "attendees": [{"email": EMAIL, "replyStatus": "accepted"}]}),
+        soon,
+        json!({"id": "m3", "summary": "Customer call", "startTime": at(120), "endTime": at(150),
+               "organizerEmail": EMAIL, "location": "https://meet.google.com/abc-defg-hij"}),
+    ]
+}
+
+/// Plays the server's part for what the user does on the demo Floor: Doors open and close,
+/// hands go up, follows start and stop, and walking jumps to the spot. Returns whether the
+/// office changed.
+pub fn echo(state: &mut SpaceState, op: &ClientOp) -> bool {
+    let me = state.map.self_id.clone().unwrap_or_default();
+    match op {
+        ClientOp::OpenDoor(d) | ClientOp::CloseDoor(d) => {
+            let open = matches!(op, ClientOp::OpenDoor(_));
+            let inside = state.map.me().and_then(|a| a.zone_id.as_deref()) == Some(&d.zone_id);
+            if open && !inside {
+                // A knock: nobody is behind a demo Door.
+                return false;
+            }
+            if let Some(z) = std::sync::Arc::make_mut(&mut state.map.zones).get_mut(&d.zone_id) {
+                z.open = open;
+            }
+            if let Some(z) = state.zones.get_mut(&d.zone_id) {
+                z.open = open;
+            }
+            true
+        }
+        ClientOp::SetHandRaised { is_hand_raised } => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| a.hand_raised = *is_hand_raised)
+            .is_some(),
+        ClientOp::DeafenSelf { is_deafened } => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| a.deafened = *is_deafened)
+            .is_some(),
+        ClientOp::Command(Command::FollowUser { user_id }) => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| a.following = Some(user_id.clone()))
+            .is_some(),
+        ClientOp::Command(Command::StopFollowing { .. }) => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| a.following = None)
+            .is_some(),
+        ClientOp::Command(Command::RemoveFollower { user_id }) => state
+            .map
+            .avatars
+            .get_mut(user_id)
+            .map(|a| a.following = None)
+            .is_some(),
+        ClientOp::Command(Command::Destination(p)) => {
+            let zone = state.map.zone_at(p.x(), p.y()).map(|z| z.id.clone());
+            state
+                .map
+                .avatars
+                .get_mut(&me)
+                .map(|a| {
+                    (a.x, a.y) = (p.x(), p.y());
+                    a.zone_id = zone;
+                })
+                .is_some()
+        }
+        _ => false,
+    }
+}
+
+/// The call extras on show: someone with their sound off, someone on a weak line, a
+/// presentation on the Floor (`KUMO_DEMO_SHOW=extras`).
+pub fn call_extras(state: &mut SpaceState) {
+    let mut others: Vec<String> = state
+        .map
+        .avatars_here()
+        .filter(|a| !a.is_self)
+        .map(|a| a.id.clone())
+        .collect();
+    others.sort();
+    if let Some(a) = others.first().and_then(|id| state.map.avatars.get_mut(id)) {
+        a.deafened = true;
+    }
+    if let Some(a) = others.get(1).and_then(|id| state.map.avatars.get_mut(id)) {
+        a.network = Some(kumo_core::call::NetworkQuality::Low);
+    }
+    if let Some(host) = others.get(2).or(others.first()) {
+        state.broadcasts.push(kumo_core::space::ActiveBroadcast {
+            id: "demo-broadcast".into(),
+            kind: kumo_core::space::BroadcastKind::Screen,
+            host_id: host.clone(),
+            presenter_ids: vec![host.clone()],
+            range: Some("room".into()),
+            // No Agora channel: the demo never joins one.
+            media: None,
+        });
+    }
+}
+
+/// Build mode's catalogs offline: what is on the demo Floor, and two plain rooms (no walls).
+pub fn catalogs(state: &SpaceState) -> crate::build::Catalogs {
+    use kumo_core::space::build::{StockFurniture, StockZone};
+    let mut furniture: Vec<StockFurniture> = Vec::new();
+    for f in state.map.furniture.iter() {
+        if f.stock_furniture_id.is_empty() || f.behavior == "kiosk" {
+            continue;
+        }
+        match furniture.iter_mut().find(|s| s.id == f.stock_furniture_id) {
+            Some(s) => {
+                let more = StockFurniture::of_placed(f);
+                s.images.extend(more.images);
+                s.allowed_rotations = s.images.keys().copied().collect();
+            }
+            None => furniture.push(StockFurniture::of_placed(f)),
+        }
+    }
+    furniture.sort_by(|a, b| a.title.cmp(&b.title));
+    let room = |id: &str, title: &str, w: f64, h: f64| StockZone {
+        id: id.into(),
+        title: title.into(),
+        thumbnail_url: String::new(),
+        sizes: [(0, (w, h))].into(),
+    };
+    crate::build::Catalogs {
+        furniture,
+        zones: vec![
+            room("demo-office", "Office", 600.0, 600.0),
+            room("demo-meeting", "Meeting room", 1000.0, 800.0),
+        ],
+        walls: Vec::new(),
+    }
+}
+
+/// A fresh id for what the demo creates.
+pub fn new_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    format!(
+        "demo-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+/// A made-up chat for screenshots and UI work. No real people or messages.
+pub const SELF_ID: &str = "demo-me";
+
+fn member(id: &str, name: &str) -> MemberRow {
+    MemberRow {
+        user_id: id.into(),
+        nickname: name.into(),
+        profile_url: String::new(),
+        is_online: true,
+    }
+}
+
+pub fn channels() -> Vec<ChannelRow> {
+    let me = member(SELF_ID, "You");
+    let ch = |url: &str,
+              kind: &str,
+              title: &str,
+              unread: u64,
+              mentions: u64,
+              at: i64,
+              members: Vec<MemberRow>| ChannelRow {
+        url: url.into(),
+        custom_type: kind.into(),
+        raw_name: title.into(),
+        title: title.into(),
+        cover_url: String::new(),
+        member_count: members.len() as u64,
+        unread,
+        mentions,
+        frozen: false,
+        last_message_id: 0,
+        last_message_at: at,
+        last_message_text: String::new(),
+        last_sender_name: String::new(),
+        members,
+    };
+    let now = kumo_core::http::now_ms() as i64;
+    vec![
+        ch(
+            "demo-general",
+            "custom",
+            "general",
+            3,
+            0,
+            now - 60_000,
+            vec![
+                me.clone(),
+                member("a", "Avery Quinn"),
+                member("b", "Rowan Park"),
+            ],
+        ),
+        ch(
+            "demo-design",
+            "custom",
+            "design",
+            0,
+            0,
+            now - 3_600_000,
+            vec![me.clone(), member("a", "Avery Quinn")],
+        ),
+        ch(
+            "demo-launch",
+            "custom",
+            "launch-week",
+            5,
+            1,
+            now - 120_000,
+            vec![me.clone(), member("b", "Rowan Park")],
+        ),
+        ch(
+            "demo-random",
+            "custom",
+            "random",
+            0,
+            0,
+            now - 86_400_000,
+            vec![me.clone()],
+        ),
+        ch(
+            "demo-avery",
+            "user",
+            "Avery Quinn",
+            1,
+            0,
+            now - 30_000,
+            vec![me.clone(), member("a", "Avery Quinn")],
+        ),
+        ch(
+            "demo-rowan",
+            "user",
+            "Rowan Park",
+            0,
+            0,
+            now - 7_200_000,
+            vec![me.clone(), member("b", "Rowan Park")],
+        ),
+        ch(
+            "demo-sam",
+            "user",
+            "Sam Okafor",
+            0,
+            0,
+            now - 90_000_000,
+            vec![me, member("c", "Sam Okafor")],
+        ),
+    ]
+}
+
+pub fn messages(url: &str) -> Vec<MessageRow> {
+    let now = kumo_core::http::now_ms() as i64;
+    let msg = |id: i64,
+               ago_min: i64,
+               sender: &str,
+               name: &str,
+               text: &str,
+               reactions: Vec<ReactionRow>,
+               replies: u64| MessageRow {
+        channel_url: url.into(),
+        id,
+        state: MessageState::Sent,
+        kind: "user".into(),
+        created_at: now - ago_min * 60_000,
+        updated_at: 0,
+        sender_id: sender.into(),
+        sender_name: name.into(),
+        sender_avatar: String::new(),
+        text: text.into(),
+        parent_id: 0,
+        reply_count: replies,
+        reactions,
+        file_url: String::new(),
+        file_name: String::new(),
+        file_type: String::new(),
+    };
+    let r = |key: &str, ids: &[&str]| ReactionRow {
+        key: key.into(),
+        user_ids: ids.iter().map(|s| s.to_string()).collect(),
+    };
+    vec![
+        msg(
+            1,
+            1500,
+            "b",
+            "Rowan Park",
+            "Morning! Standup moved to **10:30** today.",
+            vec![],
+            0,
+        ),
+        msg(
+            2,
+            1498,
+            "a",
+            "Avery Quinn",
+            "Thanks — I'll be in the *Rose Office* after that.",
+            vec![r("👍", &["b", SELF_ID])],
+            0,
+        ),
+        msg(
+            3,
+            42,
+            "a",
+            "Avery Quinn",
+            "New build is up. Release notes: https://example.com/notes",
+            vec![],
+            2,
+        ),
+        msg(
+            4,
+            41,
+            "a",
+            "Avery Quinn",
+            "Can someone check the `kumo-app` memory numbers on Windows?",
+            vec![],
+            0,
+        ),
+        msg(
+            5,
+            12,
+            SELF_ID,
+            "You",
+            "On it. ~170 MB on a full floor on macOS, will compare.",
+            vec![r("🎉", &["a", "b"]), r("❤️", &["a"])],
+            0,
+        ),
+        msg(
+            6,
+            3,
+            "b",
+            "Rowan Park",
+            "Nice. Let's demo it in the launch-week sync ✨",
+            vec![],
+            0,
+        ),
+    ]
+}
+
+/// Messages that arrive a moment after the demo opens (`KUMO_DEMO_SHOW=cards`), for the
+/// message cards: a mention in a channel from someone on the Floor, a GIF in a direct message,
+/// a line in Public Chat and a longer direct message.
+pub fn incoming() -> Vec<crate::backend::Event> {
+    use crate::backend::Event;
+    use kumo_core::chat::{ChatEvent, IncomingMessage};
+    use kumo_core::space::{SessionChat, SpaceUpdate};
+    let channels = channels();
+    let chat = |url: &str, id: i64, sender: &str, name: &str, text: &str, mentions_me: bool| {
+        let channel = channels.iter().find(|c| c.url == url);
+        Event::Chat(ChatEvent::Incoming(IncomingMessage {
+            channel_url: url.into(),
+            channel_title: channel.map(|c| c.title.clone()).unwrap_or_default(),
+            category: channel.map_or(kumo_core::chat::ChannelCategory::Direct, |c| c.category()),
+            message_id: id,
+            parent_id: None,
+            created_at: kumo_core::http::now_ms() as i64,
+            sender_id: sender.into(),
+            sender_name: name.into(),
+            text: text.into(),
+            mentions_me,
+            channel_is_open: false,
+        }))
+    };
+    vec![
+        chat(
+            "demo-launch",
+            900,
+            "amy",
+            "Amy Lee",
+            &format!(
+                "{} can you **review** the [launch notes](https://example.com/notes) before 3?",
+                kumo_core::chat::markdown::mention_markup("user", SELF_ID, "You")
+            ),
+            true,
+        ),
+        chat(
+            "demo-avery",
+            901,
+            "a",
+            "Avery Quinn",
+            "![party](https://media.giphy.com/media/demo/giphy.gif)",
+            false,
+        ),
+        Event::Space(SpaceUpdate::SessionMessage {
+            chat: SessionChat::Public,
+            sender_id: "cleo".into(),
+            sender_name: Some("Cleo Park".into()),
+            text: "Pizza in the Lounge in 10 minutes 🍕".into(),
+        }),
+        chat(
+            "demo-sam",
+            902,
+            "c",
+            "Sam Okafor",
+            "Are you free for a quick call about the `kumo-app` release?\nIt's about the Windows build.",
+            false,
+        ),
+    ]
+}
+
+/// `KUMO_DEMO_SHOT=<file.png>` (with `KUMO_DEMO_SHOT_AFTER=<seconds>`, 6 by default): saves a
+/// picture of the demo's window, drawn by Kumo itself, so it needs no screen recording rights.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn screenshot<M: Send + 'static>(window: iced::window::Id) -> iced::Task<M> {
+    let (Some(path), Some(_)) = (std::env::var_os("KUMO_DEMO_SHOT"), dir()) else {
+        return iced::Task::none();
+    };
+    let after = std::env::var("KUMO_DEMO_SHOT_AFTER")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .unwrap_or(6.0);
+    iced::Task::perform(
+        crate::os::sleep(std::time::Duration::from_secs_f32(after)),
+        |_| (),
+    )
+    .then(move |_| iced::window::screenshot(window))
+    .then(move |shot| {
+        let saved =
+            image::RgbaImage::from_raw(shot.size.width, shot.size.height, shot.rgba.to_vec())
+                .map(|img| img.save(&path));
+        eprintln!("kumo: demo screenshot {:?}: {saved:?}", path);
+        iced::Task::none()
+    })
+}
+
+pub fn replies(url: &str, parent: i64) -> Vec<MessageRow> {
+    let mut rows: Vec<MessageRow> = messages(url).into_iter().take(2).collect();
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.id = 100 + i as i64;
+        r.parent_id = parent;
+        r.reactions.clear();
+    }
+    rows[0].text = "Looks great — the map feels instant now.".into();
+    rows[1].text = "Agreed. Shipping it to the team tomorrow.".into();
+    rows
+}
+
+/// The demo space's recordings (the Recordings list in Settings).
+pub fn recordings() -> Vec<kumo_core::recording::Recording> {
+    let now = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or_default();
+    kumo_core::recording::finished(kumo_core::recording::parse_list(serde_json::json!([
+        {"id": "demo-rec-1", "status": "finished", "startTimestamp": now - 3600.0 * 26.0,
+         "duration": 1845, "roomId": "demo-floor", "firebaseUid": SELF_ID},
+        {"id": "demo-rec-2", "status": "finished", "startTimestamp": now - 3600.0 * 3.0,
+         "duration": 312, "roomId": "demo-floor", "firebaseUid": "demo-amy",
+         "sharedWithFirebaseUids": [SELF_ID]},
+    ])))
+}
+
+/// A made-up presentation from the first person in the call, with pointers, a drawing and a
+/// stamp on it (`KUMO_DEMO_SHOW=gallery,present`).
+pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::CallView) {
+    use kumo_core::space::pointer::{CursorPosition, CursorUpdate, Stamp};
+    let Some(tile) = call.tiles.iter_mut().find(|t| !t.is_local) else {
+        return;
+    };
+    tile.has_screen = true;
+    let presenter = tile.key.clone();
+    let (w, h) = (1280u32, 720u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let slide = y > 120 && y < 600 && x > 120 && x < 1160;
+            let (r, g, b) = if slide {
+                (245, 246, 250)
+            } else {
+                (30 + (x / 20) as u8, 40, 70 + (y / 12) as u8)
+            };
+            let bar = slide && (200..230).contains(&y) && x < 700;
+            let (r, g, b) = if bar { (40, 60, 120) } else { (r, g, b) };
+            px.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    let now = web_time::Instant::now();
+    let others: Vec<(String, String)> = call
+        .tiles
+        .iter()
+        .filter(|t| !t.is_local && t.key != presenter)
+        .map(|t| (t.key.clone(), t.name.clone()))
+        .collect();
+    let mut updates = Vec::new();
+    for (i, (key, name)) in others.iter().take(2).enumerate() {
+        let at = |x: f64, y: f64, drawing: bool, emoji: Option<&str>| CursorPosition {
+            user_id: Some(key.clone()),
+            user_name: Some(name.clone()),
+            x: Some(x),
+            y: Some(y),
+            emoji: emoji.map(String::from),
+            drawing_color: (emoji.is_none()).then(|| "#EF4444".to_string()),
+            is_drawing: drawing.then_some(true),
+        };
+        let positions = if i == 0 {
+            (0..12)
+                .map(|k| {
+                    at(
+                        0.3 + k as f64 * 0.02,
+                        0.62 + (k as f64 * 0.5).sin() * 0.03,
+                        true,
+                        None,
+                    )
+                })
+                .collect()
+        } else {
+            vec![at(0.7, 0.4, false, Some("1f44d"))]
+        };
+        updates.push(CursorUpdate {
+            presenter_id: presenter.clone(),
+            user_id: key.clone(),
+            cursor_positions: positions,
+        });
+    }
+    main.present.pointers.apply(updates, now);
+    main.present.pointers.stamp(
+        Stamp {
+            presenter_id: presenter.clone(),
+            user_id: main.office.map.self_id.clone().unwrap_or_default(),
+            emoji: "1f389".into(),
+            x: 0.55,
+            y: 0.3,
+            timestamp: None,
+        },
+        now,
+    );
+    main.present.viewing = Some(crate::present::Viewing {
+        presenter,
+        frame: Some((iced::widget::image::Handle::from_rgba(w, h, px), w, h)),
+        pointer_on: true,
+        drawing: false,
+        hover: Some((0.42, 0.5)),
+    });
+    main.gallery = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_builtin_floor_needs_no_files() {
+        let state = load(Path::new(BUILTIN));
+        assert_eq!(state.map.floors.len(), 1);
+        assert_eq!(state.map.zones.len(), 4);
+        assert_eq!(state.map.avatars.len(), 7);
+        assert!(state.map.avatars.contains_key(SELF_ID));
+    }
+
+    #[test]
+    fn loads_a_dumped_floor() {
+        let dir = std::env::temp_dir().join(format!("kumo-demo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = |n: &str, v: Value| std::fs::write(dir.join(n), v.to_string()).unwrap();
+        w(
+            "spaceConfig.json",
+            json!({"uid": "s", "rooms": [{"id": "f1", "displayName": "F", "width": 100, "height": 100}]}),
+        );
+        w(
+            "zones.json",
+            json!({"z1": {"id": "z1", "x": 0, "y": 0, "width": 50, "height": 50, "displayName": "Room"}}),
+        );
+        w(
+            "furniture.json",
+            json!({"d": {"id": "d", "x": 10, "y": 10, "imageUrl": "https://a/d.png"}}),
+        );
+        w(
+            "usersMap.json",
+            json!({"me": {"id": "me", "type": "user", "self": true, "name": "Me", "x": 5, "y": 5, "roomName": "f1", "zoneId": "z1"}}),
+        );
+        let s = load(&dir);
+        assert_eq!(s.map.current_floor().unwrap().name, "F");
+        assert_eq!(s.map.zones.len(), 1);
+        assert_eq!(s.map.furniture.len(), 1);
+        assert_eq!(s.me().unwrap().name, "Me");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn echoes_doors_hands_and_follows() {
+        use kumo_core::ws::DoorData;
+        let mut s = SpaceState::default();
+        for (name, data) in [
+            (
+                "zones",
+                json!({"created": {"z1": {"id": "z1", "x": 0, "y": 0, "width": 50, "height": 50,
+                    "wallSegments": [{"id": "w1", "x": 25, "y": 50, "width": 20, "height": 10,
+                        "behavior": {"type": "door"}}]}}}),
+            ),
+            (
+                "entities",
+                json!([{"id": "me", "type": "user", "self": true, "x": 5, "y": 5, "roomName": "f1", "zoneId": "z1"},
+                       {"id": "amy", "type": "user", "x": 90, "y": 90, "roomName": "f1", "followingUserId": "me"}]),
+            ),
+        ] {
+            s.apply(op(name, data).unwrap());
+        }
+        let door = DoorData {
+            room_id: "f1".into(),
+            zone_id: "z1".into(),
+            wall_segment_id: "w1".into(),
+        };
+        assert!(echo(&mut s, &ClientOp::CloseDoor(door.clone())));
+        assert!(!s.map.zones["z1"].open);
+        assert!(echo(&mut s, &ClientOp::OpenDoor(door.clone())));
+        assert!(s.map.zones["z1"].open);
+        assert!(echo(
+            &mut s,
+            &ClientOp::SetHandRaised {
+                is_hand_raised: true
+            }
+        ));
+        assert!(s.map.me().unwrap().hand_raised);
+        assert!(echo(
+            &mut s,
+            &ClientOp::Command(Command::RemoveFollower {
+                user_id: "amy".into()
+            })
+        ));
+        assert!(s.map.followers().is_empty());
+        let out = kumo_core::ws::Position::new(80.0, 80.0).unwrap();
+        assert!(echo(&mut s, &ClientOp::Command(Command::Destination(out))));
+        assert_eq!(s.map.me().unwrap().zone_id, None);
+        assert!(
+            !echo(&mut s, &ClientOp::OpenDoor(door)),
+            "from outside it knocks"
+        );
+    }
+}

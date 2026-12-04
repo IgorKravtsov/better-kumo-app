@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Kumo
+Comment=Native Kumospace desktop client
+Exec=kumo %u
+Icon=kumo
+Terminal=false
+Categories=Network;Chat;InstantMessaging;
+StartupNotify=true
+StartupWMClass=kumo
+# kumospace:// links (the browser sign-in hand-off): `kumo <link>` hands them to the running Kumo.
+MimeType=x-scheme-handler/kumospace;

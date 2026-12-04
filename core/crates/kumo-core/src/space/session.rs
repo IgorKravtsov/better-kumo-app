@@ -1,16 +1,22 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use super::floor::FloorMap;
 use super::socket::{SpaceConnection, SpaceEvent};
+use crate::admin::SpaceSettings;
 use crate::auth::Auth;
+use crate::calendar::{CalendarEvent, CensusCalendarEvent};
 use crate::call::{CallZone, Credentials, Mate};
 use crate::chat::notifications::{MyStatus, StatusSignals};
 use crate::config::KumoConfig;
 use crate::desktop::Presence;
+use crate::profile::UserProfile;
 use crate::ws::{
     BroadcastStarted, ClientOp, Command, ConnectParams, JoinData, OfficeNotification, Platform,
     ServerOp, TeleportTarget,
@@ -33,10 +39,16 @@ pub struct Person {
     pub name: String,
     pub avatar_url: String,
     pub availability: String,
+    /// The status message ("lunch"), empty when none.
+    pub status_message: String,
     pub idle: bool,
     pub zone_id: Option<String>,
     pub floor_id: Option<String>,
     pub is_self: bool,
+    /// Waiting at the door to be let into the space (`connectionStatus: pendingApproval`).
+    pub pending: bool,
+    /// The meeting they are in now.
+    pub calendar_event: Option<CensusCalendarEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +64,7 @@ pub struct CallCredentials {
     pub daily_token: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpaceState {
     pub connected: bool,
     pub space_uid: String,
@@ -65,6 +77,50 @@ pub struct SpaceState {
     pub self_floor_id: Option<String>,
     pub call: Option<CallCredentials>,
     pub recent_knocks: HashMap<String, Instant>,
+    /// The current Floor with positions; filled only on the web protocol (`Platform::Web`).
+    pub map: FloorMap,
+    /// Everyone's events of today (`sharedCalendar`), by Firebase uid.
+    pub shared_calendar: Arc<HashMap<String, Vec<CalendarEvent>>>,
+    /// Profile fields (`userProfiles`), by Firebase uid.
+    pub profiles: Arc<HashMap<String, UserProfile>>,
+    /// Space roles from the `config` (`userRoles`), by Firebase uid.
+    pub roles: Arc<HashMap<String, String>>,
+    pub owner_id: Option<String>,
+    /// Settings and Privacy, from the `config`.
+    pub settings: SpaceSettings,
+    /// Broadcasts on now (`broadcastStarted` until `broadcastEnded`). Their media goes over
+    /// Agora, not the Floor's Daily call.
+    pub broadcasts: Vec<ActiveBroadcast>,
+}
+
+/// A Broadcast or a presentation to the whole Floor (or space): the web client's "stage".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveBroadcast {
+    pub id: String,
+    pub kind: BroadcastKind,
+    /// Census key of whoever started it.
+    pub host_id: String,
+    /// Census keys of the people on it (the host included).
+    pub presenter_ids: Vec<String>,
+    /// `room` (the Floor) or `space`.
+    pub range: Option<String>,
+    /// The Agora channel its media is on, when `broadcastStarted` gave one.
+    pub media: Option<AgoraChannel>,
+}
+
+/// An Agora channel to watch as audience (`appId`, `channel`, `token` of `broadcastStarted`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AgoraChannel {
+    pub app_id: String,
+    pub channel: String,
+    /// Never logged ([`Debug`] leaves out all three).
+    pub token: String,
+}
+
+impl std::fmt::Debug for AgoraChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgoraChannel").finish_non_exhaustive()
+    }
 }
 
 impl SpaceState {
@@ -86,6 +142,22 @@ impl SpaceState {
             availability: me.and_then(|p| p.availability.parse().ok()),
             idle: me.is_some_and(|p| p.idle),
         })
+    }
+
+    /// The signed-in user's role in this space (`owner`, `admin`, `member`, `guest`…).
+    pub fn my_role(&self) -> Option<&str> {
+        let uid = self.self_uid.as_deref()?;
+        if self.owner_id.as_deref() == Some(uid) {
+            return Some("owner");
+        }
+        self.roles.get(uid).map(String::as_str)
+    }
+
+    /// People waiting to be let in, by name.
+    pub fn pending(&self) -> Vec<&Person> {
+        let mut list: Vec<&Person> = self.people.values().filter(|p| p.pending).collect();
+        list.sort_by_key(|p| p.name.to_lowercase());
+        list
     }
 
     pub fn person_by_key(&self, key: &str) -> Option<&Person> {
@@ -174,7 +246,28 @@ pub enum SpaceUpdate {
     FloorEntry {
         message: String,
     },
+    /// Someone asks you to follow them (`notification` `requestFollow`).
+    FollowRequest {
+        requester_id: String,
+        sender_name: Option<String>,
+    },
+    /// Someone asks to be let into the space (admins answer).
+    AccessRequest {
+        key: String,
+        name: String,
+    },
     Notice(String),
+    /// A host turned your microphone off (`hostMute`); also sent when you enter a room that
+    /// mutes people on entering **(inferred: the web client has no other mute-on-enter code)**.
+    HostMuted,
+    /// Someone near you opened a furniture app for everyone (`openApp`).
+    OpenApp {
+        furniture_id: String,
+    },
+    /// Pointers on presentations you joined (`cursorPositionV2`).
+    Cursors(Vec<super::pointer::CursorUpdate>),
+    /// An emoji stamped on a presentation you joined.
+    Stamp(super::pointer::Stamp),
     Error {
         code: String,
         message: String,
@@ -227,7 +320,7 @@ pub const SENDER_KEYS: &[&str] = &[
     "entityId",
 ];
 
-pub trait SpaceListener: Send + Sync {
+pub trait SpaceListener: crate::platform::MaybeSend + crate::platform::MaybeSync {
     fn on_space(&self, update: SpaceUpdate);
 }
 
@@ -238,12 +331,20 @@ pub struct SpaceSessionParams {
     pub platform: Platform,
     pub time_zone: String,
     pub listener: Arc<dyn SpaceListener>,
+    /// Joining through an invite link: the invitation's id, sent on the socket and on every
+    /// `join` ([`crate::invite`]).
+    pub invite_token: Option<String>,
+    /// A guest's name (`name` on the socket).
+    pub guest_name: Option<String>,
 }
+
+type FrameTap = Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>;
 
 pub struct SpaceSession {
     state: Arc<Mutex<SpaceState>>,
+    tap: FrameTap,
     commands: mpsc::UnboundedSender<ClientOp>,
-    task: tokio::task::JoinHandle<()>,
+    task: crate::platform::Task,
     space_name: String,
 }
 
@@ -252,9 +353,11 @@ impl SpaceSession {
         let state = Arc::new(Mutex::new(SpaceState::default()));
         let (tx, rx) = mpsc::unbounded_channel();
         let space_name = params.space_name.clone();
-        let task = tokio::spawn(run(params, state.clone(), rx));
+        let tap: FrameTap = Arc::default();
+        let task = crate::platform::spawn(run(params, state.clone(), rx, tap.clone()));
         Self {
             state,
+            tap,
             commands: tx,
             task,
             space_name,
@@ -292,11 +395,26 @@ impl SpaceSession {
         let _ = self.commands.send(ClientOp::RefreshDailyToken);
     }
 
+    /// The raw incoming Office frames from now on (including after reconnects). One tap at a
+    /// time: a new one replaces the old.
+    pub fn tap_frames(&self) -> mpsc::UnboundedReceiver<String> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Ok(mut t) = self.tap.lock() {
+            *t = Some(tx);
+        }
+        rx
+    }
+
+    /// Any other op (walking, status, nudge, emote, Nearby Chat). Dropped while disconnected.
+    pub fn send(&self, op: ClientOp) {
+        let _ = self.commands.send(op);
+    }
+
     pub fn stop(self) {
         let _ = self.commands.send(ClientOp::leave());
         let task = self.task;
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+        crate::platform::spawn(async move {
+            crate::platform::time::sleep(Duration::from_millis(500)).await;
             task.abort();
         });
     }
@@ -306,6 +424,7 @@ async fn run(
     params: SpaceSessionParams,
     state: Arc<Mutex<SpaceState>>,
     mut commands: mpsc::UnboundedReceiver<ClientOp>,
+    tap: FrameTap,
 ) {
     let mut attempt: u32 = 0;
     loop {
@@ -322,8 +441,11 @@ async fn run(
                 },
                 platform: params.platform,
                 reconnect_as: None,
+                invite_token: params.invite_token.clone(),
+                name: params.guest_name.clone(),
             };
             if let Ok(mut conn) = SpaceConnection::connect(&connect).await {
+                conn.tap(tap.lock().ok().and_then(|t| t.clone()));
                 attempt = 0;
                 update(&state, |s| {
                     *s = SpaceState {
@@ -353,10 +475,16 @@ async fn run(
                             }
                         }
                         cmd = commands.recv() => {
-                            let Some(cmd) = cmd else {
+                            let Some(mut cmd) = cmd else {
                                 conn.close().await;
                                 return;
                             };
+                            if let ClientOp::Join(join) = &mut cmd
+                                && join.room_name.is_some()
+                                && join.invite_token.is_none()
+                            {
+                                join.invite_token = params.invite_token.clone();
+                            }
                             if conn.send(&cmd).await.is_err() {
                                 break;
                             }
@@ -372,7 +500,7 @@ async fn run(
         params.listener.on_space(SpaceUpdate::Call(None));
         params.listener.on_space(SpaceUpdate::Changed);
         attempt += 1;
-        tokio::time::sleep(Duration::from_secs((1u64 << attempt.min(5)).min(30))).await;
+        crate::platform::time::sleep(Duration::from_secs((1u64 << attempt.min(5)).min(30))).await;
     }
 }
 
@@ -384,6 +512,7 @@ fn zone_join(floor_id: &str, zone_id: &str, password: Option<&str>) -> ClientOp 
         }),
         destination: None,
         password: password.map(String::from),
+        invite_token: None,
     })
 }
 
@@ -514,18 +643,52 @@ impl SpaceState {
         true
     }
 
-    fn broadcast(&self, b: BroadcastStarted) -> Vec<SpaceUpdate> {
-        if self.is_me(&b.host_user_id) || b.presenter_ids.iter().any(|id| self.is_me(id)) {
-            return Vec::new();
-        }
-        vec![SpaceUpdate::Broadcast {
-            kind: match b.kind.as_deref() {
-                Some("screen") => BroadcastKind::Screen,
-                _ => BroadcastKind::Camera,
+    fn broadcast(&mut self, b: BroadcastStarted) -> Vec<SpaceUpdate> {
+        let kind = match b.kind.as_deref() {
+            Some("screen") => BroadcastKind::Screen,
+            _ => BroadcastKind::Camera,
+        };
+        let id = b.id.clone().unwrap_or_else(|| b.host_user_id.clone());
+        self.broadcasts.retain(|x| x.id != id);
+        self.broadcasts.push(ActiveBroadcast {
+            id,
+            kind,
+            host_id: b.host_user_id.clone(),
+            presenter_ids: b.presenter_ids.clone(),
+            range: b.range.clone(),
+            media: match (&b.app_id, &b.channel, &b.token) {
+                (Some(app_id), Some(channel), Some(token)) => Some(AgoraChannel {
+                    app_id: app_id.clone(),
+                    channel: channel.clone(),
+                    token: token.clone(),
+                }),
+                _ => None,
             },
-            sender_name: self.name_of(&b.host_user_id),
-            host_id: b.host_user_id,
-        }]
+        });
+        if self.is_me(&b.host_user_id) || b.presenter_ids.iter().any(|id| self.is_me(id)) {
+            return vec![SpaceUpdate::Changed];
+        }
+        vec![
+            SpaceUpdate::Broadcast {
+                kind,
+                sender_name: self.name_of(&b.host_user_id),
+                host_id: b.host_user_id,
+            },
+            SpaceUpdate::Changed,
+        ]
+    }
+
+    /// Census keys of the people presenting on camera: the web client turns their Floor voice
+    /// down to nothing, since the Broadcast carries it.
+    pub fn camera_presenters(&self) -> Vec<&str> {
+        self.broadcasts
+            .iter()
+            .filter(|b| b.kind == BroadcastKind::Camera)
+            .flat_map(|b| {
+                std::iter::once(b.host_id.as_str())
+                    .chain(b.presenter_ids.iter().map(String::as_str))
+            })
+            .collect()
     }
 
     fn session_message(
@@ -582,6 +745,15 @@ impl SpaceState {
                 data["notificationType"] = Value::from("doorKnock");
                 self.sound(data, now)
             }
+            Ok(OfficeNotification::RequestFollow { requester_id }) => {
+                if self.is_me(&requester_id) {
+                    return Vec::new();
+                }
+                vec![SpaceUpdate::FollowRequest {
+                    sender_name: self.name_of(&requester_id),
+                    requester_id,
+                }]
+            }
             Ok(OfficeNotification::Nudge { sender_id }) => {
                 if sender_id.as_deref().is_some_and(|id| self.is_me(id)) {
                     return Vec::new();
@@ -623,7 +795,12 @@ impl SpaceState {
                 return Vec::new();
             }
         }
-        let sender_name = self.sender_name(&data);
+        let sender_name = self.sender_name(&data).or_else(|| {
+            data["userName"]
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .map(String::from)
+        });
         vec![SpaceUpdate::Sound { data, sender_name }]
     }
 
@@ -635,9 +812,48 @@ impl SpaceState {
         match op {
             ServerOp::Config(v) => {
                 self.space_uid = v["uid"].as_str().unwrap_or_default().to_string();
+                if let Some(roles) = v["userRoles"].as_object() {
+                    self.roles = Arc::new(
+                        roles
+                            .iter()
+                            .filter_map(|(uid, r)| Some((uid.clone(), r.as_str()?.to_string())))
+                            .collect(),
+                    );
+                }
+                if let Some(owner) = v["ownerId"].as_str() {
+                    self.owner_id = Some(owner.to_string());
+                }
+                if v["displayName"].is_string() {
+                    self.settings = SpaceSettings::from_space(&v);
+                }
+                if v["rooms"].is_array() {
+                    self.map.set_config(&v);
+                    return vec![SpaceUpdate::Changed];
+                }
                 Vec::new()
             }
+            ServerOp::Zones(delta) => {
+                self.map.apply_zones(&delta);
+                let floor = self.self_floor_id.clone().unwrap_or_default();
+                for z in self.map.zones.values() {
+                    self.zones.insert(
+                        z.id.clone(),
+                        Zone {
+                            zone_id: z.id.clone(),
+                            floor_id: floor.clone(),
+                            name: z.name.clone(),
+                            open: z.open,
+                        },
+                    );
+                }
+                vec![SpaceUpdate::Changed]
+            }
+            ServerOp::Furniture(data) => {
+                self.map.set_furniture(&data);
+                vec![SpaceUpdate::Changed]
+            }
             ServerOp::Census(map) => {
+                let mut updates = vec![SpaceUpdate::Changed];
                 for (key, user) in map {
                     match user {
                         Some(u) => {
@@ -661,6 +877,13 @@ impl SpaceState {
                                     Some(st) => st.idle(),
                                     None => existing.as_ref().is_some_and(|e| e.idle),
                                 },
+                                status_message: match &u.user_status {
+                                    Some(st) => st.message.clone().unwrap_or_default(),
+                                    None => existing
+                                        .as_ref()
+                                        .map(|e| e.status_message.clone())
+                                        .unwrap_or_default(),
+                                },
                                 availability: u
                                     .user_status
                                     .and_then(|st| st.availability)
@@ -674,11 +897,25 @@ impl SpaceState {
                                         census_self || existing.as_ref().is_some_and(|e| e.is_self)
                                     }
                                 },
+                                pending: u.connection_status.as_deref() == Some("pendingApproval"),
+                                calendar_event: u.calendar_event,
                             };
+                            if person.pending && !existing.as_ref().is_some_and(|e| e.pending) {
+                                updates.push(SpaceUpdate::AccessRequest {
+                                    key: key.clone(),
+                                    name: person.name.clone(),
+                                });
+                            }
                             if person.is_self {
                                 self.self_zone_id = person.zone_id.clone();
                                 self.self_floor_id = person.floor_id.clone();
                             }
+                            self.map.fill_from_census(
+                                &key,
+                                &person.name,
+                                &person.avatar_url,
+                                &person.availability,
+                            );
                             self.people.insert(key, person);
                         }
                         None => {
@@ -686,10 +923,69 @@ impl SpaceState {
                         }
                     }
                 }
+                updates
+            }
+            ServerOp::SharedCalendar(v) => {
+                self.shared_calendar = Arc::new(
+                    v.as_object()
+                        .map(|m| {
+                            m.iter()
+                                .map(|(uid, list)| (uid.clone(), crate::calendar::events_of(list)))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                );
+                vec![SpaceUpdate::Changed]
+            }
+            ServerOp::UserProfiles(v) => {
+                self.profiles = Arc::new(
+                    v.as_object()
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|(uid, p)| {
+                                    Some((uid.clone(), serde_json::from_value(p.clone()).ok()?))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                );
+                vec![SpaceUpdate::Changed]
+            }
+            ServerOp::UpdateUserProfile(v) => {
+                let (Some(uid), Ok(profile)) = (
+                    v["firebaseUid"].as_str(),
+                    serde_json::from_value::<UserProfile>(v.clone()),
+                ) else {
+                    return Vec::new();
+                };
+                Arc::make_mut(&mut self.profiles).insert(uid.to_string(), profile);
                 vec![SpaceUpdate::Changed]
             }
             ServerOp::Entities(list) => {
-                let mut changed = false;
+                let mut changed = self.map.apply_entities(&list);
+                let census: Vec<(String, String, String, String)> = list
+                    .iter()
+                    .filter_map(|e| self.people.get(&e.id))
+                    .map(|p| {
+                        (
+                            p.key.clone(),
+                            p.name.clone(),
+                            p.avatar_url.clone(),
+                            p.availability.clone(),
+                        )
+                    })
+                    .collect();
+                for (key, name, avatar, availability) in census {
+                    if self
+                        .map
+                        .avatars
+                        .get(&key)
+                        .is_some_and(|a| a.name.is_empty())
+                    {
+                        self.map
+                            .fill_from_census(&key, &name, &avatar, &availability);
+                    }
+                }
                 for e in list.iter().filter(|e| e.is_self && !e.is_deleted) {
                     self.self_key = Some(e.id.clone());
                     self.self_zone_id = e.zone_id.clone();
@@ -747,6 +1043,20 @@ impl SpaceState {
             }
             ServerOp::PlaySound(data) => self.sound(data, now),
             ServerOp::BroadcastStarted(b) => self.broadcast(b),
+            ServerOp::BroadcastEnded(data) => {
+                let id = data.as_ref().and_then(|d| d["broadcastId"].as_str());
+                let before = self.broadcasts.len();
+                self.broadcasts.retain(|b| Some(b.id.as_str()) != id);
+                if self.broadcasts.len() == before {
+                    Vec::new()
+                } else {
+                    vec![SpaceUpdate::Changed]
+                }
+            }
+            ServerOp::HostMute(_) => vec![SpaceUpdate::HostMuted],
+            ServerOp::OpenApp { furniture_id } => vec![SpaceUpdate::OpenApp { furniture_id }],
+            ServerOp::CursorPositionV2(updates) => vec![SpaceUpdate::Cursors(updates)],
+            ServerOp::StampEmoji(stamp) => vec![SpaceUpdate::Stamp(stamp)],
             ServerOp::Error(e) => vec![SpaceUpdate::Error {
                 code: e.code.unwrap_or_default(),
                 message: e.message.unwrap_or_default(),
@@ -792,6 +1102,87 @@ mod tests {
         assert_eq!(s.zone_mates(), vec!["a".to_string()]);
         assert_eq!(s.zones["z1"].name, "Room");
         assert_eq!(s.call.as_ref().unwrap().daily_url, "https://x.daily.co/r");
+    }
+
+    #[test]
+    fn reads_roles_profiles_calendars_and_access_requests() {
+        let mut state = SpaceState {
+            self_uid: Some("u0".into()),
+            ..SpaceState::default()
+        };
+        let op = |s: &str| ServerOp::parse(s).unwrap();
+        state.apply(op(
+            r#"{"op":"config","data":{"uid":"sp","displayName":"Acme","ownerId":"u9","userRoles":{"u0":"admin","u1":"member"},"privacySettings":{"type":"closed"}}}"#,
+        ));
+        assert_eq!(state.my_role(), Some("admin"));
+        assert_eq!(state.settings.display_name, "Acme");
+        assert_eq!(state.settings.privacy, Some(crate::admin::Privacy::Closed));
+        state.self_uid = Some("u9".into());
+        assert_eq!(state.my_role(), Some("owner"));
+
+        state.apply(op(
+            r#"{"op":"userProfiles","data":{"u1":{"jobTitle":"PM","phoneNumber":"1"}}}"#,
+        ));
+        state.apply(op(
+            r#"{"op":"updateUserProfile","data":{"firebaseUid":"u2","description":"Hi"}}"#,
+        ));
+        assert_eq!(state.profiles["u1"].job_title.as_deref(), Some("PM"));
+        assert_eq!(state.profiles["u2"].description.as_deref(), Some("Hi"));
+
+        state.apply(op(
+            r#"{"op":"sharedCalendar","data":{"u1":[{"id":"e","summary":"Sync","startTime":"2026-12-01T09:00:00Z","endTime":"2026-12-01T10:00:00Z"},"junk"]}}"#,
+        ));
+        assert_eq!(state.shared_calendar["u1"].len(), 1);
+
+        let updates = state.apply(op(
+            r#"{"op":"census","data":{"c1":{"firebaseUid":"u5","name":"Guest","connectionStatus":"pendingApproval"},"c2":{"firebaseUid":"u1","name":"Amy","calendarEvent":{"name":"Sync","startTime":"s","endTime":"e","attendees":["a@x.io"]}},"c3":{"firebaseUid":"u6","name":"Odd","calendarEvent":{"attendees":7}}}}"#,
+        ));
+        assert!(updates.contains(&SpaceUpdate::AccessRequest {
+            key: "c1".into(),
+            name: "Guest".into()
+        }));
+        assert_eq!(state.pending().len(), 1);
+        assert_eq!(
+            state.people["c2"]
+                .calendar_event
+                .as_ref()
+                .and_then(|e| e.name.as_deref()),
+            Some("Sync")
+        );
+        assert_eq!(state.people["c3"].calendar_event, None);
+        // Still waiting: no second request.
+        let again = state.apply(op(
+            r#"{"op":"census","data":{"c1":{"firebaseUid":"u5","name":"Guest","connectionStatus":"pendingApproval"}}}"#,
+        ));
+        assert_eq!(again, vec![SpaceUpdate::Changed]);
+    }
+
+    #[test]
+    fn access_and_profile_ops_serialize_like_the_web_client() {
+        use crate::ws::{AccessDecision, UserUpdate};
+        assert_eq!(
+            ClientOp::HandlePendingAccessRequest {
+                action: AccessDecision::Approve,
+                user_id: "c1".into()
+            }
+            .to_frame(),
+            r#"{"op":"handlePendingAccessRequest","data":{"action":"approve","userId":"c1"}}"#
+        );
+        assert_eq!(
+            ClientOp::UpdateUser(UserUpdate {
+                display_name: Some("Amy".into()),
+                avatar_url: None
+            })
+            .to_frame(),
+            r#"{"op":"updateUser","data":{"displayName":"Amy"}}"#
+        );
+        assert_eq!(
+            ClientOp::UploadSelfCalendar {
+                events: vec![serde_json::json!({"id": "e"})]
+            }
+            .to_frame(),
+            r#"{"op":"uploadSelfCalendar","data":{"events":[{"id":"e"}]}}"#
+        );
     }
 
     #[test]
@@ -1007,36 +1398,51 @@ mod tests {
                 &mut state,
                 r#"{"op":"broadcastStarted","data":{"id":"b1","type":"screen","hostUserId":"c-amy","presenterIds":["c-amy"],"range":"space"}}"#
             ),
-            vec![SpaceUpdate::Broadcast {
-                kind: BroadcastKind::Screen,
-                host_id: "c-amy".into(),
-                sender_name: Some("Amy".into()),
-            }]
+            vec![
+                SpaceUpdate::Broadcast {
+                    kind: BroadcastKind::Screen,
+                    host_id: "c-amy".into(),
+                    sender_name: Some("Amy".into()),
+                },
+                SpaceUpdate::Changed
+            ]
         );
         assert_eq!(
             frame(
                 &mut state,
                 r#"{"op":"broadcastStarted","data":{"id":"b2","type":"camera","hostUserId":"c-new"}}"#
             ),
-            vec![SpaceUpdate::Broadcast {
-                kind: BroadcastKind::Camera,
-                host_id: "c-new".into(),
-                sender_name: None,
-            }]
+            vec![
+                SpaceUpdate::Broadcast {
+                    kind: BroadcastKind::Camera,
+                    host_id: "c-new".into(),
+                    sender_name: None,
+                },
+                SpaceUpdate::Changed
+            ]
         );
-        assert!(
+        assert_eq!(
             frame(
                 &mut state,
                 r#"{"op":"broadcastStarted","data":{"id":"b3","type":"camera","hostUserId":"c-me"}}"#
-            )
-            .is_empty()
+            ),
+            vec![SpaceUpdate::Changed]
         );
-        assert!(
+        assert_eq!(
             frame(
                 &mut state,
                 r#"{"op":"broadcastStarted","data":{"id":"b4","type":"camera","hostUserId":"c-me-phone"}}"#
-            )
-            .is_empty()
+            ),
+            vec![SpaceUpdate::Changed]
+        );
+        assert_eq!(state.broadcasts.len(), 4);
+        assert_eq!(state.camera_presenters(), ["c-new", "c-me", "c-me-phone"]);
+        assert_eq!(
+            frame(
+                &mut state,
+                r#"{"op":"broadcastEnded","data":{"broadcastId":"b1"}}"#
+            ),
+            vec![SpaceUpdate::Changed]
         );
         assert!(
             frame(
@@ -1044,6 +1450,11 @@ mod tests {
                 r#"{"op":"broadcastEnded","data":{"broadcastId":"b1"}}"#
             )
             .is_empty()
+        );
+        assert_eq!(state.broadcasts.len(), 3);
+        assert_eq!(
+            frame(&mut state, r#"{"op":"hostMute"}"#),
+            vec![SpaceUpdate::HostMuted]
         );
     }
 
@@ -1198,6 +1609,44 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn follow_requests_name_the_requester() {
+        let mut state = office();
+        assert_eq!(
+            frame(
+                &mut state,
+                r#"{"op":"notification","data":{"type":"requestFollow","requesterId":"c-amy"}}"#
+            ),
+            vec![SpaceUpdate::FollowRequest {
+                requester_id: "c-amy".into(),
+                sender_name: Some("Amy".into()),
+            }]
+        );
+        assert!(
+            frame(
+                &mut state,
+                r#"{"op":"notification","data":{"type":"requestFollow","requesterId":"c-me-phone"}}"#
+            )
+            .is_empty(),
+            "my own request from another device"
+        );
+    }
+
+    #[test]
+    fn a_knock_by_a_stranger_is_named_from_the_frame() {
+        let mut state = office();
+        let updates = frame(
+            &mut state,
+            r#"{"op":"notification","data":{"type":"doorKnock","senderId":"c-guest","roomId":"f1","zoneId":"z1","wallSegmentId":"w1","userName":"Guest"}}"#,
+        );
+        let [SpaceUpdate::Sound { data, sender_name }] = updates.as_slice() else {
+            panic!("expected one knock, got {updates:?}");
+        };
+        assert_eq!(sender_name.as_deref(), Some("Guest"));
+        assert_eq!(data["zoneId"], "z1");
+        assert_eq!(data["wallSegmentId"], "w1");
     }
 
     #[test]

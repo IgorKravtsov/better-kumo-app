@@ -1,0 +1,97 @@
+[package]
+name = "kumo-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Kumo: a native Kumospace desktop client"
+
+[[bin]]
+name = "kumo"
+path = "src/main.rs"
+
+[features]
+default = ["calls"]
+# Calls through Kumo's own Daily client (kumo-daily) and LiveKit's prebuilt libwebrtc, which the
+# build downloads. Without it Kumo is the office and chat only.
+calls = ["dep:kumo-daily", "kumo-daily/media", "dep:kumo-agora", "kumo-agora/media", "dep:nokhwa"]
+
+[dependencies]
+bytes = "1.12.1"
+anyhow = "1.0.104"
+base64 = "0.22.1"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+iana-time-zone = "0.1.65"
+iced = { version = "0.14.0", features = ["image", "canvas", "advanced", "svg"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+jiff = "0.2.16"
+jpeg-decoder = { version = "0.3.2", default-features = false }
+kumo-core.workspace = true
+# Range requests for video previews (kumo-core picks the TLS backend).
+reqwest = { version = "0.13.5", default-features = false }
+kumo-daily = { path = "../kumo-daily", optional = true }
+# Broadcasts: Kumo's own Agora audience client, on kumo-daily's libwebrtc engine.
+kumo-agora = { path = "../kumo-agora", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.54.1", features = ["macros", "sync"] }
+url.workspace = true
+uuid = { version = "1.29.3", features = ["v4"] }
+# std::time's Instant and SystemTime natively; the browser's clocks on wasm32.
+web-time = "1.1.0"
+
+# Native only: the tray, the updater, single instance, Better Kumo's Relay, the camera,
+# sounds, notifications, file dialogs and the clipboard (src/web/ stands in for them in
+# the browser).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+arboard = "3.7.0"
+auto-launch = "0.6.0"
+iced = { version = "0.14.0", features = ["tokio"] }
+kumo-relay = { path = "../kumo-relay" }
+# The meetings recorder's status, for the dock's Record (the Relay runs it).
+kumo-meetings = { path = "../kumo-meetings" }
+minisign-verify = "0.3.0"
+libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
+mimalloc = { version = "0.1.52", default-features = false }
+# The camera for calls (libwebrtc has no capture): AVFoundation, Media Foundation, V4L2.
+nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
+notify-rust = "4.19.0"
+open = "5.4.5"
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "wav", "vorbis", "flac"] }
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
+# Chat video previews: the first H.264 frame, OpenH264 built from its bundled source.
+openh264 = "0.9.10"
+
+# The browser (wasm32-unknown-unknown): iced on WebGL2, the page's APIs through web-sys.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1.7"
+iced = { version = "0.14.0", features = ["webgl"] }
+js-sys = "0.3.77"
+uuid = { version = "1.29.3", features = ["v4", "js"] }
+wasm-bindgen = "0.2.100"
+wasm-bindgen-futures = "0.4.50"
+web-sys = { version = "0.3.77", features = ["Window", "Document", "Location", "Storage", "Notification", "NotificationOptions", "NotificationPermission", "AudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioDestinationNode", "AudioNode", "AudioScheduledSourceNode", "BaseAudioContext", "HtmlAudioElement", "HtmlMediaElement"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Apple Events: kumospace:// links and Dock clicks; trackpad pinches (macos.rs).
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSString"] }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tray-icon = "0.26.1"
+
+# The tray on Linux: StatusNotifierItem over D-Bus, without GTK (tray.rs).
+[target.'cfg(not(any(target_os = "macos", windows, target_arch = "wasm32")))'.dependencies]
+ksni = "0.3.8"
+# System idle time on Linux (idle.rs), on the zbus ksni and iced already use.
+zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
+
+[dev-dependencies]
+kumo-meetings = { path = "../kumo-meetings" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt", "macros"] }

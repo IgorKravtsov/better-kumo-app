@@ -1,0 +1,1282 @@
+//! A conversation in a drawer beside the map (the office stays on screen, as in the official
+//! app), in T3 Code's style: messages without bubbles, a composer card with a round send
+//! button, and the thread in a second drawer.
+
+use std::sync::LazyLock;
+
+use iced::keyboard::{Key, key::Named};
+use iced::widget::text::Span;
+use iced::widget::text_editor::{self, Binding, KeyPress};
+use iced::widget::tooltip::Position;
+use iced::widget::{
+    Id, Space, button, column, container, float, image, mouse_area, rich_text, row, scrollable,
+    stack, text, text_editor as editor, text_input,
+};
+use iced::{Alignment, Element, Font, Length, Vector, font};
+use kumo_core::chat::emoji::{self, EmojiGroup};
+use kumo_core::chat::markdown::{self, Inline};
+use kumo_core::chat::{ChannelCategory, ChannelRow, MessageRow, MessageState};
+
+use crate::app::{App, Main, Message, Thread};
+use crate::chat_state::{ReactionPicker, ThreadMode};
+use crate::composer::{self, Candidate};
+use crate::icons::{Icon, icon};
+use crate::images::{Images, Shape};
+use crate::theme;
+use crate::ui::topbar;
+use crate::ui::widgets::{
+    avatar, clock, day, hline, icon_button, label, muted, same_day, subtle, tip, title,
+};
+
+pub const MESSAGES: Id = Id::new("messages");
+pub const COMPOSER: Id = Id::new("composer");
+/// The thread's reply box, inline or in the side panel (only one shows at a time).
+pub const THREAD_REPLY: Id = Id::new("thread-reply");
+
+/// Scrolls the messages to the newest. They are anchored to the bottom, where iced counts the
+/// offset from: its `snap_to_end` would go to the oldest.
+pub fn to_newest<T>() -> iced::Task<T> {
+    iced::widget::operation::snap_to(MESSAGES, iced::widget::scrollable::RelativeOffset::START)
+}
+/// Chat pictures; GIFs move.
+pub const PHOTO: Shape = Shape::Animated { w: 480, h: 360 };
+/// The GIF picker's previews (two columns, drawn 150 wide): Giphy's are 200 wide.
+pub const GIF_PREVIEW: Shape = Shape::Animated { w: 200, h: 200 };
+const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
+/// Messages from the same person within this many ms share one header.
+const GROUP_MS: i64 = 5 * 60 * 1000;
+const BODY: f32 = 14.0;
+
+/// The picture a file message shows inline, if it is an image.
+pub fn image_url(m: &MessageRow) -> Option<String> {
+    (!m.file_url.is_empty() && m.file_type.starts_with("image/")).then(|| m.file_url.clone())
+}
+
+pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
+    let url = m.open.as_deref().unwrap_or_default();
+    let channel = m.channels.iter().find(|c| c.url == url);
+    let lead: Element<_> = match channel.map(ChannelRow::category) {
+        Some(ChannelCategory::Channel) | None => icon(Icon::Hash, 16.0, theme::t().subtle).into(),
+        Some(_) => {
+            let other = channel.and_then(|c| c.members.iter().find(|x| x.user_id != m.self_id));
+            avatar(
+                &app.images,
+                other.map_or("", |o| o.profile_url.as_str()),
+                channel.map_or("", |c| c.title.as_str()),
+                24.0,
+            )
+        }
+    };
+    let subtitle = channel.map_or(String::new(), |c| {
+        if c.member_count == 1 {
+            "1 member".into()
+        } else {
+            format!("{} members", c.member_count)
+        }
+    });
+    column![
+        topbar(
+            Some(lead),
+            channel.map_or("", |c| c.title.as_str()),
+            subtitle,
+            vec![icon_button(
+                Icon::X,
+                Some(Message::CloseConversation),
+                "Close"
+            )]
+        ),
+        conversation(app, m, channel)
+    ]
+    .width(width)
+    .height(Length::Fill)
+    .into()
+}
+
+fn conversation<'a>(
+    app: &'a App,
+    m: &'a Main,
+    channel: Option<&'a ChannelRow>,
+) -> Element<'a, Message> {
+    let mut list = column![].spacing(0);
+    list = list.push(
+        container(
+            button(
+                text(if m.loading_older {
+                    "Loading…"
+                } else {
+                    "Load earlier messages"
+                })
+                .size(theme::TEXT_SM),
+            )
+            .padding([4, 10])
+            .style(theme::ghost)
+            .on_press(Message::LoadOlder),
+        )
+        .center_x(Length::Fill)
+        .padding([16, 0]),
+    );
+    let mut prev: Option<&MessageRow> = None;
+    for msg in &m.messages {
+        if prev.is_none_or(|p| !same_day(p.created_at, msg.created_at)) {
+            list = list.push(day_separator(msg.created_at));
+        }
+        let grouped = prev.is_some_and(|p| {
+            p.sender_id == msg.sender_id
+                && msg.created_at - p.created_at < GROUP_MS
+                && same_day(p.created_at, msg.created_at)
+        });
+        list = list.push(message(app, m, msg, grouped, true));
+        if let Some(t) = m.thread.as_ref().filter(|t| t.is_inline(msg.id)) {
+            list = list.push(inline_thread(app, m, t));
+        }
+        prev = Some(msg);
+    }
+    list = list.push(Space::new().height(12));
+
+    let url = m.open.as_deref().unwrap_or_default();
+    let typing = m
+        .typing
+        .get(url)
+        .filter(|n| !n.is_empty())
+        .map(|names| format!("{} typing…", names.join(", ")))
+        .unwrap_or_default();
+    let title = channel.map_or("", |c| c.title.as_str());
+    let frozen = channel.is_some_and(|c| c.frozen);
+    let suggestions = if frozen {
+        Vec::new()
+    } else {
+        m.suggestions(&app.backend)
+    };
+    let composer: Element<_> = if frozen {
+        container(muted("This chat is closed."))
+            .center_x(Length::Fill)
+            .padding(16)
+            .into()
+    } else {
+        composer_card(m, title, typing, suggestions.len())
+    };
+    // Mention suggestions and the emoji picker float over the bottom of the messages.
+    let popover: Option<Element<_>> = if let Some(p) = m
+        .reaction_picker
+        .as_ref()
+        .filter(|p| !in_thread_panel(m, p.message_id))
+    {
+        Some(reaction_picker(app, p))
+    } else if !suggestions.is_empty() {
+        Some(mention_list(app, &suggestions, m.composer.highlight))
+    } else if m.composer.emoji_open && !frozen {
+        Some(emoji_picker(m))
+    } else if m.composer.gifs.open && !frozen {
+        Some(gif_picker(app, m))
+    } else {
+        None
+    };
+    let messages = scrollable(container(list).padding([0, 8]))
+        .id(MESSAGES)
+        .anchor_bottom()
+        .on_scroll(|v| Message::ChatScrolled {
+            thread: false,
+            older: reading_older(v),
+        })
+        .height(Length::Fill)
+        .style(theme::scrollbar);
+    let body: Element<_> = match popover {
+        Some(p) => stack![
+            messages,
+            container(p)
+                .align_bottom(Length::Fill)
+                .width(Length::Fill)
+                .padding([4, 12])
+        ]
+        .into(),
+        None => messages.into(),
+    };
+
+    column![body, composer].width(Length::Fill).into()
+}
+
+/// The composer's keys: Enter sends, Shift+Enter breaks the line, the arrows, Tab and Enter
+/// work the mention list while it is open, and Cmd/Ctrl+V can attach files and pictures.
+fn composer_keys(key: KeyPress, suggesting: bool, highlight: usize) -> Option<Binding<Message>> {
+    if !matches!(key.status, text_editor::Status::Focused { .. }) {
+        return None;
+    }
+    let shift = key.modifiers.shift();
+    if let Key::Named(named) = key.key.as_ref() {
+        let custom = |m| Some(Binding::Custom(m));
+        match named {
+            Named::Enter | Named::Tab if suggesting && !shift => {
+                return custom(Message::MentionPick(highlight));
+            }
+            Named::ArrowUp if suggesting => return custom(Message::MentionMove(-1)),
+            Named::ArrowDown if suggesting => return custom(Message::MentionMove(1)),
+            Named::Escape if suggesting => return custom(Message::MentionDismiss),
+            Named::Enter if shift => return Some(Binding::Enter),
+            Named::Enter if !key.modifiers.command() && !key.modifiers.alt() => {
+                return custom(Message::Send);
+            }
+            _ => {}
+        }
+    }
+    if key.modifiers.command()
+        && !key.modifiers.alt()
+        && key.key.to_latin(key.physical_key) == Some('v')
+    {
+        return Some(Binding::Custom(Message::Paste));
+    }
+    Binding::from_key_press(key)
+}
+
+fn mention_list<'a>(app: &'a App, found: &[Candidate], highlight: usize) -> Element<'a, Message> {
+    let rows = found.iter().enumerate().map(|(i, c)| {
+        let (lead, name, hint): (Element<_>, String, &str) = match c.kind.as_str() {
+            "user" => (
+                avatar(&app.images, &c.avatar, &c.name, 22.0),
+                c.name.clone(),
+                "",
+            ),
+            kind => (
+                container(icon(Icon::Users, 14.0, theme::t().muted))
+                    .center_x(22)
+                    .center_y(22)
+                    .into(),
+                format!("@{kind}"),
+                if kind == "here" {
+                    "Everyone online in this channel"
+                } else {
+                    "Everyone in this channel"
+                },
+            ),
+        };
+        button(
+            row![
+                lead,
+                text(name).size(theme::TEXT).font(theme::MEDIUM),
+                subtle(hint)
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .style(theme::row(i == highlight))
+        .on_press(Message::MentionPick(i))
+        .into()
+    });
+    container(column(rows).spacing(2))
+        .padding(4)
+        .width(Length::Fill)
+        .style(theme::popover(1.0))
+        .into()
+}
+
+static EMOJI_GROUPS: LazyLock<Vec<EmojiGroup>> = LazyLock::new(emoji::groups);
+const EMOJI_COLUMNS: usize = 10;
+
+fn emoji_picker<'a>(m: &'a Main) -> Element<'a, Message> {
+    let c = &m.composer;
+    let group = c.emoji_group.min(EMOJI_GROUPS.len().saturating_sub(1));
+    let list: Vec<&'static str> = if c.emoji_query.trim().is_empty() {
+        EMOJI_GROUPS
+            .get(group)
+            .map(|g| g.emojis.clone())
+            .unwrap_or_default()
+    } else {
+        emoji::search(&c.emoji_query, EMOJI_COLUMNS * 8)
+    };
+    let tabs = row(EMOJI_GROUPS.iter().enumerate().map(|(i, g)| {
+        tip(
+            button(text(g.emojis.first().copied().unwrap_or("·")).size(15))
+                .padding([3, 6])
+                .style(theme::row(i == group && c.emoji_query.is_empty()))
+                .on_press(Message::EmojiGroup(i)),
+            g.name,
+            iced::widget::tooltip::Position::Top,
+        )
+    }))
+    .spacing(2);
+    let grid = column(list.chunks(EMOJI_COLUMNS).map(|chunk| {
+        row(chunk.iter().map(|e| {
+            button(container(text(*e).size(20)).center_x(30).center_y(30))
+                .padding(0)
+                .style(theme::ghost)
+                .on_press(Message::InsertEmoji((*e).to_string()))
+                .into()
+        }))
+        .spacing(2)
+        .into()
+    }))
+    .spacing(2);
+    let grid: Element<_> = if list.is_empty() {
+        container(subtle("No emoji found"))
+            .center_x(Length::Fill)
+            .padding(20)
+            .into()
+    } else {
+        scrollable(container(grid).padding(iced::Padding {
+            right: 12.0,
+            ..iced::Padding::ZERO
+        }))
+        .height(Length::Fixed(200.0))
+        .style(theme::scrollbar)
+        .into()
+    };
+    container(
+        column![
+            text_input("Search emoji", &c.emoji_query)
+                .on_input(Message::EmojiQuery)
+                .size(theme::TEXT)
+                .padding([6, 10])
+                .style(theme::input),
+            tabs,
+            grid,
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Shrink)
+    .style(theme::popover(1.0))
+    .into()
+}
+
+/// How tall each column is with the previews of `heights` placed as `gif_picker` places them.
+fn column_heights(heights: &[f32]) -> [f32; GIF_COLUMNS] {
+    let mut cols = [0.0f32; GIF_COLUMNS];
+    for h in heights {
+        let shortest = (0..GIF_COLUMNS)
+            .min_by(|&a, &b| cols[a].total_cmp(&cols[b]))
+            .expect("GIF_COLUMNS > 0");
+        cols[shortest] += h + 6.0;
+    }
+    cols
+}
+
+/// GIF picker columns and their width.
+const GIF_COLUMNS: usize = 2;
+const GIF_WIDTH: f32 = 150.0;
+
+/// The GIF picker's list height.
+const GIF_LIST_HEIGHT: f32 = 300.0;
+
+/// Giphy's trending GIFs or a search; a click sends one. Two columns, each GIF placed in the
+/// shorter one, as the official picker lays them out. Only the previews scrolled into sight
+/// move: their places are known here, and the list reports how far it is scrolled.
+fn gif_picker<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    let g = &m.composer.gifs;
+    let mut columns: Vec<(f32, iced::widget::Column<'a, Message>)> = (0..GIF_COLUMNS)
+        .map(|_| (0.0, column![].spacing(6)))
+        .collect();
+    let heights: Vec<f32> = g
+        .found
+        .iter()
+        .map(|gif| GIF_WIDTH * gif.preview_height.max(1) as f32 / gif.preview_width.max(1) as f32)
+        .collect();
+    let top = g
+        .scroll_y
+        .min((column_heights(&heights).into_iter().fold(0.0, f32::max) - GIF_LIST_HEIGHT).max(0.0));
+    for (i, gif) in g.found.iter().enumerate() {
+        let h = heights[i];
+        let shortest = columns
+            .iter_mut()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .expect("GIF_COLUMNS > 0");
+        let y = shortest.0;
+        let in_sight = y < top + GIF_LIST_HEIGHT && y + h > top;
+        let cell: Element<_> = match app.images.get(&gif.preview_url, GIF_PREVIEW) {
+            Some(img) => image(if in_sight {
+                app.images.moving(img).clone()
+            } else {
+                img.handle.clone()
+            })
+            .width(GIF_WIDTH)
+            .height(h)
+            .content_fit(iced::ContentFit::Cover)
+            .into(),
+            None => container(Space::new())
+                .width(GIF_WIDTH)
+                .height(h)
+                .style(theme::floating)
+                .into(),
+        };
+        let cell = tip(
+            button(cell)
+                .padding(0)
+                .style(theme::ghost)
+                .on_press(Message::SendGif(i)),
+            if gif.title.is_empty() {
+                "GIF"
+            } else {
+                &gif.title
+            },
+            iced::widget::tooltip::Position::Top,
+        );
+        shortest.0 += h + 6.0;
+        let col = std::mem::replace(&mut shortest.1, column![]);
+        shortest.1 = col.push(cell);
+    }
+    let error = || {
+        g.error.as_ref().map(|e| {
+            text(format!("GIFs are not available: {e}"))
+                .size(theme::TEXT_SM)
+                .color(theme::t().destructive)
+        })
+    };
+    let mut grid = column![row(columns.into_iter().map(|(_, c)| c.into())).spacing(6)].spacing(8);
+    // A later page that failed: the GIFs already here stay, and scrolling down tries again.
+    if !g.found.is_empty()
+        && let Some(e) = error()
+    {
+        grid = grid.push(e);
+    }
+    let status: Option<Element<_>> = if let Some(e) = error().filter(|_| g.found.is_empty()) {
+        Some(e.into())
+    } else if g.loading && g.found.is_empty() {
+        Some(subtle("Loading GIFs…").into())
+    } else if g.found.is_empty() {
+        Some(subtle("No GIFs found").into())
+    } else {
+        None
+    };
+    let body: Element<_> = match status {
+        Some(s) => container(s).center_x(Length::Fill).padding(20).into(),
+        None => scrollable(container(grid).padding(iced::Padding {
+            right: 12.0,
+            ..iced::Padding::ZERO
+        }))
+        .height(Length::Fixed(GIF_LIST_HEIGHT))
+        .on_scroll(|v| {
+            let y = v.absolute_offset().y;
+            Message::GifsScrolled {
+                y,
+                near_end: v.content_bounds().height - v.bounds().height - y < 200.0,
+            }
+        })
+        .style(theme::scrollbar)
+        .into(),
+    };
+    container(
+        column![
+            text_input("Search GIPHY", &g.query)
+                .on_input(Message::GifQuery)
+                .size(theme::TEXT)
+                .padding([6, 10])
+                .style(theme::input),
+            body,
+            subtle("Powered by GIPHY").size(theme::TEXT_XS),
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Fixed(
+        GIF_WIDTH * GIF_COLUMNS as f32 + 6.0 + 12.0 + 20.0,
+    ))
+    .style(theme::popover(1.0))
+    .into()
+}
+
+fn attachment_chips<'a>(m: &'a Main) -> Element<'a, Message> {
+    row(m.composer.files.iter().enumerate().map(|(i, f)| {
+        container(
+            row![
+                icon(Icon::File, 13.0, theme::t().muted),
+                text(&f.name).size(theme::TEXT_SM),
+                subtle(composer::size_label(f.data.len())),
+                button(icon(Icon::X, 12.0, theme::t().muted))
+                    .padding(2)
+                    .style(theme::ghost)
+                    .on_press(Message::RemoveFile(i)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([3, 4])
+        .style(theme::popover(1.0))
+        .into()
+    }))
+    .spacing(6)
+    .wrap()
+    .vertical_spacing(6)
+    .into()
+}
+
+fn composer_card<'a>(
+    m: &'a Main,
+    title: &'a str,
+    typing: String,
+    suggestions: usize,
+) -> Element<'a, Message> {
+    let can_send = !m.composer.is_empty();
+    let mut top = row![].spacing(8).align_y(Alignment::Center);
+    if m.editing.is_some() {
+        top = top.push(
+            row![
+                icon(Icon::Pencil, 12.0, theme::t().mention),
+                text("Editing")
+                    .size(theme::TEXT_XS)
+                    .color(theme::t().mention),
+                button(subtle("Cancel"))
+                    .padding([1, 6])
+                    .style(theme::ghost)
+                    .on_press(Message::CancelEdit),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    let highlight = m.composer.highlight.min(suggestions.saturating_sub(1));
+    let input = editor(&m.composer.editor)
+        .id(COMPOSER)
+        .placeholder(format!("Message {title}"))
+        .on_action(Message::Compose)
+        .key_binding(move |key| composer_keys(key, suggestions > 0, highlight))
+        .size(BODY)
+        .padding([6, 2])
+        .max_height(180.0)
+        .style(theme::bare_editor);
+    let hint = if m.drop_hover {
+        "Drop to attach".to_string()
+    } else if !typing.is_empty() {
+        typing
+    } else {
+        "Enter to send, Shift+Enter for a new line".to_string()
+    };
+    let mut content = column![top].spacing(4);
+    if !m.composer.files.is_empty() {
+        content = content.push(attachment_chips(m));
+    }
+    content = content.push(input).push(
+        row![
+            row![
+                if m.drop_hover {
+                    icon(Icon::Paperclip, 12.0, theme::t().primary_hover)
+                } else {
+                    icon(Icon::Paperclip, 12.0, theme::t().subtle)
+                },
+                subtle(hint),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+            tip(
+                button(
+                    container(
+                        text("GIF")
+                            .size(theme::TEXT_XS)
+                            .font(theme::SEMIBOLD)
+                            .color(if m.composer.gifs.open {
+                                theme::t().primary_hover
+                            } else {
+                                theme::t().muted
+                            })
+                    )
+                    .center_x(30)
+                    .center_y(30)
+                )
+                .padding(0)
+                .style(theme::ghost)
+                .on_press(Message::ToggleGifs),
+                "GIF",
+                iced::widget::tooltip::Position::Top,
+            ),
+            tip(
+                button(
+                    container(icon(
+                        Icon::Smile,
+                        16.0,
+                        if m.composer.emoji_open {
+                            theme::t().primary_hover
+                        } else {
+                            theme::t().muted
+                        }
+                    ))
+                    .center_x(30)
+                    .center_y(30)
+                )
+                .padding(0)
+                .style(theme::ghost)
+                .on_press(Message::ToggleEmoji),
+                "Emoji",
+                iced::widget::tooltip::Position::Top,
+            ),
+            button(
+                container(icon(
+                    Icon::SendHorizontal,
+                    15.0,
+                    if can_send {
+                        theme::t().on_primary
+                    } else {
+                        theme::t().subtle
+                    }
+                ))
+                .center_x(30)
+                .center_y(30)
+            )
+            .padding(0)
+            .style(theme::send)
+            .on_press_maybe(can_send.then_some(Message::Send)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    );
+    let card = container(content).padding([10, 12]).style(if m.drop_hover {
+        theme::composer_drop
+    } else {
+        theme::composer
+    });
+    container(card)
+        .center_x(Length::Fill)
+        .padding(iced::Padding {
+            top: 4.0,
+            bottom: 12.0,
+            left: 12.0,
+            right: 12.0,
+        })
+        .into()
+}
+
+fn day_separator<'a>(ms: i64) -> Element<'a, Message> {
+    row![
+        hline(),
+        container(subtle(day(ms)).font(theme::MEDIUM)).padding([0, 10]),
+        hline(),
+    ]
+    .align_y(Alignment::Center)
+    .padding([14, 0])
+    .into()
+}
+
+/// The reaction picker shows in the thread panel when its message is there.
+fn in_thread_panel(m: &Main, id: i64) -> bool {
+    m.thread.as_ref().is_some_and(|t| {
+        t.mode == ThreadMode::Panel && (t.parent_id == id || t.messages.iter().any(|r| r.id == id))
+    })
+}
+
+fn thread_reply<'a>(t: &'a Thread) -> Element<'a, Message> {
+    container(
+        text_input("Reply in thread…", &t.draft)
+            .id(THREAD_REPLY)
+            .on_input(Message::ThreadDraft)
+            .on_submit(Message::SendThread)
+            .size(BODY)
+            .padding([8, 12])
+            .style(theme::bare_input),
+    )
+    .style(theme::composer)
+    .into()
+}
+
+fn text_action<'a>(glyph: Icon, label: &'a str, msg: Message) -> Element<'a, Message> {
+    button(
+        row![
+            icon(glyph, 13.0, theme::t().primary_hover),
+            text(label).size(theme::TEXT_SM).font(theme::MEDIUM)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([2, 0])
+    .style(theme::link)
+    .on_press(msg)
+    .into()
+}
+
+/// A thread expanded under its message: the replies, a reply box, and a way to the side panel.
+fn inline_thread<'a>(app: &'a App, m: &'a Main, t: &'a Thread) -> Element<'a, Message> {
+    let mut list = column![].spacing(0);
+    let mut prev: Option<&MessageRow> = None;
+    for msg in &t.messages {
+        let grouped = prev.is_some_and(|p| {
+            p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
+        });
+        list = list.push(message(app, m, msg, grouped, false));
+        prev = Some(msg);
+    }
+    let actions = row![
+        text_action(
+            Icon::PanelRight,
+            "Open in side panel",
+            Message::OpenThreadPanel(t.parent_id)
+        ),
+        text_action(Icon::ChevronDown, "Hide replies", Message::CloseThread),
+    ]
+    .spacing(16)
+    .align_y(Alignment::Center);
+    // Indented under the message's text, on a faint band that marks where the thread ends.
+    container(
+        container(
+            column![list, thread_reply(t), container(actions).padding([0, 4])]
+                .spacing(8)
+                .padding([6, 4]),
+        )
+        .padding(iced::Padding {
+            left: 6.0,
+            ..iced::Padding::ZERO
+        })
+        .style(|_: &iced::Theme| container::Style {
+            background: Some(theme::tint(0.03).into()),
+            border: iced::Border {
+                radius: 8.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        }),
+    )
+    .padding(iced::Padding {
+        left: 50.0,
+        right: 6.0,
+        top: 2.0,
+        bottom: 8.0,
+    })
+    .into()
+}
+
+/// Reacting with any emoji: a search and the emoji groups, "Recently used" first.
+fn reaction_picker<'a>(app: &'a App, p: &'a ReactionPicker) -> Element<'a, Message> {
+    let recent = &app.settings.recent_reactions;
+    let list = p.emojis(recent, &EMOJI_GROUPS);
+    let tabs = ReactionPicker::tabs(recent, &EMOJI_GROUPS);
+    let tabs = row(tabs.into_iter().enumerate().map(|(i, (name, glyph))| {
+        tip(
+            button(text(glyph).size(15))
+                .padding([3, 6])
+                .style(theme::row(i == p.group && p.query.is_empty()))
+                .on_press(Message::ReactionGroup(i)),
+            name,
+            Position::Top,
+        )
+    }))
+    .spacing(2);
+    let id = p.message_id;
+    let grid = column(list.chunks(EMOJI_COLUMNS).map(|chunk| {
+        row(chunk.iter().map(|e| {
+            button(
+                container(text(e.clone()).size(20))
+                    .center_x(30)
+                    .center_y(30),
+            )
+            .padding(0)
+            .style(theme::ghost)
+            .on_press(Message::React(id, e.clone()))
+            .into()
+        }))
+        .spacing(2)
+        .into()
+    }))
+    .spacing(2);
+    let grid: Element<_> = if list.is_empty() {
+        container(subtle("No emoji found"))
+            .center_x(Length::Fill)
+            .padding(20)
+            .into()
+    } else {
+        scrollable(container(grid).padding(iced::Padding {
+            right: 12.0,
+            ..iced::Padding::ZERO
+        }))
+        .height(Length::Fixed(200.0))
+        .style(theme::scrollbar)
+        .into()
+    };
+    container(
+        column![
+            row![
+                text_input("Search emoji to react", &p.query)
+                    .on_input(Message::ReactionQuery)
+                    .size(theme::TEXT)
+                    .padding([6, 10])
+                    .style(theme::input)
+                    .width(Length::Fixed(260.0)),
+                icon_button(Icon::X, Some(Message::ToggleReactionPicker(id)), "Close"),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            tabs,
+            grid,
+        ]
+        .spacing(8),
+    )
+    .padding(10)
+    .width(Length::Shrink)
+    .style(theme::popover(1.0))
+    .into()
+}
+
+pub fn thread_panel<'a>(
+    app: &'a App,
+    m: &'a Main,
+    t: &'a Thread,
+    width: f32,
+) -> Element<'a, Message> {
+    let parent = m.messages.iter().find(|r| r.id == t.parent_id);
+    let mut list = column![].spacing(0).padding([8, 4]);
+    if let Some(p) = parent {
+        list = list.push(message(app, m, p, false, false));
+        let n = t.messages.len();
+        list = list.push(
+            row![
+                subtle(if n == 1 {
+                    "1 reply".to_string()
+                } else {
+                    format!("{n} replies")
+                }),
+                hline()
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .padding([8, 12]),
+        );
+    }
+    let mut prev: Option<&MessageRow> = None;
+    for msg in &t.messages {
+        let grouped = prev.is_some_and(|p| {
+            p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
+        });
+        list = list.push(message(app, m, msg, grouped, false));
+        prev = Some(msg);
+    }
+    let replies = scrollable(list)
+        .anchor_bottom()
+        .on_scroll(|v| Message::ChatScrolled {
+            thread: true,
+            older: reading_older(v),
+        })
+        .height(Length::Fill)
+        .style(theme::scrollbar);
+    let body: Element<_> = match m
+        .reaction_picker
+        .as_ref()
+        .filter(|p| in_thread_panel(m, p.message_id))
+    {
+        Some(p) => stack![
+            replies,
+            container(reaction_picker(app, p))
+                .align_bottom(Length::Fill)
+                .width(Length::Fill)
+                .padding([4, 12])
+        ]
+        .into(),
+        None => replies.into(),
+    };
+    container(
+        column![
+            container(
+                row![
+                    title("Thread").width(Length::Fill),
+                    icon_button(
+                        Icon::ChevronDown,
+                        Some(Message::OpenThread(t.parent_id)),
+                        "Show under the message"
+                    ),
+                    icon_button(Icon::X, Some(Message::CloseThread), "Close"),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+            )
+            .height(theme::TOPBAR_HEIGHT)
+            .padding([0, 12])
+            .align_y(iced::alignment::Vertical::Center),
+            hline(),
+            body,
+            container(thread_reply(t)).padding(12),
+        ]
+        .width(width),
+    )
+    .height(Length::Fill)
+    .into()
+}
+
+fn spans<'a>(app: &App, text: &str) -> Vec<Span<'a, String>> {
+    let parsed = markdown::parse(text);
+    let engine = app.backend.chat();
+    parsed
+        .inlines
+        .into_iter()
+        .map(|inline| match inline {
+            Inline::Text { text, style } => styled(Span::new(text), style),
+            Inline::Link { text, url, style } => styled(Span::new(text), style)
+                .color(theme::t().primary_hover)
+                .underline(true)
+                .link(url),
+            Inline::Mention { user_id, kind } => {
+                let name = match kind.as_str() {
+                    "user" => engine
+                        .as_ref()
+                        .and_then(|e| e.user_name(&user_id))
+                        .unwrap_or(user_id),
+                    other => other.to_string(),
+                };
+                Span::new(format!("@{name}"))
+                    .color(theme::t().primary_hover)
+                    .background(theme::alpha(theme::t().primary, 0.14))
+                    .padding([0, 2])
+                    .font(theme::MEDIUM)
+            }
+        })
+        .collect()
+}
+
+fn styled<'a>(span: Span<'a, String>, style: markdown::Style) -> Span<'a, String> {
+    let mut f = theme::FONT;
+    if style.bold {
+        f.weight = font::Weight::Semibold;
+    }
+    if style.italic {
+        f.style = font::Style::Italic;
+    }
+    if style.code {
+        f = Font::MONOSPACE;
+    }
+    let mut span = span.font(f).strikethrough(style.strike);
+    if style.code {
+        span = span
+            .background(theme::tint(0.07))
+            .padding([0, 4])
+            .size(13.0);
+    }
+    if style.highlight {
+        span = span.color(theme::t().mention);
+    }
+    span
+}
+
+/// `moving`: an animated GIF plays; otherwise it shows its first frame.
+fn photo<'a>(images: &'a Images, url: &str, moving: bool) -> Option<Element<'a, Message>> {
+    let img = images.get(url, PHOTO)?;
+    let handle = if moving {
+        images.moving(img)
+    } else {
+        &img.handle
+    };
+    let (w, h) = img.size();
+    // Tall pictures are limited by height, wide ones by width.
+    let w = (w as f32)
+        .min(360.0)
+        .min(w as f32 * 280.0 / h.max(1) as f32);
+    Some(
+        container(image(handle.clone()).width(w))
+            .padding([4, 0])
+            .into(),
+    )
+}
+
+/// GIFs play in the newest messages of the conversation and of the open thread, and only while
+/// that list is scrolled to its newest edge: the GIF tick redraws everything 25 times a second,
+/// and the view does not know which rows are in sight, only how far the list is scrolled.
+const MOVING_ROWS: usize = 10;
+/// Scrolled less than this from the newest message still counts as at the newest edge.
+const NEWEST_EDGE: f32 = 48.0;
+
+/// Whether a list anchored to the bottom is scrolled away from its newest messages.
+fn reading_older(v: iced::widget::scrollable::Viewport) -> bool {
+    v.absolute_offset().y > NEWEST_EDGE
+}
+
+fn moving(m: &Main, msg: &MessageRow) -> bool {
+    let newest = |rows: &[MessageRow], older: bool| {
+        !older
+            && rows
+                .iter()
+                .rev()
+                .take(MOVING_ROWS)
+                .any(|r| std::ptr::eq(r, msg))
+    };
+    // An inline thread scrolls with the conversation it sits in; the side panel has its own.
+    newest(&m.messages, m.reading_older)
+        || m.thread.as_ref().is_some_and(|t| {
+            let older = match t.mode {
+                crate::chat_state::ThreadMode::Inline => m.reading_older,
+                crate::chat_state::ThreadMode::Panel => t.reading_older,
+            };
+            newest(&t.messages, older)
+        })
+}
+
+fn message<'a>(
+    app: &'a App,
+    m: &'a Main,
+    msg: &'a MessageRow,
+    grouped: bool,
+    in_channel: bool,
+) -> Element<'a, Message> {
+    let mine = msg.sender_id == m.self_id;
+    let mut body = column![].spacing(4).width(Length::Fill);
+    if !grouped {
+        let mut head = row![
+            text(&msg.sender_name)
+                .size(theme::TEXT)
+                .font(theme::SEMIBOLD),
+            subtle(clock(msg.created_at)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        match msg.state {
+            MessageState::Pending => head = head.push(subtle("Sending…")),
+            MessageState::Failed => {
+                head = head.push(
+                    text("Not sent")
+                        .size(theme::TEXT_XS)
+                        .color(theme::t().destructive),
+                )
+            }
+            MessageState::Sent => {}
+        }
+        body = body.push(head);
+    }
+    if !msg.text.trim().is_empty() {
+        let color = if msg.state == MessageState::Sent {
+            theme::t().foreground
+        } else {
+            theme::t().muted
+        };
+        body = body.push(
+            rich_text(spans(app, &msg.text))
+                .size(BODY)
+                .line_height(1.5)
+                .color(color)
+                .on_link_click(Message::OpenUrl),
+        );
+    }
+    let engine = app.backend.chat();
+    if let Some(url) = image_url(msg) {
+        let url = engine
+            .as_ref()
+            .map_or(url.clone(), |e| e.authorized_file_url(&url));
+        if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
+            body = body.push(p);
+        }
+    } else if let Some(url) = crate::video_preview::video_url(msg) {
+        let url = engine
+            .as_ref()
+            .map_or(url.clone(), |e| e.authorized_file_url(&url));
+        body = body.push(crate::video_preview::view(
+            &app.images,
+            &url,
+            &msg.file_name,
+        ));
+    } else if !msg.file_url.is_empty() {
+        let url = engine.as_ref().map_or(msg.file_url.clone(), |e| {
+            e.authorized_file_url(&msg.file_url)
+        });
+        body = body.push(
+            button(label(format!("📎  {}", msg.file_name)))
+                .padding([6, 10])
+                .style(theme::outline)
+                .on_press(Message::OpenUrl(url)),
+        );
+    }
+    for url in markdown::parse(&msg.text).images {
+        if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
+            body = body.push(p);
+        }
+    }
+    let reactions: Vec<_> = msg
+        .reactions
+        .iter()
+        .filter(|r| !r.user_ids.is_empty())
+        .collect();
+    if !reactions.is_empty() {
+        let chips = row(reactions.into_iter().map(|r| {
+            let me = r.user_ids.iter().any(|u| u == &m.self_id);
+            button(
+                row![
+                    text(&r.key).size(13),
+                    text(r.user_ids.len().to_string())
+                        .size(theme::TEXT_XS)
+                        .font(theme::MEDIUM)
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 8])
+            .style(theme::reaction(me))
+            .on_press(Message::React(msg.id, r.key.clone()))
+            .into()
+        }))
+        .spacing(4)
+        .push(tip(
+            button(icon(Icon::SmilePlus, 14.0, theme::t().muted))
+                .padding([3, 8])
+                .style(theme::reaction(false))
+                .on_press(Message::ToggleReactionPicker(msg.id)),
+            "Add reaction",
+            Position::Top,
+        ))
+        .wrap()
+        .vertical_spacing(4);
+        body = body.push(chips);
+    }
+    let expanded = m.thread.as_ref().is_some_and(|t| t.is_inline(msg.id));
+    if in_channel && msg.reply_count > 0 {
+        let label = match (expanded, msg.reply_count) {
+            (true, _) => "Hide replies".to_string(),
+            (false, 1) => "1 reply".to_string(),
+            (false, n) => format!("{n} replies"),
+        };
+        body = body.push(
+            button(
+                row![
+                    icon(
+                        if expanded {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::Reply
+                        },
+                        13.0,
+                        theme::t().primary_hover
+                    ),
+                    text(label).size(theme::TEXT_SM).font(theme::MEDIUM)
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 0])
+            .style(theme::link)
+            .on_press(Message::OpenThread(msg.id)),
+        );
+    }
+
+    let left: Element<_> = if grouped {
+        container(if m.hovered_message == Some(msg.id) {
+            Element::from(subtle(clock(msg.created_at)).size(10))
+        } else {
+            Space::new().into()
+        })
+        .width(32)
+        .center_x(32)
+        .padding([3, 0])
+        .into()
+    } else {
+        avatar(&app.images, &msg.sender_avatar, &msg.sender_name, 32.0)
+    };
+    let line = row![left, body].spacing(12);
+    let picking = m
+        .reaction_picker
+        .as_ref()
+        .is_some_and(|p| p.message_id == msg.id);
+    let hovered = (m.hovered_message == Some(msg.id) || picking) && msg.state == MessageState::Sent;
+    let content = container(line)
+        .padding([if grouped { 2 } else { 8 }, 10])
+        .width(Length::Fill);
+    let content = if hovered {
+        content.style(theme::hovered_row)
+    } else {
+        content
+    };
+    let content = mouse_area(content).on_enter(Message::Hover(Some(msg.id)));
+    if !hovered {
+        return content.into();
+    }
+    // The actions float over the row's top right corner, lifted onto its top edge (kept inside
+    // the list's viewport): the row's text never moves.
+    let toolbar = float(toolbar(msg, mine, in_channel, picking)).translate(|bounds, viewport| {
+        Vector::new(0.0, (viewport.y - bounds.y).clamp(-TOOLBAR_LIFT, -0.5))
+    });
+    stack![
+        content,
+        container(toolbar)
+            .align_right(Length::Fill)
+            .padding(iced::Padding {
+                right: 10.0,
+                ..iced::Padding::ZERO
+            })
+    ]
+    .into()
+}
+
+/// How far the hover toolbar rises above its row.
+const TOOLBAR_LIFT: f32 = 14.0;
+
+/// A message's hover actions: the quick reactions, any emoji, the thread, edit and delete.
+fn toolbar<'a>(
+    msg: &MessageRow,
+    mine: bool,
+    in_channel: bool,
+    picking: bool,
+) -> Element<'a, Message> {
+    let mut tools = row(QUICK_REACTIONS.iter().map(|e| {
+        tip(
+            button(text(*e).size(14))
+                .padding([3, 6])
+                .style(theme::ghost)
+                .on_press(Message::React(msg.id, (*e).to_string())),
+            "React",
+            Position::Top,
+        )
+    }))
+    .spacing(0)
+    .align_y(Alignment::Center);
+    tools = tools.push(tool(
+        Icon::SmilePlus,
+        "Add reaction",
+        Message::ToggleReactionPicker(msg.id),
+        false,
+        picking,
+    ));
+    if in_channel {
+        tools = tools.push(tool(
+            Icon::MessageSquareText,
+            "Reply in thread",
+            Message::OpenThread(msg.id),
+            false,
+            false,
+        ));
+        tools = tools.push(tool(
+            Icon::PanelRight,
+            "Open thread in side panel",
+            Message::OpenThreadPanel(msg.id),
+            false,
+            false,
+        ));
+    }
+    if mine && in_channel {
+        tools = tools.push(tool(
+            Icon::Pencil,
+            "Edit",
+            Message::Edit(msg.id),
+            false,
+            false,
+        ));
+        tools = tools.push(tool(
+            Icon::TrashTwo,
+            "Delete",
+            Message::Delete(msg.id),
+            true,
+            false,
+        ));
+    }
+    container(tools)
+        .padding(2)
+        .style(theme::popover(1.0))
+        .into()
+}
+
+fn tool<'a>(
+    glyph: Icon,
+    hint: &'a str,
+    msg: Message,
+    danger: bool,
+    active: bool,
+) -> Element<'a, Message> {
+    let color = if active {
+        theme::t().primary_hover
+    } else {
+        theme::t().muted
+    };
+    tip(
+        button(
+            container(icon(glyph, 15.0, color))
+                .center_x(28)
+                .center_y(26),
+        )
+        .padding(0)
+        .style(if danger {
+            theme::ghost_danger
+        } else {
+            theme::ghost
+        })
+        .on_press(msg),
+        hint,
+        Position::Top,
+    )
+}

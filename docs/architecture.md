@@ -14,6 +14,8 @@ core/        Rust workspace shared by both mobile apps.
   crates/kumo-devtools/  Talking to the Kumospace Desktop app over DevTools: page discovery, evaluation, session import. Mac side only; the phones never link it.
   crates/kumo-mcp/   MCP server (stdio or HTTP with a token, rmcp) over `ChatEngine`: gives Claude Code, Codex and other agents the user's chat.
   crates/kumo-meetings/  Meetings: Earshot detector, per-person audio capture from the Desktop app's Daily tracks, recording, the Meetings module's installer and its command-line contract. No Whisper. Office computer only.
+  crates/kumo-daily/ Our own Daily client for Kumo: room lookup, signalling, a port of mediasoup-client, WebRTC through LiveKit's libwebrtc (feature `media`), `MediaPort` for the call state machine.
+  crates/kumo-app/   Kumo: the native Kumospace desktop client (iced) for macOS, Windows and Linux. UI only; protocol, chat and Floor state come from kumo-core (ADR 0003).
   crates/kumo-transcriber/  The Meetings module: `better-kumo-transcriber`, Whisper (whisper.cpp) over one recorded Meeting. Released as its own download per platform; Better Kumo never links it.
 scripts/     build-core-ios.sh (XCFramework + Swift bindings), build-core-android.sh (cargo-ndk .so + Kotlin bindings).
 docs/        Protocol spec, feature inventory of the official app, this file, roadmap.
@@ -55,6 +57,8 @@ Native code renders, and owns the things that only the OS or a vendor SDK can do
   off again (Desktop); a stale Lease fails the call as taken over without a Reclaim.
 - `app_session`: `AppSession` owns at most one Call session and tears the old one down (Reclaim or Office leave) before
   starting another.
+- `space::floor`: the Floor over the web protocol (`Platform::Web`): Floors, Zones with walls, furniture and avatar
+  positions (`FloorMap`, in `SpaceState.map`), depth order, earshot. Used by Kumo's map.
 - `chat`: `ChatStore` (SQLite, versioned migrations via `PRAGMA user_version`), `ChatEngine` (sync, prefetch, live events,
   outbox), `ChatTransport` (the engine's only network seam; `SendbirdTransport` is the real Sendbird + Kumospace
   adapter, tests use a scripted fake), `markdown`, UI row models. `load_page` (behind `load_older`) reconciles the cache

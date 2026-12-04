@@ -83,6 +83,7 @@ impl KumoApi {
             let builder = match endpoint.method() {
                 HttpMethod::Get => self.http.get(url.clone()),
                 HttpMethod::Post => self.http.post(url.clone()),
+                HttpMethod::Put => self.http.put(url.clone()),
                 HttpMethod::Delete => self.http.delete(url.clone()),
             };
             let builder = builder.bearer_auth(token);
@@ -183,6 +184,143 @@ impl KumoApi {
             .ok_or_else(|| CoreError::Decode("no token in desktop token response".into()))
     }
 
+    /// `PUT /v1/users/me {displayName}`.
+    pub async fn update_display_name(&self, name: &str) -> Result<()> {
+        let _: Value = self
+            .send(
+                &Endpoint::UpdateMe,
+                &serde_json::json!({ "displayName": name }),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `PUT /v1/users/me/profile/{space}`.
+    pub async fn update_profile(
+        &self,
+        space_name: &str,
+        profile: &crate::profile::UserProfile,
+    ) -> Result<()> {
+        let _: Value = self
+            .send(
+                &Endpoint::UpdateMyProfile {
+                    space_name: space_name.into(),
+                },
+                &profile.body(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The raw events of `[start, end]` from the connected calendar; `None` when no calendar is
+    /// connected (the API answers 401, which the web client takes as "not connected").
+    pub async fn calendar_events(&self, start: &str, end: &str) -> Result<Option<Vec<Value>>> {
+        let endpoint = Endpoint::CalendarEvents {
+            start: start.into(),
+            end: end.into(),
+        };
+        let url = endpoint
+            .url(&self.base_url)
+            .map_err(|e| CoreError::Network(e.to_string()))?;
+        let token = self.auth.id_token().await?;
+        let res = self
+            .http
+            .get(url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|_| ApiError::network_failure())?;
+        if res.status().as_u16() == 401 {
+            return Ok(None);
+        }
+        let value: Value = decode(res).await?;
+        Ok(Some(match value {
+            Value::Null => Vec::new(),
+            v => items_of(v),
+        }))
+    }
+
+    /// `POST /v1/userInvitations/bulk`; `used_csv` when the list came from a CSV file.
+    pub async fn invite_by_email(
+        &self,
+        space_name: &str,
+        emails: &[String],
+        used_csv: bool,
+    ) -> Result<()> {
+        let _: Value = self
+            .send(
+                &Endpoint::BulkInvite,
+                &crate::admin::bulk_invite_body(space_name, emails, used_csv),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `GET /v1/invitations/{id}`: where an invite link leads.
+    pub async fn invitation(&self, id: &str) -> Result<crate::invite::Invitation> {
+        self.get(&Endpoint::Invitation { id: id.into() }).await
+    }
+
+    /// The space's recordings you may see (`GET /v1/recordings/spaces/{space}`).
+    pub async fn recordings(&self, space_name: &str) -> Result<Vec<crate::recording::Recording>> {
+        let v: Value = self
+            .get(&Endpoint::SpaceRecordings {
+                space_name: space_name.into(),
+            })
+            .await?;
+        Ok(crate::recording::parse_list(v))
+    }
+
+    /// A download link for a recording, good for a few seconds.
+    pub async fn recording_link(&self, recording_id: &str) -> Result<String> {
+        let v: Value = self
+            .get(&Endpoint::RecordingAccessLink {
+                recording_id: recording_id.into(),
+            })
+            .await?;
+        crate::recording::access_link(&v)
+            .ok_or_else(|| CoreError::Decode("no accessLink in the answer".into()))
+    }
+
+    /// Registers a recording you started (`POST /v1/recordings`).
+    pub async fn register_recording(&self, body: &Value) -> Result<()> {
+        let _: Value = self.send(&Endpoint::CreateRecording, body).await?;
+        Ok(())
+    }
+
+    /// Ends a recording you started (`POST /v1/recordings/{id}/stop`).
+    pub async fn stop_recording(&self, recording_id: &str) -> Result<()> {
+        let _: Value = self
+            .request(
+                &Endpoint::StopRecording {
+                    recording_id: recording_id.into(),
+                },
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `POST /v1/invitations`, answered with the new link.
+    pub async fn create_invitation(&self, body: &Value) -> Result<String> {
+        let answer: Value = self.send(&Endpoint::CreateInvitation, body).await?;
+        crate::admin::invitation_link(&answer)
+            .ok_or_else(|| CoreError::Decode("no id in the invitation".into()))
+    }
+
+    /// `PUT /v1/spaces/{space}`.
+    pub async fn update_space(&self, space_name: &str, body: &Value) -> Result<()> {
+        let _: Value = self
+            .send(
+                &Endpoint::UpdateSpace {
+                    space_name: space_name.into(),
+                },
+                body,
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn user_roles(&self, space_name: &str) -> Result<Vec<Value>> {
         let mut out = Vec::new();
         let mut next = None;
@@ -199,6 +337,126 @@ impl KumoApi {
                 _ => return Ok(out),
             }
         }
+    }
+}
+
+impl KumoApi {
+    /// A whole build-mode catalog, every page.
+    pub async fn stock_catalog(&self, catalog: crate::api::Catalog) -> Result<Vec<Value>> {
+        let mut out = Vec::new();
+        let mut next = None;
+        loop {
+            let page: Paginated<Value> = self
+                .get(&Endpoint::StockCatalog {
+                    catalog,
+                    next: next.take(),
+                })
+                .await?;
+            out.extend(page.items);
+            match page.metadata.next {
+                Some(cursor) if !cursor.is_empty() && out.len() < 5000 => next = Some(cursor),
+                _ => return Ok(out),
+            }
+        }
+    }
+
+    /// A furniture edit; answers the new item's id for a creation.
+    pub async fn furniture(
+        &self,
+        space_name: &str,
+        floor_id: &str,
+        req: &crate::space::build::FurnitureRequest,
+    ) -> Result<Option<String>> {
+        use crate::space::build::FurnitureRequest as R;
+        let (space_name, floor_id) = (space_name.to_string(), floor_id.to_string());
+        let answer: Value = match req {
+            R::Create(body) => {
+                self.send(
+                    &Endpoint::CreateFurniture {
+                        space_name,
+                        floor_id,
+                    },
+                    body,
+                )
+                .await?
+            }
+            R::Update { id, body } => {
+                self.send(
+                    &Endpoint::UpdateFurniture {
+                        space_name,
+                        floor_id,
+                        furniture_id: id.clone(),
+                    },
+                    body,
+                )
+                .await?
+            }
+            R::Delete { id } => {
+                self.get(&Endpoint::DeleteFurniture {
+                    space_name,
+                    floor_id,
+                    furniture_id: id.clone(),
+                })
+                .await?
+            }
+        };
+        Ok(answer["id"].as_str().map(String::from))
+    }
+
+    /// A room edit.
+    pub async fn zone(
+        &self,
+        space_name: &str,
+        floor_id: &str,
+        req: &crate::space::build::ZoneRequest,
+    ) -> Result<()> {
+        use crate::space::build::ZoneRequest as R;
+        let (space_name, floor_id) = (space_name.to_string(), floor_id.to_string());
+        let _: Value = match req {
+            R::Create(body) => {
+                self.send(
+                    &Endpoint::CreateZone {
+                        space_name,
+                        floor_id,
+                    },
+                    body,
+                )
+                .await?
+            }
+            R::Update { id, body } => {
+                self.send(
+                    &Endpoint::UpdateZone {
+                        space_name,
+                        floor_id,
+                        zone_id: id.clone(),
+                    },
+                    body,
+                )
+                .await?
+            }
+            R::Delete { id, with_furniture } => {
+                self.get(&Endpoint::DeleteZone {
+                    space_name,
+                    floor_id,
+                    zone_id: id.clone(),
+                    delete_furniture: *with_furniture,
+                })
+                .await?
+            }
+            R::Wall { zone, wall, body } => {
+                self.send(
+                    &Endpoint::UpdateWall {
+                        space_name,
+                        floor_id,
+                        zone_id: zone.clone(),
+                        wall_id: wall.clone(),
+                    },
+                    body,
+                )
+                .await?
+            }
+        };
+        Ok(())
     }
 }
 

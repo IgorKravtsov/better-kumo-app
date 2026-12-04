@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use super::network::NetworkQuality;
 use super::types::{
     AudioLevel, CallFailure, CallPhase, CallSource, CallTile, CallView, CallZone, Credentials,
     Grant, HandoffFailure, Mate, MediaEvent, MediaParticipant, RenewOutcome, is_token_problem,
@@ -116,6 +117,7 @@ pub struct CallMachine {
     levels: HashMap<String, f32>,
     subscribed: Option<Vec<String>>,
     active_speaker: Option<String>,
+    network: Option<NetworkQuality>,
 }
 
 impl CallMachine {
@@ -142,6 +144,7 @@ impl CallMachine {
             levels: HashMap::new(),
             subscribed: None,
             active_speaker: None,
+            network: None,
         }
     }
 
@@ -217,6 +220,15 @@ impl CallMachine {
             .active_speaker
             .clone()
             .filter(|key| tiles.iter().any(|t| &t.key == key));
+        let muted = match self.stage {
+            Stage::Joined => self
+                .participants
+                .iter()
+                .filter(|p| if p.is_local { !self.mic } else { !p.mic_on })
+                .map(|p| p.user_id.clone().unwrap_or_else(|| p.id.clone()))
+                .collect(),
+            _ => Vec::new(),
+        };
         CallView {
             phase,
             source: Some(self.source),
@@ -224,7 +236,12 @@ impl CallMachine {
             mic_on: self.mic,
             camera_on: self.camera,
             tiles,
+            muted,
             active_speaker,
+            network: match self.stage {
+                Stage::Joined => self.network,
+                _ => None,
+            },
         }
     }
 
@@ -268,6 +285,7 @@ impl CallMachine {
                 self.participants = participants;
             }
             MediaEvent::AudioLevels(levels) => self.on_levels(levels),
+            MediaEvent::Network(quality) => self.network = Some(quality),
         }
     }
 
@@ -442,6 +460,7 @@ impl CallMachine {
         self.media_live = true;
         self.participants.clear();
         self.levels.clear();
+        self.network = None;
         self.subscribed = None;
         self.stage = Stage::Joining;
         out.push(Effect::Join(MediaJoin {
@@ -463,6 +482,7 @@ impl CallMachine {
         }
         self.participants.clear();
         self.levels.clear();
+        self.network = None;
         self.subscribed = None;
     }
 

@@ -1,0 +1,1830 @@
+//! The Floor, drawn on a canvas. World coordinates are Kumospace pixels; the camera maps them to
+//! the screen. Three layers: the static Floor (background, rooms, walls, furniture) from a
+//! cache that is redrawn only when the camera or the Floor changes, the avatars on every frame,
+//! and overhead furniture on top. The fog and build mode's outlines and previews are drawn
+//! with the labels.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use web_time::Instant;
+
+use iced::mouse::{self, Cursor};
+use iced::widget::canvas::{self, Action, Cache, Fill, Frame, Geometry, Path, Stroke, Text};
+use iced::widget::image::FilterMethod;
+use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, alignment, color};
+use kumo_core::space::{Avatar, FloorMap, Fog, Furniture};
+
+use crate::build::{MapAction, Tab};
+
+use crate::icons::Icon;
+use crate::images::{Images, Key, Shape};
+use crate::theme;
+
+/// Avatars are this many world pixels across, as in the official app (a 160 px square with
+/// a 40 px corner radius, `div._avatar` measured on 2026-12-01).
+pub const AVATAR_SIZE: f32 = 160.0;
+/// The avatar texture's side in pixels: sharp up to zoom ≈ 1.6 on a 1× screen.
+pub const AVATAR_TEXTURE: u32 = 256;
+/// Overhead furniture (lamps, plants hanging over desks) is drawn above people.
+const OVERHEAD_ELEVATION: f64 = 11.0;
+/// Textures are kept at this fraction of their world size (see `images`).
+pub const TEXTURE_SCALE: f32 = 0.5;
+pub const MIN_ZOOM: f32 = 0.08;
+pub const MAX_ZOOM: f32 = 2.0;
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+/// Name plates are solid down to this zoom and fade out towards `NAMES_GONE`, so at the
+/// farthest zoom (`MIN_ZOOM`) they are still half there.
+const NAMES_FULL: f32 = 0.11;
+const NAMES_GONE: f32 = 0.05;
+/// Room names likewise.
+const ROOMS_FULL: f32 = 0.10;
+const ROOMS_GONE: f32 = 0.04;
+/// Text on furniture (desk names, signs) fades between these screen sizes.
+const FURNITURE_TEXT_FULL: f32 = 6.0;
+const FURNITURE_TEXT_GONE: f32 = 3.0;
+
+/// 1 at `full` and above, 0 at `gone` and below, linear between.
+pub fn fade(value: f32, full: f32, gone: f32) -> f32 {
+    ((value - gone) / (full - gone)).clamp(0.0, 1.0)
+}
+
+/// The status badge on an avatar's top right corner; one at a time, the first that applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Badge {
+    /// Sound off (deafened): the official app's first badge.
+    SoundOff,
+    Hand,
+    /// Microphone off. Kumo knows it only from its own call (Daily's presence), so it is
+    /// shown for people in Kumo's call and nobody else: no badge means "on" or "unknown",
+    /// never a guess.
+    MicOff,
+    Away,
+}
+
+pub fn badge_for(a: &Avatar, mic_off: bool) -> Option<Badge> {
+    if a.deafened {
+        Some(Badge::SoundOff)
+    } else if a.hand_raised {
+        Some(Badge::Hand)
+    } else if mic_off {
+        Some(Badge::MicOff)
+    } else if a.availability == "away" {
+        Some(Badge::Away)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    pub center: Point,
+    pub zoom: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            center: Point::ORIGIN,
+            zoom: 0.5,
+        }
+    }
+}
+
+impl Camera {
+    pub fn to_screen(self, bounds: Size, world: Point) -> Point {
+        Point::new(
+            (world.x - self.center.x) * self.zoom + bounds.width / 2.0,
+            (world.y - self.center.y) * self.zoom + bounds.height / 2.0,
+        )
+    }
+
+    pub fn to_world(self, bounds: Size, screen: Point) -> Point {
+        Point::new(
+            (screen.x - bounds.width / 2.0) / self.zoom + self.center.x,
+            (screen.y - bounds.height / 2.0) / self.zoom + self.center.y,
+        )
+    }
+
+    fn rect(self, bounds: Size, cx: f64, cy: f64, w: f64, h: f64) -> Rectangle {
+        let tl = self.to_screen(
+            bounds,
+            Point::new((cx - w / 2.0) as f32, (cy - h / 2.0) as f32),
+        );
+        Rectangle::new(tl, Size::new(w as f32 * self.zoom, h as f32 * self.zoom))
+    }
+
+    /// Zooms by `factor` keeping the world point under `anchor` (screen) in place.
+    pub fn zoom_at(&mut self, bounds: Size, anchor: Point, factor: f32) {
+        let before = self.to_world(bounds, anchor);
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        let after = self.to_world(bounds, anchor);
+        self.center += before - after;
+    }
+}
+
+/// A plain scroll pans, with Ctrl or Cmd it zooms, as in the official app (macOS pinches come
+/// from AppKit, `macos::watch_pinches`, since iced drops them).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Wheel {
+    /// Screen pixels to move the map's content by (the same sense as a drag).
+    Pan(Vector),
+    /// A zoom factor around the cursor.
+    Zoom(f32),
+}
+
+/// Screen pixels per wheel "line" (a mouse wheel's notch).
+const WHEEL_LINE: f32 = 60.0;
+
+pub fn wheel(delta: mouse::ScrollDelta, modifiers: iced::keyboard::Modifiers) -> Wheel {
+    let (x, y, lines) = match delta {
+        mouse::ScrollDelta::Lines { x, y } => (x, y, true),
+        mouse::ScrollDelta::Pixels { x, y } => (x, y, false),
+    };
+    if modifiers.control() || modifiers.logo() {
+        let steps = if lines { y } else { y / WHEEL_LINE };
+        return Wheel::Zoom(1.15_f32.powf(steps));
+    }
+    let scale = if lines { WHEEL_LINE } else { 1.0 };
+    // Shift turns a plain mouse wheel sideways (macOS does this itself and sends x).
+    let (x, y) = if modifiers.shift() && x == 0.0 {
+        (y, 0.0)
+    } else {
+        (x, y)
+    };
+    Wheel::Pan(Vector::new(x * scale, y * scale))
+}
+
+/// Where the cursor is over the map, and the map's size: the anchor for a trackpad pinch,
+/// which reaches the app outside the canvas (macOS).
+static POINTER: std::sync::Mutex<Option<(Point, Size)>> = std::sync::Mutex::new(None);
+
+pub fn pointer() -> Option<(Point, Size)> {
+    POINTER.lock().ok().and_then(|p| *p)
+}
+
+fn set_pointer(at: Option<Point>, size: Size) {
+    if let Ok(mut p) = POINTER.lock() {
+        *p = at.map(|at| (at, size));
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum MapEvent {
+    Zoom {
+        factor: f32,
+        anchor: Point,
+        size: Size,
+    },
+    Pan(Vector),
+    Walk(Point),
+    Person(String),
+    /// A click on a Door: its Zone and wall segment.
+    Door {
+        zone: String,
+        wall: String,
+    },
+    /// A click on interactive furniture.
+    Furniture(String),
+    /// Build mode.
+    Build(MapAction),
+}
+
+/// What is in hand in build mode, drawn under the cursor.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ghost {
+    Sprite {
+        url: String,
+        width: f64,
+        height: f64,
+    },
+    Room {
+        width: f64,
+        height: f64,
+    },
+}
+
+/// Build mode as the map needs it.
+pub struct BuildView<'a> {
+    pub tab: Tab,
+    pub selected: Option<&'a str>,
+    pub selected_zone: Option<&'a str>,
+    /// A tool is in hand: clicks place or set, they do not select.
+    pub tool: bool,
+    pub wall_tool: bool,
+    pub ghost: Option<Ghost>,
+}
+
+/// A press in build mode that may become a drag.
+#[derive(Debug, Clone)]
+enum Drag {
+    Furniture { id: String },
+    Zone { id: String },
+    Resize { id: String },
+}
+
+/// Resize handles are this many screen pixels around a room's bottom-right corner.
+const HANDLE: f32 = 14.0;
+
+/// Image keys the Floor needs, at the sizes it draws them.
+pub fn wanted_images(map: &FloorMap) -> Vec<Key> {
+    let sprite = |url: &str, w: f64, h: f64| Key {
+        url: url.to_string(),
+        shape: Shape::Fit {
+            w: ((w as f32) * TEXTURE_SCALE).ceil().max(1.0) as u32,
+            h: ((h as f32) * TEXTURE_SCALE).ceil().max(1.0) as u32,
+        },
+    };
+    let mut keys = Vec::new();
+    for floor in map.floors.iter() {
+        if let Some(t) = &floor.background {
+            keys.push(sprite(&t.url, t.width, t.height));
+        }
+    }
+    for zone in map.zones.values() {
+        if let Some(t) = &zone.background {
+            keys.push(sprite(&t.url, t.width, t.height));
+        }
+        for w in &zone.walls {
+            keys.push(sprite(&w.texture_url, w.width, w.height));
+        }
+    }
+    for f in map.furniture.iter() {
+        keys.push(sprite(&f.image_url, f.img_width, f.img_height));
+    }
+    for a in map.avatars_here() {
+        keys.push(avatar_key(&a.avatar_url));
+    }
+    keys
+}
+
+pub fn avatar_key(url: &str) -> Key {
+    Key {
+        url: url.to_string(),
+        shape: avatar_shape(),
+    }
+}
+
+/// Avatar textures are pre-masked with the current look's corner.
+pub fn avatar_shape() -> Shape {
+    Shape::Avatar {
+        size: AVATAR_TEXTURE,
+        corner: crate::look::get().corner_pct(),
+    }
+}
+
+/// An avatar's side on screen at `zoom`.
+pub fn avatar_side(zoom: f32) -> f32 {
+    (AVATAR_SIZE * crate::look::get().scale * zoom).max(16.0)
+}
+
+fn sprite_image<'a>(
+    images: &'a Images,
+    url: &str,
+    w: f64,
+    h: f64,
+) -> Option<&'a crate::images::Loaded> {
+    images.get(
+        url,
+        Shape::Fit {
+            w: ((w as f32) * TEXTURE_SCALE).ceil().max(1.0) as u32,
+            h: ((h as f32) * TEXTURE_SCALE).ceil().max(1.0) as u32,
+        },
+    )
+}
+
+pub struct FloorView<'a> {
+    pub map: &'a FloorMap,
+    pub images: &'a Images,
+    /// Camera pictures that replace avatars, by census key.
+    pub videos: &'a HashMap<String, iced::widget::image::Handle>,
+    /// People talking right now (census keys): a green ring, as in the official app.
+    pub speaking: &'a [String],
+    /// The census's people by key, for their status messages.
+    pub people: &'a HashMap<String, kumo_core::space::Person>,
+    /// People in Kumo's call with their microphone off (census keys): a mic-off badge.
+    pub mic_off: &'a [String],
+    pub camera: Camera,
+    pub floor_cache: &'a Cache,
+    pub overhead_cache: &'a Cache,
+    pub positions: &'a HashMap<String, Point>,
+    pub selected: Option<&'a str>,
+    pub show_names: bool,
+    pub show_rooms: bool,
+    /// Where you are walking, and how long ago you clicked (for the ripple).
+    pub walk_target: Option<(Point, f32)>,
+    /// Off: one click walks (the official app's "double-click to move" setting).
+    pub double_click_to_walk: bool,
+    pub layer: Layer,
+    /// Hosts see kiosks.
+    pub host: bool,
+    /// Build mode is on.
+    pub build: Option<BuildView<'a>>,
+}
+
+/// The Floor is drawn as four stacked canvases, because iced draws all meshes of a layer
+/// before its images: circles and labels must sit in a layer above the furniture sprites.
+/// Only the top one (`Labels`) handles input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    Floor,
+    People,
+    Overhead,
+    /// Name plates, emoji, room names and the hover ring, above everything: text on a dark
+    /// plate must not share a layer with the photos it sits over.
+    Labels,
+}
+
+#[derive(Default)]
+pub struct Interaction {
+    pressed: Option<Point>,
+    dragging: bool,
+    last_click: Option<(Instant, Point)>,
+    hovered: Option<String>,
+    /// The Door under the cursor: Zone and wall segment.
+    hovered_door: Option<(String, String)>,
+    /// Interactive furniture (or, in build mode, any furniture) under the cursor.
+    hovered_furniture: Option<String>,
+    /// Where the cursor is, for build mode's preview.
+    cursor: Option<Point>,
+    /// Build mode: what the press holds, and where it started (world).
+    drag: Option<(Drag, Point)>,
+    /// Ctrl or Cmd turns the wheel into zoom.
+    modifiers: iced::keyboard::Modifiers,
+}
+
+impl FloorView<'_> {
+    fn position(&self, a: &Avatar) -> Point {
+        self.positions
+            .get(&a.id)
+            .copied()
+            .unwrap_or(Point::new(a.x as f32, a.y as f32))
+    }
+
+    fn avatar_under(&self, size: Size, screen: Point) -> Option<&Avatar> {
+        let world = self.camera.to_world(size, screen);
+        let r = AVATAR_SIZE * crate::look::get().scale / 2.0;
+        self.map
+            .avatars_here()
+            .map(|a| (a, self.position(a)))
+            .filter(|(_, p)| (p.x - world.x).abs() <= r && (p.y - world.y).abs() <= r)
+            .map(|(a, p)| (a, p.distance(world)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(a, _)| a)
+    }
+
+    fn door_under(&self, size: Size, screen: Point) -> Option<(String, String)> {
+        let world = self.camera.to_world(size, screen);
+        self.map
+            .door_at(f64::from(world.x), f64::from(world.y))
+            .map(|(z, w)| (z.id.clone(), w.id.clone()))
+    }
+
+    fn furniture_under(&self, size: Size, screen: Point) -> Option<&Furniture> {
+        let world = self.camera.to_world(size, screen);
+        let f = self
+            .map
+            .furniture_at(f64::from(world.x), f64::from(world.y), self.host)?;
+        (self.build.is_some() || f.interactive()).then_some(f)
+    }
+
+    /// Any wall segment under a point (build mode's wall tool).
+    fn wall_under(&self, size: Size, screen: Point) -> Option<(String, String)> {
+        let world = self.camera.to_world(size, screen);
+        let (x, y) = (f64::from(world.x), f64::from(world.y));
+        self.map.zones.values().find_map(|z| {
+            z.walls
+                .iter()
+                .find(|w| !w.corner && w.contains(x, y))
+                .map(|w| (z.id.clone(), w.id.clone()))
+        })
+    }
+
+    /// The room whose bottom-right corner is under the cursor (build mode's resize).
+    fn handle_under(&self, size: Size, screen: Point) -> Option<String> {
+        self.map
+            .zones
+            .values()
+            .find(|z| {
+                let corner = self.camera.to_screen(
+                    size,
+                    Point::new((z.x + z.width) as f32, (z.y + z.height) as f32),
+                );
+                corner.distance(screen) <= HANDLE
+            })
+            .map(|z| z.id.clone())
+    }
+
+    fn footprint(&self, size: Size, f: &Furniture, dx: f32, dy: f32) -> Rectangle {
+        let (w, h) = if f.width > 0.0 && f.height > 0.0 {
+            (f.width, f.height)
+        } else {
+            (f.img_width, f.img_height)
+        };
+        self.camera
+            .rect(size, f.x + f64::from(dx), f.y + f64::from(dy), w, h)
+    }
+
+    /// The web client's fog: black at 30 % over what you cannot hear. One path, wound so
+    /// that the non-zero rule leaves the clear part out: the Floor clockwise, the clear
+    /// circle the other way, rooms clockwise again.
+    fn draw_fog(&self, frame: &mut Frame, size: Size) {
+        let me = self
+            .map
+            .me()
+            .map(|a| self.position(a))
+            .map(|p| (f64::from(p.x), f64::from(p.y)));
+        let fog = self.map.fog(me);
+        let Some(floor) = self.map.current_floor() else {
+            return;
+        };
+        let cam = self.camera;
+        let screen_rect =
+            |x: f64, y: f64, w: f64, h: f64| cam.rect(size, x + w / 2.0, y + h / 2.0, w, h);
+        let color = Color {
+            a: kumo_core::space::floor::FOG_ALPHA,
+            ..Color::BLACK
+        };
+        let floor_rect = screen_rect(0.0, 0.0, floor.width, floor.height);
+        let path = match fog {
+            Fog::Clear => return,
+            Fog::OutsideRoom { x, y, w, h } => Path::new(|p| {
+                clockwise(p, floor_rect);
+                counter_clockwise(p, screen_rect(x, y, w, h));
+            }),
+            Fog::Earshot { x, y, r } => Path::new(|p| {
+                // The Floor, grown to hold the circle when you stand near its edge.
+                let c = cam.to_screen(size, Point::new(x as f32, y as f32));
+                let r = r as f32 * cam.zoom;
+                let all = floor_rect.union(&Rectangle::new(
+                    Point::new(c.x - r, c.y - r),
+                    Size::new(2.0 * r, 2.0 * r),
+                ));
+                clockwise(p, all);
+                const STEPS: usize = 72;
+                for i in 0..=STEPS {
+                    let a = -(i as f32) / STEPS as f32 * std::f32::consts::TAU;
+                    let q = Point::new(c.x + r * a.cos(), c.y + r * a.sin());
+                    if i == 0 {
+                        p.move_to(q);
+                    } else {
+                        p.line_to(q);
+                    }
+                }
+                p.close();
+                for z in self.map.zones.values() {
+                    clockwise(p, screen_rect(z.x, z.y, z.width, z.height));
+                }
+            }),
+            Fog::Rooms => Path::new(|p| {
+                for z in self.map.zones.values() {
+                    clockwise(p, screen_rect(z.x, z.y, z.width, z.height));
+                }
+            }),
+        };
+        frame.fill(
+            &path,
+            Fill {
+                style: color.into(),
+                rule: canvas::fill::Rule::NonZero,
+            },
+        );
+    }
+
+    /// Hover on interactive furniture (the web client's white overlay), and in build mode the
+    /// selection, the drag in progress and the item in hand.
+    fn draw_furniture_marks(&self, frame: &mut Frame, size: Size, state: &Interaction) {
+        let white = Stroke::default().with_width(3.0).with_color(Color::WHITE);
+        let primary = Stroke::default()
+            .with_width(2.5)
+            .with_color(theme::t().primary);
+        let hovered = state
+            .hovered_furniture
+            .as_deref()
+            .and_then(|id| self.map.furniture_by_id(id));
+        let Some(build) = &self.build else {
+            if let Some(f) = hovered {
+                let r = self.footprint(size, f, 0.0, 0.0);
+                let path = Path::rounded_rectangle(
+                    r.position(),
+                    r.size(),
+                    (12.0 * self.camera.zoom).into(),
+                );
+                frame.fill(
+                    &path,
+                    Color {
+                        a: 0.4,
+                        ..Color::WHITE
+                    },
+                );
+                frame.stroke(&path, white);
+            }
+            return;
+        };
+        let world = state.cursor.map(|c| self.camera.to_world(size, c));
+        let moved = |from: Point| world.map_or(Vector::ZERO, |w| w - from);
+        match build.tab {
+            Tab::Furniture => {
+                if let Some(f) = hovered.filter(|_| !build.tool) {
+                    let r = self.footprint(size, f, 0.0, 0.0);
+                    frame.stroke(
+                        &Path::rectangle(r.position(), r.size()),
+                        Stroke::default().with_width(1.5).with_color(Color::WHITE),
+                    );
+                }
+                if let Some(f) = build.selected.and_then(|id| self.map.furniture_by_id(id)) {
+                    let r = self.footprint(size, f, 0.0, 0.0);
+                    frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+                }
+                if let Some((Drag::Furniture { id }, from)) = &state.drag
+                    && let Some(f) = self.map.furniture_by_id(id)
+                    && state.dragging
+                {
+                    let d = moved(*from);
+                    let r = self.camera.rect(
+                        size,
+                        f.x + f64::from(d.x),
+                        f.y + f64::from(d.y),
+                        f.img_width,
+                        f.img_height,
+                    );
+                    if let Some(img) =
+                        sprite_image(self.images, &f.image_url, f.img_width, f.img_height)
+                    {
+                        frame
+                            .draw_image(r, canvas::Image::new(img.handle.clone()).opacity(0.7_f32));
+                    }
+                    let r = self.footprint(size, f, d.x, d.y);
+                    frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+                }
+            }
+            Tab::Rooms => {
+                for z in self.map.zones.values() {
+                    let r = self.camera.rect(
+                        size,
+                        z.x + z.width / 2.0,
+                        z.y + z.height / 2.0,
+                        z.width,
+                        z.height,
+                    );
+                    let selected = build.selected_zone == Some(z.id.as_str());
+                    frame.stroke(
+                        &Path::rectangle(r.position(), r.size()),
+                        if selected {
+                            primary
+                        } else {
+                            Stroke::default().with_width(1.0).with_color(Color {
+                                a: 0.7,
+                                ..Color::WHITE
+                            })
+                        },
+                    );
+                    let corner = Point::new(r.x + r.width, r.y + r.height);
+                    frame.fill(
+                        &Path::circle(corner, 6.0),
+                        if selected {
+                            theme::t().primary
+                        } else {
+                            Color::WHITE
+                        },
+                    );
+                }
+                if let Some((drag, from)) = &state.drag
+                    && state.dragging
+                {
+                    let d = moved(*from);
+                    let outline = match drag {
+                        Drag::Zone { id } => self.map.zones.get(id).map(|z| {
+                            let x = kumo_core::space::build::snap(
+                                z.x + f64::from(d.x),
+                                kumo_core::space::build::GRID,
+                            );
+                            let y = kumo_core::space::build::snap(
+                                z.y + f64::from(d.y),
+                                kumo_core::space::build::GRID,
+                            );
+                            (x, y, z.width, z.height)
+                        }),
+                        Drag::Resize { id } => self.map.zones.get(id).map(|z| {
+                            let step = kumo_core::space::build::ROOM_STEP;
+                            let w = kumo_core::space::build::snap(z.width + f64::from(d.x), step)
+                                .max(step);
+                            let h = kumo_core::space::build::snap(z.height + f64::from(d.y), step)
+                                .max(step);
+                            (z.x, z.y, w, h)
+                        }),
+                        Drag::Furniture { .. } => None,
+                    };
+                    if let Some((x, y, w, h)) = outline {
+                        let r = self.camera.rect(size, x + w / 2.0, y + h / 2.0, w, h);
+                        frame.fill_rectangle(
+                            r.position(),
+                            r.size(),
+                            Color {
+                                a: 0.15,
+                                ..theme::t().primary
+                            },
+                        );
+                        frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+                    }
+                }
+            }
+        }
+        if build.wall_tool
+            && let Some(c) = state.cursor
+            && let Some((zone, wall)) = self.wall_under(size, c)
+            && let Some(w) = self
+                .map
+                .zones
+                .get(&zone)
+                .and_then(|z| z.walls.iter().find(|w| w.id == wall))
+        {
+            let r = self.camera.rect(size, w.x, w.y, w.width, w.height);
+            frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+        }
+        if let (Some(ghost), Some(w)) = (&build.ghost, world) {
+            let (x, y) = (f64::from(w.x), f64::from(w.y));
+            match ghost {
+                Ghost::Sprite { url, width, height } => {
+                    let r = self.camera.rect(size, x, y, *width, *height);
+                    match sprite_image(self.images, url, *width, *height) {
+                        Some(img) => frame
+                            .draw_image(r, canvas::Image::new(img.handle.clone()).opacity(0.7_f32)),
+                        None => frame.stroke(&Path::rectangle(r.position(), r.size()), primary),
+                    }
+                }
+                Ghost::Room { width, height } => {
+                    let r = self.camera.rect(size, x, y, *width, *height);
+                    frame.fill_rectangle(
+                        r.position(),
+                        r.size(),
+                        Color {
+                            a: 0.15,
+                            ..theme::t().primary
+                        },
+                    );
+                    frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+                }
+            }
+        }
+    }
+
+    /// Build mode's mouse: drag furniture or rooms, resize rooms by their corner, click to
+    /// select or to use the tool in hand. Dragging anything else pans.
+    fn update_build(
+        &self,
+        build: &BuildView<'_>,
+        state: &mut Interaction,
+        event: &mouse::Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<MapEvent>> {
+        let size = bounds.size();
+        let publish = |a: MapAction| Some(Action::publish(MapEvent::Build(a)).and_capture());
+        match event {
+            mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                let at = cursor.position_in(bounds)?;
+                let world = self.camera.to_world(size, at);
+                state.pressed = Some(at);
+                state.dragging = false;
+                state.drag = if build.tool {
+                    None
+                } else {
+                    match build.tab {
+                        Tab::Furniture => self
+                            .furniture_under(size, at)
+                            .map(|f| Drag::Furniture { id: f.id.clone() }),
+                        Tab::Rooms => self
+                            .handle_under(size, at)
+                            .map(|id| Drag::Resize { id })
+                            .or_else(|| {
+                                self.map
+                                    .zone_at(f64::from(world.x), f64::from(world.y))
+                                    .map(|z| Drag::Zone { id: z.id.clone() })
+                            }),
+                    }
+                }
+                .map(|d| (d, world));
+                Some(Action::capture())
+            }
+            mouse::Event::CursorMoved { .. } => {
+                let at = cursor.position_in(bounds);
+                state.cursor = at;
+                if let (Some(from), Some(at)) = (state.pressed, at) {
+                    if state.dragging || from.distance(at) > 4.0 {
+                        state.dragging = true;
+                        if state.drag.is_some() {
+                            return Some(Action::request_redraw().and_capture());
+                        }
+                        state.pressed = Some(at);
+                        return Some(Action::publish(MapEvent::Pan(at - from)).and_capture());
+                    }
+                    return None;
+                }
+                let hovered = match build.tab {
+                    Tab::Furniture => at
+                        .and_then(|p| self.furniture_under(size, p))
+                        .map(|f| f.id.clone()),
+                    Tab::Rooms => None,
+                };
+                if hovered != state.hovered_furniture || build.tool || build.tab == Tab::Rooms {
+                    state.hovered_furniture = hovered;
+                    return Some(Action::request_redraw());
+                }
+                None
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left) => {
+                let pressed = state.pressed.take()?;
+                let drag = state.drag.take();
+                let at = cursor.position_in(bounds).unwrap_or(pressed);
+                let world = self.camera.to_world(size, at);
+                if std::mem::take(&mut state.dragging) {
+                    let Some((drag, from)) = drag else {
+                        return Some(Action::capture());
+                    };
+                    let d = world - from;
+                    return match drag {
+                        Drag::Furniture { id } => {
+                            let f = self.map.furniture_by_id(&id)?;
+                            publish(MapAction::MoveFurniture {
+                                id,
+                                to: Point::new(f.x as f32 + d.x, f.y as f32 + d.y),
+                            })
+                        }
+                        Drag::Zone { id } => publish(MapAction::MoveZone { id, by: d }),
+                        Drag::Resize { id } => {
+                            let z = self.map.zones.get(&id)?;
+                            publish(MapAction::ResizeZone {
+                                id,
+                                size: Size::new(z.width as f32 + d.x, z.height as f32 + d.y),
+                            })
+                        }
+                    };
+                }
+                if build.wall_tool {
+                    return match self.wall_under(size, at) {
+                        Some((zone, wall)) => publish(MapAction::Wall { zone, wall }),
+                        None => Some(Action::capture()),
+                    };
+                }
+                if build.tool {
+                    return publish(MapAction::Click(world));
+                }
+                match build.tab {
+                    Tab::Furniture => publish(MapAction::SelectFurniture(
+                        self.furniture_under(size, at).map(|f| f.id.clone()),
+                    )),
+                    Tab::Rooms => publish(MapAction::SelectZone(
+                        self.map
+                            .zone_at(f64::from(world.x), f64::from(world.y))
+                            .map(|z| z.id.clone()),
+                    )),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// A closed Door gets the official app's closed-door glyph; the hovered Door a ring.
+    fn draw_doors(&self, frame: &mut Frame, size: Size, hovered: Option<&(String, String)>) {
+        let cam = self.camera;
+        let full = Rectangle::new(Point::ORIGIN, size);
+        for z in self.map.zones.values() {
+            for w in z.walls.iter().filter(|w| w.door) {
+                let r = cam.rect(size, w.x, w.y, w.width, w.height);
+                if r.intersection(&full).is_none() {
+                    continue;
+                }
+                if hovered.is_some_and(|(hz, hw)| *hz == z.id && *hw == w.id) {
+                    frame.stroke(
+                        &Path::rounded_rectangle(r.position(), r.size(), 4.0.into()),
+                        Stroke::default()
+                            .with_width(2.0)
+                            .with_color(theme::t().primary),
+                    );
+                }
+                if z.open {
+                    continue;
+                }
+                let side = (56.0 * cam.zoom).clamp(16.0, 30.0);
+                let at = r.center();
+                frame.fill(&Path::circle(at, side / 2.0 + 1.5), Color::WHITE);
+                frame.fill(&Path::circle(at, side / 2.0), theme::ROOM_LABEL_BG);
+                let icon = side * 0.6;
+                frame.draw_svg(
+                    Rectangle::new(
+                        Point::new(at.x - icon / 2.0, at.y - icon / 2.0),
+                        Size::new(icon, icon),
+                    ),
+                    iced::advanced::svg::Svg::new(Icon::DoorClosed.handle()).color(Color::WHITE),
+                );
+            }
+        }
+    }
+
+    fn draw_floor(&self, frame: &mut Frame, size: Size) {
+        let cam = self.camera;
+        let Some(floor) = self.map.current_floor() else {
+            return;
+        };
+        let full = Rectangle::new(Point::ORIGIN, size);
+        let floor_rect = cam.rect(
+            size,
+            floor.width / 2.0,
+            floor.height / 2.0,
+            floor.width,
+            floor.height,
+        );
+        frame.fill_rectangle(floor_rect.position(), floor_rect.size(), theme::FLOOR_BASE);
+        if let Some(tile) = &floor.background {
+            tiles(
+                frame,
+                self.images,
+                &cam,
+                size,
+                tile,
+                (0.0, 0.0, floor.width, floor.height),
+            );
+        }
+        let mut zones: Vec<_> = self.map.zones.values().collect();
+        zones.sort_by(|a, b| a.id.cmp(&b.id));
+        for z in &zones {
+            let r = cam.rect(
+                size,
+                z.x + z.width / 2.0,
+                z.y + z.height / 2.0,
+                z.width,
+                z.height,
+            );
+            if r.intersection(&full).is_none() {
+                continue;
+            }
+            match &z.background {
+                Some(tile) => tiles(
+                    frame,
+                    self.images,
+                    &cam,
+                    size,
+                    tile,
+                    (z.x, z.y, z.width, z.height),
+                ),
+                None => frame.fill_rectangle(r.position(), r.size(), theme::ZONE_FILL),
+            }
+            frame.stroke(
+                &Path::rectangle(r.position(), r.size()),
+                Stroke::default()
+                    .with_width(1.0)
+                    .with_color(theme::ZONE_EDGE),
+            );
+        }
+
+        // Walls and furniture, back to front.
+        enum Sprite<'s> {
+            Wall(&'s kumo_core::space::Wall),
+            Item(&'s kumo_core::space::Furniture),
+        }
+        let mut sprites: Vec<(f64, Sprite)> = Vec::new();
+        for z in &zones {
+            for w in &z.walls {
+                let d = kumo_core::space::floor::depth(5.0, w.y, w.height, floor.height)
+                    + f64::from(u8::from(w.corner));
+                sprites.push((d, Sprite::Wall(w)));
+            }
+        }
+        for f in self
+            .map
+            .furniture
+            .iter()
+            .filter(|f| f.elevation < OVERHEAD_ELEVATION && f.visible_to(self.host))
+        {
+            sprites.push((f.depth(floor.height), Sprite::Item(f)));
+        }
+        sprites.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, s) in sprites {
+            let (url, x, y, w, h) = match s {
+                Sprite::Wall(w) => (&w.texture_url, w.x, w.y, w.width, w.height),
+                Sprite::Item(f) => (&f.image_url, f.x, f.y, f.img_width, f.img_height),
+            };
+            let r = cam.rect(size, x, y, w, h);
+            if r.intersection(&full).is_none() {
+                continue;
+            }
+            if let Some(img) = sprite_image(self.images, url, w, h) {
+                frame.draw_image(
+                    r,
+                    canvas::Image::new(img.handle.clone()).filter_method(FilterMethod::Linear),
+                );
+            }
+            if let Sprite::Item(f) = s
+                && let Some(text) = f.text.as_deref().filter(|t| !t.is_empty())
+            {
+                // Fit the text to the plate: never wider than the item, at most 24 world px,
+                // hidden when it would be too small to read.
+                let chars = text.chars().count().max(1) as f32;
+                let box_w = (f.width.max(f.img_width * 0.6) as f32) * 0.9;
+                let box_h = (f.img_height as f32) * 0.45;
+                let world = (box_w / (chars * 0.58)).min(box_h).min(24.0);
+                let px = world * cam.zoom;
+                let alpha = fade(px, FURNITURE_TEXT_FULL, FURNITURE_TEXT_GONE);
+                if alpha > 0.0 {
+                    frame.fill_text(Text {
+                        content: text.to_string(),
+                        position: r.center(),
+                        color: theme::INK.scale_alpha(alpha),
+                        size: px.into(),
+                        font: theme::MEDIUM,
+                        align_x: alignment::Horizontal::Center.into(),
+                        align_y: alignment::Vertical::Center,
+                        ..Text::default()
+                    });
+                }
+            }
+        }
+    }
+
+    /// Room names, above the furniture (meshes draw under images within a layer).
+    fn draw_room_names(&self, frame: &mut Frame, size: Size) {
+        let cam = self.camera;
+        let mut zones: Vec<_> = self.map.zones.values().collect();
+        zones.sort_by(|a, b| a.id.cmp(&b.id));
+        let alpha = fade(cam.zoom, ROOMS_FULL, ROOMS_GONE);
+        if !self.show_rooms || alpha <= 0.0 {
+            return;
+        }
+        // Inside the room's top-left corner: the doors, and the name plates beside them, are
+        // on the other walls in the templates seen.
+        for z in &zones {
+            if z.name.is_empty() {
+                continue;
+            }
+            let font = 12.0;
+            let width = z.name.chars().count() as f32 * font * 0.6 + 14.0;
+            let top_left = cam.to_screen(size, Point::new(z.x as f32, z.y as f32));
+            let at = Point::new(
+                top_left.x + 10.0 + width / 2.0,
+                top_left.y + 10.0 + (font + 8.0) / 2.0,
+            );
+            label(
+                frame,
+                &z.name,
+                at,
+                font,
+                theme::ROOM_LABEL_BG.scale_alpha(alpha),
+                Color::WHITE.scale_alpha(alpha),
+            );
+        }
+    }
+
+    /// The hovered person, drawn on top of everything: a ring and their name.
+    fn draw_highlight(&self, frame: &mut Frame, size: Size, a: &Avatar) {
+        let d = avatar_side(self.camera.zoom);
+        let center = self.camera.to_screen(size, self.position(a));
+        outline(frame, center, d, 4.0, Color::WHITE);
+        name_plate(frame, display_name(a), center, d, &crate::look::get());
+    }
+
+    fn draw_overhead(&self, frame: &mut Frame, size: Size) {
+        let full = Rectangle::new(Point::ORIGIN, size);
+        let mut items: Vec<_> = self
+            .map
+            .furniture
+            .iter()
+            .filter(|f| f.elevation >= OVERHEAD_ELEVATION && f.visible_to(self.host))
+            .collect();
+        let height = self.map.current_floor().map_or(0.0, |f| f.height);
+        items.sort_by(|a, b| a.depth(height).total_cmp(&b.depth(height)));
+        for f in items {
+            let r = self.camera.rect(size, f.x, f.y, f.img_width, f.img_height);
+            if r.intersection(&full).is_none() {
+                continue;
+            }
+            if let Some(img) = sprite_image(self.images, &f.image_url, f.img_width, f.img_height) {
+                frame.draw_image(r, canvas::Image::new(img.handle.clone()));
+            }
+        }
+    }
+
+    /// Back to front: your own sessions on other devices (the official app, a phone), which stand
+    /// where you stand, behind everyone; then lower on the map in front. The ids settle ties, so
+    /// two people on one spot do not swap places from frame to frame.
+    fn draw_order(&self) -> Vec<&Avatar> {
+        let my_uid = self.map.me().map(|m| m.uid.as_str());
+        let yours_elsewhere =
+            |a: &Avatar| !a.is_self && my_uid.is_some_and(|u| !u.is_empty() && u == a.uid);
+        let mut people: Vec<&Avatar> = self.map.avatars_here().collect();
+        people.sort_by(|a, b| {
+            yours_elsewhere(b)
+                .cmp(&yours_elsewhere(a))
+                .then(self.position(a).y.total_cmp(&self.position(b).y))
+                .then(a.is_self.cmp(&b.is_self))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        people
+    }
+
+    fn draw_avatars(&self, frame: &mut Frame, size: Size) {
+        let cam = self.camera;
+        let full = Rectangle::new(Point::ORIGIN, size);
+        let d = avatar_side(cam.zoom);
+        let people = self.draw_order();
+
+        if let Some((target, age)) = self.walk_target {
+            let p = cam.to_screen(size, target);
+            frame.stroke(
+                &Path::circle(p, 8.0),
+                Stroke::default()
+                    .with_width(2.0)
+                    .with_color(theme::t().primary),
+            );
+            // The official app's answer to a click, before the server moves you: a ring growing
+            // from 16 to 64 px and fading out over 0.4 s (cubic ease-out).
+            let t = age / crate::app::RIPPLE.as_secs_f32();
+            if t < 1.0 {
+                let eased = 1.0 - (1.0 - t).powi(3);
+                frame.stroke(
+                    &Path::circle(p, 16.0 * (1.0 + 3.0 * eased) * cam.zoom),
+                    Stroke::default().with_width(2.0).with_color(Color {
+                        a: 1.0 - eased,
+                        ..theme::t().primary
+                    }),
+                );
+            }
+        }
+        if let Some(me) = self.map.me() {
+            // Earshot outside rooms.
+            if me.zone_id.is_none()
+                && let Some(range) = self
+                    .map
+                    .current_floor()
+                    .and_then(|f| f.audio_range)
+                    .and_then(|r| r.distance())
+            {
+                let p = cam.to_screen(size, self.position(me));
+                frame.fill(
+                    &Path::circle(p, range as f32 * cam.zoom),
+                    Color {
+                        a: 0.06,
+                        ..theme::t().primary
+                    },
+                );
+            }
+        }
+        for a in people {
+            let center = cam.to_screen(size, self.position(a));
+            if !full.expand(d).contains(center) {
+                continue;
+            }
+            match self.videos.get(&a.id) {
+                Some(video) => {
+                    let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
+                    let mut image = canvas::Image::new(video.clone());
+                    image.border_radius = (d * crate::look::get().corner).into();
+                    frame.draw_image(Rectangle::new(top_left, Size::new(d, d)), image);
+                }
+                None => draw_avatar(frame, self.images, &a.avatar_url, &a.name, center, d),
+            }
+            if self.speaking.contains(&a.id) {
+                outline(frame, center, d, 3.0, SPEAKING);
+            }
+            if self.selected == Some(a.id.as_str()) {
+                outline(frame, center, d, 6.0, theme::t().primary);
+            }
+        }
+    }
+
+    /// Everything written over people: badges and name plates, in the people's order.
+    fn draw_labels(&self, frame: &mut Frame, size: Size) {
+        let cam = self.camera;
+        let full = Rectangle::new(Point::ORIGIN, size);
+        let d = avatar_side(cam.zoom);
+        let people = self.draw_order();
+        let names = fade(cam.zoom, NAMES_FULL, NAMES_GONE);
+        for a in people {
+            let center = cam.to_screen(size, self.position(a));
+            if !full.expand(d).contains(center) {
+                continue;
+            }
+            let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
+            let look = crate::look::get();
+            let mic_off = self.mic_off.contains(&a.id);
+            if look.badges
+                && let Some(b) = badge_for(a, mic_off)
+            {
+                let (bg, fg, glyph) = match b {
+                    Badge::SoundOff => (color!(0x6b6b6b), Color::WHITE, Icon::VolumeX),
+                    Badge::Hand => (color!(0xe1e51b), Color::BLACK, Icon::Hand),
+                    Badge::MicOff => (color!(0xe5484d), Color::WHITE, Icon::MicOff),
+                    Badge::Away => (color!(0xdc8250), Color::WHITE, Icon::Coffee),
+                };
+                status_badge(frame, center, d, bg, fg, glyph);
+            }
+            if let Some(e) = &a.emoji {
+                badge(frame, top_left, e);
+            }
+            let highlighted = self.selected == Some(a.id.as_str());
+            // Your sessions on other devices have their name plate like everyone else; this
+            // one says "You".
+            let alpha = if highlighted || a.is_self {
+                1.0
+            } else if self.show_names {
+                names
+            } else {
+                0.0
+            };
+            let mut below = center.y + d / 2.0 + 30.0 * (d / AVATAR_SIZE);
+            if alpha > 0.0 {
+                let plate = faded_name_plate(frame, display_name(a), center, d, &look, alpha);
+                let message = self
+                    .people
+                    .get(&a.id)
+                    .map_or("", |p| p.status_message.as_str());
+                // A status message only once its name is clearly there.
+                if alpha >= 0.5
+                    && let Some(bottom) = status_plate(frame, message, center.x, plate, d, &look)
+                {
+                    below = bottom + 2.0 * (d / AVATAR_SIZE);
+                }
+            }
+            if let Some(words) = a.network.and_then(|q| q.label()) {
+                network_note(frame, words, center, d, below);
+            }
+        }
+    }
+}
+
+/// A rounded-square outline `gap` px outside an avatar of side `d`.
+const SPEAKING: Color = Color::from_rgb(0.18, 0.75, 0.38);
+
+fn outline(frame: &mut Frame, center: Point, d: f32, gap: f32, color: Color) {
+    let side = d + gap * 2.0;
+    frame.stroke(
+        &Path::rounded_rectangle(
+            Point::new(center.x - side / 2.0, center.y - side / 2.0),
+            Size::new(side, side),
+            (side * crate::look::get().corner).into(),
+        ),
+        Stroke::default().with_width(2.5).with_color(color),
+    );
+}
+
+fn display_name(a: &Avatar) -> &str {
+    if a.is_self { "You" } else { a.name.as_str() }
+}
+
+/// An avatar: the photo (pre-masked to the look's corner), or one big letter on a colour as
+/// the official app shows without a photo.
+pub fn draw_avatar(
+    frame: &mut Frame,
+    images: &Images,
+    url: &str,
+    name: &str,
+    center: Point,
+    d: f32,
+) {
+    let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
+    match images.get(url, avatar_shape()) {
+        Some(img) => frame.draw_image(
+            Rectangle::new(top_left, Size::new(d, d)),
+            canvas::Image::new(img.handle.clone()),
+        ),
+        None => {
+            frame.fill(
+                &Path::rounded_rectangle(
+                    top_left,
+                    Size::new(d, d),
+                    (d * crate::look::get().corner).into(),
+                ),
+                theme::initials_bg(name),
+            );
+            frame.fill_text(Text {
+                content: name
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "?".into()),
+                position: center,
+                color: Color::WHITE,
+                size: (d * 0.46).into(),
+                font: theme::MEDIUM,
+                align_x: alignment::Horizontal::Center.into(),
+                align_y: alignment::Vertical::Center,
+                ..Text::default()
+            });
+        }
+    }
+}
+
+/// The name plate, in avatar units (the avatar is 160 at scale 1) so it grows with it. The
+/// default look is the official app's, measured on the live app (2026-12-01): a solid black
+/// pill, radius 16, padding 4 around a 24 high line, 14 px text at weight 400 in `#faf9f5`,
+/// at most 150 % of the avatar wide, over the avatar's bottom edge. The official font is
+/// Akkurat (licensed); Inter stands in.
+/// Returns the plate's box.
+pub fn name_plate(
+    frame: &mut Frame,
+    name: &str,
+    center: Point,
+    d: f32,
+    look: &crate::look::Look,
+) -> Rectangle {
+    faded_name_plate(frame, name, center, d, look, 1.0)
+}
+
+/// The narrowest a plate gets when zoomed far out, where the avatar is tiny but the name
+/// should still be readable.
+const MIN_PLATE_WIDTH: f32 = 96.0;
+const MIN_PLATE_FONT: f32 = 8.0;
+
+/// A name cut to `max` characters, the last one an ellipsis.
+pub fn ellipsize(name: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    if name.chars().count() <= max {
+        return name.into();
+    }
+    let mut cut: String = name.chars().take(max.saturating_sub(1)).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    cut.into()
+}
+
+fn faded_name_plate(
+    frame: &mut Frame,
+    name: &str,
+    center: Point,
+    d: f32,
+    look: &crate::look::Look,
+    alpha: f32,
+) -> Rectangle {
+    let s = d / AVATAR_SIZE;
+    let max_w = (d * 1.5).max(MIN_PLATE_WIDTH);
+    let pad = 24.0 * s;
+    let chars = name.chars().count().max(1) as f32;
+    // Inter averages about 0.56 em per character in names; a long name gets a smaller font
+    // rather than spilling out of the plate, and below the smallest font an ellipsis, as the
+    // official app cuts it.
+    let font = (look.size * s)
+        .min((max_w - pad) / (chars * 0.56))
+        .max(MIN_PLATE_FONT);
+    let name = ellipsize(
+        name,
+        ((max_w - pad) / (font * 0.56)).floor().max(1.0) as usize,
+    );
+    let chars = name.chars().count().max(1) as f32;
+    let h = (font * 1.15 + 18.0 * s).max(font + 8.0);
+    let w = (chars * font * 0.56 + pad).max(h).min(max_w);
+    let top = center.y + d / 2.0 - 6.0 * s;
+    frame.fill(
+        &Path::rounded_rectangle(
+            Point::new(center.x - w / 2.0, top),
+            Size::new(w, h),
+            (look.plate_radius * s).min(h / 2.0).into(),
+        ),
+        look.plate.scale_alpha(alpha),
+    );
+    frame.fill_text(Text {
+        content: name.into_owned(),
+        position: Point::new(center.x, top + h / 2.0),
+        color: look.text.scale_alpha(alpha),
+        size: font.into(),
+        font: look.font,
+        max_width: f32::INFINITY,
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
+    Rectangle::new(Point::new(center.x - w / 2.0, top), Size::new(w, h))
+}
+
+/// Where the status message goes under a name plate: its text (one line, cut to fit), font
+/// size and box. `None` without a message, or when the avatar is too small to read it.
+pub fn status_plate_layout(
+    message: &str,
+    center_x: f32,
+    plate: Rectangle,
+    d: f32,
+) -> Option<(String, f32, Rectangle)> {
+    let s = d / AVATAR_SIZE;
+    let font = 11.0 * s;
+    if font < 7.0 {
+        return None;
+    }
+    let pad = 10.0 * s;
+    let max_w = d * 1.5;
+    let fits = ((max_w - 2.0 * pad) / (font * 0.56)).floor().max(0.0) as usize;
+    let line = crate::status_note::short(message, fits)?;
+    let w = line.chars().count() as f32 * font * 0.56 + 2.0 * pad;
+    let h = font + 8.0 * s;
+    let top = plate.y + plate.height + 2.0 * s;
+    Some((
+        line,
+        font,
+        Rectangle::new(Point::new(center_x - w / 2.0, top), Size::new(w, h)),
+    ))
+}
+
+/// The status message under the name plate, smaller and a little lighter than the plate;
+/// returns its bottom edge.
+fn status_plate(
+    frame: &mut Frame,
+    message: &str,
+    center_x: f32,
+    plate: Rectangle,
+    d: f32,
+    look: &crate::look::Look,
+) -> Option<f32> {
+    let (line, font, r) = status_plate_layout(message, center_x, plate, d)?;
+    frame.fill(
+        &Path::rounded_rectangle(r.position(), r.size(), (r.height / 2.0).into()),
+        theme::alpha(look.plate, 0.85),
+    );
+    frame.fill_text(Text {
+        content: line,
+        position: Point::new(center_x, r.y + r.height / 2.0),
+        color: theme::alpha(look.text, 0.9),
+        size: font.into(),
+        font: look.font,
+        max_width: f32::INFINITY,
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
+    Some(r.y + r.height)
+}
+
+/// "Slow connection" / "Poor connection" under the name plate (and the status message, from
+/// `top`), as the official app writes a weak `networkThreshold` on the plate.
+fn network_note(frame: &mut Frame, words: &str, center: Point, d: f32, top: f32) {
+    let s = d / AVATAR_SIZE;
+    let font = (12.0 * s).max(8.0);
+    let h = font + 8.0 * s;
+    let w = words.chars().count() as f32 * font * 0.56 + 16.0 * s;
+    frame.fill(
+        &Path::rounded_rectangle(
+            Point::new(center.x - w / 2.0, top),
+            Size::new(w, h),
+            (h / 2.0).into(),
+        ),
+        color!(0xb45309),
+    );
+    frame.fill_text(Text {
+        content: words.to_string(),
+        position: Point::new(center.x, top + h / 2.0),
+        color: Color::WHITE,
+        size: font.into(),
+        font: theme::MEDIUM,
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
+}
+
+/// The official app's status badge: a 56 circle with a 2 px white ring on the avatar's top
+/// right corner (20 outside it), with an icon.
+pub fn status_badge(frame: &mut Frame, center: Point, d: f32, bg: Color, fg: Color, glyph: Icon) {
+    let s = d / AVATAR_SIZE;
+    let at = Point::new(center.x + 72.0 * s, center.y - 72.0 * s);
+    let r = 28.0 * s;
+    frame.fill(&Path::circle(at, r + 2.0 * s), Color::WHITE);
+    frame.fill(&Path::circle(at, r), bg);
+    let icon = r * 1.05;
+    frame.draw_svg(
+        Rectangle::new(
+            Point::new(at.x - icon / 2.0, at.y - icon / 2.0),
+            Size::new(icon, icon),
+        ),
+        iced::advanced::svg::Svg::new(glyph.handle()).color(fg),
+    );
+}
+
+fn tiles(
+    frame: &mut Frame,
+    images: &Images,
+    cam: &Camera,
+    size: Size,
+    tile: &kumo_core::space::Tile,
+    (x0, y0, w, h): (f64, f64, f64, f64),
+) {
+    let Some(img) = sprite_image(images, &tile.url, tile.width, tile.height) else {
+        return;
+    };
+    let full = Rectangle::new(Point::ORIGIN, size);
+    // The clip must stay inside the canvas: an image's clip replaces the layer's.
+    let Some(area) = cam
+        .rect(size, x0 + w / 2.0, y0 + h / 2.0, w, h)
+        .intersection(&full)
+    else {
+        return;
+    };
+    frame.with_clip(area, |frame| {
+        let mut y = y0;
+        while y < y0 + h {
+            let mut x = x0;
+            while x < x0 + w {
+                let r = cam.rect(
+                    size,
+                    x + tile.width / 2.0,
+                    y + tile.height / 2.0,
+                    tile.width,
+                    tile.height,
+                );
+                // `with_clip` only clips; coordinates stay the frame's.
+                if r.intersection(&full).is_some() {
+                    frame.draw_image(r, canvas::Image::new(img.handle.clone()));
+                }
+                x += tile.width;
+            }
+            y += tile.height;
+        }
+    });
+}
+
+/// A rectangle as a closed path, clockwise on screen (y grows downwards).
+fn clockwise(p: &mut canvas::path::Builder, r: Rectangle) {
+    p.move_to(Point::new(r.x, r.y));
+    p.line_to(Point::new(r.x + r.width, r.y));
+    p.line_to(Point::new(r.x + r.width, r.y + r.height));
+    p.line_to(Point::new(r.x, r.y + r.height));
+    p.close();
+}
+
+fn counter_clockwise(p: &mut canvas::path::Builder, r: Rectangle) {
+    p.move_to(Point::new(r.x, r.y));
+    p.line_to(Point::new(r.x, r.y + r.height));
+    p.line_to(Point::new(r.x + r.width, r.y + r.height));
+    p.line_to(Point::new(r.x + r.width, r.y));
+    p.close();
+}
+
+fn label(frame: &mut Frame, text: &str, at: Point, size: f32, bg: Color, fg: Color) {
+    let width = text.chars().count() as f32 * size * 0.58 + 12.0;
+    let height = size + 8.0;
+    frame.fill(
+        &Path::rounded_rectangle(
+            Point::new(at.x - width / 2.0, at.y - height / 2.0),
+            Size::new(width, height),
+            (height / 2.0).into(),
+        ),
+        bg,
+    );
+    frame.fill_text(Text {
+        content: text.to_string(),
+        position: at,
+        color: fg,
+        size: size.into(),
+        font: theme::MEDIUM,
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
+}
+
+fn badge(frame: &mut Frame, at: Point, emoji: &str) {
+    frame.fill(&Path::circle(at, 13.0), Color::WHITE);
+    frame.fill_text(Text {
+        content: emoji.to_string(),
+        position: at,
+        size: 16.0.into(),
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..Text::default()
+    });
+}
+
+pub fn initials(name: &str) -> String {
+    let mut out: String = name
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect();
+    if out.is_empty() {
+        out.push('?');
+    }
+    out.to_uppercase()
+}
+
+impl canvas::Program<MapEvent> for FloorView<'_> {
+    type State = Interaction;
+
+    fn update(
+        &self,
+        state: &mut Interaction,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<MapEvent>> {
+        if self.layer != Layer::Labels {
+            return None;
+        }
+        if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = event {
+            state.modifiers = *m;
+            return None;
+        }
+        let iced::Event::Mouse(event) = event else {
+            return None;
+        };
+        let size = bounds.size();
+        match event {
+            mouse::Event::CursorMoved { .. } => set_pointer(cursor.position_in(bounds), size),
+            mouse::Event::CursorLeft => set_pointer(None, size),
+            _ => {}
+        }
+        if let Some(build) = &self.build
+            && !matches!(event, mouse::Event::WheelScrolled { .. })
+        {
+            return self.update_build(build, state, event, bounds, cursor);
+        }
+        match event {
+            mouse::Event::WheelScrolled { delta } => {
+                let at = cursor.position_in(bounds)?;
+                let event = match wheel(*delta, state.modifiers) {
+                    Wheel::Pan(by) => MapEvent::Pan(by),
+                    Wheel::Zoom(factor) => MapEvent::Zoom {
+                        factor,
+                        anchor: at,
+                        size,
+                    },
+                };
+                Some(Action::publish(event).and_capture())
+            }
+            mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                let at = cursor.position_in(bounds)?;
+                state.pressed = Some(at);
+                state.dragging = false;
+                Some(Action::capture())
+            }
+            mouse::Event::CursorMoved { .. } => {
+                let at = cursor.position_in(bounds);
+                if let (Some(from), Some(at)) = (state.pressed, at) {
+                    if state.dragging || from.distance(at) > 4.0 {
+                        state.dragging = true;
+                        state.pressed = Some(at);
+                        return Some(Action::publish(MapEvent::Pan(at - from)).and_capture());
+                    }
+                    return None;
+                }
+                let hovered = at
+                    .and_then(|p| self.avatar_under(size, p))
+                    .map(|a| a.id.clone());
+                let door = match (&hovered, at) {
+                    (None, Some(p)) => self.door_under(size, p),
+                    _ => None,
+                };
+                let furniture = match (&hovered, &door, at) {
+                    (None, None, Some(p)) => self.furniture_under(size, p).map(|f| f.id.clone()),
+                    _ => None,
+                };
+                if hovered != state.hovered
+                    || door != state.hovered_door
+                    || furniture != state.hovered_furniture
+                {
+                    state.hovered = hovered;
+                    state.hovered_door = door;
+                    state.hovered_furniture = furniture;
+                    return Some(Action::request_redraw());
+                }
+                None
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left) => {
+                let pressed = state.pressed.take()?;
+                if std::mem::take(&mut state.dragging) {
+                    return Some(Action::capture());
+                }
+                let at = cursor.position_in(bounds).unwrap_or(pressed);
+                if let Some(a) = self.avatar_under(size, at) {
+                    state.last_click = None;
+                    return Some(Action::publish(MapEvent::Person(a.id.clone())).and_capture());
+                }
+                if let Some((zone, wall)) = self.door_under(size, at) {
+                    state.last_click = None;
+                    return Some(Action::publish(MapEvent::Door { zone, wall }).and_capture());
+                }
+                if let Some(f) = self.furniture_under(size, at) {
+                    state.last_click = None;
+                    return Some(Action::publish(MapEvent::Furniture(f.id.clone())).and_capture());
+                }
+                if !self.double_click_to_walk {
+                    let world = self.camera.to_world(size, at);
+                    return Some(Action::publish(MapEvent::Walk(world)).and_capture());
+                }
+                let now = Instant::now();
+                let double = state
+                    .last_click
+                    .is_some_and(|(t, p)| now - t < DOUBLE_CLICK && p.distance(at) < 8.0);
+                if double {
+                    state.last_click = None;
+                    let world = self.camera.to_world(size, at);
+                    return Some(Action::publish(MapEvent::Walk(world)).and_capture());
+                }
+                state.last_click = Some((now, at));
+                Some(Action::capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &Interaction,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let size = bounds.size();
+        match self.layer {
+            Layer::Floor => vec![
+                self.floor_cache
+                    .draw(renderer, size, |frame| self.draw_floor(frame, size)),
+            ],
+            Layer::People => {
+                let mut frame = Frame::new(renderer, size);
+                self.draw_avatars(&mut frame, size);
+                vec![frame.into_geometry()]
+            }
+            Layer::Overhead => vec![
+                self.overhead_cache
+                    .draw(renderer, size, |frame| self.draw_overhead(frame, size)),
+            ],
+            Layer::Labels => {
+                let mut frame = Frame::new(renderer, size);
+                if self.build.is_none() {
+                    self.draw_fog(&mut frame, size);
+                }
+                self.draw_furniture_marks(&mut frame, size, state);
+                self.draw_room_names(&mut frame, size);
+                self.draw_doors(&mut frame, size, state.hovered_door.as_ref());
+                self.draw_labels(&mut frame, size);
+                if let Some(a) = state
+                    .hovered
+                    .as_deref()
+                    .and_then(|id| self.map.avatars.get(id))
+                {
+                    self.draw_highlight(&mut frame, size, a);
+                }
+                vec![frame.into_geometry()]
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Interaction,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> mouse::Interaction {
+        if self.layer != Layer::Labels {
+            return mouse::Interaction::default();
+        }
+        if state.dragging {
+            return mouse::Interaction::Grabbing;
+        }
+        if let Some(build) = &self.build {
+            return match cursor.position_in(bounds) {
+                Some(_) if build.tool => mouse::Interaction::Crosshair,
+                Some(p)
+                    if build.tab == Tab::Rooms && self.handle_under(bounds.size(), p).is_some() =>
+                {
+                    mouse::Interaction::ResizingDiagonallyDown
+                }
+                Some(_) if state.hovered_furniture.is_some() => mouse::Interaction::Grab,
+                Some(_) => mouse::Interaction::default(),
+                None => mouse::Interaction::default(),
+            };
+        }
+        match cursor.position_in(bounds) {
+            Some(p) if self.avatar_under(bounds.size(), p).is_some() => mouse::Interaction::Pointer,
+            Some(_) if state.hovered_door.is_some() => mouse::Interaction::Pointer,
+            Some(_) if state.hovered_furniture.is_some() => mouse::Interaction::Pointer,
+            Some(_) => mouse::Interaction::Crosshair,
+            None => mouse::Interaction::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_status_message_sits_under_the_name_plate_and_fits() {
+        let d = AVATAR_SIZE;
+        let plate = Rectangle::new(Point::new(-60.0, 74.0), Size::new(120.0, 34.0));
+        let (line, font, r) = status_plate_layout("lunch", 0.0, plate, d).unwrap();
+        assert_eq!(line, "lunch");
+        assert!((font - 11.0).abs() < 1e-3);
+        assert!(
+            (r.x + r.width / 2.0).abs() < 1e-3,
+            "centred under the avatar"
+        );
+        assert!(r.y >= plate.y + plate.height, "below the plate");
+        let long = "a very long status message that would run far past the avatar's sides";
+        let (line, _, r) = status_plate_layout(long, 0.0, plate, d).unwrap();
+        assert!(line.ends_with('…'));
+        assert!(
+            r.width <= d * 1.5 + 0.5,
+            "never wider than the name plate may be"
+        );
+        assert!(status_plate_layout("   ", 0.0, plate, d).is_none());
+        assert!(
+            status_plate_layout("lunch", 0.0, plate, d * 0.3).is_none(),
+            "too small to read when zoomed out"
+        );
+    }
+
+    #[test]
+    fn camera_round_trips_and_zooms_around_the_cursor() {
+        let mut cam = Camera {
+            center: Point::new(1000.0, 500.0),
+            zoom: 0.5,
+        };
+        let size = Size::new(800.0, 600.0);
+        let w = Point::new(1200.0, 300.0);
+        let s = cam.to_screen(size, w);
+        assert!(cam.to_world(size, s).distance(w) < 0.01);
+        cam.zoom_at(size, s, 2.0);
+        assert!((cam.zoom - 1.0).abs() < 1e-6);
+        assert!(
+            cam.to_screen(size, w).distance(s) < 0.01,
+            "the point under the cursor stays"
+        );
+        cam.zoom_at(size, s, 100.0);
+        assert_eq!(cam.zoom, MAX_ZOOM);
+    }
+
+    #[test]
+    fn scrolling_pans_and_ctrl_or_cmd_zooms() {
+        use iced::keyboard::Modifiers;
+        use mouse::ScrollDelta::{Lines, Pixels};
+        // Two fingers on a trackpad: pixels, both ways.
+        assert_eq!(
+            wheel(Pixels { x: -3.0, y: 12.0 }, Modifiers::empty()),
+            Wheel::Pan(Vector::new(-3.0, 12.0))
+        );
+        // A mouse wheel notch pans vertically; with Shift sideways.
+        assert_eq!(
+            wheel(Lines { x: 0.0, y: -1.0 }, Modifiers::empty()),
+            Wheel::Pan(Vector::new(0.0, -WHEEL_LINE))
+        );
+        assert_eq!(
+            wheel(Lines { x: 0.0, y: 1.0 }, Modifiers::SHIFT),
+            Wheel::Pan(Vector::new(WHEEL_LINE, 0.0))
+        );
+        // Ctrl (a browser's pinch) or Cmd zooms: up in, down out.
+        let Wheel::Zoom(f) = wheel(Lines { x: 0.0, y: 1.0 }, Modifiers::CTRL) else {
+            panic!("ctrl + wheel zooms");
+        };
+        assert!((f - 1.15).abs() < 1e-6);
+        let Wheel::Zoom(f) = wheel(Pixels { x: 0.0, y: -60.0 }, Modifiers::LOGO) else {
+            panic!("cmd + wheel zooms");
+        };
+        assert!(f < 1.0);
+    }
+
+    #[test]
+    fn labels_fade_late_instead_of_popping() {
+        // Solid at the zooms that used to hide them (names 0.15, rooms 0.12).
+        assert_eq!(fade(0.15, NAMES_FULL, NAMES_GONE), 1.0);
+        assert_eq!(fade(0.12, NAMES_FULL, NAMES_GONE), 1.0);
+        assert_eq!(fade(0.12, ROOMS_FULL, ROOMS_GONE), 1.0);
+        // Still there, fainter, at the farthest zoom.
+        let far = fade(MIN_ZOOM, NAMES_FULL, NAMES_GONE);
+        assert!(far > 0.4 && far < 1.0, "{far}");
+        assert!(fade(MIN_ZOOM, ROOMS_FULL, ROOMS_GONE) > 0.5);
+        assert_eq!(fade(0.01, NAMES_FULL, NAMES_GONE), 0.0);
+        // Furniture text at 5 px (hidden before, under 7) shows.
+        assert!(fade(5.0, FURNITURE_TEXT_FULL, FURNITURE_TEXT_GONE) > 0.5);
+    }
+
+    #[test]
+    fn long_names_get_an_ellipsis() {
+        assert_eq!(ellipsize("Amy", 5), "Amy");
+        assert_eq!(ellipsize("Amy Pond Smith", 9), "Amy Pond…");
+        assert_eq!(ellipsize("Amy Pond", 5), "Amy…");
+        assert_eq!(ellipsize("Ігор Кравцов", 6), "Ігор…");
+    }
+
+    #[test]
+    fn badges_take_turns_by_priority() {
+        let mut a = Avatar {
+            availability: "away".into(),
+            ..Avatar::default()
+        };
+        assert_eq!(badge_for(&a, false), Some(Badge::Away));
+        assert_eq!(
+            badge_for(&a, true),
+            Some(Badge::MicOff),
+            "in the call, the mic first"
+        );
+        a.hand_raised = true;
+        assert_eq!(badge_for(&a, true), Some(Badge::Hand));
+        a.deafened = true;
+        assert_eq!(badge_for(&a, true), Some(Badge::SoundOff));
+        assert_eq!(badge_for(&Avatar::default(), false), None);
+    }
+
+    #[test]
+    fn initials_of_names() {
+        assert_eq!(initials("amy pond"), "AP");
+        assert_eq!(initials("Ігор Кравцов"), "ІК");
+        assert_eq!(initials(""), "?");
+    }
+}

@@ -1,0 +1,1278 @@
+//! Settings, in a dialog over the office, after T3 Code's settings page: sections, each a card
+//! of rows separated by hairlines, with a label, a hint and a control on the right.
+
+use iced::widget::{
+    Canvas, Space, button, canvas, column, container, pick_list, row, scrollable, slider, text,
+    text_input, toggler, tooltip,
+};
+use iced::{Alignment, Border, Color, Element, Length, color};
+
+use crate::app::{App, Main, Message, SettingKey, ThemeDraft};
+use crate::icons::{Icon, icon};
+use crate::look::{Edit, NameFont, NameWeight, Preset};
+use crate::sound::{Sound, SoundChoice};
+use crate::theme::{self, DARK, LIGHT, Tokens, t};
+use crate::themes;
+use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle, tip};
+
+pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
+
+pub(crate) fn setting_row<'a>(
+    title: &'a str,
+    hint: impl text::IntoFragment<'a>,
+    control: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    container(
+        row![
+            column![label(title).font(theme::MEDIUM), muted(hint)]
+                .spacing(2)
+                .width(Length::Fill),
+            control.into(),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center),
+    )
+    .padding([12, 16])
+    .into()
+}
+
+pub(crate) fn section<'a>(
+    title: &'a str,
+    hint: &'a str,
+    rows: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut list = column![];
+    let n = rows.len();
+    for (i, r) in rows.into_iter().enumerate() {
+        list = list.push(r);
+        if i + 1 < n {
+            list = list.push(hline());
+        }
+    }
+    column![
+        if hint.is_empty() {
+            column![heading(title, theme::TITLE)]
+        } else {
+            column![heading(title, theme::TITLE), muted(hint)].spacing(2)
+        },
+        container(list).width(Length::Fill).style(theme::card),
+    ]
+    .spacing(10)
+    .into()
+}
+
+/// A miniature of a palette: background, a panel strip, two lines of text and the accent.
+fn swatch<'a>(tk: Tokens, split: Option<Tokens>) -> Element<'a, Message> {
+    let mini = move |tk: Tokens, w: f32| -> Element<'a, Message> {
+        let line = move |c: Color, w: f32| {
+            container(Space::new().width(w).height(5)).style(move |_| container::Style {
+                background: Some(c.into()),
+                border: Border {
+                    radius: 3.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            })
+        };
+        container(
+            row![
+                container(column![line(tk.subtle, 14.0), line(tk.subtle, 10.0)].spacing(4))
+                    .padding([8, 6])
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(tk.card.into()),
+                        ..container::Style::default()
+                    }),
+                column![
+                    line(tk.foreground, (w - 40.0).max(20.0)),
+                    line(tk.muted, (w - 56.0).max(14.0)),
+                    Space::new().height(Length::Fill),
+                    container(Space::new().width(22).height(8)).style(move |_| {
+                        container::Style {
+                            background: Some(tk.primary.into()),
+                            border: Border {
+                                radius: 4.0.into(),
+                                ..Border::default()
+                            },
+                            ..container::Style::default()
+                        }
+                    }),
+                ]
+                .spacing(4)
+                .padding([8, 6]),
+            ]
+            .height(Length::Fill),
+        )
+        .width(w)
+        .height(64)
+        .style(move |_| container::Style {
+            background: Some(tk.background.into()),
+            ..container::Style::default()
+        })
+        .into()
+    };
+    let inner: Element<_> = match split {
+        Some(other) => row![mini(tk, 60.0), mini(other, 60.0)].into(),
+        None => mini(tk, 120.0),
+    };
+    container(inner)
+        .clip(true)
+        .style(|_| container::Style {
+            border: Border {
+                color: t().border,
+                width: 1.0,
+                radius: theme::RADIUS.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn theme_card<'a>(
+    name: String,
+    preview: Element<'a, Message>,
+    selected: bool,
+    on_press: Message,
+    actions: Option<(String, String)>,
+) -> Element<'a, Message> {
+    let mut title_row = row![
+        text(name)
+            .size(theme::TEXT_SM)
+            .font(theme::MEDIUM)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::None)
+    ]
+    .align_y(Alignment::Center);
+    if let Some((edit, delete)) = actions {
+        title_row = title_row
+            .push(small_icon(Icon::Pencil, Message::EditTheme(edit), "Edit"))
+            .push(small_icon(
+                Icon::TrashTwo,
+                Message::DeleteTheme(delete),
+                "Delete",
+            ));
+    }
+    button(column![preview, title_row].spacing(6))
+        .padding(6)
+        .width(134)
+        .style(move |th, status| {
+            let mut st = theme::row(selected)(th, status);
+            st.border = Border {
+                color: if selected {
+                    t().primary
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if selected { 2.0 } else { 0.0 },
+                radius: (theme::RADIUS + 2.0).into(),
+            };
+            st
+        })
+        .on_press(on_press)
+        .into()
+}
+
+fn small_icon<'a>(glyph: Icon, msg: Message, hint: &'a str) -> Element<'a, Message> {
+    tip(
+        button(
+            container(icon(glyph, 12.0, t().muted))
+                .center_x(20)
+                .center_y(20),
+        )
+        .padding(0)
+        .style(theme::ghost)
+        .on_press(msg),
+        hint,
+        tooltip::Position::Top,
+    )
+}
+
+/// Every theme as a card: System, the built-in ones, yours, and "New theme".
+fn theme_grid(app: &App) -> Element<'_, Message> {
+    let s = &app.settings;
+    let mut cards: Vec<Element<_>> = vec![theme_card(
+        "System".into(),
+        swatch(LIGHT, Some(DARK)),
+        s.theme == themes::SYSTEM,
+        Message::SelectTheme(themes::SYSTEM.into()),
+        None,
+    )];
+    for p in themes::PRESETS.iter() {
+        cards.push(theme_card(
+            p.name.into(),
+            swatch(p.tokens(), None),
+            s.theme == p.id,
+            Message::SelectTheme(p.id.into()),
+            None,
+        ));
+    }
+    for c in &s.custom_themes {
+        let Some(base) = c.base() else { continue };
+        cards.push(theme_card(
+            c.name.clone(),
+            swatch(Tokens::derive(base), None),
+            s.theme == c.id,
+            Message::SelectTheme(c.id.clone()),
+            Some((c.id.clone(), c.id.clone())),
+        ));
+    }
+    cards.push(
+        button(
+            container(
+                column![
+                    icon(Icon::Plus, 18.0, t().muted),
+                    text("New theme").size(theme::TEXT_SM).color(t().muted)
+                ]
+                .spacing(6)
+                .align_x(Alignment::Center),
+            )
+            .center_x(122)
+            .center_y(88),
+        )
+        .padding(6)
+        .width(134)
+        .style(|th, status| {
+            let mut st = theme::outline(th, status);
+            st.border.radius = (theme::RADIUS + 2.0).into();
+            st
+        })
+        .on_press(Message::NewTheme)
+        .into(),
+    );
+    row(cards).spacing(8).wrap().vertical_spacing(8).into()
+}
+
+/// Quick picks per colour, light or dark.
+fn suggestions(slot: usize, dark: bool) -> &'static [&'static str] {
+    match (slot, dark) {
+        (0, true) => &[
+            "#000000", "#0a0f1e", "#0e1716", "#17141f", "#1c1c1f", "#2b303b",
+        ],
+        (0, false) => &[
+            "#ffffff", "#fcfcfd", "#f6f5f1", "#fbf8f1", "#f4f6fb", "#f3f0ff",
+        ],
+        (1, true) => &[
+            "#111111", "#10172a", "#152220", "#1e1a29", "#26262b", "#323844",
+        ],
+        (1, false) => &[
+            "#f7f7f8", "#edebe4", "#f2ecdf", "#eaeef7", "#f1f5f9", "#ebe5ff",
+        ],
+        (2, true) => &[
+            "#f5f5f5", "#e4e8f3", "#e7efed", "#e6e1f2", "#eceff4", "#fafaf9",
+        ],
+        (2, false) => &[
+            "#18181b", "#1f2a29", "#2b2925", "#111827", "#1e1b4b", "#3f3f46",
+        ],
+        _ => &[
+            "#346bf1", "#7c9cff", "#2f7a55", "#7fd18f", "#eb6f92", "#c2410c", "#f59e0b", "#8b5cf6",
+            "#06b6d4", "#ef4444",
+        ],
+    }
+}
+
+fn color_row<'a>(slot: usize, value: &'a str, dark: bool) -> Element<'a, Message> {
+    let current = themes::parse_hex(value);
+    let chip = move |c: Color, size: f32, ring: bool| {
+        container(Space::new().width(size).height(size)).style(move |_| container::Style {
+            background: Some(c.into()),
+            border: Border {
+                color: if ring { t().primary } else { t().input },
+                width: if ring { 2.0 } else { 1.0 },
+                radius: 6.0.into(),
+            },
+            ..container::Style::default()
+        })
+    };
+    let picks = row(suggestions(slot, dark).iter().filter_map(|hex| {
+        let c = themes::parse_hex(hex)?;
+        Some(
+            button(chip(c, 18.0, current == Some(c)))
+                .padding(1)
+                .style(theme::plain)
+                .on_press(Message::DraftColor(slot, (*hex).to_string()))
+                .into(),
+        )
+    }))
+    .spacing(4);
+    row![
+        text(ThemeDraft::SLOTS[slot])
+            .size(theme::TEXT)
+            .font(theme::MEDIUM)
+            .width(92),
+        chip(current.unwrap_or(Color::TRANSPARENT), 24.0, false),
+        text_input("#rrggbb", value)
+            .on_input(move |v| Message::DraftColor(slot, v))
+            .size(theme::TEXT)
+            .padding([5, 8])
+            .width(92)
+            .style(move |th, st| {
+                let mut s = theme::input(th, st);
+                if current.is_none() {
+                    s.border.color = t().destructive;
+                }
+                s
+            }),
+        picks,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// The theme editor: a name, light or dark, four colours. The app wears the draft live.
+fn editor(d: &ThemeDraft) -> Element<'_, Message> {
+    let seg = |label: &'static str, dark: bool| {
+        button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([5, 12])
+            .style(theme::segment(d.dark == dark))
+            .on_press(Message::DraftDark(dark))
+    };
+    let valid = d.base().is_some();
+    column![
+        row![
+            text_input("Theme name", &d.name)
+                .on_input(Message::DraftName)
+                .size(theme::TEXT)
+                .padding([7, 10])
+                .style(theme::input),
+            container(row![seg("Light", false), seg("Dark", true)].spacing(2))
+                .padding(2)
+                .style(theme::track),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        color_row(0, &d.colors[0], d.dark),
+        color_row(1, &d.colors[1], d.dark),
+        color_row(2, &d.colors[2], d.dark),
+        color_row(3, &d.colors[3], d.dark),
+        muted("Borders, secondary text and hover colours follow from these four. Kumo shows the theme while you edit it."),
+        row![
+            Space::new().width(Length::Fill),
+            button(text("Cancel").size(theme::TEXT).font(theme::MEDIUM))
+                .padding([7, 14])
+                .style(theme::outline)
+                .on_press(Message::CancelTheme),
+            button(text("Save theme").size(theme::TEXT).font(theme::MEDIUM))
+                .padding([7, 14])
+                .style(theme::primary)
+                .on_press_maybe(valid.then_some(Message::SaveTheme)),
+        ]
+        .spacing(8),
+    ]
+    .spacing(12)
+    .padding(16)
+    .into()
+}
+
+/// A live sample of the avatar look: you, and a colleague without a photo who is away.
+struct AvatarPreview<'a> {
+    images: &'a crate::images::Images,
+    me_url: String,
+    me_name: String,
+}
+
+impl canvas::Program<Message> for AvatarPreview<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &iced::Renderer,
+        _: &iced::Theme,
+        bounds: iced::Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use crate::ui::map::{AVATAR_SIZE, draw_avatar, name_plate, status_badge};
+        let look = crate::look::get();
+        // Avatars first, then plates and badges in a second geometry: iced draws a
+        // geometry's meshes before its images.
+        let mut floor = canvas::Frame::new(renderer, bounds.size());
+        floor.fill_rectangle(iced::Point::ORIGIN, bounds.size(), color!(0xd8c3a0));
+        let d = (AVATAR_SIZE * 0.62 * look.scale).max(16.0);
+        let me = iced::Point::new(bounds.width * 0.32, bounds.height * 0.46);
+        let other = iced::Point::new(bounds.width * 0.68, bounds.height * 0.46);
+        draw_avatar(&mut floor, self.images, &self.me_url, &self.me_name, me, d);
+        draw_avatar(&mut floor, self.images, "", "Kirill Hryhorenko", other, d);
+        let mut labels = canvas::Frame::new(renderer, bounds.size());
+        name_plate(&mut labels, &self.me_name, me, d, &look);
+        name_plate(&mut labels, "Kirill Hryhorenko", other, d, &look);
+        if look.badges {
+            status_badge(
+                &mut labels,
+                other,
+                d,
+                color!(0xdc8250),
+                Color::WHITE,
+                Icon::Coffee,
+            );
+        }
+        vec![floor.into_geometry(), labels.into_geometry()]
+    }
+}
+
+fn slider_row<'a>(
+    title: &'a str,
+    range: std::ops::RangeInclusive<f32>,
+    value: f32,
+    step: f32,
+    shown: String,
+    on_change: fn(f32) -> Edit,
+) -> Element<'a, Message> {
+    row![
+        text(title).size(theme::TEXT).font(theme::MEDIUM).width(130),
+        slider(range, value, move |v| Message::Look(on_change(v)))
+            .step(step)
+            .width(Length::Fill),
+        text(shown)
+            .size(theme::TEXT_SM)
+            .color(t().muted)
+            .width(48)
+            .align_x(iced::alignment::Horizontal::Right),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn choice_row<'a, T: Copy + PartialEq + 'a>(
+    title: &'a str,
+    options: &'a [T],
+    current: T,
+    label: fn(T) -> &'static str,
+    on_pick: fn(T) -> Edit,
+) -> Element<'a, Message> {
+    let items = row(options.iter().map(|o| {
+        button(text(label(*o)).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([5, 12])
+            .style(theme::segment(*o == current))
+            .on_press(Message::Look(on_pick(*o)))
+            .into()
+    }))
+    .spacing(2);
+    row![
+        text(title).size(theme::TEXT).font(theme::MEDIUM).width(130),
+        container(items).padding(2).style(theme::track),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn hex_row<'a>(
+    title: &'a str,
+    value: &'a str,
+    picks: &'static [&'static str],
+    on_change: fn(String) -> Edit,
+) -> Element<'a, Message> {
+    let current = themes::parse_hex(value);
+    let chip = move |c: Color, size: f32, ring: bool| {
+        container(Space::new().width(size).height(size)).style(move |_| container::Style {
+            background: Some(c.into()),
+            border: Border {
+                color: if ring { t().primary } else { t().input },
+                width: if ring { 2.0 } else { 1.0 },
+                radius: 6.0.into(),
+            },
+            ..container::Style::default()
+        })
+    };
+    let quick = row(picks.iter().filter_map(|hex| {
+        let c = themes::parse_hex(hex)?;
+        Some(
+            button(chip(c, 18.0, current == Some(c)))
+                .padding(1)
+                .style(theme::plain)
+                .on_press(Message::Look(on_change((*hex).to_string())))
+                .into(),
+        )
+    }))
+    .spacing(4);
+    row![
+        text(title).size(theme::TEXT).font(theme::MEDIUM).width(130),
+        chip(current.unwrap_or(Color::TRANSPARENT), 24.0, false),
+        text_input("#rrggbb", value)
+            .on_input(move |v| Message::Look(on_change(v)))
+            .size(theme::TEXT)
+            .padding([5, 8])
+            .width(92)
+            .style(move |th, st| {
+                let mut s = theme::input(th, st);
+                if current.is_none() {
+                    s.border.color = t().destructive;
+                }
+                s
+            }),
+        quick,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Settings → Phones and AI agents: Better Kumo's Relay, running inside Kumo.
+fn bundled_section(app: &App) -> Element<'_, Message> {
+    let b = &app.backend.bundled;
+    let status = b.status();
+    let (state, detail) = match (&status, b.error()) {
+        (Some(st), _) => (
+            "Running in Kumo".to_string(),
+            format!(
+                "{} phone{} paired · ntfy {} · chat {}",
+                st.phones,
+                if st.phones == 1 { "" } else { "s" },
+                if st.ntfy { "on" } else { "off" },
+                if st.chat_online {
+                    "online"
+                } else {
+                    "connecting"
+                }
+            ),
+        ),
+        (None, Some(e)) => ("Not running".to_string(), e),
+        (None, None) if app.better_kumo_conflict || crate::bundled::better_kumo_running() => (
+            "Better Kumo is running".to_string(),
+            "Quit Better Kumo to move phones and agents to Kumo.".to_string(),
+        ),
+        (None, None) => ("Starting…".to_string(), String::new()),
+    };
+    let link = |label: &'static str, fragment: &'static str| {
+        button(text(label).size(theme::TEXT).font(theme::MEDIUM))
+            .padding([6, 12])
+            .style(theme::outline)
+            .on_press_maybe(status.is_some().then_some(Message::OpenRelayPage(fragment)))
+    };
+    let mut rows = vec![
+        setting_row(
+            "Status",
+            format!("{state}. {detail}"),
+            Space::new().width(0),
+        ),
+        setting_row(
+            "Phones",
+            "Pair the Better Kumo app on iPhone or Android: notifications, chat, the office.",
+            link("Pair a phone", "#phones"),
+        ),
+        setting_row(
+            "Everything else",
+            "Notifications per status, ntfy, AI agents (MCP), webhooks, meetings: the Better Kumo settings page.",
+            link("Open", ""),
+        ),
+    ];
+    if crate::bundled::better_kumo_running() && status.is_none() {
+        rows.push(setting_row(
+            "Better Kumo",
+            "The tray app is running and holds the phone connection.",
+            button(
+                text("Quit Better Kumo")
+                    .size(theme::TEXT)
+                    .font(theme::MEDIUM),
+            )
+            .padding([6, 12])
+            .style(theme::primary)
+            .on_press(Message::QuitBetterKumo),
+        ));
+    }
+    section(
+        "Phones and AI agents",
+        "Better Kumo is built in: no tray app needed.",
+        rows,
+    )
+}
+
+/// Settings → This computer: start at login, the tray, idle, updates.
+fn desktop_section(app: &App) -> Element<'_, Message> {
+    let s = &app.settings;
+    let switch = |title: &'static str, hint: &'static str, on: bool, msg: Message| {
+        setting_row(
+            title,
+            hint,
+            toggler(on)
+                .size(18)
+                .style(theme::toggle)
+                .on_toggle(move |_| msg.clone()),
+        )
+    };
+    let rows = vec![
+        switch(
+            "Start at login",
+            "Open Kumo when you sign in to this computer.",
+            app.start_at_login,
+            Message::ToggleStartAtLogin,
+        ),
+        switch(
+            if cfg!(target_os = "macos") {
+                "Keep running in the menu bar"
+            } else {
+                "Keep running in the tray"
+            },
+            "Closing the window hides Kumo; the tray icon brings it back. Off: closing quits.",
+            s.close_to_tray,
+            Message::ToggleSetting(SettingKey::CloseToTray),
+        ),
+        setting_row(
+            "Away when idle",
+            "After this many minutes without keyboard or mouse input, your status turns Away; \
+             it turns back to Available when you return.",
+            container(
+                row(crate::idle::MINUTES.iter().map(|&n| {
+                    let label = if n == 0 {
+                        "Off".to_string()
+                    } else {
+                        format!("{n} min")
+                    };
+                    button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+                        .padding([5, 10])
+                        .style(theme::segment(n == s.away_when_idle_minutes))
+                        .on_press(Message::IdleMinutes(n))
+                        .into()
+                }))
+                .spacing(2),
+            )
+            .padding(2)
+            .style(theme::track),
+        ),
+        update_row(app),
+    ];
+    section("This computer", "", rows)
+}
+
+/// Kumo's version, what the updater knows and the one thing to do about it.
+fn update_row(app: &App) -> Element<'_, Message> {
+    use crate::updater::{RELEASES, UpdateState as U, VERSION, Way};
+    let action = |label: String, msg: Option<Message>, primary: bool| -> Element<'_, Message> {
+        button(text(label).size(theme::TEXT).font(theme::MEDIUM))
+            .padding([6, 12])
+            .style(if primary {
+                theme::primary
+            } else {
+                theme::outline
+            })
+            .on_press_maybe(msg)
+            .into()
+    };
+    let check = || action("Check now".into(), Some(Message::UpdateCheck(true)), false);
+    let (hint, control): (String, Element<'_, Message>) = match (&app.update, &app.update_way) {
+        (_, Way::Never) => (
+            format!("Kumo {VERSION}, built from source: update with git pull."),
+            Space::new().width(0).into(),
+        ),
+        (U::Available(v), Way::InApp) => (
+            format!(
+                "Kumo {v} is available (you have {VERSION}). Kumo checks its signature, installs it and restarts."
+            ),
+            action(format!("Update to {v}"), Some(Message::UpdateInstall), true),
+        ),
+        (U::Available(v), Way::Command(cmd)) => (
+            format!("Kumo {v} is available (you have {VERSION}). Update it in a terminal: {cmd}"),
+            action(
+                "Copy command".into(),
+                Some(Message::CopyText(cmd.to_string())),
+                true,
+            ),
+        ),
+        (U::Available(v), Way::Download) => (
+            format!("Kumo {v} is available (you have {VERSION})."),
+            action(
+                "Download".into(),
+                Some(Message::OpenUrl(RELEASES.to_string())),
+                true,
+            ),
+        ),
+        (U::Checking, _) => (
+            format!("Kumo {VERSION}. Checking for updates…"),
+            action("Check now".into(), None, false),
+        ),
+        (U::Downloading { version, percent }, _) => (
+            format!("Downloading Kumo {version}… {percent}%"),
+            action("Updating…".into(), None, true),
+        ),
+        (U::Restarting(v), _) => (
+            format!("Kumo {v} is installed; restarting…"),
+            Space::new().width(0).into(),
+        ),
+        (U::Failed(e), _) => (format!("Kumo {VERSION}. The update failed: {e}."), check()),
+        (U::UpToDate, _) => (format!("Kumo {VERSION} is the latest version."), check()),
+        (U::Unknown, _) => (format!("Kumo {VERSION}."), check()),
+    };
+    setting_row("Updates", hint, control)
+}
+
+/// Settings → Avatars and names: everything about how people look on the map.
+fn avatar_section(app: &App) -> Element<'_, Message> {
+    let l = &app.settings.avatar;
+    let me = match &app.screen {
+        crate::app::Screen::Main(m) => m.office.me(),
+        _ => None,
+    };
+    let preview = Canvas::new(AvatarPreview {
+        images: &app.images,
+        me_url: me.map(|p| p.avatar_url.clone()).unwrap_or_default(),
+        me_name: me.map_or("You".to_string(), |p| p.name.clone()),
+    })
+    .width(Length::Fill)
+    .height(190);
+    let presets = row(Preset::ALL.map(|p| {
+        let on = p.look() == *l;
+        button(text(p.label()).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([5, 12])
+            .style(theme::segment(on))
+            .on_press(Message::Look(Edit::Preset(p)))
+            .into()
+    }))
+    .spacing(2);
+    let body = column![
+        container(preview).clip(true).style(|_| container::Style {
+            border: Border {
+                color: t().border,
+                width: 1.0,
+                radius: theme::RADIUS.into(),
+            },
+            ..container::Style::default()
+        }),
+        row![
+            text("Preset")
+                .size(theme::TEXT)
+                .font(theme::MEDIUM)
+                .width(130),
+            container(presets).padding(2).style(theme::track),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+        slider_row(
+            "Corners",
+            0.0..=0.5,
+            l.corner,
+            0.01,
+            match (l.corner * 100.0).round() as u8 {
+                0 => "Square".into(),
+                50 => "Round".into(),
+                n => format!("{n}%"),
+            },
+            Edit::Corner
+        ),
+        slider_row(
+            "Avatar size",
+            0.6..=1.4,
+            l.scale,
+            0.05,
+            format!("{}%", (l.scale * 100.0).round()),
+            Edit::Scale
+        ),
+        choice_row(
+            "Name font",
+            &NameFont::ALL,
+            l.font,
+            NameFont::label,
+            Edit::Font
+        ),
+        choice_row(
+            "Name weight",
+            &NameWeight::ALL,
+            l.weight,
+            NameWeight::label,
+            Edit::Weight
+        ),
+        slider_row(
+            "Name size",
+            10.0..=22.0,
+            l.size,
+            0.5,
+            format!("{}", l.size),
+            Edit::Size
+        ),
+        hex_row(
+            "Name colour",
+            &l.text,
+            &[
+                "#faf9f5", "#ffffff", "#e5e7eb", "#fde68a", "#bbf7d0", "#111111"
+            ],
+            Edit::Text
+        ),
+        hex_row(
+            "Plate colour",
+            &l.plate,
+            &[
+                "#000000", "#18181b", "#1e3a8a", "#14532d", "#7c2d12", "#ffffff"
+            ],
+            Edit::Plate
+        ),
+        slider_row(
+            "Plate opacity",
+            0.0..=1.0,
+            l.plate_opacity,
+            0.05,
+            format!("{}%", (l.plate_opacity * 100.0).round()),
+            Edit::PlateOpacity
+        ),
+        slider_row(
+            "Plate corners",
+            0.0..=16.0,
+            l.plate_radius,
+            1.0,
+            format!("{}", l.plate_radius),
+            Edit::PlateRadius
+        ),
+        row![
+            column![
+                label("Status badges").font(theme::MEDIUM),
+                muted("Away and raised hand, on the avatar's corner"),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            toggler(l.badges)
+                .size(18)
+                .style(theme::toggle)
+                .on_toggle(|on| Message::Look(Edit::Badges(on))),
+        ]
+        .align_y(Alignment::Center),
+    ]
+    .spacing(14)
+    .padding(16);
+    column![
+        column![
+            heading("Avatars and names", theme::TITLE),
+            muted("How people look on the map. Kumospace is the official app's look."),
+        ]
+        .spacing(2),
+        container(body).width(Length::Fill).style(theme::card),
+    ]
+    .spacing(10)
+    .into()
+}
+
+fn appearance_section(app: &App) -> Element<'_, Message> {
+    let body: Element<_> = match &app.theme_editor {
+        Some(d) => container(editor(d))
+            .width(Length::Fill)
+            .style(theme::card)
+            .into(),
+        None => theme_grid(app),
+    };
+    column![
+        column![
+            heading(
+                match &app.theme_editor {
+                    Some(d) if d.id.is_some() => "Edit theme",
+                    Some(_) => "New theme",
+                    None => "Theme",
+                },
+                theme::TITLE
+            ),
+            muted(if app.theme_editor.is_some() {
+                "Pick four colours, or type them as hex."
+            } else {
+                "System follows your computer between Kumo Light and Kumo Dark."
+            }),
+        ]
+        .spacing(2),
+        body,
+    ]
+    .spacing(10)
+    .into()
+}
+
+/// The settings dialog; `a` is its entrance (0 → 1).
+pub fn dialog<'a>(app: &'a App, m: &'a Main, a: f32) -> Element<'a, Message> {
+    container(column![
+        container(
+            row![
+                heading("Settings", 18.0).width(Length::Fill),
+                icon_button(Icon::X, Some(Message::CloseSettings), "Close"),
+            ]
+            .align_y(Alignment::Center)
+        )
+        .padding([12, 16]),
+        hline(),
+        view(app, m),
+    ])
+    .width(Length::Fixed(680.0))
+    .max_height(760)
+    .style(theme::popover(a))
+    .into()
+}
+
+/// Where a sound comes from, as the Sounds section offers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundSource {
+    Kumospace,
+    Kumo,
+    File,
+}
+
+impl SoundSource {
+    #[cfg(not(target_arch = "wasm32"))]
+    const ALL: [SoundSource; 3] = [SoundSource::Kumospace, SoundSource::Kumo, SoundSource::File];
+    /// The browser cannot keep a file from this computer.
+    #[cfg(target_arch = "wasm32")]
+    const ALL: [SoundSource; 2] = [SoundSource::Kumospace, SoundSource::Kumo];
+
+    fn of(choice: &SoundChoice) -> Self {
+        match choice {
+            SoundChoice::Kumospace => SoundSource::Kumospace,
+            SoundChoice::Kumo => SoundSource::Kumo,
+            SoundChoice::File(_) => SoundSource::File,
+        }
+    }
+}
+
+impl std::fmt::Display for SoundSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SoundSource::Kumospace => "Kumospace",
+            SoundSource::Kumo => "Kumo tone",
+            SoundSource::File => "My file…",
+        })
+    }
+}
+
+/// The official app's Settings → Alerts sounds and the other sounds it plays, plus one for
+/// mentions. Each plays the official sound by default, Kumo's tone or a file of your own.
+fn sounds_section(app: &App) -> Element<'_, Message> {
+    let s = &app.settings;
+    let switch = |on: bool, key: SettingKey| {
+        toggler(on)
+            .size(18)
+            .style(theme::toggle)
+            .on_toggle(move |_| Message::ToggleSetting(key))
+    };
+    let mut rows = vec![setting_row(
+        "Play sounds",
+        "Off silences every sound below",
+        switch(s.sounds, SettingKey::Sounds),
+    )];
+    if s.sounds {
+        rows.push(setting_row(
+            "Volume",
+            "The Kumospace app plays its sounds at 20 %",
+            row![
+                slider(0..=100u8, s.sound_volume, Message::SoundVolume).width(160),
+                text(format!("{} %", s.sound_volume))
+                    .size(theme::TEXT_SM)
+                    .width(44),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ));
+        let kinds: [(&str, &str, bool, SettingKey, Sound); 10] = [
+            (
+                "Direct messages",
+                "A new DM or group DM",
+                s.sound_direct,
+                SettingKey::SoundDirect,
+                Sound::Message,
+            ),
+            (
+                "Mentions",
+                "@you, @here and @channel in channels",
+                s.sound_mentions,
+                SettingKey::SoundMentions,
+                Sound::Mention,
+            ),
+            (
+                "Floor messages",
+                "Nearby and Public Chat",
+                s.sound_floor_chat,
+                SettingKey::SoundFloorChat,
+                Sound::Message,
+            ),
+            (
+                "Someone nudges me",
+                "",
+                s.sound_nudges,
+                SettingKey::SoundNudges,
+                Sound::Nudge,
+            ),
+            (
+                "Someone knocks on a Door",
+                "",
+                s.sound_knocks,
+                SettingKey::SoundKnocks,
+                Sound::Knock,
+            ),
+            (
+                "A Door opens",
+                "Your Room's",
+                s.sound_doors,
+                SettingKey::SoundDoors,
+                Sound::DoorOpen,
+            ),
+            (
+                "A Door closes",
+                "Your Room's",
+                s.sound_doors,
+                SettingKey::SoundDoors,
+                Sound::DoorClose,
+            ),
+            (
+                "Someone enters",
+                "Only while fewer than 30 people are on the Floor",
+                s.sound_enter,
+                SettingKey::SoundEnter,
+                Sound::Enter,
+            ),
+            (
+                "Someone enters or leaves earshot",
+                "In a call, while Kumo is in the background",
+                s.sound_range,
+                SettingKey::SoundRange,
+                Sound::RangeEnter,
+            ),
+            (
+                "A recording starts",
+                "Of a call you are in",
+                s.sound_recording,
+                SettingKey::SoundRecording,
+                Sound::Recording,
+            ),
+        ];
+        // Direct messages and floor messages share the message sound; the second row only
+        // switches its kind.
+        let mut shown_choice: Vec<Sound> = Vec::new();
+        for (title, hint, on, key, sound) in kinds {
+            let mut controls = row![].spacing(10).align_y(Alignment::Center);
+            if !shown_choice.contains(&sound) {
+                shown_choice.push(sound);
+                controls = controls.push(sound_source(app, sound));
+                if sound == Sound::RangeEnter {
+                    // Entering and leaving earshot are two sounds under one switch.
+                    controls = controls.push(sound_source(app, Sound::RangeLeave));
+                }
+            }
+            controls = controls
+                .push(icon_button(
+                    Icon::Play,
+                    Some(Message::PreviewSound(sound)),
+                    "Play",
+                ))
+                .push(switch(on, key));
+            rows.push(setting_row(title, hint, controls));
+        }
+    }
+    section(
+        "Sounds",
+        "As in the Kumospace app, or your own: Kumo's tones or sound files (MP3, WAV, Ogg, FLAC).",
+        rows,
+    )
+}
+
+/// Where one sound comes from: a list, and the file's name (as a hint) when it is one.
+fn sound_source(app: &App, sound: Sound) -> Element<'_, Message> {
+    let chosen = app.settings.sound_choices.get(sound.id());
+    let source = chosen.map_or(SoundSource::Kumospace, SoundSource::of);
+    let list = pick_list(SoundSource::ALL, Some(source), move |src| {
+        Message::ChooseSound(sound, src)
+    })
+    .text_size(theme::TEXT_SM)
+    .padding([4, 8])
+    .width(120);
+    match chosen {
+        Some(SoundChoice::File(path)) => tip(
+            list,
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("A file"),
+            iced::widget::tooltip::Position::Top,
+        ),
+        _ => list.into(),
+    }
+}
+
+fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    let s = &app.settings;
+    let switch = |title: &'a str, hint: &'a str, on: bool, key: SettingKey| {
+        setting_row(
+            title,
+            hint,
+            toggler(on)
+                .size(18)
+                .style(theme::toggle)
+                .on_toggle(move |_| Message::ToggleSetting(key)),
+        )
+    };
+    let account = app.backend.session();
+    let who = account.as_ref().map_or("—".to_string(), |a| {
+        a.email.clone().unwrap_or(a.uid.clone())
+    });
+    let mut content = column![].spacing(24);
+    for s in crate::ui::account::sections(app, m) {
+        content = content.push(s);
+    }
+    let content = content.push(
+        column![
+            appearance_section(app),
+            avatar_section(app),
+            bundled_section(app),
+            desktop_section(app),
+            section(
+                "Notifications",
+                "System notifications while Kumo is in the background, toasts while you use it.",
+                vec![
+                    switch(
+                        "Direct messages",
+                        "DMs and group DMs",
+                        s.notify_messages,
+                        SettingKey::Messages
+                    ),
+                    switch(
+                        "Mentions",
+                        "@you, @here and @channel in channels",
+                        s.notify_mentions,
+                        SettingKey::Mentions
+                    ),
+                    switch(
+                        "Nudges and knocks",
+                        "Someone nudges you or knocks on your door",
+                        s.notify_nudges,
+                        SettingKey::Nudges
+                    ),
+                    switch(
+                        "People joining your floor",
+                        "\u{201c}Amy joined the Floor\u{201d}",
+                        s.notify_floor_entries,
+                        SettingKey::FloorEntries
+                    ),
+                ]
+            ),
+            sounds_section(app),
+            section(
+                "Office",
+                "How the floor map looks and works.",
+                vec![
+                    switch(
+                        "Names on the map",
+                        "Show everyone's name under their avatar",
+                        s.show_names,
+                        SettingKey::Names
+                    ),
+                    switch(
+                        "Room names on the map",
+                        "Off by default, as in the Kumospace app: they can cover the name plates",
+                        s.show_rooms,
+                        SettingKey::RoomNames
+                    ),
+                    switch(
+                        "Double-click to walk",
+                        "Off: one click walks",
+                        s.double_click_to_walk,
+                        SettingKey::DoubleClickWalk
+                    ),
+                    switch(
+                        "Mini-map",
+                        "The whole Floor in the map's corner (M)",
+                        s.show_minimap,
+                        SettingKey::MiniMap
+                    ),
+                    switch(
+                        "Where you are",
+                        "Floor, room and how many are online, in the map's top left corner",
+                        s.show_place,
+                        SettingKey::PlaceCard
+                    ),
+                    switch(
+                        "Keyboard shortcuts",
+                        "Single keys on the map: O Door, H Home, M mini-map… (? lists them)",
+                        s.keyboard_shortcuts,
+                        SettingKey::Shortcuts
+                    )
+                ]
+            ),
+            section(
+                "Calls",
+                if crate::calls::AVAILABLE {
+                    "Kumo's own Daily client: no browser engine."
+                } else {
+                    "This build of Kumo has no calls."
+                },
+                {
+                    let mut rows = vec![switch(
+                        "Join calls on the Floor",
+                        "Hear the people in earshot and talk with the mic, like the Kumospace app. \
+                     Colleagues see you in the call while this is on.",
+                        s.join_calls,
+                        SettingKey::Calls,
+                    )];
+                    rows.push(switch(
+                        "Watch Broadcasts",
+                        "See and hear someone's camera or screen Broadcast, as in the Kumospace \
+                     app. Nobody sees who watches.",
+                        s.watch_broadcasts,
+                        SettingKey::Broadcasts,
+                    ));
+                    let (mics, speakers) = &app.audio_devices;
+                    let pick = |list: &'a [String],
+                                chosen: &'a Option<String>,
+                                on: fn(String) -> Message| {
+                        iced::widget::pick_list(list, chosen.clone(), on)
+                            .placeholder("System default")
+                            .text_size(theme::TEXT)
+                            .width(220)
+                            .style(theme::pick)
+                            .menu_style(theme::pick_menu)
+                    };
+                    if s.join_calls && !mics.is_empty() {
+                        rows.push(setting_row(
+                            "Microphone",
+                            "",
+                            pick(mics, &s.mic_device, Message::MicDevice),
+                        ));
+                    }
+                    if s.join_calls && !speakers.is_empty() {
+                        rows.push(setting_row(
+                            "Speakers",
+                            "",
+                            pick(speakers, &s.speaker_device, Message::SpeakerDevice),
+                        ));
+                    }
+                    rows
+                }
+            ),
+            section(
+                "Recordings",
+                "What you and others recorded in this space's calls",
+                vec![
+                    container(crate::ui::present::recordings_section(m))
+                        .padding([10, 12])
+                        .into()
+                ]
+            ),
+            section(
+                "Account",
+                "",
+                vec![
+                    setting_row(
+                        "Signed in",
+                        who,
+                        button(icon_label(Icon::LogOut, "Sign out", theme::t().muted))
+                            .padding([6, 10])
+                            .style(theme::outline)
+                            .on_press(Message::SignOut),
+                    ),
+                    setting_row(
+                        "Space",
+                        format!("{} · kumospace.com/{}", m.space.display_name, m.space.name),
+                        button(icon_label(Icon::Repeat, "Switch", theme::t().muted))
+                            .padding([6, 10])
+                            .style(theme::outline)
+                            .on_press(Message::SwitchSpace),
+                    ),
+                ]
+            ),
+            column![
+                subtle(format!(
+                    "Kumo {} · native Kumospace client · Rust and iced",
+                    env!("CARGO_PKG_VERSION")
+                )),
+                subtle(format!("Data in {}", app.backend.data_dir.display())),
+            ]
+            .spacing(2),
+            Space::new().height(24),
+        ]
+        .spacing(24),
+    );
+    scrollable(container(content).padding([20, 20]))
+        .id(SETTINGS_SCROLL)
+        .height(Length::Shrink)
+        .width(Length::Fill)
+        .style(theme::scrollbar)
+        .into()
+}

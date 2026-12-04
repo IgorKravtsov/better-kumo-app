@@ -5,6 +5,7 @@ use url::Url;
 pub enum HttpMethod {
     Get,
     Post,
+    Put,
     Delete,
 }
 
@@ -26,6 +27,26 @@ pub enum Endpoint {
     Recording {
         recording_id: String,
     },
+    /// `GET /v1/recordings/spaces/{space}`: the space's recordings you may see.
+    SpaceRecordings {
+        space_name: String,
+    },
+    /// `GET /v1/recordings/{id}/accessLink?valid_for_secs=5`: `{accessLink}`, a short-lived
+    /// download link.
+    RecordingAccessLink {
+        recording_id: String,
+    },
+    /// `POST /v1/recordings {id, spaceName, roomId, recordingGroupId?}`: tells Kumospace about
+    /// a recording you started, once Daily reports its id.
+    CreateRecording,
+    /// `POST /v1/recordings/{id}/stop`: the recording you started ended.
+    StopRecording {
+        recording_id: String,
+    },
+    /// `GET /v1/invitations/{id}`: an invite link's space, Floor, room and expiry.
+    Invitation {
+        id: String,
+    },
     CreateChatChannel,
     SoftDeleteFileMessage {
         channel_url: String,
@@ -37,17 +58,114 @@ pub enum Endpoint {
         channel_url: String,
         message_id: String,
     },
+    /// `PUT /v1/users/me {displayName}`: the account's name.
+    UpdateMe,
+    /// `PUT /v1/users/me/profile/{space} {phoneNumber, jobTitle, description}`.
+    UpdateMyProfile {
+        space_name: String,
+    },
+    /// `GET /v1/calendar/events?startDateTime&endDateTime`: the user's own events, from the
+    /// calendar they connected on kumospace.com.
+    CalendarEvents {
+        start: String,
+        end: String,
+    },
+    /// `POST /v1/userInvitations/bulk {emails, spaceName, usedCsv}`: invite by email.
+    BulkInvite,
+    /// `POST /v1/invitations {spaceName, expiringTimeSelected, roomId?, zoneId?}`: an expiring
+    /// invite link, `https://www.kumospace.com/invite/{id}`.
+    CreateInvitation,
+    /// `PUT /v1/spaces/{space}`: Settings and Privacy.
+    UpdateSpace {
+        space_name: String,
+    },
+    /// Build mode's catalogs, `GET /v1/{stockFurniture|zoneTemplates|stockWalls}?limit=200`,
+    /// paged with `next`.
+    StockCatalog {
+        catalog: Catalog,
+        next: Option<String>,
+    },
+    /// `POST /v1/spaces/{space}/rooms/{floor}/furniture/` (with the web client's trailing
+    /// slash).
+    CreateFurniture {
+        space_name: String,
+        floor_id: String,
+    },
+    UpdateFurniture {
+        space_name: String,
+        floor_id: String,
+        furniture_id: String,
+    },
+    DeleteFurniture {
+        space_name: String,
+        floor_id: String,
+        furniture_id: String,
+    },
+    /// `POST /v1/spaces/{space}/rooms/{floor}/zones`.
+    CreateZone {
+        space_name: String,
+        floor_id: String,
+    },
+    UpdateZone {
+        space_name: String,
+        floor_id: String,
+        zone_id: String,
+    },
+    /// `DELETE …/zones/{zone}`, with `?deleteFurniture=true` to take its furniture too.
+    DeleteZone {
+        space_name: String,
+        floor_id: String,
+        zone_id: String,
+        delete_furniture: bool,
+    },
+    /// `PUT …/zones/{zone}/walls/{segment} {stockWallId}`.
+    UpdateWall {
+        space_name: String,
+        floor_id: String,
+        zone_id: String,
+        wall_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Catalog {
+    Furniture,
+    Zones,
+    Walls,
+}
+
+impl Catalog {
+    fn path(self) -> &'static str {
+        match self {
+            Catalog::Furniture => "stockFurniture",
+            Catalog::Zones => "zoneTemplates",
+            Catalog::Walls => "stockWalls",
+        }
+    }
 }
 
 impl Endpoint {
     pub fn method(&self) -> HttpMethod {
         match self {
-            Endpoint::CreateChatChannel | Endpoint::ResetPassword | Endpoint::DesktopLoginToken => {
-                HttpMethod::Post
-            }
-            Endpoint::SoftDeleteFileMessage { .. } | Endpoint::DeleteChatMessage { .. } => {
-                HttpMethod::Delete
-            }
+            Endpoint::CreateChatChannel
+            | Endpoint::ResetPassword
+            | Endpoint::DesktopLoginToken
+            | Endpoint::BulkInvite
+            | Endpoint::CreateInvitation
+            | Endpoint::CreateRecording
+            | Endpoint::StopRecording { .. }
+            | Endpoint::CreateFurniture { .. }
+            | Endpoint::CreateZone { .. } => HttpMethod::Post,
+            Endpoint::UpdateMe
+            | Endpoint::UpdateMyProfile { .. }
+            | Endpoint::UpdateSpace { .. }
+            | Endpoint::UpdateFurniture { .. }
+            | Endpoint::UpdateZone { .. }
+            | Endpoint::UpdateWall { .. } => HttpMethod::Put,
+            Endpoint::SoftDeleteFileMessage { .. }
+            | Endpoint::DeleteChatMessage { .. }
+            | Endpoint::DeleteFurniture { .. }
+            | Endpoint::DeleteZone { .. } => HttpMethod::Delete,
             _ => HttpMethod::Get,
         }
     }
@@ -62,6 +180,13 @@ impl Endpoint {
             Endpoint::SpaceChatConfig { space_name } => s(&["spaces", space_name, "chatConfig"]),
             Endpoint::SpaceUserRoles { space_name, .. } => s(&["spaces", space_name, "userRoles"]),
             Endpoint::Recording { recording_id } => s(&["recordings", recording_id]),
+            Endpoint::SpaceRecordings { space_name } => s(&["recordings", "spaces", space_name]),
+            Endpoint::RecordingAccessLink { recording_id } => {
+                s(&["recordings", recording_id, "accessLink"])
+            }
+            Endpoint::CreateRecording => s(&["recordings"]),
+            Endpoint::StopRecording { recording_id } => s(&["recordings", recording_id, "stop"]),
+            Endpoint::Invitation { id } => s(&["invitations", id]),
             Endpoint::CreateChatChannel => s(&["chat", "channel"]),
             Endpoint::SoftDeleteFileMessage {
                 channel_url,
@@ -73,6 +198,57 @@ impl Endpoint {
                 channel_url,
                 message_id,
             } => s(&["chat", "channel", channel_url, "messages", message_id]),
+            Endpoint::UpdateMe => s(&["users", "me"]),
+            Endpoint::UpdateMyProfile { space_name } => s(&["users", "me", "profile", space_name]),
+            Endpoint::CalendarEvents { .. } => s(&["calendar", "events"]),
+            Endpoint::BulkInvite => s(&["userInvitations", "bulk"]),
+            Endpoint::CreateInvitation => s(&["invitations"]),
+            Endpoint::UpdateSpace { space_name } => s(&["spaces", space_name]),
+            Endpoint::StockCatalog { catalog, .. } => s(&[catalog.path()]),
+            Endpoint::CreateFurniture {
+                space_name,
+                floor_id,
+            } => s(&["spaces", space_name, "rooms", floor_id, "furniture", ""]),
+            Endpoint::UpdateFurniture {
+                space_name,
+                floor_id,
+                furniture_id,
+            }
+            | Endpoint::DeleteFurniture {
+                space_name,
+                floor_id,
+                furniture_id,
+            } => s(&[
+                "spaces",
+                space_name,
+                "rooms",
+                floor_id,
+                "furniture",
+                furniture_id,
+            ]),
+            Endpoint::CreateZone {
+                space_name,
+                floor_id,
+            } => s(&["spaces", space_name, "rooms", floor_id, "zones"]),
+            Endpoint::UpdateZone {
+                space_name,
+                floor_id,
+                zone_id,
+            }
+            | Endpoint::DeleteZone {
+                space_name,
+                floor_id,
+                zone_id,
+                ..
+            } => s(&["spaces", space_name, "rooms", floor_id, "zones", zone_id]),
+            Endpoint::UpdateWall {
+                space_name,
+                floor_id,
+                zone_id,
+                wall_id,
+            } => s(&[
+                "spaces", space_name, "rooms", floor_id, "zones", zone_id, "walls", wall_id,
+            ]),
         }
     }
 
@@ -84,6 +260,7 @@ impl Endpoint {
         };
         match self {
             Endpoint::RecentSpaces => q(&[("excludeDemo", "true")]),
+            Endpoint::RecordingAccessLink { .. } => q(&[("valid_for_secs", "5")]),
             Endpoint::SelfSpaces => q(&[("members", "true"), ("excludeDemo", "true")]),
             Endpoint::SpaceUserRoles { next, .. } => {
                 let mut params = q(&[("includeSpaceMetadata", "true")]);
@@ -92,6 +269,20 @@ impl Endpoint {
                 }
                 params
             }
+            Endpoint::CalendarEvents { start, end } => {
+                q(&[("startDateTime", start), ("endDateTime", end)])
+            }
+            Endpoint::StockCatalog { next, .. } => {
+                let mut params = q(&[("limit", "200")]);
+                if let Some(cursor) = next {
+                    params.push(("next".into(), cursor.clone()));
+                }
+                params
+            }
+            Endpoint::DeleteZone {
+                delete_furniture: true,
+                ..
+            } => q(&[("deleteFurniture", "true")]),
             _ => Vec::new(),
         }
     }
@@ -210,6 +401,68 @@ mod tests {
     }
 
     #[test]
+    fn builds_build_mode_requests() {
+        let url = |e: Endpoint| (e.method(), e.url(BASE).unwrap().to_string());
+        let (space_name, floor_id) = ("acme".to_string(), "f1".to_string());
+        assert_eq!(
+            url(Endpoint::StockCatalog {
+                catalog: Catalog::Furniture,
+                next: Some("n2".into())
+            }),
+            (
+                HttpMethod::Get,
+                "https://api.kumospace.com/v1/stockFurniture?limit=200&next=n2".into()
+            )
+        );
+        assert_eq!(
+            url(Endpoint::CreateFurniture {
+                space_name: space_name.clone(),
+                floor_id: floor_id.clone()
+            }),
+            (
+                HttpMethod::Post,
+                "https://api.kumospace.com/v1/spaces/acme/rooms/f1/furniture/".into()
+            )
+        );
+        assert_eq!(
+            url(Endpoint::DeleteFurniture {
+                space_name: space_name.clone(),
+                floor_id: floor_id.clone(),
+                furniture_id: "x".into()
+            }),
+            (
+                HttpMethod::Delete,
+                "https://api.kumospace.com/v1/spaces/acme/rooms/f1/furniture/x".into()
+            )
+        );
+        assert_eq!(
+            url(Endpoint::DeleteZone {
+                space_name: space_name.clone(),
+                floor_id: floor_id.clone(),
+                zone_id: "z".into(),
+                delete_furniture: true
+            }),
+            (
+                HttpMethod::Delete,
+                "https://api.kumospace.com/v1/spaces/acme/rooms/f1/zones/z?deleteFurniture=true"
+                    .into()
+            )
+        );
+        assert_eq!(
+            url(Endpoint::UpdateWall {
+                space_name,
+                floor_id,
+                zone_id: "z".into(),
+                wall_id: "w".into()
+            }),
+            (
+                HttpMethod::Put,
+                "https://api.kumospace.com/v1/spaces/acme/rooms/f1/zones/z/walls/w".into()
+            )
+        );
+    }
+
+    #[test]
     fn paginated_user_roles_carry_cursor() {
         let url = Endpoint::SpaceUserRoles {
             space_name: "acme-office".into(),
@@ -240,6 +493,43 @@ mod tests {
             .method(),
             HttpMethod::Delete
         );
+    }
+
+    #[test]
+    fn builds_profile_calendar_and_admin_requests() {
+        let profile = Endpoint::UpdateMyProfile {
+            space_name: "acme".into(),
+        };
+        assert_eq!(profile.method(), HttpMethod::Put);
+        assert_eq!(
+            profile.url(BASE).unwrap().as_str(),
+            "https://api.kumospace.com/v1/users/me/profile/acme"
+        );
+        assert_eq!(Endpoint::UpdateMe.method(), HttpMethod::Put);
+        assert_eq!(Endpoint::UpdateMe.url(BASE).unwrap().path(), "/v1/users/me");
+        let events = Endpoint::CalendarEvents {
+            start: "2026-11-30T23:00:00.000Z".into(),
+            end: "2026-12-01T22:59:59.999Z".into(),
+        };
+        assert_eq!(events.method(), HttpMethod::Get);
+        assert_eq!(
+            events.url(BASE).unwrap().as_str(),
+            "https://api.kumospace.com/v1/calendar/events?startDateTime=2026-11-30T23%3A00%3A00.000Z&endDateTime=2026-12-01T22%3A59%3A59.999Z"
+        );
+        assert_eq!(Endpoint::BulkInvite.method(), HttpMethod::Post);
+        assert_eq!(
+            Endpoint::BulkInvite.url(BASE).unwrap().path(),
+            "/v1/userInvitations/bulk"
+        );
+        assert_eq!(
+            Endpoint::CreateInvitation.url(BASE).unwrap().path(),
+            "/v1/invitations"
+        );
+        let space = Endpoint::UpdateSpace {
+            space_name: "acme".into(),
+        };
+        assert_eq!(space.method(), HttpMethod::Put);
+        assert_eq!(space.url(BASE).unwrap().path(), "/v1/spaces/acme");
     }
 
     #[test]
