@@ -148,9 +148,21 @@ impl App {
     }
 
     /// Brings the window back from the tray, the Dock or behind other windows.
-    pub(super) fn show_window(&self) -> Task<Message> {
+    pub(super) fn show_window(&mut self) -> Task<Message> {
         let Some(id) = self.window else {
-            return Task::none();
+            // Closed to the tray: a new one, as big as it was.
+            if self.window_opening {
+                return Task::none();
+            }
+            self.window_opening = true;
+            #[cfg(target_os = "macos")]
+            crate::macos::activate();
+            let mut settings = crate::window();
+            if let Some(size) = self.window_size {
+                settings.size = size;
+            }
+            let (_, open) = window::open(settings);
+            return open.map(Message::WindowOpened);
         };
         #[cfg(target_os = "macos")]
         crate::macos::activate();
@@ -165,12 +177,13 @@ impl App {
         match message {
             Message::WindowOpened(id) => {
                 self.window = Some(id);
+                self.window_opening = false;
                 if self.tray.is_none() {
                     self.tray = crate::tray::Tray::new();
                 }
                 #[cfg(target_os = "macos")]
                 crate::macos::after_launch();
-                let size = window::size(id).map(move |s| Message::Resized(id, s.width));
+                let size = window::size(id).map(move |s| Message::Resized(id, s));
                 #[cfg(not(target_arch = "wasm32"))]
                 return Task::batch([size, crate::demo::screenshot(id)]);
                 #[cfg(target_arch = "wasm32")]
@@ -193,7 +206,11 @@ impl App {
             Message::CloseRequested(id) if Some(id) == self.pip => return self.toggle_pip(),
             Message::CloseRequested(id) => {
                 if self.settings.close_to_tray && crate::tray::available() {
-                    return window::set_mode(id, window::Mode::Hidden);
+                    // Closed, not hidden: a hidden window kept its renderer's GPU memory (image
+                    // atlas, buffers, drawables: some 100 MB) the whole time in the tray. Kumo
+                    // runs on without windows (`iced::daemon`); `show_window` opens it again.
+                    self.window = None;
+                    return window::close(id);
                 }
                 return iced::exit();
             }
@@ -238,9 +255,10 @@ impl App {
                     Err(e) => self.toast("Start at login", e),
                 }
             }
-            Message::Resized(id, width) => {
+            Message::Resized(id, size) => {
                 if Some(id) == self.window {
-                    self.window_width = Some(width);
+                    self.window_width = Some(size.width);
+                    self.window_size = Some(size);
                 }
             }
             Message::Unfocused(id) | Message::Focused(id) if Some(id) == self.pip => {}

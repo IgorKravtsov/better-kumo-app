@@ -11,7 +11,19 @@ use crate::ui::map::initials;
 
 /// A round photo, or initials on a colour when there is none (yet).
 pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -> Element<'a, M> {
-    match images.avatar(url, crate::ui::map::AVATAR_TEXTURE) {
+    // Small ones from the list size; larger, or until it loads, the map's.
+    let tiers = if size <= 48.0 {
+        [
+            crate::ui::map::LIST_AVATAR_TEXTURE,
+            crate::ui::map::AVATAR_TEXTURE,
+        ]
+    } else {
+        [
+            crate::ui::map::AVATAR_TEXTURE,
+            crate::ui::map::LIST_AVATAR_TEXTURE,
+        ]
+    };
+    match tiers.into_iter().find_map(|t| images.avatar(url, t)) {
         Some((img, corner)) => {
             let look = crate::look::get();
             let picture = image(img.handle.clone())

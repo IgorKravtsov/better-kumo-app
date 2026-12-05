@@ -26,6 +26,9 @@ use crate::theme;
 pub const AVATAR_SIZE: f32 = 160.0;
 /// The avatar texture's side in pixels: sharp up to zoom ≈ 1.6 on a 1× screen.
 pub const AVATAR_TEXTURE: u32 = 256;
+/// Avatars in lists (the sidebar, People, cards): drawn at most about 48 points, 96 pixels on
+/// a Retina screen. Kept apart from the map's, which zooms in: a quarter of the GPU memory.
+pub const LIST_AVATAR_TEXTURE: u32 = 96;
 /// Overhead furniture (lamps, plants hanging over desks) is drawn above people.
 const OVERHEAD_ELEVATION: f64 = 11.0;
 /// Textures are kept at this fraction of their world size (see `images`).
@@ -487,6 +490,11 @@ fn over_moving(sprites: &[(Rectangle, bool)]) -> Vec<usize> {
 /// Avatar textures are pre-masked with the look's corner (see [`Images::set_avatar_corner`]).
 pub fn avatar_key(images: &Images, url: &str) -> Key {
     images.avatar_key(url, AVATAR_TEXTURE)
+}
+
+/// A list avatar's texture key ([`LIST_AVATAR_TEXTURE`]).
+pub fn list_avatar_key(images: &Images, url: &str) -> Key {
+    images.avatar_key(url, LIST_AVATAR_TEXTURE)
 }
 
 /// An avatar's texture as an image `d` across, clipped to the look's live corner when the

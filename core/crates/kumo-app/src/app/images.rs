@@ -14,7 +14,7 @@ fn office_image_keys(m: &Main, images: &crate::images::Images) -> Vec<ImageKey> 
         m.office
             .people
             .values()
-            .map(|p| ui::map::avatar_key(images, &p.avatar_url)),
+            .map(|p| ui::map::list_avatar_key(images, &p.avatar_url)),
     );
     keys
 }
@@ -68,7 +68,7 @@ impl App {
         }
         for c in &m.channels {
             for member in c.members.iter().filter(|x| x.user_id != m.self_id).take(1) {
-                keys.push(ui::map::avatar_key(&self.images, &member.profile_url));
+                keys.push(ui::map::list_avatar_key(&self.images, &member.profile_url));
             }
         }
         if !m.composer.gifs.open {
@@ -85,7 +85,7 @@ impl App {
             .iter()
             .chain(m.thread.iter().flat_map(|t| t.messages.iter()));
         for msg in rows {
-            keys.push(ui::map::avatar_key(&self.images, &msg.sender_avatar));
+            keys.push(ui::map::list_avatar_key(&self.images, &msg.sender_avatar));
             if let Some(url) = ui::chat::image_url(msg) {
                 keys.push(ImageKey {
                     url: self

@@ -123,6 +123,10 @@ pub struct App {
     pub pip: Option<window::Id>,
     /// The main window's width, for panel widths that leave the map some room.
     pub window_width: Option<f32>,
+    /// The main window's size, to open it again as it was after it went to the tray.
+    window_size: Option<iced::Size>,
+    /// A window is being opened again from the tray.
+    window_opening: bool,
     /// Made once the window is open (macOS wants the event loop running).
     tray: Option<crate::tray::Tray>,
     /// Away while nobody is at the computer (see `idle`).
@@ -186,6 +190,8 @@ impl App {
             window: None,
             pip: None,
             window_width: None,
+            window_size: None,
+            window_opening: false,
             tray: None,
             idle: Default::default(),
             update: Default::default(),
@@ -278,15 +284,13 @@ impl App {
         })
     }
 
-    /// While you watch your own screen share in the app or a window of it, Kumo's windows are
-    /// left out of the capture: the screen showing itself showing itself flickered (a hall of
-    /// mirrors); the others see what is under Kumo instead. Full screen stays as it is (it
-    /// shows a still picture of itself).
+    /// While you watch your own screen share (in any of its modes), Kumo's windows are left out
+    /// of the capture: the screen showing itself showing itself flickered (a hall of mirrors),
+    /// in full screen too once the chat was open over it; the others see what is under Kumo.
     fn sync_capture_hiding(&mut self) {
         let hide = match &self.screen {
             Screen::Main(m) => {
                 self.backend.calls.sharing_screen()
-                    && m.present.place.mode != crate::present::ViewMode::Screen
                     && m.present.viewing.as_ref().map(|v| &v.presenter)
                         == m.office.map.self_id.as_ref()
             }
@@ -612,7 +616,7 @@ impl App {
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
                 iced::Event::Window(window::Event::Focused) => Some(Message::Focused(id)),
                 iced::Event::Window(window::Event::Resized(size)) => {
-                    Some(Message::Resized(id, size.width))
+                    Some(Message::Resized(id, size))
                 }
                 iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered),
                 iced::Event::Window(window::Event::FilesHoveredLeft) => {

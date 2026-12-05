@@ -126,7 +126,7 @@ pub enum Message {
     CloseSettings,
     ToggleMapMenu(MapMenu),
     Key(keyboard::Event),
-    Resized(window::Id, f32),
+    Resized(window::Id, iced::Size),
     Unfocused(window::Id),
     Focused(window::Id),
     /// Opens or closes the call's pop-out window.
