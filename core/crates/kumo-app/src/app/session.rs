@@ -196,6 +196,9 @@ impl App {
             }
             main.account.open(&main.office, None);
             crate::build::demo_show(&mut main, &show);
+            if show.contains("delete") {
+                main.delete_confirm = Some(5);
+            }
             if show.contains("sortmenu") {
                 main.sort_menu = true;
             }

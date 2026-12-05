@@ -227,6 +227,22 @@ fn shell_layers<'a>(
             .into(),
         ));
     }
+    if let Some(id) = m.delete_confirm {
+        let file = m
+            .messages
+            .iter()
+            .chain(m.thread.iter().flat_map(|t| t.messages.iter()))
+            .any(|x| x.id == id && !x.file_url.is_empty());
+        layers.push(modal(
+            stack![
+                scrim(1.0, Some(Message::CancelDelete)),
+                container(opaque(delete_dialog(id, file)))
+                    .center(Length::Fill)
+                    .padding(40)
+            ]
+            .into(),
+        ));
+    }
     if app.better_kumo_conflict {
         layers.push(modal(
             stack![
@@ -269,6 +285,34 @@ fn resize_handle<'a>(pane: Pane) -> Element<'a, Message> {
 }
 
 /// Shown while the Better Kumo tray app runs next to Kumo.
+/// "Delete this message?", before a message (or a file) is deleted for everyone.
+fn delete_dialog<'a>(id: i64, file: bool) -> Element<'a, Message> {
+    let what = if file { "file" } else { "message" };
+    container(
+        column![
+            title(format!("Delete this {what}?")),
+            muted("It is deleted for everyone in the conversation. This cannot be undone."),
+            row![
+                Space::new().width(Length::Fill),
+                button(text("Cancel").size(theme::TEXT).font(theme::MEDIUM))
+                    .padding([7, 14])
+                    .style(theme::outline)
+                    .on_press(Message::CancelDelete),
+                button(text("Delete").size(theme::TEXT).font(theme::MEDIUM))
+                    .padding([7, 14])
+                    .style(theme::danger)
+                    .on_press(Message::Delete(id)),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12)
+        .width(380),
+    )
+    .padding(20)
+    .style(theme::popover(1.0))
+    .into()
+}
+
 fn better_kumo_dialog<'a>() -> Element<'a, Message> {
     container(
         column![

@@ -288,6 +288,9 @@ pub enum Message {
     SaveEdit,
     CancelEdit,
     Delete(i64),
+    /// Asks before deleting a message (it cannot be undone); `Delete` once confirmed.
+    AskDelete(i64),
+    CancelDelete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

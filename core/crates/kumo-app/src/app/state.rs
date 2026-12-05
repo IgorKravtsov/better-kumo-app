@@ -279,6 +279,8 @@ pub struct Main {
     pub status_menu: Animation<bool>,
     /// The sidebar's sort menu (beside "Direct messages") is open.
     pub sort_menu: bool,
+    /// The message whose deletion waits for a yes.
+    pub delete_confirm: Option<i64>,
     /// The status message input a status shortcut opens (`status_note`).
     pub status_note: Option<crate::status_note::StatusNote>,
     /// Edits to a status message so far; the last one is saved once typing pauses.
@@ -388,6 +390,7 @@ impl Main {
             status_message: String::new(),
             status_menu: anim::toggle(false, anim::QUICK),
             sort_menu: false,
+            delete_confirm: None,
             status_note: None,
             status_edits: 0,
             people_panel: anim::toggle(false, anim::PANEL),
@@ -573,6 +576,7 @@ impl Main {
         }
         self.map_menu = None;
         self.sort_menu = false;
+        self.delete_confirm = None;
         self.build.sound = None;
         self.share_picker = None;
         self.present.menu = None;

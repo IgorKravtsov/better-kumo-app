@@ -1403,7 +1403,7 @@ fn toolbar<'a>(
         tools = tools.push(tool(
             Icon::TrashTwo,
             "Delete",
-            Message::Delete(msg.id),
+            Message::AskDelete(msg.id),
             true,
             false,
         ));

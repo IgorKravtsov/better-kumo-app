@@ -595,7 +595,9 @@ impl App {
             | Message::EditAction(..)
             | Message::SaveEdit
             | Message::CancelEdit
-            | Message::Delete(..)) => self.update_chat(msg),
+            | Message::Delete(..)
+            | Message::AskDelete(..)
+            | Message::CancelDelete) => self.update_chat(msg),
             msg @ (Message::Compose(..)
             | Message::MentionPick(..)
             | Message::MentionMove(..)

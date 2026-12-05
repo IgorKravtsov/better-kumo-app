@@ -184,7 +184,9 @@ mod tests {
         image::RgbaImage::from_pixel(300, 150, image::Rgba([0, 160, 0, 255]))
             .save(&png)
             .unwrap();
-        for format in ["heic", "tiff", "bmp", "jpeg", "gif", "jp2", "ico", "psd", "pdf"] {
+        for format in [
+            "heic", "tiff", "bmp", "jpeg", "gif", "jp2", "ico", "psd", "pdf",
+        ] {
             let out = dir.join(format!("a.{format}"));
             let made = std::process::Command::new("sips")
                 .args(["-s", "format", format])

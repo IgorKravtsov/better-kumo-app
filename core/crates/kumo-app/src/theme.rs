@@ -591,6 +591,24 @@ pub fn primary(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// A filled button for what cannot be undone (deleting): the theme's destructive colour.
+pub fn danger(_: &Theme, status: button::Status) -> button::Style {
+    let tk = t();
+    let hi = Color::from_rgba(1.0, 1.0, 1.0, 0.12);
+    let white = Color::WHITE;
+    match status {
+        button::Status::Disabled => base(
+            Some(alpha(tk.destructive, 0.4)),
+            alpha(white, 0.7),
+            None,
+            RADIUS,
+        ),
+        button::Status::Hovered => base(Some(alpha(tk.destructive, 0.9)), white, Some(hi), RADIUS),
+        button::Status::Pressed => base(Some(alpha(tk.destructive, 0.8)), white, None, RADIUS),
+        button::Status::Active => base(Some(tk.destructive), white, Some(hi), RADIUS),
+    }
+}
+
 /// The round send button in the composer.
 pub fn send(theme: &Theme, status: button::Status) -> button::Style {
     let mut s = primary(theme, status);

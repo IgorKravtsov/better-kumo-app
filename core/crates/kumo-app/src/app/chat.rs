@@ -339,7 +339,10 @@ impl App {
                 );
             }
             Message::CancelEdit => m.edit = None,
+            Message::AskDelete(id) => m.delete_confirm = Some(id),
+            Message::CancelDelete => m.delete_confirm = None,
             Message::Delete(id) => {
+                m.delete_confirm = None;
                 let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
                     return Task::none();
                 };
