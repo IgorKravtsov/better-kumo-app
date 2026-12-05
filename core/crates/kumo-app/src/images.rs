@@ -560,6 +560,28 @@ impl Images {
     /// Counts and decoded bytes by kind, for `KUMO_MEM_LOG`.
     pub fn stats(&self) -> String {
         let (mut avatars, mut avatar_bytes, mut fits, mut fit_bytes, mut failed) = (0, 0, 0, 0, 0);
+        // What they take on the GPU once drawn: RGBA, 4 bytes a pixel. iced keeps pictures of
+        // 2 MB or more as textures of their own, outside its atlas pages.
+        let (mut decoded, mut large): (usize, Vec<(usize, u32, u32, &str)>) = (0, Vec::new());
+        for (k, e) in &self.entries {
+            if let Entry::Ready(l, _) = e {
+                let b = l.width as usize * l.height as usize * 4;
+                decoded += b;
+                if b >= 2_000_000 {
+                    let tail = k.url.rsplit('/').next().unwrap_or(&k.url);
+                    large.push((b, l.width, l.height, tail));
+                }
+            }
+        }
+        large.sort_by_key(|l| std::cmp::Reverse(l.0));
+        let large_total: usize = large.iter().map(|l| l.0).sum();
+        let biggest: Vec<String> = large
+            .iter()
+            .take(4)
+            .map(|(b, w, h, tail)| {
+                format!("{w}×{h} {:.1} MB {}", *b as f64 / 1e6, ellipsize(tail, 40))
+            })
+            .collect();
         for (k, e) in &self.entries {
             match e {
                 Entry::Ready(l, _) => {
@@ -583,11 +605,23 @@ impl Images {
             }
         }
         format!(
-            "images (PNG in memory): {avatars} avatars {:.1} MB, {fits} sprites/photos {:.1} MB, {failed} failed",
+            "images (PNG in memory): {avatars} avatars {:.1} MB, {fits} sprites/photos {:.1} MB, {failed} failed; decoded {:.1} MB, {} of 2 MB or more {:.1} MB{}",
             avatar_bytes as f64 / 1e6,
-            fit_bytes as f64 / 1e6
+            fit_bytes as f64 / 1e6,
+            decoded as f64 / 1e6,
+            large.len(),
+            large_total as f64 / 1e6,
+            if biggest.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", biggest.join(", "))
+            }
         )
     }
+}
+
+fn ellipsize(s: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    crate::ui::map::ellipsize(s, max)
 }
 
 impl Loader {
