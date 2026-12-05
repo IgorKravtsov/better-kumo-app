@@ -275,6 +275,8 @@ pub struct Main {
     pub session_public: bool,
     pub status_message: String,
     pub status_menu: Animation<bool>,
+    /// The sidebar's sort menu (beside "Direct messages") is open.
+    pub sort_menu: bool,
     /// The status message input a status shortcut opens (`status_note`).
     pub status_note: Option<crate::status_note::StatusNote>,
     /// Edits to a status message so far; the last one is saved once typing pauses.
@@ -380,6 +382,7 @@ impl Main {
             session_public: false,
             status_message: String::new(),
             status_menu: anim::toggle(false, anim::QUICK),
+            sort_menu: false,
             status_note: None,
             status_edits: 0,
             people_panel: anim::toggle(false, anim::PANEL),
@@ -563,6 +566,7 @@ impl Main {
             self.status_menu.go_mut(false, now);
         }
         self.map_menu = None;
+        self.sort_menu = false;
         self.build.sound = None;
         self.share_picker = None;
         self.present.menu = None;

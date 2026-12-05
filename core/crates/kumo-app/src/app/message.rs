@@ -156,6 +156,8 @@ pub enum Message {
     ToggleSection(Section),
     /// The order of the sidebar's direct messages.
     SortSidebar(crate::settings::SidebarSort),
+    /// Opens or closes the sidebar's sort menu.
+    ToggleSortMenu,
     SetStatus(Availability),
     StatusNote(String),
     /// Enter in the status menu's message: saves it with the current status.

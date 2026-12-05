@@ -84,21 +84,23 @@ fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Me
     let conversation_t = anim::progress(&m.conversation, now) * chat_t;
     let thread_t = anim::progress(&m.thread_panel, now) * conversation_t;
     let mut screen: Vec<Element<'a, Message>> = Vec::new();
+    let sidebar_width = crate::chat_state::clamp_sidebar(app.settings.sidebar_width);
     if let Some(d) = drawer(
         row![
-            container(sidebar::view(app, m))
+            container(sidebar::view(app, m, sidebar_width))
                 .height(Length::Fill)
                 .style(theme::sidebar),
-            vline()
+            resize_handle(Pane::Sidebar)
         ]
         .into(),
-        theme::SIDEBAR_WIDTH + 1.0,
+        sidebar_width + HANDLE,
         chat_t,
     ) {
         screen.push(d);
     }
     // Never so wide that the map (and the other panel's handle) leaves the window.
     let (chat_width, thread_width) = crate::chat_state::drawn_widths(
+        sidebar_width,
         app.settings.chat_width,
         app.settings.thread_width,
         m.open.is_some(),
@@ -254,7 +256,11 @@ fn resize_handle<'a>(pane: Pane) -> Element<'a, Message> {
     mouse_area(
         container(row![Space::new().width(HANDLE - 1.0), vline()])
             .height(Length::Fill)
-            .style(theme::panel),
+            .style(if pane == Pane::Sidebar {
+                theme::sidebar
+            } else {
+                theme::panel
+            }),
     )
     .on_press(Message::ResizeStart(pane))
     .interaction(iced::mouse::Interaction::ResizingHorizontally)

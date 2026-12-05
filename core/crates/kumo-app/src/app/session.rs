@@ -196,6 +196,9 @@ impl App {
             }
             main.account.open(&main.office, None);
             crate::build::demo_show(&mut main, &show);
+            if show.contains("sortmenu") {
+                main.sort_menu = true;
+            }
             if show.contains("people") {
                 main.people_panel.go_mut(true, now);
                 main.selected_person = others.last().map(|(id, _)| id.clone());

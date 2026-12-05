@@ -132,6 +132,8 @@ pub struct Settings {
     pub recent_reactions: Vec<String>,
     /// The sidebar's groups you closed.
     pub sidebar_collapsed: SidebarCollapsed,
+    /// The sidebar's width (dragged on its right edge).
+    pub sidebar_width: f32,
     /// How the sidebar orders direct messages.
     pub sidebar_sort: SidebarSort,
 }
@@ -183,6 +185,7 @@ impl Default for Settings {
             recent_reactions: Vec::new(),
             sidebar_collapsed: SidebarCollapsed::default(),
             sidebar_sort: SidebarSort::default(),
+            sidebar_width: crate::theme::SIDEBAR_WIDTH,
             avatar: crate::look::AvatarLook::official(),
         }
     }
@@ -200,6 +203,16 @@ pub enum SidebarSort {
 
 impl SidebarSort {
     pub const ALL: [SidebarSort; 4] = [Self::Newest, Self::Oldest, Self::NameAz, Self::NameZa];
+
+    pub fn icon(self) -> crate::icons::Icon {
+        use crate::icons::Icon;
+        match self {
+            Self::Newest => Icon::ClockArrowDown,
+            Self::Oldest => Icon::ClockArrowUp,
+            Self::NameAz => Icon::ArrowDownAZ,
+            Self::NameZa => Icon::ArrowDownZA,
+        }
+    }
 }
 
 impl std::fmt::Display for SidebarSort {

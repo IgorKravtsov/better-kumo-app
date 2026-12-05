@@ -20,8 +20,22 @@ pub fn clamp_width(w: f32) -> f32 {
     }
 }
 
+/// The sidebar (conversations): dragging its right edge resizes it too.
+pub const SIDEBAR_MIN: f32 = 200.0;
+pub const SIDEBAR_MAX: f32 = 480.0;
+
+/// A saved sidebar width within its limits; a broken one is the default.
+pub fn clamp_sidebar(w: f32) -> f32 {
+    if w.is_finite() {
+        w.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
+    } else {
+        crate::theme::SIDEBAR_WIDTH
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
+    Sidebar,
     Conversation,
     Thread,
 }
@@ -218,15 +232,14 @@ pub const MAP_ROOM: f32 = 160.0;
 
 /// One rule for drawing the panels and for dragging their edges.
 pub fn drawn_widths(
+    sidebar: f32,
     chat: f32,
     thread: f32,
     conversation_open: bool,
     thread_panel: bool,
     window: Option<f32>,
 ) -> (f32, f32) {
-    let room = window.map_or(f32::INFINITY, |w| {
-        w - crate::theme::SIDEBAR_WIDTH - 1.0 - MAP_ROOM
-    });
+    let room = window.map_or(f32::INFINITY, |w| w - sidebar - HANDLE - MAP_ROOM);
     fit_panels(
         if conversation_open {
             clamp_width(chat)
@@ -266,10 +279,17 @@ mod tests {
         assert!(c >= NARROWEST && t >= NARROWEST);
         // A 500 px window: no room for two, the conversation alone fits the window.
         let window = 500.0;
-        let (c, t) = drawn_widths(440.0, 440.0, true, true, Some(window));
+        let (c, t) = drawn_widths(
+            crate::theme::SIDEBAR_WIDTH,
+            440.0,
+            440.0,
+            true,
+            true,
+            Some(window),
+        );
         assert_eq!(t, 0.0);
         assert!(
-            crate::theme::SIDEBAR_WIDTH + 1.0 + c + HANDLE <= window,
+            crate::theme::SIDEBAR_WIDTH + HANDLE + c + HANDLE <= window,
             "{c}"
         );
     }

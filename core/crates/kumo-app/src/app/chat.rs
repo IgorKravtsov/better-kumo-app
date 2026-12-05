@@ -174,13 +174,19 @@ impl App {
             Message::ResizeStart(pane) => m.resizing = Some(pane),
             Message::ResizeMove(p) => {
                 // The conversation starts right of the sidebar, the thread panel right of it.
-                let conversation = crate::theme::SIDEBAR_WIDTH + 1.0;
+                let sidebar = crate::chat_state::clamp_sidebar(self.settings.sidebar_width);
+                let conversation = sidebar + crate::chat_state::HANDLE;
                 match m.resizing {
+                    Some(Pane::Sidebar) => {
+                        self.settings.sidebar_width =
+                            crate::chat_state::clamp_sidebar(p.x - crate::chat_state::HANDLE / 2.0);
+                    }
                     Some(Pane::Conversation) => {
                         self.settings.chat_width = crate::chat_state::width_at(p.x, conversation);
                     }
                     Some(Pane::Thread) => {
                         let (drawn, _) = crate::chat_state::drawn_widths(
+                            sidebar,
                             self.settings.chat_width,
                             self.settings.thread_width,
                             m.open.is_some(),

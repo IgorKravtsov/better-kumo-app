@@ -3,9 +3,7 @@
 
 use std::collections::HashMap;
 
-use iced::widget::{
-    Space, button, column, container, pick_list, row, scrollable, svg, text, text_input,
-};
+use iced::widget::{Space, button, column, container, row, scrollable, svg, text, text_input};
 use iced::{Alignment, Color, Element, Length, Radians};
 use kumo_core::chat::{ChannelCategory, ChannelRow};
 use kumo_core::space::Person;
@@ -18,7 +16,7 @@ use crate::theme;
 use crate::ui::motion::{fade, reveal};
 use crate::ui::widgets::{avatar, avatar_with_status, badge, dot, hline, muted, subtle, tip};
 
-pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
     let header = container(
         row![
             container(
@@ -106,10 +104,11 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 "Direct messages".into(),
                 Some(people.len()),
             ),
-            sort_picker(sort),
+            sort_button(sort, m.sort_menu),
         ]
         .align_y(Alignment::Center),
     );
+    list = list.push(reveal(m.sort_menu, sort_menu(sort)));
     list = list.push(reveal(!shut.get(Section::Direct), direct(app, m, people)));
 
     column![
@@ -123,7 +122,7 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         hline(),
         footer(app, m),
     ]
-    .width(theme::SIDEBAR_WIDTH)
+    .width(width)
     .height(Length::Fill)
     .into()
 }
@@ -237,25 +236,70 @@ fn group<'a>(
     .into()
 }
 
-/// The order of direct messages: a sort icon and a list (newest or oldest first, by name either
-/// way).
-fn sort_picker<'a>(sort: SidebarSort) -> Element<'a, Message> {
-    let list = pick_list(SidebarSort::ALL, Some(sort), Message::SortSidebar)
-        .text_size(theme::TEXT_XS)
-        .padding([3, 6]);
+/// The sort button beside "Direct messages": the chosen order's own icon; it opens the menu.
+fn sort_button<'a>(sort: SidebarSort, open: bool) -> Element<'a, Message> {
+    let tip_text = match sort {
+        SidebarSort::Newest => "Sorted: newest first",
+        SidebarSort::Oldest => "Sorted: oldest first",
+        SidebarSort::NameAz => "Sorted: name A–Z",
+        SidebarSort::NameZa => "Sorted: name Z–A",
+    };
     tip(
-        row![
-            svg(Icon::ArrowDownUp.handle())
-                .width(13)
-                .height(13)
-                .style(theme::icon_color(theme::t().subtle)),
-            list,
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
-        "Sort direct messages",
+        button(
+            svg(sort.icon().handle())
+                .width(14)
+                .height(14)
+                .style(theme::icon_color(if open {
+                    theme::t().primary
+                } else {
+                    theme::t().muted
+                })),
+        )
+        .padding(5)
+        .style(theme::row(open))
+        .on_press(Message::ToggleSortMenu),
+        tip_text,
         iced::widget::tooltip::Position::Bottom,
     )
+}
+
+/// The sort menu, opened under "Direct messages": each order with its icon, the chosen one
+/// marked.
+fn sort_menu<'a>(sort: SidebarSort) -> Element<'a, Message> {
+    let item = |s: SidebarSort| -> Element<'a, Message> {
+        let on = s == sort;
+        let color = if on {
+            theme::t().primary
+        } else {
+            theme::t().muted
+        };
+        button(
+            row![
+                svg(s.icon().handle())
+                    .width(14)
+                    .height(14)
+                    .style(theme::icon_color(color)),
+                text(s.to_string()).size(theme::TEXT_SM).width(Length::Fill),
+            ]
+            .push(on.then(|| {
+                svg(Icon::Check.handle())
+                    .width(14)
+                    .height(14)
+                    .style(theme::icon_color(color))
+            }))
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([6, 8])
+        .style(theme::row(on))
+        .on_press(Message::SortSidebar(s))
+        .into()
+    };
+    container(column(SidebarSort::ALL.map(item)).spacing(2))
+        .padding(4)
+        .style(theme::popover(1.0))
+        .into()
 }
 
 /// A conversation's row; `availability` adds a status dot to the avatar, `offline` fades the

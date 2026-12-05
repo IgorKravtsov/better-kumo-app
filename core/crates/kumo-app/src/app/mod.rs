@@ -496,6 +496,7 @@ impl App {
             msg @ (Message::TogglePeople
             | Message::ToggleSection(..)
             | Message::SortSidebar(..)
+            | Message::ToggleSortMenu
             | Message::ToggleStatus(..)
             | Message::ToggleChat
             | Message::CloseConversation
