@@ -475,7 +475,18 @@ impl App {
                 }
                 // Presenting starts with the first picture (`share_live`): macOS first asks
                 // which screen or window, and until then there is nothing to show.
-                self.backend.calls.share(&self.backend, source);
+                self.backend.calls.share(
+                    &self.backend,
+                    source,
+                    self.settings.screen_quality.max_height(),
+                );
+            }
+            Message::ScreenQuality(quality) => {
+                self.settings.screen_quality = quality;
+                self.settings.save(&self.backend.data_dir);
+                self.backend
+                    .calls
+                    .set_screen_max_height(quality.max_height());
             }
             Message::CloseSharePicker => {
                 if let Screen::Main(m) = &mut self.screen {

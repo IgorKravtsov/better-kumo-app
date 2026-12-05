@@ -174,6 +174,8 @@ pub struct WebRtcEngine {
     /// The screen being shared has given a picture (with the system's picker: once one was
     /// chosen in it).
     screen_live: Arc<AtomicBool>,
+    /// The shared screen is sent at most this high (its width in proportion); 0: as it is.
+    screen_max_height: Arc<std::sync::atomic::AtomicU32>,
     /// Remote audio tracks by `(peer, media tag)`, to turn people up or down.
     remote_audio: Mutex<HashMap<(String, String), RtcAudioTrack>>,
     audio_rules: Mutex<AudioRules>,
@@ -236,6 +238,7 @@ impl WebRtcEngine {
             probe: Mutex::default(),
             screen_choice: Mutex::default(),
             screen_live: Arc::default(),
+            screen_max_height: Arc::default(),
             remote_audio: Mutex::default(),
             audio_rules: Mutex::default(),
             pcs: Mutex::default(),
@@ -273,6 +276,13 @@ impl WebRtcEngine {
     /// What the next screen share captures.
     pub fn set_screen_choice(&self, choice: ScreenChoice) {
         *self.screen_choice.lock().expect("screen choice") = choice;
+    }
+
+    /// Sends the shared screen at most `height` pixels high (0: at its own size), from its next
+    /// picture on: smaller takes less memory and processor (the encoder holds several frames of
+    /// it), larger keeps small text sharp.
+    pub fn set_screen_max_height(&self, height: u32) {
+        self.screen_max_height.store(height, Ordering::Relaxed);
     }
 
     /// The shared screen's first picture has come: the system's picker, if any, was answered.
@@ -464,6 +474,7 @@ impl WebRtcEngine {
                 rgba,
                 (width * 4) as usize,
                 VideoFormatType::ABGR,
+                0,
             );
         }
         fed
@@ -559,6 +570,7 @@ impl WebRtcEngine {
         let (frame_source, stop_flag) = (source.clone(), stop.clone());
         let live = self.screen_live.clone();
         live.store(false, Ordering::Relaxed);
+        let max_height = self.screen_max_height.clone();
         std::thread::Builder::new()
             .name("webrtc-screen-capture".into())
             .spawn(move || {
@@ -575,6 +587,7 @@ impl WebRtcEngine {
                             frame.data(),
                             frame.stride() as usize,
                             VideoFormatType::ARGB,
+                            max_height.load(Ordering::Relaxed),
                         );
                     }
                 });
@@ -615,6 +628,7 @@ fn capture_rgba(
     data: &[u8],
     stride: usize,
     format: VideoFormatType,
+    max_height: u32,
 ) -> bool {
     if width == 0 || height == 0 || data.len() < stride * height as usize {
         return false;
@@ -638,10 +652,23 @@ fn capture_rgba(
         width as i32,
         height as i32,
     );
+    if let Some((w, h)) = scaled_size(width, height, max_height) {
+        buffer = buffer.scale(w as i32, h as i32);
+    }
     let frame = VideoFrame::new(VideoRotation::VideoRotation0, buffer);
     // `false` only means no sink consumes the source yet.
     source.capture_frame(&frame);
     true
+}
+
+/// The size a `width`×`height` picture is sent at to be at most `max_height` high (`None`: as
+/// it is). Even sides, as I420 halves them for colour.
+fn scaled_size(width: u32, height: u32, max_height: u32) -> Option<(u32, u32)> {
+    if max_height == 0 || height <= max_height {
+        return None;
+    }
+    let w = (u64::from(width) * u64::from(max_height) / u64::from(height)) as u32;
+    Some((w.max(2) & !1, max_height.max(2) & !1))
 }
 
 fn ice_servers(ice: &IceConfig) -> Vec<IceServer> {
@@ -1194,6 +1221,14 @@ pub fn track_kind(track: &MediaStreamTrack) -> MediaKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shared_screen_is_scaled_to_the_chosen_height() {
+        assert_eq!(scaled_size(2880, 1864, 0), None);
+        assert_eq!(scaled_size(1920, 1080, 1080), None);
+        assert_eq!(scaled_size(2880, 1864, 1080), Some((1668, 1080)));
+        assert_eq!(scaled_size(2880, 1864, 720), Some((1112, 720)));
+    }
     use libwebrtc::stats::{
         InboundRtpStats, MediaSourceStats, OutboundRtpStats, RemoteInboundRtpStats,
     };

@@ -426,6 +426,7 @@ impl App {
             | Message::AudioDevices(..)
             | Message::ToggleScreenShare
             | Message::ShareScreen(..)
+            | Message::ScreenQuality(..)
             | Message::CloseSharePicker
             | Message::MuteParticipant(..)) => self.on_call_msg(msg),
             Message::Key(event) => self.on_key(event),

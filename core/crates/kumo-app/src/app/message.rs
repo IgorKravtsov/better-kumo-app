@@ -93,6 +93,8 @@ pub enum Message {
     ToggleScreenShare,
     /// Shares this screen or window (`None`: the system's picker).
     ShareScreen(Option<crate::calls::ShareSource>),
+    /// The resolution your screen is shared at, now and from now on.
+    ScreenQuality(crate::settings::ScreenQuality),
     CloseSharePicker,
     /// Mutes someone's microphone (census key; members and up).
     MuteParticipant(String),

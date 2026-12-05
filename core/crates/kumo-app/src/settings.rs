@@ -132,6 +132,8 @@ pub struct Settings {
     pub recent_reactions: Vec<String>,
     /// The sidebar's groups you closed.
     pub sidebar_collapsed: SidebarCollapsed,
+    /// The resolution your screen is shared at.
+    pub screen_quality: ScreenQuality,
     /// The sidebar's width (dragged on its right edge).
     pub sidebar_width: f32,
     /// How the sidebar orders direct messages.
@@ -186,7 +188,40 @@ impl Default for Settings {
             sidebar_collapsed: SidebarCollapsed::default(),
             sidebar_sort: SidebarSort::default(),
             sidebar_width: crate::theme::SIDEBAR_WIDTH,
+            screen_quality: ScreenQuality::default(),
             avatar: crate::look::AvatarLook::official(),
+        }
+    }
+}
+
+/// The resolution a shared screen is sent at: its own, or at most 1080 or 720 pixels high.
+/// Lower takes less memory and processor (the encoder keeps several frames of the screen);
+/// higher keeps small text sharp.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScreenQuality {
+    #[default]
+    Full,
+    P1080,
+    P720,
+}
+
+impl ScreenQuality {
+    pub const ALL: [ScreenQuality; 3] = [Self::Full, Self::P1080, Self::P720];
+
+    /// The highest picture sent; 0: the screen's own.
+    pub fn max_height(self) -> u32 {
+        match self {
+            Self::Full => 0,
+            Self::P1080 => 1080,
+            Self::P720 => 720,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
         }
     }
 }

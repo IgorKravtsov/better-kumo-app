@@ -224,6 +224,8 @@ fn header<'a>(
     }
     if !mine {
         header = header.push(pointer_button(v.pointer_on, pointer_label));
+    } else {
+        header = header.push(quality_picker(app.settings.screen_quality));
     }
     let mode = |glyph: Icon, to: ViewMode, hint: &'static str| {
         crate::ui::widgets::icon_button(glyph, Some(Msg::Mode(to).into()), hint)
@@ -949,6 +951,24 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
         }
     }
     scrollable(list).height(Length::Shrink).into()
+}
+
+/// The resolution your screen is shared at, changed while sharing.
+fn quality_picker<'a>(chosen: crate::settings::ScreenQuality) -> Element<'a, Message> {
+    let buttons = row(crate::settings::ScreenQuality::ALL.map(|q| {
+        button(text(q.label()).size(theme::TEXT_SM))
+            .padding([4, 9])
+            .style(theme::segment(q == chosen))
+            .on_press(Message::ScreenQuality(q))
+            .into()
+    }))
+    .spacing(2);
+    tip(
+        buttons,
+        "The resolution your screen is sent at: lower takes less memory and processor, Full \
+         keeps small text sharp",
+        iced::widget::tooltip::Position::Bottom,
+    )
 }
 
 /// Show or hide your pointer on someone else's screen.

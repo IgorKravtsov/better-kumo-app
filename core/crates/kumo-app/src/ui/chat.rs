@@ -9,8 +9,8 @@ use iced::widget::text::Span;
 use iced::widget::text_editor::{self, Binding, KeyPress};
 use iced::widget::tooltip::Position;
 use iced::widget::{
-    Id, Space, button, column, container, float, image, mouse_area, rich_text, row, scrollable,
-    stack, text, text_editor as editor, text_input,
+    Id, Space, button, column, container, float, image, mouse_area, row, scrollable, stack, text,
+    text_editor as editor, text_input,
 };
 use iced::{Alignment, Element, Font, Length, Vector, font};
 use kumo_core::chat::emoji::{self, EmojiGroup};
@@ -1094,11 +1094,15 @@ fn message<'a>(
         } else {
             theme::t().muted
         };
+        // Selectable with the mouse (and ⌘C, ⌘A), links still open on a click.
         body = body.push(
-            rich_text(spans(app, caption))
+            iced_selection::text::Rich::with_spans(spans(app, caption))
                 .size(BODY)
                 .line_height(1.5)
-                .color(color)
+                .style(move |_| iced_selection::text::Style {
+                    color: Some(color),
+                    selection: theme::alpha(theme::t().primary, 0.35),
+                })
                 .on_link_click(Message::OpenUrl),
         );
     }

@@ -470,7 +470,9 @@ impl Calls {
     }
 
     /// Shares a screen or window (`None`: the system's own picker, or the main screen).
-    pub fn share(&self, backend: &Arc<Backend>, source: Option<ShareSource>) {
+    pub fn share(&self, backend: &Arc<Backend>, source: Option<ShareSource>, max_height: u32) {
+        #[cfg(feature = "calls")]
+        self.engine(backend).set_screen_max_height(max_height);
         #[cfg(feature = "calls")]
         self.engine(backend).set_screen_choice(match source {
             Some(s) => webrtc_engine_libwebrtc::ScreenChoice::Source(
@@ -483,8 +485,18 @@ impl Calls {
             None => webrtc_engine_libwebrtc::ScreenChoice::System,
         });
         #[cfg(not(feature = "calls"))]
-        let _ = (backend, source);
+        let _ = (backend, source, max_height);
         self.set_screen_share(true);
+    }
+
+    /// The shared screen's resolution, changed while it is shared too (see `ScreenQuality`).
+    pub fn set_screen_max_height(&self, max_height: u32) {
+        #[cfg(feature = "calls")]
+        if let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) {
+            engine.set_screen_max_height(max_height);
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = max_height;
     }
 
     /// Whom you hear among the people in earshot, as the web client sets each one's volume:
