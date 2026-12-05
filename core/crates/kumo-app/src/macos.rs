@@ -183,7 +183,7 @@ pub fn hide_from_capture(hidden: bool) {
 
 /// Lets go of a window's Metal drawables before it closes: the closed window's CAMetalLayer
 /// is kept alive somewhere (two 20 MB drawables stayed per window closed to the tray), so its
-/// drawables are shrunk to a pixel, which drops the full-size ones. `ns_view` is the window's
+/// drawables are shrunk to a pixel and its contents (the last one shown) let go. `ns_view` is the window's
 /// content view (its raw handle).
 pub fn release_drawables(ns_view: *mut std::ffi::c_void) {
     fn shrink(layer: *mut AnyObject) {
@@ -191,8 +191,8 @@ pub fn release_drawables(ns_view: *mut std::ffi::c_void) {
             return;
         }
         // SAFETY: CALayer and CAMetalLayer are QuartzCore's; `sublayers` is an NSArray of
-        // CALayer (or nil); `setDrawableSize:` takes a CGSize; on the main thread (iced's
-        // window `run`).
+        // CALayer (or nil); `setDrawableSize:` takes a CGSize, `setContents:` an object or
+        // nil; on the main thread (iced's window `run`).
         unsafe {
             if let Some(metal) = objc2::runtime::AnyClass::get(c"CAMetalLayer") {
                 let is_metal: bool = msg_send![layer, isKindOfClass: metal];
@@ -200,6 +200,10 @@ pub fn release_drawables(ns_view: *mut std::ffi::c_void) {
                     let one = objc2_foundation::NSSize::new(1.0, 1.0);
                     let _: () = msg_send![layer, setDrawableSize: one];
                 }
+                // The last drawable shown stays as the layer's contents: one full-size
+                // drawable a closed window, without this.
+                let none: *mut AnyObject = std::ptr::null_mut();
+                let _: () = msg_send![layer, setContents: none];
             }
             let subs: *mut AnyObject = msg_send![layer, sublayers];
             if subs.is_null() {
