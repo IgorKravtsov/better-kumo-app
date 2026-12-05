@@ -358,7 +358,10 @@ mod tests {
             unread: 3,
             availability: Some(Availability::Away),
         };
-        assert_eq!(s.tooltip(), format!("{} · Away · 3 unread", crate::APP_NAME));
+        assert_eq!(
+            s.tooltip(),
+            format!("{} · Away · 3 unread", crate::APP_NAME)
+        );
     }
 
     #[test]

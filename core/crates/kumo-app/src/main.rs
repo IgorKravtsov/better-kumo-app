@@ -78,6 +78,7 @@ fn main() -> iced::Result {
     let args: Vec<String> = std::env::args().collect();
     memory::return_freed_memory_at_once();
     webrtc_log::install();
+    memory::log_gpu_memory();
     hang_watch::start();
     // Started by the Kumo an update replaced: let it quit first.
     updater::wait_for_previous(&args);
