@@ -317,6 +317,9 @@ pub struct Main {
     pub gallery: bool,
     /// Present's picker is open, with the screens and windows to choose from.
     pub share_picker: Option<Vec<crate::calls::ShareSource>>,
+    /// A share was started and waits for its first picture (macOS asks which screen first):
+    /// only then are you presenting, and your own screen opens.
+    pub share_waiting: bool,
     next_prompt: u64,
     pub password: Option<PasswordPrompt>,
     pub(super) pending_join: Option<PendingJoin>,
@@ -410,6 +413,7 @@ impl Main {
             prompts: Vec::new(),
             gallery: false,
             share_picker: None,
+            share_waiting: false,
             next_prompt: 0,
             password: None,
             pending_join: None,

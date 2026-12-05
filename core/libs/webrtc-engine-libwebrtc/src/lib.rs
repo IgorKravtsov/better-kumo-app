@@ -171,6 +171,9 @@ pub struct WebRtcEngine {
     /// The heard track whose pace [`Self::playout`] measures.
     probe: Mutex<Option<playout::Probe>>,
     screen_choice: Mutex<ScreenChoice>,
+    /// The screen being shared has given a picture (with the system's picker: once one was
+    /// chosen in it).
+    screen_live: Arc<AtomicBool>,
     /// Remote audio tracks by `(peer, media tag)`, to turn people up or down.
     remote_audio: Mutex<HashMap<(String, String), RtcAudioTrack>>,
     audio_rules: Mutex<AudioRules>,
@@ -232,6 +235,7 @@ impl WebRtcEngine {
             playout: Mutex::default(),
             probe: Mutex::default(),
             screen_choice: Mutex::default(),
+            screen_live: Arc::default(),
             remote_audio: Mutex::default(),
             audio_rules: Mutex::default(),
             pcs: Mutex::default(),
@@ -269,6 +273,11 @@ impl WebRtcEngine {
     /// What the next screen share captures.
     pub fn set_screen_choice(&self, choice: ScreenChoice) {
         *self.screen_choice.lock().expect("screen choice") = choice;
+    }
+
+    /// The shared screen's first picture has come: the system's picker, if any, was answered.
+    pub fn screen_live(&self) -> bool {
+        self.screen_live.load(Ordering::Relaxed)
     }
 
     /// Hear nobody (`deafened`) or not these peers (`silenced`, by peer id: e.g. people whose
@@ -548,12 +557,15 @@ impl WebRtcEngine {
             MediaStreamTrack::Video(self.factory.create_video_track(&label, source.clone()));
         let stop = Arc::new(AtomicBool::new(false));
         let (frame_source, stop_flag) = (source.clone(), stop.clone());
+        let live = self.screen_live.clone();
+        live.store(false, Ordering::Relaxed);
         std::thread::Builder::new()
             .name("webrtc-screen-capture".into())
             .spawn(move || {
                 let target = frame_source.clone();
                 capturer.start_capture(picked, move |frame| {
                     if let Ok(frame) = frame {
+                        live.store(true, Ordering::Relaxed);
                         // Desktop frames are 32-bit BGRA in memory (libyuv's "ARGB").
                         let (w, h) = (frame.width().max(0) as u32, frame.height().max(0) as u32);
                         capture_rgba(

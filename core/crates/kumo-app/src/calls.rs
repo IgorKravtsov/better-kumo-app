@@ -453,6 +453,22 @@ impl Calls {
         }
     }
 
+    /// The shared screen gives pictures: chosen in the system's picker, if it asked.
+    pub fn screen_live(&self) -> bool {
+        #[cfg(feature = "calls")]
+        {
+            self.sharing_screen()
+                && self
+                    .engine
+                    .lock()
+                    .ok()
+                    .and_then(|e| e.clone())
+                    .is_some_and(|e| e.screen_live())
+        }
+        #[cfg(not(feature = "calls"))]
+        self.sharing_screen()
+    }
+
     /// Shares a screen or window (`None`: the system's own picker, or the main screen).
     pub fn share(&self, backend: &Arc<Backend>, source: Option<ShareSource>) {
         #[cfg(feature = "calls")]

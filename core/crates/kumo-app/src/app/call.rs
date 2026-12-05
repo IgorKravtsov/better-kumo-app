@@ -178,7 +178,32 @@ impl App {
         };
     }
 
+    /// A waiting share has its first picture: you present now and, as in the official app, see
+    /// what you present, with the others' pointers and drawings on it.
+    fn share_live(&mut self) -> Option<Task<Message>> {
+        let Screen::Main(m) = &mut self.screen else {
+            return None;
+        };
+        if !m.share_waiting {
+            return None;
+        }
+        if !self.backend.calls.sharing_screen() {
+            m.share_waiting = false;
+            return None;
+        }
+        if !self.backend.calls.screen_live() {
+            return None;
+        }
+        m.share_waiting = false;
+        let me = m.office.map.self_id.clone();
+        self.announce_presenting(true);
+        me.map(|me| self.update(crate::present::Msg::View(me).into()))
+    }
+
     pub(super) fn wants_video(&self) -> bool {
+        if matches!(&self.screen, Screen::Main(m) if m.share_waiting) {
+            return true;
+        }
         if matches!(&self.screen, Screen::Main(m) if m.broadcast.shown().is_some_and(|s| s.video_peer.is_some()))
         {
             return true;
@@ -361,6 +386,9 @@ impl App {
                 self.toast("Microphone", MIC_REFUSED);
             }
             Message::VideoTick => {
+                if let Some(task) = self.share_live() {
+                    return task;
+                }
                 self.update_videos();
                 self.update_presentation_frame();
                 self.update_broadcast_frame();
@@ -422,6 +450,9 @@ impl App {
             }
             Message::ToggleScreenShare => {
                 if self.backend.calls.sharing_screen() {
+                    if let Screen::Main(m) = &mut self.screen {
+                        m.share_waiting = false;
+                    }
                     self.backend.calls.set_screen_share(false);
                     self.announce_presenting(false);
                     if let Screen::Main(m) = &self.screen
@@ -440,16 +471,11 @@ impl App {
             Message::ShareScreen(source) => {
                 if let Screen::Main(m) = &mut self.screen {
                     m.share_picker = None;
+                    m.share_waiting = true;
                 }
+                // Presenting starts with the first picture (`share_live`): macOS first asks
+                // which screen or window, and until then there is nothing to show.
                 self.backend.calls.share(&self.backend, source);
-                self.announce_presenting(true);
-                // As in the official app, you see what you present, and the others' pointers
-                // and drawings on it.
-                if let Screen::Main(m) = &self.screen
-                    && let Some(me) = m.office.map.self_id.clone()
-                {
-                    return self.update(crate::present::Msg::View(me).into());
-                }
             }
             Message::CloseSharePicker => {
                 if let Screen::Main(m) = &mut self.screen {
