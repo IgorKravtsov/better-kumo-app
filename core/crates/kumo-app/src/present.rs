@@ -8,12 +8,12 @@ use std::time::Duration;
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use iced::Task;
-use iced::widget::image::Handle;
 use kumo_core::recording::{self, Recording};
 use kumo_core::space::pointer::{self, CursorThrottle, PointerStyle, Pointers};
 use kumo_core::ws::{ClientOp, Presenter};
 
 use crate::app::{App, Message, Screen};
+use crate::ui::screen_texture::ScreenFrame;
 
 /// A presentation is shown at most this wide (pixels of the frame kept).
 pub const PRESENTATION_WIDTH: u32 = 2560;
@@ -102,28 +102,18 @@ impl From<Msg> for Message {
     }
 }
 
-/// Frames kept under the newest one while it uploads.
-const EARLIER: usize = 2;
-
 impl Viewing {
-    /// Shows a new frame, keeping the last ones under it (of the same size only: another
-    /// size would be stretched to this one's place).
+    /// Shows a new frame (drawn from one texture it is written into: `screen_texture`).
     fn show(&mut self, w: u32, h: u32, px: Vec<u8>) {
-        match self.frame.take() {
-            Some((old, ow, oh)) if (ow, oh) == (w, h) => {
-                self.earlier.push(old);
-                if self.earlier.len() > EARLIER {
-                    self.earlier.remove(0);
-                }
-            }
-            _ => {
-                self.earlier.clear();
-                if std::env::var_os("DAILY_SFU_TRACE").is_some() {
-                    eprintln!("kumo: presentation frames {w}×{h}");
-                }
-            }
+        if self
+            .frame
+            .as_ref()
+            .is_none_or(|f| (f.width, f.height) != (w, h))
+            && std::env::var_os("DAILY_SFU_TRACE").is_some()
+        {
+            eprintln!("kumo: presentation frames {w}×{h}");
         }
-        self.frame = Some((Handle::from_rgba(w, h, px), w, h));
+        self.frame = Some(ScreenFrame::new(w, h, px));
     }
 }
 
@@ -132,11 +122,7 @@ impl Viewing {
 pub struct Viewing {
     /// The presenter's census key (`presenterId`).
     pub presenter: String,
-    pub frame: Option<(Handle, u32, u32)>,
-    /// The frames before it, oldest first, drawn under it: iced uploads a new picture in the
-    /// background and draws nothing for it until it is in, so without them each new frame of
-    /// a large screen flashed the window empty.
-    pub earlier: Vec<Handle>,
+    pub frame: Option<ScreenFrame>,
     /// Your pointer is shown to the others.
     pub pointer_on: bool,
     pub drawing: bool,
@@ -526,7 +512,6 @@ impl App {
                 p.viewing = Some(Viewing {
                     presenter: key,
                     frame: None,
-                    earlier: Vec::new(),
                     pointer_on: false,
                     drawing: false,
                     hover: None,
@@ -990,29 +975,6 @@ mod tests {
         // A smaller map later: still all on it.
         let tiny = place.frame(iced::Size::new(300.0, 200.0));
         assert!(tiny.x >= 0.0 && tiny.y >= 0.0 && tiny.width <= 300.0 && tiny.height <= 200.0);
-    }
-
-    #[test]
-    fn earlier_frames_stay_under_a_new_one_until_the_size_changes() {
-        let mut v = Viewing {
-            presenter: "anna".into(),
-            frame: None,
-            earlier: Vec::new(),
-            pointer_on: false,
-            drawing: false,
-            hover: None,
-        };
-        for _ in 0..4 {
-            v.show(2, 1, vec![0; 8]);
-        }
-        assert_eq!(v.earlier.len(), EARLIER, "the last two under the newest");
-        let newest = v.frame.as_ref().unwrap().0.id();
-        assert!(v.earlier.iter().all(|h| h.id() != newest));
-        v.show(4, 2, vec![0; 32]);
-        assert!(
-            v.earlier.is_empty(),
-            "another size is not stretched under it"
-        );
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub mod present;
 pub mod reactions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod relay_pane;
+pub mod screen_texture;
 pub mod settings;
 pub mod sidebar;
 pub mod sign_in;

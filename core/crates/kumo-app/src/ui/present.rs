@@ -90,16 +90,12 @@ pub fn chat_toggle<'a>(chat_open: bool) -> Element<'a, Message> {
 /// The picture with the pointers on it, or why there is none yet.
 fn screen<'a>(app: &'a App, m: &'a Main, v: &'a crate::present::Viewing) -> Element<'a, Message> {
     match &v.frame {
-        Some((handle, w, h)) => iced::widget::stack![
-            Canvas::new(Picture {
-                handle,
-                earlier: &v.earlier,
-                size: Size::new(*w as f32, *h as f32),
-            })
-            .width(Length::Fill)
-            .height(Length::Fill),
+        Some(f) => iced::widget::stack![
+            iced::widget::shader(crate::ui::screen_texture::Screen { frame: f.clone() })
+                .width(Length::Fill)
+                .height(Length::Fill),
             Canvas::new(Overlay {
-                size: Size::new(*w as f32, *h as f32),
+                size: Size::new(f.width as f32, f.height as f32),
                 pointers: &m.present.pointers,
                 presenter: &v.presenter,
                 me: m.office.map.self_id.as_deref(),
@@ -317,35 +313,6 @@ pub fn place_events(
 }
 
 /// The screen with the pointers on it. Mouse positions go out as fractions of the picture.
-/// The shared screen itself. The pointers and drawings are a canvas of their own over it
-/// ([`Overlay`]): iced draws a layer's images over its lines and shapes, which hid them.
-struct Picture<'a> {
-    handle: &'a iced::widget::image::Handle,
-    earlier: &'a [iced::widget::image::Handle],
-    size: Size,
-}
-
-impl canvas::Program<Message> for Picture<'_> {
-    type State = ();
-
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &Renderer,
-        _: &Theme,
-        bounds: Rectangle,
-        _: Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let r = fit(self.size, bounds.size());
-        // Oldest first: the newest picture that is in is the one on top.
-        for handle in self.earlier.iter().chain([self.handle]) {
-            frame.draw_image(r, canvas::Image::new(handle.clone()));
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
 /// Where a picture of `size` sits in `bounds` (fitted, centred).
 fn fit(size: Size, bounds: Size) -> Rectangle {
     let scale = (bounds.width / size.width).min(bounds.height / size.height);
