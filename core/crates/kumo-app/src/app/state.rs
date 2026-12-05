@@ -182,6 +182,8 @@ pub struct Toast {
 pub enum Section {
     Channels,
     Direct,
+    /// Group messages (more than one other person), after the direct ones.
+    Groups,
     /// Direct messages with people online now, inside `Direct`.
     Online,
     Offline,

@@ -64,17 +64,22 @@ pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
         .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q))
         .collect();
     channels.sort_by_key(|c| std::cmp::Reverse(c.last_message_at));
-    let (rooms, mut people): (Vec<&ChannelRow>, Vec<&ChannelRow>) = channels
+    let (rooms, rest): (Vec<&ChannelRow>, Vec<&ChannelRow>) = channels
         .into_iter()
         .partition(|c| c.category() == ChannelCategory::Channel);
+    let (mut groups, mut people): (Vec<&ChannelRow>, Vec<&ChannelRow>) = rest
+        .into_iter()
+        .partition(|c| c.category() == ChannelCategory::Group);
     let sort = app.settings.sidebar_sort;
-    match sort {
-        SidebarSort::Newest => {}
-        SidebarSort::Oldest => people.reverse(),
-        // Stable, so equal names keep the newest first.
-        SidebarSort::NameAz => people.sort_by_cached_key(|c| c.title.to_lowercase()),
-        SidebarSort::NameZa => {
-            people.sort_by_cached_key(|c| std::cmp::Reverse(c.title.to_lowercase()))
+    for rows in [&mut people, &mut groups] {
+        match sort {
+            SidebarSort::Newest => {}
+            SidebarSort::Oldest => rows.reverse(),
+            // Stable, so equal names keep the newest first.
+            SidebarSort::NameAz => rows.sort_by_cached_key(|c| c.title.to_lowercase()),
+            SidebarSort::NameZa => {
+                rows.sort_by_cached_key(|c| std::cmp::Reverse(c.title.to_lowercase()))
+            }
         }
     }
 
@@ -85,6 +90,7 @@ pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
         Section::Channels,
         "Channels".into(),
         Some(rooms.len()),
+        unread(&rooms),
     ));
     list = list.push(reveal(
         !shut.get(Section::Channels),
@@ -103,6 +109,7 @@ pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
                 Section::Direct,
                 "Direct messages".into(),
                 Some(people.len()),
+                unread(&people),
             ),
             sort_button(sort, m.sort_menu),
         ]
@@ -110,6 +117,20 @@ pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
     );
     list = list.push(reveal(m.sort_menu, sort_menu(sort)));
     list = list.push(reveal(!shut.get(Section::Direct), direct(app, m, people)));
+    if !groups.is_empty() {
+        list = list.push(Space::new().height(8));
+        list = list.push(group(
+            shut,
+            Section::Groups,
+            "Groups".into(),
+            Some(groups.len()),
+            unread(&groups),
+        ));
+        list = list.push(reveal(
+            !shut.get(Section::Groups),
+            group_list(app, m, groups),
+        ));
+    }
 
     column![
         header,
@@ -151,16 +172,21 @@ fn direct<'a>(app: &'a App, m: &'a Main, people: Vec<&'a ChannelRow>) -> Element
             .map_or(m.self_id.as_str(), |x| x.user_id.as_str());
         census.get(id).map(|p| p.availability.as_str())
     };
-    let header = |section, title: &str, count: usize| -> Element<'a, Message> {
+    let header = |section, title: &str, rows: &[&ChannelRow]| -> Element<'a, Message> {
         if known {
-            group(shut, section, format!("{title} · {count}"), None)
+            group(
+                shut,
+                section,
+                format!("{title} · {}", rows.len()),
+                None,
+                unread(rows),
+            )
         } else {
             Space::new().into()
         }
     };
-    let gone_count = gone.len();
     column![
-        header(Section::Online, "Online", here.len()),
+        header(Section::Online, "Online", &here),
         reveal(
             !known || !shut.get(Section::Online),
             column(
@@ -169,7 +195,7 @@ fn direct<'a>(app: &'a App, m: &'a Main, people: Vec<&'a ChannelRow>) -> Element
             )
             .spacing(1),
         ),
-        header(Section::Offline, "Offline", gone_count),
+        header(Section::Offline, "Offline", &gone),
         reveal(
             known && !shut.get(Section::Offline),
             column(
@@ -200,12 +226,45 @@ fn by_presence<'a>(
     })
 }
 
-/// A group's header with its chevron; `count` on the right when given.
+/// The unread messages in these conversations, and whether any mentions you.
+fn unread(rows: &[&ChannelRow]) -> (u64, bool) {
+    (
+        rows.iter().map(|c| c.unread).sum(),
+        rows.iter().any(|c| c.mentions > 0),
+    )
+}
+
+/// Group messages: those with someone online first, then the rest, faded.
+fn group_list<'a>(app: &'a App, m: &'a Main, rows: Vec<&'a ChannelRow>) -> Element<'a, Message> {
+    let known = m.office.connected;
+    let online: std::collections::HashSet<&str> = m
+        .office
+        .people
+        .values()
+        .filter(|p| !p.pending && !p.uid.is_empty())
+        .map(|p| p.uid.as_str())
+        .collect();
+    let (here, gone) = by_presence(rows, &m.self_id, |id| !known || online.contains(id));
+    column(
+        here.into_iter()
+            .map(|c| conversation(app, m, c, None, false))
+            .chain(
+                gone.into_iter()
+                    .map(|c| conversation(app, m, c, None, true)),
+            ),
+    )
+    .spacing(1)
+    .into()
+}
+
+/// A group's header with its chevron; `count` on the right when given, and a badge with the
+/// unread messages in it.
 fn group<'a>(
     shut: &SidebarCollapsed,
     section: Section,
     title: String,
     count: Option<usize>,
+    (unread, mentions): (u64, bool),
 ) -> Element<'a, Message> {
     let open = !shut.get(section);
     button(
@@ -226,6 +285,7 @@ fn group<'a>(
                 .width(Length::Fill),
         ]
         .push(count.map(|n| subtle(n.to_string())))
+        .push((unread > 0).then(|| badge(unread, mentions)))
         .spacing(6)
         .align_y(Alignment::Center),
     )

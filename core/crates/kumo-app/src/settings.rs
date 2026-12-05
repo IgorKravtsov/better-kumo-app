@@ -232,6 +232,7 @@ impl std::fmt::Display for SidebarSort {
 pub struct SidebarCollapsed {
     pub channels: bool,
     pub direct: bool,
+    pub groups: bool,
     /// Direct messages with people online now.
     pub online: bool,
     pub offline: bool,
@@ -252,6 +253,7 @@ impl SidebarCollapsed {
         match section {
             Section::Channels => &self.channels,
             Section::Direct => &self.direct,
+            Section::Groups => &self.groups,
             Section::Online => &self.online,
             Section::Offline => &self.offline,
         }
@@ -262,6 +264,7 @@ impl SidebarCollapsed {
         match section {
             Section::Channels => &mut self.channels,
             Section::Direct => &mut self.direct,
+            Section::Groups => &mut self.groups,
             Section::Online => &mut self.online,
             Section::Offline => &mut self.offline,
         }
