@@ -21,7 +21,7 @@ anyhow = "1.0.104"
 base64 = "0.22.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 iana-time-zone = "0.1.65"
-iced = { version = "0.14.0", features = ["image", "canvas", "advanced", "svg"] }
+iced = { version = "0.14.0", features = ["image-without-codecs", "canvas", "advanced", "svg"] }
 # Text that can be selected with the mouse and copied (chat messages).
 iced_selection = "0.5"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico"] }
