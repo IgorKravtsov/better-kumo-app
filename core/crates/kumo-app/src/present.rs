@@ -763,7 +763,16 @@ impl App {
                     .recording
                     .as_ref()
                     .is_some_and(|r| r.instance_id == instance_id);
-                if mine {
+                let known = p
+                    .recording
+                    .as_ref()
+                    .is_some_and(|r| r.recording_id.as_deref() == Some(recording_id.as_str()))
+                    || p.others_recording
+                        .iter()
+                        .any(|r| r.instance_id == instance_id);
+                if known {
+                    // Rejoining the call tells of the running recordings again.
+                } else if mine {
                     if let Some(r) = p.recording.as_mut() {
                         r.recording_id = Some(recording_id.clone());
                         r.since = Instant::now();

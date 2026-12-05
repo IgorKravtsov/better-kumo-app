@@ -535,7 +535,7 @@ impl<E: MediaEngine> CallTask<E> {
                         for id in &s.consumers_closed {
                             self.drop_consumer_by_id(id).await;
                         }
-                        if let Some(news) = crate::recording::parse(&s.data) {
+                        for news in crate::recording::parse_all(&s.data) {
                             let _ = self.events.send(CallEvent::Recording(news));
                         }
                         if let Some((peer_id, volume)) = s.active_speaker.clone() {

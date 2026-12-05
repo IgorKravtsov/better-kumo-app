@@ -34,6 +34,32 @@ pub enum RecordingEvent {
     },
 }
 
+/// A soup notification's recording news. Besides one recording's start or stop, joining a call
+/// with recordings already running gets them all at once, by instance id:
+/// `{"action": "start-cloud-recording", "<instanceId>": {recordingId, startedBy, layout, …}}`.
+pub fn parse_all(data: &Value) -> Vec<RecordingEvent> {
+    if let Some(news) = parse(data) {
+        return vec![news];
+    }
+    if data.get("action").and_then(Value::as_str) != Some(START_CLOUD_RECORDING) {
+        return Vec::new();
+    }
+    let Some(map) = data.as_object() else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter(|(_, v)| v.get("recordingId").is_some())
+        .filter_map(|(id, v)| {
+            let mut one = v.clone();
+            one["action"] = json!(START_CLOUD_RECORDING);
+            if one.get("instanceId").is_none() {
+                one["instanceId"] = json!(id);
+            }
+            parse(&one)
+        })
+        .collect()
+}
+
 /// A soup notification's recording news, if it is one.
 pub fn parse(data: &Value) -> Option<RecordingEvent> {
     let s = |k: &str| data.get(k).and_then(Value::as_str).map(String::from);
@@ -105,6 +131,19 @@ mod tests {
             Some(RecordingEvent::Error { message, .. }) if message == "nope"
         ));
         assert_eq!(parse(&json!({"action": "start-rtmp-streaming"})), None);
+        // Joining while one runs: the running ones by instance id.
+        let running = json!({"action": "start-cloud-recording",
+            "i2": {"recordingId": "rec-2", "startedBy": "s-vai",
+                   "layout": {"participants": {"video": ["s-vai", "s-amy"]}}}});
+        assert!(matches!(
+            parse_all(&running).as_slice(),
+            [RecordingEvent::Started { instance_id, started_by: Some(by), .. }]
+                if instance_id == "i2" && by == "s-vai"
+        ));
+        assert_eq!(
+            parse_all(&json!({"action": "start-cloud-recording"})),
+            vec![]
+        );
         assert_eq!(parse(&json!({"tracks": []})), None);
     }
 
