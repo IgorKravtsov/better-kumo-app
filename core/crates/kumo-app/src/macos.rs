@@ -181,6 +181,45 @@ pub fn hide_from_capture(hidden: bool) {
     }
 }
 
+/// Lets go of a window's Metal drawables before it closes: the closed window's CAMetalLayer
+/// is kept alive somewhere (two 20 MB drawables stayed per window closed to the tray), so its
+/// drawables are shrunk to a pixel, which drops the full-size ones. `ns_view` is the window's
+/// content view (its raw handle).
+pub fn release_drawables(ns_view: *mut std::ffi::c_void) {
+    fn shrink(layer: *mut AnyObject) {
+        if layer.is_null() {
+            return;
+        }
+        // SAFETY: CALayer and CAMetalLayer are QuartzCore's; `sublayers` is an NSArray of
+        // CALayer (or nil); `setDrawableSize:` takes a CGSize; on the main thread (iced's
+        // window `run`).
+        unsafe {
+            if let Some(metal) = objc2::runtime::AnyClass::get(c"CAMetalLayer") {
+                let is_metal: bool = msg_send![layer, isKindOfClass: metal];
+                if is_metal {
+                    let one = objc2_foundation::NSSize::new(1.0, 1.0);
+                    let _: () = msg_send![layer, setDrawableSize: one];
+                }
+            }
+            let subs: *mut AnyObject = msg_send![layer, sublayers];
+            if subs.is_null() {
+                return;
+            }
+            let count: usize = msg_send![subs, count];
+            for i in 0..count {
+                let sub: *mut AnyObject = msg_send![subs, objectAtIndex: i];
+                shrink(sub);
+            }
+        }
+    }
+    if ns_view.is_null() {
+        return;
+    }
+    // SAFETY: a live NSView from the window's handle; `layer` gives its CALayer or nil.
+    let layer: *mut AnyObject = unsafe { msg_send![ns_view.cast::<AnyObject>(), layer] };
+    shrink(layer);
+}
+
 /// Opens AppKit's open panel at once (no helper process): files of the Uniform Type
 /// Identifiers `types` (any if empty), several if `multiple`. Must run on the main thread.
 /// Resolves to what was chosen, empty if cancelled.

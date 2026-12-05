@@ -210,6 +210,17 @@ impl App {
                     // atlas, buffers, drawables: some 100 MB) the whole time in the tray. Kumo
                     // runs on without windows (`iced::daemon`); `show_window` opens it again.
                     self.window = None;
+                    #[cfg(target_os = "macos")]
+                    return window::run(id, |w| {
+                        use iced::window::raw_window_handle::RawWindowHandle;
+                        if let Ok(handle) = w.window_handle()
+                            && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
+                        {
+                            crate::macos::release_drawables(appkit.ns_view.as_ptr());
+                        }
+                    })
+                    .then(move |_| window::close(id));
+                    #[cfg(not(target_os = "macos"))]
                     return window::close(id);
                 }
                 return iced::exit();
