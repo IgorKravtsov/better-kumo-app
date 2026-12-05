@@ -1656,11 +1656,11 @@ impl<'a> FloorView<'a> {
             // Kumo knows a microphone is off only from its own call, so only people in it get
             // the dot: none means "on" or "unknown", never a guess.
             let muted = self.mic_off.contains(&a.id);
-            // A status message only once its name is clearly there.
+            // A status message wherever its name is drawn.
             let message = self
                 .people
                 .get(&a.id)
-                .filter(|_| alpha >= 0.5)
+                .filter(|_| alpha > 0.0)
                 .map_or("", |p| p.status_message.as_str());
             let plate = faded_name_plate(
                 frame,
@@ -1865,9 +1865,9 @@ pub fn plate_layout(
     };
     let name_w = (chars * font * 0.56 + pad).max(h).min(max_w);
     let fits = ((max_w - side) / (font * 0.56)).floor().max(0.0) as usize;
-    let status = (s >= 0.6)
-        .then(|| crate::status_note::short(status, fits))
-        .flatten();
+    // The status goes wherever its name does, in the name's size, so it is seen however far
+    // you zoom out (and with names kept readable far out, it stays readable too).
+    let status = crate::status_note::short(status, fits);
     let (w, h) = match &status {
         Some(line) => (
             name_w
@@ -2633,11 +2633,12 @@ mod tests {
                 .status
                 .is_none()
         );
-        assert!(
+        assert_eq!(
             plate_layout("Ann", "lunch", at, d * 0.3, &look, false)
                 .status
-                .is_none(),
-            "too small to read when zoomed out"
+                .as_deref(),
+            Some("lunch"),
+            "still there when zoomed far out"
         );
     }
 

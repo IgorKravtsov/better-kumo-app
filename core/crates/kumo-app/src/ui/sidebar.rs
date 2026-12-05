@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
-use iced::widget::{Space, button, column, container, row, scrollable, svg, text, text_input};
+use iced::widget::{
+    Space, button, column, container, pick_list, row, scrollable, svg, text, text_input,
+};
 use iced::{Alignment, Color, Element, Length, Radians};
 use kumo_core::chat::{ChannelCategory, ChannelRow};
 use kumo_core::space::Person;
@@ -11,7 +13,7 @@ use kumo_core::ws::Availability;
 
 use crate::app::{Anchor, App, Main, Message, Section};
 use crate::icons::{Icon, icon};
-use crate::settings::SidebarCollapsed;
+use crate::settings::{SidebarCollapsed, SidebarSort};
 use crate::theme;
 use crate::ui::motion::{fade, reveal};
 use crate::ui::widgets::{avatar, avatar_with_status, badge, dot, hline, muted, subtle, tip};
@@ -67,10 +69,15 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let (rooms, mut people): (Vec<&ChannelRow>, Vec<&ChannelRow>) = channels
         .into_iter()
         .partition(|c| c.category() == ChannelCategory::Channel);
-    let by_name = app.settings.sidebar_by_name;
-    if by_name {
+    let sort = app.settings.sidebar_sort;
+    match sort {
+        SidebarSort::Newest => {}
+        SidebarSort::Oldest => people.reverse(),
         // Stable, so equal names keep the newest first.
-        people.sort_by_cached_key(|c| c.title.to_lowercase());
+        SidebarSort::NameAz => people.sort_by_cached_key(|c| c.title.to_lowercase()),
+        SidebarSort::NameZa => {
+            people.sort_by_cached_key(|c| std::cmp::Reverse(c.title.to_lowercase()))
+        }
     }
 
     let shut = &app.settings.sidebar_collapsed;
@@ -99,7 +106,7 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 "Direct messages".into(),
                 Some(people.len()),
             ),
-            sort_button(by_name),
+            sort_picker(sort),
         ]
         .align_y(Alignment::Center),
     );
@@ -230,22 +237,23 @@ fn group<'a>(
     .into()
 }
 
-/// Switches direct messages between newest first ("Recent") and by name ("A–Z").
-fn sort_button<'a>(by_name: bool) -> Element<'a, Message> {
-    let (label, tip_text) = if by_name {
-        ("A–Z", "Sorted by name: click to sort by the newest message")
-    } else {
-        (
-            "Recent",
-            "Sorted by the newest message: click to sort by name",
-        )
-    };
+/// The order of direct messages: a sort icon and a list (newest or oldest first, by name either
+/// way).
+fn sort_picker<'a>(sort: SidebarSort) -> Element<'a, Message> {
+    let list = pick_list(SidebarSort::ALL, Some(sort), Message::SortSidebar)
+        .text_size(theme::TEXT_XS)
+        .padding([3, 6]);
     tip(
-        button(subtle(label))
-            .padding([5, 6])
-            .style(theme::ghost)
-            .on_press(Message::ToggleSidebarSort),
-        tip_text,
+        row![
+            svg(Icon::ArrowDownUp.handle())
+                .width(13)
+                .height(13)
+                .style(theme::icon_color(theme::t().subtle)),
+            list,
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+        "Sort direct messages",
         iced::widget::tooltip::Position::Bottom,
     )
 }

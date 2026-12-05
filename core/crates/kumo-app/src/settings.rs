@@ -132,8 +132,8 @@ pub struct Settings {
     pub recent_reactions: Vec<String>,
     /// The sidebar's groups you closed.
     pub sidebar_collapsed: SidebarCollapsed,
-    /// Direct messages by name (A–Z) rather than by their newest message.
-    pub sidebar_by_name: bool,
+    /// How the sidebar orders direct messages.
+    pub sidebar_sort: SidebarSort,
 }
 
 impl Default for Settings {
@@ -182,9 +182,34 @@ impl Default for Settings {
             thread_width: crate::chat_state::DEFAULT_WIDTH,
             recent_reactions: Vec::new(),
             sidebar_collapsed: SidebarCollapsed::default(),
-            sidebar_by_name: false,
+            sidebar_sort: SidebarSort::default(),
             avatar: crate::look::AvatarLook::official(),
         }
+    }
+}
+
+/// The order of the sidebar's direct messages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SidebarSort {
+    #[default]
+    Newest,
+    Oldest,
+    NameAz,
+    NameZa,
+}
+
+impl SidebarSort {
+    pub const ALL: [SidebarSort; 4] = [Self::Newest, Self::Oldest, Self::NameAz, Self::NameZa];
+}
+
+impl std::fmt::Display for SidebarSort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Newest => "Newest first",
+            Self::Oldest => "Oldest first",
+            Self::NameAz => "Name A–Z",
+            Self::NameZa => "Name Z–A",
+        })
     }
 }
 

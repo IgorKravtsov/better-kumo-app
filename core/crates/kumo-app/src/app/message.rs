@@ -154,8 +154,8 @@ pub enum Message {
     ToggleStatus(Anchor),
     TogglePeople,
     ToggleSection(Section),
-    /// Direct messages by name or by their newest message.
-    ToggleSidebarSort,
+    /// The order of the sidebar's direct messages.
+    SortSidebar(crate::settings::SidebarSort),
     SetStatus(Availability),
     StatusNote(String),
     /// Enter in the status menu's message: saves it with the current status.

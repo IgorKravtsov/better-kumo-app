@@ -24,8 +24,8 @@ impl App {
                 self.settings.sidebar_collapsed.toggle(section);
                 self.settings.save(&backend.data_dir);
             }
-            Message::ToggleSidebarSort => {
-                self.settings.sidebar_by_name = !self.settings.sidebar_by_name;
+            Message::SortSidebar(sort) => {
+                self.settings.sidebar_sort = sort;
                 self.settings.save(&backend.data_dir);
             }
             Message::ToggleStatus(anchor) => {
