@@ -15,7 +15,7 @@ use super::store::{
 };
 use super::transport::{ChatLink, ChatTransport};
 use crate::error::{CoreError, Result};
-use crate::http::now_ms;
+use crate::platform::now_ms;
 use crate::sendbird::{DeletedItem, FileUpload, MessageQuery, SbEvent, SbMessage};
 
 const PAGE: u32 = 50;
@@ -610,7 +610,10 @@ impl ChatEngine {
         let is_file = row.as_ref().is_some_and(|m| m.kind == "FILE");
         match link.delete_message(channel_url, message_id, is_file).await {
             Ok(()) => {}
-            Err(CoreError::Sendbird { code: 400920, .. }) => {
+            Err(CoreError::Sendbird {
+                code: sendbird_chat::code::MESSAGE_HAS_REPLY,
+                ..
+            }) => {
                 let updated = self
                     .inner
                     .live_link()?

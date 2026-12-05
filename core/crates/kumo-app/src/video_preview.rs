@@ -211,7 +211,7 @@ pub enum Miss {
 enum Source<'a> {
     Bytes(&'a [u8]),
     Http {
-        http: &'a kumo_core::http::HttpClient,
+        http: &'a reqwest::Client,
         url: &'a str,
     },
 }
@@ -279,10 +279,7 @@ fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
 /// The first key frame of the video at `url`, read in pieces when the server takes Range
 /// requests (the head, `moov`, the frame: a few MB of any size of file), otherwise whole when
 /// it is at most [`MAX_WHOLE_BYTES`].
-pub async fn fetch_key_frame(
-    http: &kumo_core::http::HttpClient,
-    url: &str,
-) -> Result<KeyFrame, Miss> {
+pub async fn fetch_key_frame(http: &reqwest::Client, url: &str) -> Result<KeyFrame, Miss> {
     let now = |e: reqwest::Error| Miss::Now(e.to_string());
     let res = http
         .get(url)
@@ -929,7 +926,7 @@ mod tests {
     fn a_server_with_ranges_sends_a_few_pieces() {
         let file = far_moov();
         let (url, sent) = serve(file.clone(), true);
-        let http = kumo_core::http::HttpClient::new();
+        let http = reqwest::Client::new();
         let frame = run(fetch_key_frame(&http, &url)).unwrap();
         assert_eq!(frame.decode().unwrap().0.dimensions(), (64, 48));
         let total: u64 = sent.try_iter().sum();
@@ -939,7 +936,7 @@ mod tests {
     #[test]
     fn without_ranges_only_small_files_are_read() {
         let (url, _) = serve(far_moov(), false);
-        let http = kumo_core::http::HttpClient::new();
+        let http = reqwest::Client::new();
         let frame = run(fetch_key_frame(&http, &url)).unwrap();
         assert_eq!(frame.decode().unwrap().0.dimensions(), (64, 48));
         let big = bx(b"free", &vec![0; MAX_WHOLE_BYTES + 1]);
@@ -952,7 +949,7 @@ mod tests {
 
     #[test]
     fn odd_range_answers_are_tried_again_later() {
-        let http = kumo_core::http::HttpClient::new();
+        let http = reqwest::Client::new();
         for mode in [Ranges::Shifted, Ranges::NoTotal, Ranges::Short] {
             let (url, _) = serve_as(far_moov(), mode);
             assert!(

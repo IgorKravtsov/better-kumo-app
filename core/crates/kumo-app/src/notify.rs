@@ -7,7 +7,7 @@ pub fn show(title: &str, body: &str) {
         #[cfg(target_os = "macos")]
         as_this_app();
         let mut n = notify_rust::Notification::new();
-        n.summary(&title).body(&body).appname("Kumo");
+        n.summary(&title).body(&body).appname(crate::APP_NAME);
         let _ = n.show();
     });
 }
@@ -32,7 +32,7 @@ pub fn show_conversation(title: &str, body: &str, channel_url: &str) {
         #[cfg(target_os = "macos")]
         as_this_app();
         let mut n = notify_rust::Notification::new();
-        n.summary(&title).body(&body).appname("Kumo");
+        n.summary(&title).body(&body).appname(crate::APP_NAME);
         #[cfg(all(unix, not(target_os = "macos")))]
         n.action("default", "Open");
         if let Ok(handle) = n.show() {

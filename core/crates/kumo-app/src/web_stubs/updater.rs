@@ -44,7 +44,7 @@ pub enum UpdateState {
     Failed(String),
 }
 
-pub async fn latest_version(_: kumo_core::http::HttpClient) -> Result<String, String> {
+pub async fn latest_version(_: reqwest::Client) -> Result<String, String> {
     Err("the browser build updates with the page".into())
 }
 
@@ -52,11 +52,7 @@ pub fn is_newer(_: &str, _: &str) -> bool {
     false
 }
 
-pub async fn install(
-    _: kumo_core::http::HttpClient,
-    _: String,
-    _: impl Fn(u8),
-) -> Result<(), String> {
+pub async fn install(_: reqwest::Client, _: String, _: impl Fn(u8)) -> Result<(), String> {
     Err("the browser build updates with the page".into())
 }
 

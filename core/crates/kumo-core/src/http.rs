@@ -3,8 +3,6 @@ use std::time::Duration;
 
 use crate::error::{CoreError, Result};
 
-pub type HttpClient = reqwest::Client;
-
 pub const USER_AGENT: &str = concat!("kumowatch/", env!("CARGO_PKG_VERSION"));
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,8 +35,6 @@ pub fn build_http_client() -> Result<reqwest::Client> {
         .build()
         .map_err(|e| CoreError::Network(e.to_string()))
 }
-
-pub use crate::platform::now_ms;
 
 /// Reads a response body of at most `limit` bytes; `Ok(None)` when it is longer. Natively it
 /// stops reading at the limit; `fetch` in the browser reads the whole body first.

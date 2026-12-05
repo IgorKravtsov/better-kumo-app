@@ -177,7 +177,7 @@ pub struct OfficeMirror {
 
 impl OfficeMirror {
     pub fn observe(&self, frame: &str) -> Observed {
-        self.observe_at(frame, kumo_core::http::now_ms() as i64)
+        self.observe_at(frame, kumo_core::platform::now_ms() as i64)
     }
 
     pub fn observe_at(&self, frame: &str, at: i64) -> Observed {

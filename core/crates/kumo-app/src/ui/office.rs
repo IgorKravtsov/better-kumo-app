@@ -3,7 +3,6 @@
 //! drawn in T3 Code's style, and a people panel that slides in from the right.
 
 use std::collections::BTreeMap;
-use web_time::Instant;
 
 use iced::widget::{
     Canvas, Space, button, column, container, float, mouse_area, opaque, row, scrollable, stack,
@@ -22,9 +21,58 @@ use crate::app::{
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
 use crate::ui::map::{FloorView, Layer, MapEvent};
-use crate::ui::minimap::{self, MiniMap};
 use crate::ui::sidebar::{search_field, status_menu};
 use crate::ui::widgets::{avatar_with_status, badge, clock, dot, label, muted, subtle, tip, vline};
+
+/// The official app's status banner (`SpacePage`, 2026-12-02): a 60 px bar across the top
+/// while you are away or focusing, "You've been away since 3:45" with "Return to available".
+pub fn status_banner(m: &Main) -> Element<'_, Message> {
+    let Some(b) = m.status_banner else {
+        return Space::new().into();
+    };
+    let fg = if b.away { theme::INK } else { Color::WHITE };
+    let word = if b.away { "away" } else { "focusing" };
+    let mut line = row![
+        text("You\u{2019}ve been ").size(theme::TEXT),
+        text(word).size(theme::TEXT).font(theme::SEMIBOLD),
+    ]
+    .align_y(Alignment::Center);
+    if let Some(since) = b.since.filter(|ms| *ms > 0) {
+        line = line
+            .push(text(" since ").size(theme::TEXT))
+            .push(text(clock(since)).size(theme::TEXT).font(theme::SEMIBOLD));
+    }
+    let back = tip(
+        button(
+            text("Return to available")
+                .size(theme::TEXT)
+                .font(theme::MEDIUM),
+        )
+        .padding([7, 14])
+        .style(theme::banner_button)
+        .on_press(Message::QuickStatus {
+            availability: kumo_core::ws::Availability::Available,
+            note: false,
+        }),
+        "Set status to available (3)",
+        tooltip::Position::Bottom,
+    );
+    container(
+        row![
+            icon(if b.away { Icon::Coffee } else { Icon::VolumeX }, 20.0, fg),
+            line.width(Length::Fill),
+            back,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(60)
+    .padding([8, 24])
+    .align_y(alignment::Vertical::Center)
+    .style(theme::status_banner(b.away))
+    .into()
+}
 
 /// Narrower maps get an icon-only dock.
 const COMPACT_BELOW: f32 = 860.0;
@@ -49,7 +97,7 @@ fn dock_extras(compact: bool, width: f32) -> usize {
 }
 
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let t = anim::progress(&m.people_panel, Instant::now());
+    let t = anim::progress(&m.people_panel, crate::frame_clock::now());
     let map =
         iced::widget::responsive(move |size| map_view(app, m, size.width < COMPACT_BELOW, size));
     let mut body = row![map].height(Length::Fill);
@@ -132,24 +180,6 @@ pub(super) fn mic_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> 
         hint.is_none().then_some(Message::ToggleMic),
         false,
         hint,
-        compact,
-    )
-}
-
-/// The web client's "Sound" (`deafenSelf`): you hear nobody while it is off.
-pub(super) fn sound_item<'a>(m: &'a Main, compact: bool) -> Element<'a, Message> {
-    let off = m.office.map.me().is_some_and(|a| a.deafened);
-    dock_item(
-        if off { Icon::VolumeX } else { Icon::VolumeTwo },
-        "Sound",
-        if off { t().destructive } else { t().foreground },
-        m.office.map.me().map(|_| Message::ToggleSound),
-        false,
-        Some(if off {
-            "Turn sounds back on"
-        } else {
-            "Turn sounds off: hear nobody"
-        }),
         compact,
     )
 }
@@ -318,91 +348,151 @@ fn gallery_item<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Mes
     )
 }
 
-/// Everyone in the call as tiles: their video, or their photo, with name and mic. Pinned
-/// people come first and larger, as in the official app.
 fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let in_call = app.call.tiles.iter().filter(|t| t.in_call);
-    let ordered = m.present.order(in_call, |t| t.key.as_str());
-    let tiles = ordered.into_iter().map(|tile| {
-        let pinned = m.present.is_pinned(&tile.key);
-        let (w, h) = if pinned {
-            (416.0, 312.0)
-        } else {
-            (200.0, 150.0)
-        };
-        let picture: Element<_> = match m.videos.get(&tile.key) {
-            Some(video) => iced::widget::image(video.clone())
-                .width(w)
-                .height(h)
-                .content_fit(iced::ContentFit::Cover)
-                .border_radius(8)
-                .into(),
-            None => container(crate::ui::widgets::avatar(
-                &app.images,
-                &tile.avatar,
-                &tile.name,
-                72.0,
-            ))
-            .center_x(w)
-            .center_y(h)
-            .into(),
-        };
-        let mic = icon(
-            if tile.mic_on { Icon::Mic } else { Icon::MicOff },
-            14.0,
-            if tile.mic_on {
-                t().foreground
-            } else {
-                t().destructive
-            },
+    iced::widget::responsive(move |size| {
+        let in_call = app.call.tiles.iter().filter(|t| t.in_call);
+        let ordered = m.present.order(in_call, |t| t.key.as_str());
+        let (pinned, rest): (Vec<_>, Vec<_>) = ordered
+            .into_iter()
+            .partition(|t| m.present.is_pinned(&t.key));
+        let area = iced::Size::new(
+            (size.width - 2.0 * GALLERY_PAD).max(0.0),
+            (size.height - GALLERY_TOP - GALLERY_BOTTOM).max(0.0),
         );
-        let pin = crate::ui::widgets::icon_button(
-            if pinned { Icon::PinOff } else { Icon::Pin },
-            Some(crate::present::Msg::TogglePin(tile.key.clone()).into()),
-            if pinned { "Unpin" } else { "Pin" },
-        );
-        let mut name = row![
-            mic,
-            text(&tile.name)
-                .size(theme::TEXT_SM)
-                .wrapping(text::Wrapping::None)
-                .width(Length::Fill)
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        if tile.has_screen && !tile.is_local {
-            name = name.push(crate::ui::widgets::icon_button(
-                Icon::Presentation,
-                Some(crate::present::Msg::View(tile.key.clone()).into()),
-                "View their screen",
-            ));
+        let (big, small) = match (pinned.is_empty(), rest.is_empty()) {
+            (false, false) => (
+                iced::Size::new(area.width, area.height * 0.7),
+                iced::Size::new(area.width, area.height * 0.3 - GALLERY_GAP),
+            ),
+            (false, true) => (area, iced::Size::ZERO),
+            _ => (iced::Size::ZERO, area),
+        };
+        let mut body = column![].spacing(GALLERY_GAP).align_x(Alignment::Center);
+        for (group, room) in [(pinned, big), (rest, small)] {
+            if group.is_empty() {
+                continue;
+            }
+            let (cols, tile) = gallery_fit(group.len(), room);
+            let rows = group.chunks(cols).map(|line| {
+                iced::widget::row(line.iter().map(|t| gallery_tile(app, m, t, tile)))
+                    .spacing(GALLERY_GAP)
+                    .into()
+            });
+            body = body.push(column(rows).spacing(GALLERY_GAP).align_x(Alignment::Center));
         }
-        let name = name.push(pin);
-        let speaking = tile.speaking;
-        container(column![picture, name].spacing(6).width(w))
-            .padding(6)
-            .style(move |_: &iced::Theme| container::Style {
-                background: Some(t().card.into()),
-                border: iced::Border {
-                    color: if speaking {
-                        Color::from_rgb(0.18, 0.75, 0.38)
-                    } else {
-                        t().border
-                    },
-                    width: if speaking { 2.0 } else { 1.0 },
-                    radius: 12.0.into(),
+        opaque(
+            container(body)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: GALLERY_TOP,
+                    bottom: GALLERY_BOTTOM,
+                    left: GALLERY_PAD,
+                    right: GALLERY_PAD,
+                })
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(theme::map_bg),
+        )
+    })
+    .into()
+}
+
+/// Room for the controls and prompts above and the dock below.
+const GALLERY_TOP: f32 = 64.0;
+const GALLERY_BOTTOM: f32 = 96.0;
+const GALLERY_PAD: f32 = 24.0;
+const GALLERY_GAP: f32 = 10.0;
+const TILE_CHROME: iced::Size = iced::Size::new(12.0, 12.0 + 6.0 + 24.0);
+
+fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
+    let mut best = (1, iced::Size::ZERO);
+    for cols in 1..=n.max(1) {
+        let rows = n.div_ceil(cols);
+        let w = (room.width - GALLERY_GAP * (cols - 1) as f32) / cols as f32 - TILE_CHROME.width;
+        let h = (room.height - GALLERY_GAP * (rows - 1) as f32) / rows as f32 - TILE_CHROME.height;
+        let w = w.min(h * 4.0 / 3.0).max(0.0);
+        if w > best.1.width {
+            best = (cols, iced::Size::new(w, w * 3.0 / 4.0));
+        }
+    }
+    best
+}
+
+fn gallery_tile<'a>(
+    app: &'a App,
+    m: &'a Main,
+    tile: &'a kumo_core::call::CallTile,
+    size: iced::Size,
+) -> Element<'a, Message> {
+    let (w, h) = (size.width, size.height);
+    let pinned = m.present.is_pinned(&tile.key);
+    let picture: Element<_> = match m.videos.get(&tile.key) {
+        Some(video) => iced::widget::image(video.clone())
+            .width(w)
+            .height(h)
+            .content_fit(iced::ContentFit::Cover)
+            .border_radius(8)
+            .into(),
+        None => container(crate::ui::widgets::avatar(
+            &app.images,
+            &tile.avatar,
+            &tile.name,
+            (h * 0.4).clamp(32.0, 160.0),
+        ))
+        .center_x(w)
+        .center_y(h)
+        .into(),
+    };
+    let mic = icon(
+        if tile.mic_on { Icon::Mic } else { Icon::MicOff },
+        14.0,
+        if tile.mic_on {
+            t().foreground
+        } else {
+            t().destructive
+        },
+    );
+    let pin = crate::ui::widgets::icon_button(
+        if pinned { Icon::PinOff } else { Icon::Pin },
+        Some(crate::present::Msg::TogglePin(tile.key.clone()).into()),
+        if pinned { "Unpin" } else { "Pin" },
+    );
+    let mut name = row![
+        mic,
+        text(&tile.name)
+            .size(theme::TEXT_SM)
+            .wrapping(text::Wrapping::None)
+            .width(Length::Fill)
+    ]
+    .spacing(6)
+    .height(24)
+    .align_y(Alignment::Center);
+    if tile.has_screen && !tile.is_local {
+        name = name.push(crate::ui::widgets::icon_button(
+            Icon::Presentation,
+            Some(crate::present::Msg::View(tile.key.clone()).into()),
+            "View their screen",
+        ));
+    }
+    let name = name.push(pin);
+    let speaking = tile.speaking;
+    container(column![picture, name].spacing(6).width(w))
+        .padding(6)
+        .style(move |_: &iced::Theme| container::Style {
+            background: Some(t().card.into()),
+            border: iced::Border {
+                color: if speaking {
+                    Color::from_rgb(0.18, 0.75, 0.38)
+                } else {
+                    t().border
                 },
-                ..container::Style::default()
-            })
-            .into()
-    });
-    let grid = iced::widget::row(tiles).spacing(10).wrap();
-    opaque(
-        container(scrollable(grid).spacing(4))
-            .padding(12)
-            .max_width(4.0 * (200.0 + 22.0) + 24.0)
-            .style(theme::popover(1.0)),
-    )
+                width: if speaking { 2.0 } else { 1.0 },
+                radius: 12.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn present_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
@@ -512,17 +602,19 @@ fn map_view<'a>(
         ]
         .into();
     }
+    m.map_view.set(view_size);
     let role = m.office.my_role();
     let host = kumo_core::admin::is_admin(role) || role == Some("floorManager");
-    let can_build = kumo_core::space::build::can_build(role);
+    let can_customize = kumo_core::space::build::can_customize(role);
     let layer = |layer: Layer| -> Element<'a, MapEvent> {
-        Canvas::new(FloorView {
+        let view = FloorView {
             map,
             images: &app.images,
             videos: &m.videos,
             speaking: &app.speaking,
             people: &m.office.people,
             mic_off: &app.mic_off,
+            presenting: &app.presenting,
             camera: m.camera,
             floor_cache: &m.floor_cache,
             overhead_cache: &m.overhead_cache,
@@ -531,8 +623,10 @@ fn map_view<'a>(
             show_names: app.settings.show_names,
             show_rooms: app.settings.show_rooms,
             walk_target: m.walk_target.map(|(p, at)| (p, at.elapsed().as_secs_f32())),
+            sips: &m.sips,
             double_click_to_walk: app.settings.double_click_to_walk,
             layer,
+            animate: app.focused(),
             host,
             build: m.build.on.then(|| crate::ui::map::BuildView {
                 tab: m.build.tab,
@@ -541,11 +635,18 @@ fn map_view<'a>(
                 tool: m.build.tool.is_some(),
                 wall_tool: matches!(m.build.tool, Some(crate::build::Tool::Wall { .. })),
                 ghost: m.build.ghost(),
+                locked: crate::build::locked_rooms(m),
             }),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        };
+        // The labels are drawn person by person, the one in front over the one behind.
+        if layer == Layer::Labels {
+            crate::ui::layered::Layered::new(view).into()
+        } else {
+            Canvas::new(view)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
     };
     let canvas = stack![
         layer(Layer::Floor),
@@ -621,14 +722,15 @@ fn map_view<'a>(
             !zone.open,
         )));
     }
-    if can_build {
+    // Every member, as in the official app; what they may change is `build::Editing`'s.
+    if can_customize {
         controls = controls.push(card(view_button(
-            Icon::Hammer,
+            Icon::Armchair,
             Some(Message::Build(crate::build::Msg::Toggle)),
             if m.build.on {
-                "Leave build mode (E)"
+                "Done customizing (E)"
             } else {
-                "Build mode (E)"
+                "Customize Floor layout (E)"
             },
             m.build.on,
         )));
@@ -654,9 +756,9 @@ fn map_view<'a>(
             Icon::Map,
             Some(Message::ToggleMiniMap),
             if app.settings.show_minimap {
-                "Hide the mini-map (M)"
+                "Hide the map (M)"
             } else {
-                "Show the mini-map (M)"
+                "Map (M)"
             },
             app.settings.show_minimap,
         )))
@@ -766,7 +868,6 @@ fn map_view<'a>(
         row![
             camera_item(app, compact),
             mic_item(app, compact),
-            sound_item(m, compact),
             status_item,
             dock_item(
                 Icon::Smile,
@@ -808,13 +909,32 @@ fn map_view<'a>(
         .spacing(2),
     );
 
-    let mut layers: Vec<Element<_>> = vec![
-        container(Element::from(canvas).map(Message::Map))
+    let mut floor_layers = stack![];
+    if let (Some(picture), Some(floor)) = (&app.backdrop, map.current_floor()) {
+        floor_layers = floor_layers.push(
+            Canvas::new(crate::backdrop::Layer {
+                picture,
+                camera: m.camera,
+                floor: iced::Size::new(floor.width as f32, floor.height as f32),
+                parallax: app.settings.backdrop.parallax,
+            })
             .width(Length::Fill)
-            .height(Length::Fill)
-            .clip(true)
-            .style(theme::map_bg)
-            .into(),
+            .height(Length::Fill),
+        );
+    }
+    floor_layers = floor_layers.push(Element::from(canvas).map(Message::Map));
+    let gallery_on = m.gallery && app.call.phase == kumo_core::call::CallPhase::Joined;
+    let mut layers: Vec<Element<_>> = vec![
+        if gallery_on {
+            gallery(app, m)
+        } else {
+            container(floor_layers)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .clip(true)
+                .style(theme::map_backdrop)
+                .into()
+        },
         container(top_left)
             .width(Length::Fill)
             .padding(12)
@@ -841,28 +961,32 @@ fn map_view<'a>(
             .into(),
         chat_button(m),
     ];
-    if app.settings.show_minimap {
-        let mini = Canvas::new(MiniMap {
-            map,
-            positions: &m.positions,
-            camera: m.camera,
-            view: view_size,
-        })
-        .width(minimap::WIDTH)
-        .height(minimap::height(map));
-        layers.push(
-            container(card(mini))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                // Above the dock, which it would cover on all but very wide maps.
-                .padding(Padding {
-                    bottom: 14.0 + dock_height(compact) + 8.0,
-                    ..Padding::new(14.0)
-                })
-                .align_x(alignment::Horizontal::Right)
-                .align_y(alignment::Vertical::Bottom)
-                .into(),
+    if !gallery_on && let Some(card) = map_person_card(app, m, view_size) {
+        layers.push(card);
+    }
+    if app.settings.show_minimap && !gallery_on {
+        // Beside the view controls, as the official app's window is, and clear of the dock.
+        let (top, right) = (12.0, 60.0);
+        let bottom = 14.0 + dock_height(compact) + 8.0;
+        let room = iced::Size::new(
+            view_size.width - right - 12.0,
+            view_size.height - top - bottom,
         );
+        if let Some(window) = crate::ui::floor_map::window(app, m, room) {
+            layers.push(
+                container(opaque(window))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(Padding {
+                        top,
+                        right,
+                        bottom,
+                        left: 12.0,
+                    })
+                    .align_x(alignment::Horizontal::Right)
+                    .into(),
+            );
+        }
     }
     if m.build.on {
         layers.push(
@@ -892,40 +1016,29 @@ fn map_view<'a>(
                 .into(),
         );
     }
-    if m.gallery && app.call.phase == kumo_core::call::CallPhase::Joined {
+    if let Some(card) = crate::ui::build::sound_settings(m) {
+        // A modal: a click beside it cancels.
         layers.push(
-            container(gallery(app, m))
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                .on_press(Message::Build(crate::build::Msg::CloseSound))
+                .into(),
+        );
+        layers.push(
+            container(card)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .padding(Padding {
-                    // Below the prompts (knocks, follow requests, calendar reminders) at the top.
-                    top: 64.0f32.max(20.0 + m.prompts.len() as f32 * 56.0),
-                    bottom: 96.0,
-                    left: 24.0,
-                    right: 24.0,
-                })
                 .center_x(Length::Fill)
+                .center_y(Length::Fill)
                 .into(),
         );
     }
-    if let Some(screen) = crate::ui::present::presentation(app, m) {
-        layers.push(
-            container(screen)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(Padding {
-                    top: 64.0,
-                    bottom: 96.0,
-                    left: 24.0,
-                    right: 24.0,
-                })
-                .into(),
-        );
+    if let Some(screen) = crate::ui::present::presentation(app, m, view_size) {
+        layers.push(screen);
     }
     if let Some(window) = crate::ui::broadcast::window(app, m, view_size) {
         layers.push(window);
     }
-    if let Some(chip) = crate::ui::present::recording_chip(m) {
+    if let Some(chip) = crate::ui::present::recording_chip(app, m) {
         layers.push(
             container(chip)
                 .width(Length::Fill)
@@ -987,7 +1100,7 @@ fn map_view<'a>(
     if reactions_open {
         layers.push(above_dock(opaque(crate::ui::reactions::menu(m))));
     }
-    let status_t = anim::progress(&m.status_menu, Instant::now());
+    let status_t = anim::progress(&m.status_menu, crate::frame_clock::now());
     if status_t > 0.001 && m.status_anchor == Anchor::Dock {
         let menu = float(opaque(status_menu(m, status_t)))
             .translate(move |_, _| Vector::new(0.0, (1.0 - status_t) * 6.0));
@@ -1223,7 +1336,7 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                     .any(|t| t.key == p.key && t.in_call && t.mic_on);
                 let mute = (mic_on && kumo_core::admin::can_mute_others(m.office.my_role()))
                     .then(|| Message::MuteParticipant(p.key.clone()));
-                list = list.push(person_card(m, p, viewer.as_deref(), mute));
+                list = list.push(person_card(m, p, viewer.as_deref(), mute, true));
             }
         }
     }
@@ -1383,7 +1496,15 @@ fn person_card<'a>(
     p: &'a Person,
     viewer: Option<&str>,
     mute: Option<Message>,
+    framed: bool,
 ) -> Element<'a, Message> {
+    let frame = move |t: &iced::Theme| {
+        if framed {
+            theme::card(t)
+        } else {
+            container::Style::default()
+        }
+    };
     let job = m
         .office
         .profiles
@@ -1414,9 +1535,9 @@ fn person_card<'a>(
             col = col.push(c);
         }
         return container(col)
-            .padding(10)
+            .padding(if framed { 10 } else { 0 })
             .width(Length::Fill)
-            .style(theme::card)
+            .style(frame)
             .into();
     }
     let map = &m.office.map;
@@ -1424,8 +1545,11 @@ fn person_card<'a>(
     let i_follow = map.me().and_then(|a| a.following.as_deref()) == Some(p.key.as_str());
     let follows_me =
         me.is_some() && map.avatars.get(&p.key).and_then(|a| a.following.as_deref()) == me;
-    // The web client follows only people on your Floor.
-    let same_floor = p.floor_id.is_some() && p.floor_id.as_deref() == map.current_floor_id();
+    // The web client follows only people on your Floor. You on another device: following
+    // yourself only ties this session to that one, so it is offered only to undo.
+    let mine = m.office.me().is_some_and(|me| me.uid == p.uid);
+    let same_floor =
+        !mine && p.floor_id.is_some() && p.floor_id.as_deref() == map.current_floor_id();
     let act = |glyph: Icon, label: &'static str, msg: Option<Message>| {
         button(
             row![
@@ -1491,7 +1615,11 @@ fn person_card<'a>(
             .spacing(6),
             row![
                 follow,
-                act(Icon::Bell, "Nudge", Some(Message::Nudge(p.key.clone()))),
+                act(
+                    Icon::Bell,
+                    "Nudge",
+                    (!mine).then(|| Message::Nudge(p.key.clone()))
+                ),
             ]
             .spacing(6),
             last_row,
@@ -1499,10 +1627,78 @@ fn person_card<'a>(
         ]
         .spacing(8),
     )
-    .padding(10)
+    .padding(if framed { 10 } else { 0 })
     .width(Length::Fill)
-    .style(theme::card)
+    .style(frame)
     .into()
+}
+
+const MAP_CARD_WIDTH: f32 = 300.0;
+/// The usual card's height, to lift it clear of the bottom; a longer one scrolls.
+const MAP_CARD_HEIGHT: f32 = 230.0;
+
+fn map_person_card<'a>(
+    app: &'a App,
+    m: &'a Main,
+    view: iced::Size,
+) -> Option<Element<'a, Message>> {
+    let key = m.map_card.as_deref()?;
+    let p = m.office.person(key)?;
+    let at = *m.positions.get(&p.key)?;
+    let screen = m.camera.to_screen(view, at);
+    let reach = crate::ui::map::avatar_side(m.camera.zoom) / 2.0 + 12.0;
+    let left = if screen.x + reach + MAP_CARD_WIDTH + 12.0 <= view.width {
+        screen.x + reach
+    } else {
+        screen.x - reach - MAP_CARD_WIDTH
+    };
+    let left = left.clamp(12.0, (view.width - MAP_CARD_WIDTH - 12.0).max(12.0));
+    let top = (screen.y - 40.0).clamp(12.0, (view.height - MAP_CARD_HEIGHT - 12.0).max(12.0));
+    let mic_on = app
+        .call
+        .tiles
+        .iter()
+        .any(|t| t.key == p.key && t.in_call && t.mic_on);
+    let mute = (mic_on && kumo_core::admin::can_mute_others(m.office.my_role()))
+        .then(|| Message::MuteParticipant(p.key.clone()));
+    let viewer = app.backend.session().and_then(|s| s.email);
+    let head = row![
+        avatar_with_status(
+            &app.images,
+            &p.avatar_url,
+            &p.name,
+            &p.availability,
+            32.0,
+            theme::t().popover
+        ),
+        text(&p.name)
+            .size(theme::TEXT)
+            .font(theme::SEMIBOLD)
+            .wrapping(text::Wrapping::None)
+            .width(Length::Fill),
+        crate::ui::widgets::icon_button(Icon::X, Some(Message::Map(MapEvent::Blank)), "Close"),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    let body = scrollable(person_card(m, p, viewer.as_deref(), mute, false)).spacing(4);
+    let card = container(column![head, body].spacing(8))
+        .padding(10)
+        .width(MAP_CARD_WIDTH)
+        .max_height((view.height - top - 12.0).max(120.0))
+        .style(theme::popover(1.0));
+    Some(
+        container(
+            iced::widget::mouse_area(opaque(card))
+                .on_enter(Message::Map(MapEvent::CardPointer(true)))
+                .on_exit(Message::Map(MapEvent::CardPointer(false))),
+        )
+        .padding(Padding {
+            left,
+            top,
+            ..Padding::ZERO
+        })
+        .into(),
+    )
 }
 
 fn talk(m: &Main) -> Element<'_, Message> {
@@ -1750,17 +1946,20 @@ pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
 }
 
 /// The shortcuts Kumo has, laid out like the official app's "Keyboard shortcuts" window.
-pub const SHORTCUTS: [(&str, &str); 16] = [
+pub const SHORTCUTS: [(&str, &str); 19] = [
     ("W A S D / arrows", "Walk"),
     ("+ / −", "Zoom in / out"),
     ("Scroll / two fingers", "Move the map"),
     ("Pinch / Ctrl + scroll", "Zoom"),
     ("H", "Go Home"),
     ("O", "Open or close the Door of your room"),
-    ("M", "Show or hide the mini-map"),
+    ("M", "Show or hide the Map"),
     ("C", "Show or hide Chat"),
     ("F", "Find people"),
+    ("G", "Show or hide the call's Gallery"),
     (":", "Reactions"),
+    ("1", "Turn the camera on or off"),
+    ("2", "Turn the microphone on or off"),
     ("3", "Set status to Available"),
     ("4", "Set status to Away"),
     ("5", "Set status to Focusing"),
@@ -1816,4 +2015,21 @@ pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
         .padding(20)
         .style(theme::popover(1.0))
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gallery_fills_the_office_with_the_largest_tiles() {
+        let room = iced::Size::new(1600.0, 900.0);
+        let (cols, one) = gallery_fit(1, room);
+        assert_eq!(cols, 1);
+        assert!(one.height > 800.0, "{one:?}");
+        let (cols, four) = gallery_fit(4, room);
+        assert_eq!(cols, 2);
+        assert!(four.width > 500.0, "{four:?}");
+        assert_eq!(gallery_fit(3, iced::Size::ZERO).1, iced::Size::ZERO);
+    }
 }

@@ -1,0 +1,588 @@
+//! Signing in, choosing a space and entering it.
+
+use std::time::Duration;
+
+use web_time::Instant;
+
+use iced::Task;
+use kumo_core::chat::Attachment;
+
+use super::{
+    App, Main, MapMenu, Message, PasswordPrompt, PromptKind, Screen, SignIn, Spaces, ThemeDraft,
+    Thread,
+};
+use crate::anim;
+use crate::backend::{self, Backend};
+use crate::chat_state::{ReactionPicker, ThreadMode};
+use crate::settings::SpaceRef;
+use crate::ui;
+
+impl App {
+    /// Where to go once a session exists (or doesn't).
+    pub(super) fn after_sign_in(&mut self) -> Task<Message> {
+        if let Some(dir) = crate::demo::dir() {
+            let space = SpaceRef {
+                name: "demo".into(),
+                uid: "demo".into(),
+                display_name: "Demo floor".into(),
+                guest: None,
+            };
+            let mut office = crate::demo::load(&dir);
+            if crate::os::env("KUMO_DEMO_SHOW").is_some_and(|s| s.contains("extras")) {
+                crate::demo::call_extras(&mut office);
+            }
+            self.backend.start_demo(office);
+            let mut main = Main::new(space, self.settings.zoom);
+            main.self_id = crate::demo::SELF_ID.into();
+            // `KUMO_DEMO_ZOOM=<zoom>`: the Floor from near or far, for screenshots.
+            if let Some(zoom) = crate::os::env("KUMO_DEMO_ZOOM").and_then(|z| z.parse().ok()) {
+                main.camera.zoom = zoom;
+            }
+            main.channels = crate::demo::channels();
+            if let Some(url) = crate::os::env("KUMO_DEMO_OPEN") {
+                main.conversation = anim::toggle(true, anim::PANEL);
+                main.messages = crate::demo::messages(&url);
+                main.open = Some(url);
+            }
+            // Opens panels at start, for screenshots of the demo.
+            let show = crate::os::env("KUMO_DEMO_SHOW").unwrap_or_default();
+            let now = Instant::now();
+            if show.contains("settings") {
+                main.settings_dialog.go_mut(true, now);
+                #[cfg(not(target_arch = "wasm32"))]
+                if show.contains("relay") {
+                    self.relay_pane = crate::relay_pane::demo();
+                }
+            }
+            if show.contains("fonts") {
+                self.font_picker = Some(crate::os::env("KUMO_DEMO_FONTS").unwrap_or_default());
+            }
+            if show.contains("status") {
+                main.status_menu.go_mut(true, now);
+            }
+            if show.contains("quickstatus") {
+                main.status_note = Some(crate::status_note::StatusNote {
+                    availability: kumo_core::ws::Availability::Away,
+                    draft: "Lunch, back at 2".into(),
+                });
+            }
+            if show.contains("recordmenu") {
+                main.present.menu = Some(crate::present::DockMenu::Record);
+                main.present.local = Some(crate::present::LocalRecording {
+                    phase: crate::present::LocalPhase::Recording {
+                        since_ms: kumo_core::platform::now_ms() as i64 - 95_000,
+                    },
+                    auto_start: true,
+                    transcribing: 1,
+                    model_download: None,
+                    problem: None,
+                });
+            }
+            if show.contains("joinoffer") {
+                main.present.menu = Some(crate::present::DockMenu::JoinToPresent);
+            }
+            // `thread`: in the side panel; `inline`: under its message.
+            for (word, mode) in [
+                ("thread", ThreadMode::Panel),
+                ("inline", ThreadMode::Inline),
+            ] {
+                if show.contains(word)
+                    && let Some(parent) = main.messages.iter().find(|m| m.reply_count > 0)
+                {
+                    let mut t = Thread::new(parent.id, mode);
+                    t.messages = crate::demo::replies(&parent.channel_url, parent.id);
+                    main.thread = Some(t);
+                    if mode == ThreadMode::Panel {
+                        main.thread_panel.go_mut(true, now);
+                    }
+                }
+            }
+            if show.contains("react")
+                && let Some(last) = main.messages.last()
+            {
+                main.hovered_message = Some(last.id);
+                main.reaction_picker = Some(ReactionPicker {
+                    message_id: last.id,
+                    ..Default::default()
+                });
+            }
+            if show.contains("emoji") {
+                main.composer.emoji_open = true;
+            }
+            if show.contains("mention") {
+                main.composer.paste("Thanks @");
+            }
+            if show.contains("attach") {
+                main.composer.attach([Attachment {
+                    name: "Quarterly report.pdf".into(),
+                    mime_type: "application/pdf".into(),
+                    data: vec![0; 180_000],
+                }]);
+            }
+            // `away` / `focusing`: the status banner.
+            for (word, availability) in [
+                ("away", kumo_core::ws::Availability::Away),
+                ("focusing", kumo_core::ws::Availability::Focusing),
+            ] {
+                if show.contains(word) {
+                    self.backend.send(kumo_core::ClientOp::SetUserStatus(
+                        crate::status_note::user_change(availability, ""),
+                    ));
+                }
+            }
+            if show.contains("edit")
+                && let Some(mine) = main
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|r| r.sender_id == crate::demo::SELF_ID)
+            {
+                main.edit = Some(crate::composer::InlineEdit::new(
+                    mine.id,
+                    &mine.text,
+                    |_| None,
+                ));
+            }
+            if show.contains("editor") {
+                self.theme_editor = Some(ThemeDraft {
+                    id: None,
+                    name: "Lagoon".into(),
+                    dark: true,
+                    colors: ["#06141b", "#0b1f29", "#e2f1f5", "#2dd4bf"].map(String::from),
+                });
+                self.apply_theme();
+            }
+            if show.split(',').any(|w| w == "map" || w == "minimap") {
+                self.settings.show_minimap = true;
+            }
+            main.shortcuts_open = show.contains("shortcuts");
+            if show.contains("reactions") {
+                main.map_menu = Some(MapMenu::Reactions);
+            }
+            if show.contains("whereabouts") {
+                self.settings.show_place = true;
+            }
+            if show.contains("password") {
+                main.password = Some(PasswordPrompt {
+                    floor: String::new(),
+                    draft: String::new(),
+                    wrong: show.contains("wrong"),
+                });
+            }
+            // Prompts from the first people on the demo Floor.
+            main.office = self.backend.space_snapshot().unwrap_or_default();
+            let others: Vec<(String, String)> = main
+                .office
+                .map
+                .avatars
+                .values()
+                .filter(|a| !a.is_self && !a.name.is_empty())
+                .map(|a| (a.id.clone(), a.name.clone()))
+                .take(2)
+                .collect();
+            if show.contains("knock")
+                && let Some((id, name)) = others.first()
+            {
+                let kind = PromptKind::Knock {
+                    zone: None,
+                    wall: None,
+                };
+                main.push_prompt(kind, id.clone(), name.clone());
+            }
+            if show.contains("follow")
+                && let Some((id, name)) = others.last()
+            {
+                main.push_prompt(PromptKind::Follow, id.clone(), name.clone());
+            }
+            main.account.open(&main.office, None);
+            crate::build::demo_show(&mut main, &show);
+            if show.contains("delete") {
+                main.delete_confirm = Some(5);
+            }
+            if show.contains("sortmenu") {
+                main.sort_menu = true;
+            }
+            if show.contains("people") {
+                main.people_panel.go_mut(true, now);
+                main.selected_person = others.last().map(|(id, _)| id.clone());
+            }
+            if show.contains("card") {
+                main.map_card = others.last().map(|(id, _)| id.clone());
+            }
+            if show.contains("crop") {
+                let img = image::RgbaImage::from_fn(900, 600, |x, y| {
+                    image::Rgba([(x / 4) as u8, (y / 3) as u8, 160, 255])
+                });
+                main.account.crop = Some(crate::account::Crop::new(std::sync::Arc::new(img)));
+                main.settings_dialog.go_mut(true, now);
+            }
+            // Settings scrolled to Avatars, to This computer (tray, idle, updates), or to
+            // `KUMO_DEMO_SCROLL=<px>`, for screenshots of its lower sections.
+            let scroll = crate::os::env("KUMO_DEMO_SCROLL")
+                .and_then(|v| v.parse::<f32>().ok())
+                .or(if show.contains("avatars") {
+                    Some(2000.0)
+                } else if show.contains("desktop") {
+                    Some(2960.0)
+                } else {
+                    None
+                });
+            if scroll.is_some() {
+                main.settings_dialog.go_mut(true, now);
+            }
+            if show.contains("gallery") {
+                // A made-up call with the demo's people in earshot.
+                use kumo_core::call::{CallPhase, CallTile, CallView};
+                let tiles = main
+                    .office
+                    .map
+                    .in_earshot()
+                    .into_iter()
+                    .chain(main.office.map.me())
+                    .enumerate()
+                    .map(|(i, a)| CallTile {
+                        key: a.id.clone(),
+                        participant_id: Some(a.id.clone()),
+                        name: a.name.clone(),
+                        avatar: a.avatar_url.clone(),
+                        presence: kumo_core::desktop::Presence::Offline,
+                        is_local: a.is_self,
+                        in_call: true,
+                        mic_on: i % 2 == 0,
+                        has_camera: false,
+                        has_screen: false,
+                        speaking: i == 0,
+                    })
+                    .collect();
+                self.call = CallView {
+                    phase: CallPhase::Joined,
+                    tiles,
+                    ..CallView::idle()
+                };
+                self.mark_call_tiles();
+                self.settings.join_calls = true;
+                main.gallery = true;
+            }
+            if show.contains("pinned")
+                && let Some(t) = self.call.tiles.iter().find(|t| !t.is_local)
+            {
+                main.present.pinned.push(t.key.clone());
+            }
+            if show.contains("present") {
+                crate::demo::presentation(&mut main, &mut self.call);
+                self.mark_call_tiles();
+                main.present.place.mode = if show.contains("window") {
+                    crate::present::ViewMode::Window
+                } else {
+                    crate::present::ViewMode::App
+                };
+                main.present.place.chat = show.contains("chat");
+            }
+            if show.contains("sharing") {
+                if let Some(t) = self.call.tiles.iter_mut().find(|t| !t.is_local) {
+                    t.has_screen = true;
+                }
+                let far = main
+                    .office
+                    .map
+                    .avatars_here()
+                    .find(|a| !a.is_self && !self.call.tiles.iter().any(|t| t.key == a.id))
+                    .map(|a| a.id.clone());
+                if let Some(key) = far {
+                    self.call.beyond.push(kumo_core::call::FarMedia {
+                        key,
+                        participant_id: "demo-far".into(),
+                        has_camera: false,
+                        has_screen: true,
+                    });
+                }
+                main.gallery = false;
+                self.mark_call_tiles();
+            }
+            if show.contains("recording") {
+                main.present.recording = Some(crate::present::MyRecording {
+                    instance_id: "demo".into(),
+                    recording_id: Some("demo-rec".into()),
+                    since: now - Duration::from_secs(83),
+                });
+            }
+            if show.contains("recordings") {
+                main.present.recordings_open = true;
+                main.present.recordings = Some(Ok(crate::demo::recordings()));
+                main.settings_dialog.go_mut(true, now);
+            }
+            if show.contains("share") {
+                main.share_picker = Some(vec![
+                    crate::calls::ShareSource {
+                        window: false,
+                        id: 1,
+                        title: "Screen 1".into(),
+                    },
+                    crate::calls::ShareSource {
+                        window: true,
+                        id: 2,
+                        title: "Notes — Weekly plan".into(),
+                    },
+                ]);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            self.relay_pane.closed();
+            self.screen = Screen::Main(Box::new(main));
+            let mut calendar = Task::done(Message::Account(crate::account::Msg::CalendarTick));
+            if show.contains("cards") {
+                // Messages arrive one by one; `cards-hold` keeps the cards for screenshots and
+                // `cards-reply` opens Reply on the newest.
+                let events = crate::demo::incoming();
+                let n = events.len() as u64;
+                let mut tasks = vec![calendar];
+                for (i, event) in events.into_iter().enumerate() {
+                    let at = Duration::from_millis(2000 + 700 * i as u64);
+                    tasks.push(Task::perform(crate::os::sleep(at), move |_| {
+                        Message::Backend(event)
+                    }));
+                }
+                let at = Duration::from_millis(2000 + 700 * n);
+                if show.contains("cards-hold") || show.contains("cards-reply") {
+                    for id in 1..=n {
+                        tasks.push(Task::perform(crate::os::sleep(at), move |_| {
+                            Message::Card(crate::cards::Msg::Hover(id, true))
+                        }));
+                    }
+                }
+                if show.contains("cards-reply") {
+                    tasks.push(Task::perform(crate::os::sleep(at), move |_| {
+                        Message::Card(crate::cards::Msg::Reply(n))
+                    }));
+                }
+                calendar = Task::batch(tasks);
+            }
+            if crate::demo::tour() {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let backend = std::sync::Arc::downgrade(&self.backend);
+                    std::thread::spawn(move || {
+                        for step in 1.. {
+                            std::thread::sleep(crate::demo::TOUR_STEP);
+                            let Some(backend) = backend.upgrade() else {
+                                break;
+                            };
+                            backend.demo_edit(|s| crate::demo::tour_step(s, step));
+                        }
+                    });
+                }
+                let mut tasks = vec![calendar];
+                for (at, message) in crate::demo::tour_steps() {
+                    tasks.push(Task::perform(crate::os::sleep(at), move |_| {
+                        message.clone()
+                    }));
+                }
+                calendar = Task::batch(tasks);
+            }
+            if let Some(y) = scroll {
+                return Task::batch([
+                    calendar,
+                    iced::widget::operation::scroll_to(
+                        ui::settings::SETTINGS_SCROLL,
+                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+                    ),
+                ]);
+            }
+            if show.contains("pip") {
+                return Task::batch([calendar, self.toggle_pip()]);
+            }
+            return calendar;
+        }
+        if self.backend.session().is_some_and(|s| s.is_anonymous()) {
+            // A guest's session is for one visit through an invite link.
+            self.settings.space = None;
+            self.settings.save(&self.backend.data_dir);
+            return Task::perform(self.backend.sign_out(), |_| Message::SignedOut);
+        }
+        if self.backend.session().is_none() {
+            self.screen = Screen::SignIn(SignIn {
+                can_import: Backend::importable_session().is_some(),
+                ..SignIn::default()
+            });
+            return Task::none();
+        }
+        if let Some(space) = self.settings.space.clone() {
+            return self.enter(space);
+        }
+        self.screen = Screen::Spaces(Spaces {
+            loading: true,
+            auto: true,
+            ..Spaces::default()
+        });
+        Task::perform(self.backend.spaces(), Message::SpacesLoaded)
+    }
+
+    fn enter(&mut self, space: SpaceRef) -> Task<Message> {
+        if let Err(e) = self.backend.start(&space) {
+            self.screen = Screen::Spaces(Spaces {
+                error: Some(e),
+                ..Spaces::default()
+            });
+            return Task::none();
+        }
+        let guest = space.guest.clone();
+        if guest.is_none() {
+            self.settings.space = Some(space.clone());
+            self.settings.save(&self.backend.data_dir);
+        }
+        let mut main = Main::new(space, self.settings.zoom);
+        if let Some(g) = guest {
+            main.last_floor = g.floor_id;
+            main.invite_zone = g.zone_id;
+        }
+        main.self_id = self.backend.session().map(|s| s.uid).unwrap_or_default();
+        main.channels = self
+            .backend
+            .with_chat(|c| c.channels().unwrap_or_default())
+            .unwrap_or_default();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.relay_pane.closed();
+        self.screen = Screen::Main(Box::new(main));
+        if crate::bundled::better_kumo_running() {
+            self.better_kumo_conflict = !self.settings.keep_better_kumo;
+            self.relay_yielded = true;
+        } else {
+            self.relay_yielded = false;
+            self.start_bundled();
+        }
+        self.want_chat_images()
+    }
+
+    fn sign_in(&mut self, f: impl FnOnce(&mut SignIn)) {
+        if let Screen::SignIn(form) = &mut self.screen {
+            f(form);
+        }
+    }
+
+    pub(super) fn on_session_msg(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::InviteLink(s) => match &mut self.screen {
+                Screen::SignIn(f) => f.invite = s,
+                Screen::Spaces(f) => f.invite = s,
+                _ => {}
+            },
+            Message::GuestName(s) => self.sign_in(|f| f.guest_name = s),
+            Message::JoinInvite => {
+                let (link, name) = match &mut self.screen {
+                    Screen::SignIn(f) => {
+                        f.busy = true;
+                        f.error = None;
+                        (f.invite.clone(), f.guest_name.clone())
+                    }
+                    Screen::Spaces(f) => {
+                        f.loading = true;
+                        f.error = None;
+                        (f.invite.clone(), String::new())
+                    }
+                    _ => return Task::none(),
+                };
+                return Task::perform(
+                    self.backend.resolve_invite(link, name),
+                    Message::InviteResolved,
+                );
+            }
+            Message::InviteResolved(Ok(space)) => return self.enter(space),
+            Message::InviteResolved(Err(e)) => match &mut self.screen {
+                Screen::SignIn(f) => {
+                    f.busy = false;
+                    f.error = Some(e);
+                }
+                Screen::Spaces(f) => {
+                    f.loading = false;
+                    f.error = Some(e);
+                }
+                _ => {}
+            },
+            Message::Email(s) => self.sign_in(|f| f.email = s),
+            Message::Password(s) => self.sign_in(|f| f.password = s),
+            Message::Link(s) => self.sign_in(|f| f.link = s),
+            Message::SignInWithPassword => {
+                if let Screen::SignIn(f) = &mut self.screen {
+                    f.busy = true;
+                    f.error = None;
+                    let fut = self
+                        .backend
+                        .sign_in_with_password(f.email.clone(), f.password.clone());
+                    return Task::perform(fut, Message::SignedIn);
+                }
+            }
+            Message::SignInWithLink => {
+                if let Screen::SignIn(f) = &mut self.screen {
+                    f.busy = true;
+                    f.error = None;
+                    let fut = self.backend.sign_in_with_link(f.link.clone());
+                    return Task::perform(fut, Message::SignedIn);
+                }
+            }
+            Message::ImportSession => {
+                if let Screen::SignIn(f) = &mut self.screen {
+                    f.busy = true;
+                    f.error = None;
+                    return Task::perform(self.backend.import_session(), Message::SignedIn);
+                }
+            }
+            Message::OpenBrowserSignIn => {
+                crate::os::open_url(backend::BROWSER_LOGIN_URL);
+            }
+            Message::SignedIn(Ok(())) => return self.after_sign_in(),
+            Message::SignedIn(Err(e)) => self.sign_in(|f| {
+                f.busy = false;
+                f.error = Some(e);
+            }),
+            Message::SpacesLoaded(result) => {
+                let auto = matches!(&self.screen, Screen::Spaces(s) if s.auto);
+                match result {
+                    Ok((list, default)) => {
+                        let saved = self.settings.space.clone();
+                        let pick = saved
+                            .and_then(|s| list.iter().find(|l| l.name == s.name).cloned())
+                            .or_else(|| (list.len() == 1).then(|| list[0].clone()))
+                            .or_else(|| {
+                                default.and_then(|d| list.iter().find(|l| l.name == d).cloned())
+                            });
+                        if auto && let Some(space) = pick {
+                            return self.enter(space);
+                        }
+                        self.screen = Screen::Spaces(Spaces {
+                            list,
+                            ..Spaces::default()
+                        });
+                    }
+                    Err(e) => {
+                        self.screen = Screen::Spaces(Spaces {
+                            error: Some(e),
+                            ..Spaces::default()
+                        })
+                    }
+                }
+            }
+            Message::PickSpace(space) => return self.enter(space),
+            Message::SwitchSpace => {
+                self.backend.stop();
+                self.screen = Screen::Spaces(Spaces {
+                    loading: true,
+                    ..Spaces::default()
+                });
+                return Task::perform(self.backend.spaces(), Message::SpacesLoaded);
+            }
+            Message::SignOut => {
+                self.settings.space = None;
+                self.settings.save(&self.backend.data_dir);
+                return Task::perform(self.backend.sign_out(), |_| Message::SignedOut);
+            }
+            Message::SignedOut => {
+                self.cards.clear();
+                self.screen = Screen::SignIn(SignIn {
+                    can_import: Backend::importable_session().is_some(),
+                    ..SignIn::default()
+                });
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}

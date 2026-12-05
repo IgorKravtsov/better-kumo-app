@@ -1,0 +1,5 @@
+This crate reimplements, in Rust, what daily-js 0.92.2 (Daily's JavaScript client,
+https://www.npmjs.com/package/@daily-co/daily-js) does to join a call over Daily's SFU: the room
+lookup, the signalling protocol and its call machine's use of mediasoup-client. It was written
+from reading daily-js's published code; no daily-js code is included. daily-js is Daily's
+(Daily.co, Inc.); check its licence and Daily's terms before publishing or reusing this crate.

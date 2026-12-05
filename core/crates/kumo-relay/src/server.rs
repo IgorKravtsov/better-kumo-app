@@ -367,7 +367,7 @@ fn meetings_body(relay: &Relay) -> MeetingsSettings {
         recording: relay.meeting_recording(),
         summary: status
             .as_ref()
-            .map(|s| s.summary(kumo_core::http::now_ms() as i64))
+            .map(|s| s.summary(kumo_core::platform::now_ms() as i64))
             .unwrap_or_default(),
         folder: config
             .as_ref()
@@ -605,25 +605,12 @@ async fn open_meeting(
     local_call(&peer, &headers, s.config.port())?;
     let OpenMeeting { name, folder } = serde_json::from_slice(&body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
-    let meeting = listed(&s.relay)
-        .await?
-        .into_iter()
-        .find(|m| m.name == name)
-        .ok_or((
-            StatusCode::BAD_REQUEST,
-            format!("no meeting named \"{name}\""),
-        ))?;
-    let path = meeting_target(meeting, folder);
-    open::that_detached(&path)
-        .map_err(|e| rejected(anyhow::anyhow!("cannot open {}: {e}", path.display())))?;
+    let relay = s.relay.clone();
+    tokio::task::spawn_blocking(move || relay.open_meeting(&name, folder))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(rejected)?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-fn meeting_target(meeting: kumo_meetings::MeetingEntry, folder: bool) -> std::path::PathBuf {
-    match meeting.transcript {
-        Some(transcript) if !folder => transcript,
-        _ => meeting.dir,
-    }
 }
 
 async fn open_meetings_folder(
@@ -632,22 +619,18 @@ async fn open_meetings_folder(
     headers: HeaderMap,
 ) -> LocalResult<StatusCode> {
     local_call(&peer, &headers, s.config.port())?;
-    let folder = s.relay.meetings_folder().ok_or((
-        StatusCode::CONFLICT,
-        "meetings need the Kumospace app or Kumo".into(),
-    ))?;
+    if s.relay.meetings_folder().is_none() {
+        return Err((
+            StatusCode::CONFLICT,
+            "meetings need the Kumospace app or Kumo".into(),
+        ));
+    }
+    let relay = s.relay.clone();
     // The folder can be on a network drive that stalls.
-    tokio::task::spawn_blocking(move || {
-        use anyhow::Context;
-        std::fs::create_dir_all(&folder)
-            .with_context(|| format!("cannot create {}", folder.display()))?;
-        // The folder setting takes any path: never open a file that sits there.
-        anyhow::ensure!(folder.is_dir(), "{} is not a folder", folder.display());
-        open::that_detached(&folder).with_context(|| format!("cannot open {}", folder.display()))
-    })
-    .await
-    .map_err(|e| rejected(anyhow::anyhow!("{e}")))?
-    .map_err(rejected)?;
+    tokio::task::spawn_blocking(move || relay.open_meetings_folder())
+        .await
+        .map_err(|e| rejected(anyhow::anyhow!("{e}")))?
+        .map_err(rejected)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1279,7 +1262,7 @@ async fn put_device(
         token,
         name: request.name,
         enabled: request.enabled,
-        registered_at: kumo_core::http::now_ms(),
+        registered_at: kumo_core::platform::now_ms(),
     });
     Ok(status_body(&s.relay).await)
 }
@@ -1535,7 +1518,7 @@ mod tests {
             state: kumo_meetings::MeetingState::Done,
             transcript: transcript.map(PathBuf::from),
         };
-        let target = super::meeting_target;
+        let target = crate::meeting_target;
         assert_eq!(
             target(meeting(Some("/m/t.md")), false),
             PathBuf::from("/m/t.md")

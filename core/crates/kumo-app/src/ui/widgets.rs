@@ -5,27 +5,45 @@ use iced::widget::{Space, button, container, image, row, stack, text, tooltip};
 use iced::{Alignment, Border, Color, Element, Length, alignment};
 
 use crate::icons::{Icon, icon};
-use crate::images::{Images, Shape};
+use crate::images::Images;
 use crate::theme;
 use crate::ui::map::initials;
 
 /// A round photo, or initials on a colour when there is none (yet).
 pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -> Element<'a, M> {
-    match images.get(
-        url,
-        Shape::Avatar {
-            size: crate::ui::map::AVATAR_TEXTURE,
-            corner: crate::look::get().corner_pct(),
-        },
-    ) {
-        Some(img) => image(img.handle.clone()).width(size).height(size).into(),
+    // Small ones from the list size; larger, or until it loads, the map's.
+    let tiers = if size <= 48.0 {
+        [
+            crate::ui::map::LIST_AVATAR_TEXTURE,
+            crate::ui::map::AVATAR_TEXTURE,
+        ]
+    } else {
+        [
+            crate::ui::map::AVATAR_TEXTURE,
+            crate::ui::map::LIST_AVATAR_TEXTURE,
+        ]
+    };
+    match tiers.into_iter().find_map(|t| images.avatar(url, t)) {
+        Some((img, corner)) => {
+            let look = crate::look::get();
+            let picture = image(img.handle.clone())
+                .width(size)
+                .height(size)
+                .opacity(theme::fade());
+            // Masked with a smaller corner while the look's corner changes: clipped to it.
+            if corner < look.corner_pct() {
+                picture.border_radius(size * look.corner).into()
+            } else {
+                picture.into()
+            }
+        }
         None => {
-            let bg = theme::initials_bg(name);
+            let bg = theme::alpha(theme::initials_bg(name), theme::fade());
             container(
                 text(initials(name))
                     .size((size * 0.38).round())
                     .font(theme::SEMIBOLD)
-                    .color(Color::WHITE),
+                    .color(theme::alpha(Color::WHITE, theme::fade())),
             )
             .width(size)
             .height(size)
@@ -217,4 +235,120 @@ fn local(ms: i64) -> Option<jiff::Zoned> {
             .ok()?
             .to_zoned(jiff::tz::TimeZone::system()),
     )
+}
+
+/// iced lacks modified deletions, and stretching a selection would delete extra text.
+pub fn editor_keys<M>(
+    key: iced::widget::text_editor::KeyPress,
+    selected: bool,
+) -> Option<iced::widget::text_editor::Binding<M>> {
+    use iced::keyboard::{Key, key::Named};
+    use iced::widget::text_editor::{Binding, Motion, Status};
+    if !matches!(key.status, Status::Focused { .. }) {
+        return iced::widget::text_editor::Binding::from_key_press(key);
+    }
+    let m = key.modifiers;
+    let line = cfg!(target_os = "macos") && m.logo();
+    let word = if cfg!(target_os = "macos") {
+        m.alt()
+    } else {
+        m.control()
+    };
+    if selected {
+        return Binding::from_key_press(key);
+    }
+    let deletion = match key.key.as_ref() {
+        Key::Named(Named::Backspace) if line => Some((Motion::Home, Binding::Backspace)),
+        Key::Named(Named::Backspace) if word => Some((Motion::WordLeft, Binding::Backspace)),
+        Key::Named(Named::Delete) if line => Some((Motion::End, Binding::Delete)),
+        Key::Named(Named::Delete) if word => Some((Motion::WordRight, Binding::Delete)),
+        _ => None,
+    };
+    match deletion {
+        Some((motion, delete)) => Some(Binding::Sequence(vec![Binding::Select(motion), delete])),
+        None => Binding::from_key_press(key),
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use iced::keyboard::{Key, Modifiers, key::Named, key::Physical};
+    use iced::widget::text_editor::{Action, Binding, Content, Edit, KeyPress, Status};
+
+    fn press(key: Named, modifiers: Modifiers, selected: bool) -> Option<Binding<()>> {
+        super::editor_keys(
+            KeyPress {
+                key: Key::Named(key),
+                modified_key: Key::Named(key),
+                physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+                modifiers,
+                text: None,
+                status: Status::Focused { is_hovered: false },
+            },
+            selected,
+        )
+    }
+
+    fn apply(content: &mut Content, binding: Binding<()>) {
+        match binding {
+            Binding::Sequence(steps) => steps.into_iter().for_each(|b| apply(content, b)),
+            Binding::Select(motion) => content.perform(Action::Select(motion)),
+            Binding::Backspace => content.perform(Action::Edit(Edit::Backspace)),
+            Binding::Delete => content.perform(Action::Edit(Edit::Delete)),
+            Binding::Move(motion) => content.perform(Action::Move(motion)),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn after(keys: Named, modifiers: Modifiers) -> String {
+        let mut content = Content::with_text("first line\nhello big world");
+        content.perform(Action::Move(iced::widget::text_editor::Motion::DocumentEnd));
+        apply(&mut content, press(keys, modifiers, false).expect("bound"));
+        content.text()
+    }
+
+    #[test]
+    fn option_backspace_deletes_a_word_and_command_backspace_the_line() {
+        let word = if cfg!(target_os = "macos") {
+            Modifiers::ALT
+        } else {
+            Modifiers::CTRL
+        };
+        assert_eq!(after(Named::Backspace, word), "first line\nhello big ");
+        if cfg!(target_os = "macos") {
+            assert_eq!(after(Named::Backspace, Modifiers::LOGO), "first line\n");
+        }
+        assert_eq!(
+            after(Named::Backspace, Modifiers::empty()),
+            "first line\nhello big worl"
+        );
+    }
+
+    #[test]
+    fn a_selection_is_deleted_as_it_is() {
+        use iced::widget::text_editor::Motion;
+        let word = if cfg!(target_os = "macos") {
+            Modifiers::ALT
+        } else {
+            Modifiers::CTRL
+        };
+        for key in [Named::Backspace, Named::Delete] {
+            for (from, to) in [
+                (Motion::WordLeft, Motion::WordRight),
+                (Motion::WordRight, Motion::WordLeft),
+            ] {
+                let mut content = Content::with_text("hello big world");
+                content.perform(Action::Move(Motion::DocumentStart));
+                content.perform(Action::Move(Motion::WordRight));
+                content.perform(Action::Move(Motion::Right));
+                if from == Motion::WordRight {
+                    content.perform(Action::Move(Motion::WordRight));
+                }
+                content.perform(Action::Select(to));
+                assert_eq!(content.selection().as_deref().map(str::trim), Some("big"));
+                apply(&mut content, press(key, word, true).expect("bound"));
+                assert_eq!(content.text(), "hello  world");
+            }
+        }
+    }
 }

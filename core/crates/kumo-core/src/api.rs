@@ -272,8 +272,14 @@ impl Endpoint {
             Endpoint::CalendarEvents { start, end } => {
                 q(&[("startDateTime", start), ("endDateTime", end)])
             }
-            Endpoint::StockCatalog { next, .. } => {
-                let mut params = q(&[("limit", "200")]);
+            // Only the furniture catalog is paged; the web client asks for the room templates
+            // and walls with no parameters, and `limit` there is a ValidateError.
+            Endpoint::StockCatalog { catalog, next } => {
+                let mut params = if *catalog == Catalog::Furniture {
+                    q(&[("limit", "200")])
+                } else {
+                    Vec::new()
+                };
                 if let Some(cursor) = next {
                     params.push(("next".into(), cursor.clone()));
                 }
@@ -413,6 +419,14 @@ mod tests {
                 HttpMethod::Get,
                 "https://api.kumospace.com/v1/stockFurniture?limit=200&next=n2".into()
             )
+        );
+        assert_eq!(
+            url(Endpoint::StockCatalog {
+                catalog: Catalog::Zones,
+                next: None
+            })
+            .1,
+            "https://api.kumospace.com/v1/zoneTemplates"
         );
         assert_eq!(
             url(Endpoint::CreateFurniture {

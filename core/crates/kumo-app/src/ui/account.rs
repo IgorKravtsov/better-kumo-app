@@ -3,7 +3,7 @@
 //! Settings.
 
 use iced::widget::{
-    Space, button, column, container, image, pick_list, row, slider, text, text_input, toggler,
+    Space, button, column, container, image, pick_list, row, slider, text, text_input,
 };
 use iced::{Alignment, Element, Length};
 use kumo_core::admin::{self, InviteExpiry, Privacy};
@@ -12,6 +12,7 @@ use crate::account::{Crop, Msg, PREVIEW_SIDE, PlaceKind};
 use crate::app::{App, Main, Message};
 use crate::icons::Icon;
 use crate::theme::{self, t};
+use crate::ui::motion;
 use crate::ui::settings::{section, setting_row};
 use crate::ui::widgets::{avatar, heading, icon_label, label, muted, subtle};
 
@@ -61,7 +62,11 @@ pub fn profile_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let d = &m.account.profile;
     let me = m.office.me();
     let photo: Element<'a, Message> = match &m.account.photo {
-        Some(h) => image(h.clone()).width(56).height(56).into(),
+        Some(h) => image(h.clone())
+            .width(56)
+            .height(56)
+            .opacity(crate::theme::fade())
+            .into(),
         None => avatar(
             &app.images,
             me.map(|p| p.avatar_url.as_str()).unwrap_or_default(),
@@ -274,10 +279,7 @@ pub fn space_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         kinds.push(p);
     }
     let switch = |on: bool, f: fn(bool) -> Msg| {
-        toggler(on)
-            .size(18)
-            .style(theme::toggle)
-            .on_toggle(move |v| Message::Account(f(v)))
+        motion::switch(on).on_toggle(move |v| Message::Account(f(v)))
     };
     let mut rows = vec![
         setting_row(

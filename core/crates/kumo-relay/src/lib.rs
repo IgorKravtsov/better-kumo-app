@@ -5,7 +5,7 @@ pub mod desktop;
 pub mod devices;
 pub mod diagnostics;
 pub mod events;
-mod folder_picker;
+pub mod folder_picker;
 pub mod idle;
 pub mod mcp_setup;
 pub mod mcp_version;
@@ -25,7 +25,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::Context;
-use kumo_core::auth::MemorySessionStore;
+use kumo_core::MemorySessionStore;
 use kumo_core::chat::alert::{Alert, AlertKind, message_alert};
 use kumo_core::chat::notifications::{MyStatus, NotificationProfile, NotificationsRequest};
 use kumo_core::chat::{
@@ -34,7 +34,8 @@ use kumo_core::chat::{
 };
 use kumo_core::desktop::{DesktopState, PageError};
 use kumo_core::events::{EventsPage, MessageScope, OfficeEvent, WatchRules, Who};
-use kumo_core::http::{build_http_client, now_ms};
+use kumo_core::http::build_http_client;
+use kumo_core::platform::now_ms;
 use kumo_core::{Auth, AuthSession, FileSessionStore, FirebaseAuth, KumoApi, KumoConfig};
 pub use kumo_meetings::MeetingPage;
 /// The meetings script's version, which an app answering it itself checks for.
@@ -104,6 +105,7 @@ pub fn open_problem_report(title: &str, description: &str, log: &str) -> anyhow:
     }))
     .context("cannot open GitHub in the browser")
 }
+
 use devices::Devices;
 use phone::PhoneActivity;
 use push::{Apns, Ntfy, Outcome};
@@ -627,6 +629,31 @@ impl Relay {
 
     pub fn meetings_folder(&self) -> Option<PathBuf> {
         self.meetings.as_ref().map(|m| m.folder())
+    }
+
+    /// Opens the meetings folder in the file manager, making it first. Blocks: the folder can be
+    /// on a network drive that stalls.
+    pub fn open_meetings_folder(&self) -> anyhow::Result<()> {
+        let folder = self
+            .meetings_folder()
+            .context("meetings need the Kumospace app or Kumo")?;
+        std::fs::create_dir_all(&folder)
+            .with_context(|| format!("cannot create {}", folder.display()))?;
+        // The folder setting takes any path: never open a file that sits there.
+        anyhow::ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+        open::that_detached(&folder).with_context(|| format!("cannot open {}", folder.display()))
+    }
+
+    /// Opens a listed meeting's transcript, or its folder (`folder`, or no transcript yet). Only
+    /// meetings in the list can be named, so no other path is ever opened.
+    pub fn open_meeting(&self, name: &str, folder: bool) -> anyhow::Result<()> {
+        let meeting = self
+            .meeting_list()?
+            .into_iter()
+            .find(|m| m.name == name)
+            .with_context(|| format!("no meeting named \"{name}\""))?;
+        let path = meeting_target(meeting, folder);
+        open::that_detached(&path).with_context(|| format!("cannot open {}", path.display()))
     }
 
     pub fn meetings_config(&self) -> Option<MeetingsConfig> {
@@ -1388,6 +1415,13 @@ async fn own_loopback(
                  its pages: quit it or change `listen` in relay.toml ({e})"
             )
         })
+}
+
+fn meeting_target(meeting: MeetingEntry, folder: bool) -> PathBuf {
+    match meeting.transcript {
+        Some(transcript) if !folder => transcript,
+        _ => meeting.dir,
+    }
 }
 
 #[cfg(test)]

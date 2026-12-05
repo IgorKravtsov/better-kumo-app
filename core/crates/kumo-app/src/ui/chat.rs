@@ -9,8 +9,8 @@ use iced::widget::text::Span;
 use iced::widget::text_editor::{self, Binding, KeyPress};
 use iced::widget::tooltip::Position;
 use iced::widget::{
-    Id, Space, button, column, container, float, image, mouse_area, rich_text, row, scrollable,
-    stack, text, text_editor as editor, text_input,
+    Id, Space, button, column, container, float, image, mouse_area, row, scrollable, stack, text,
+    text_editor as editor, text_input,
 };
 use iced::{Alignment, Element, Font, Length, Vector, font};
 use kumo_core::chat::emoji::{self, EmojiGroup};
@@ -25,13 +25,15 @@ use crate::images::{Images, Shape};
 use crate::theme;
 use crate::ui::topbar;
 use crate::ui::widgets::{
-    avatar, clock, day, hline, icon_button, label, muted, same_day, subtle, tip, title,
+    avatar, clock, day, hline, icon_button, muted, same_day, subtle, tip, title,
 };
 
 pub const MESSAGES: Id = Id::new("messages");
 pub const COMPOSER: Id = Id::new("composer");
 /// The thread's reply box, inline or in the side panel (only one shows at a time).
 pub const THREAD_REPLY: Id = Id::new("thread-reply");
+/// The editor of a message being edited in its place.
+pub const EDIT_INPUT: Id = Id::new("edit-message");
 
 /// Scrolls the messages to the newest. They are anchored to the bottom, where iced counts the
 /// offset from: its `snap_to_end` would go to the oldest.
@@ -47,9 +49,30 @@ const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 const GROUP_MS: i64 = 5 * 60 * 1000;
 const BODY: f32 = 14.0;
 
-/// The picture a file message shows inline, if it is an image.
+/// Picture files by extension, for uploads sent with a generic type (iPhones and mail clients
+/// send HEIC as `application/octet-stream`). Those the image crate cannot read are decoded by
+/// macOS (ImageIO): HEIC/HEIF, AVIF, camera RAW, PSD; elsewhere they show as their file.
+const PICTURE_EXTENSIONS: [&str; 20] = [
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "ico", "heic", "heif", "avif",
+    "dng", "cr2", "cr3", "nef", "arw", "orf", "raf", "psd",
+];
+
+/// The picture a file message shows inline, if it is an image (by its type or its name).
 pub fn image_url(m: &MessageRow) -> Option<String> {
-    (!m.file_url.is_empty() && m.file_type.starts_with("image/")).then(|| m.file_url.clone())
+    if m.file_url.is_empty() {
+        return None;
+    }
+    let by_name = m
+        .file_name
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| PICTURE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
+    (m.file_type.starts_with("image/") || by_name || is_pdf(m)).then(|| m.file_url.clone())
+}
+
+/// A PDF: macOS draws its first page as the preview (ImageIO), shown above its file card.
+fn is_pdf(m: &MessageRow) -> bool {
+    cfg!(target_os = "macos")
+        && (m.file_type == "application/pdf" || m.file_name.to_ascii_lowercase().ends_with(".pdf"))
 }
 
 pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
@@ -197,7 +220,12 @@ fn conversation<'a>(
 
 /// The composer's keys: Enter sends, Shift+Enter breaks the line, the arrows, Tab and Enter
 /// work the mention list while it is open, and Cmd/Ctrl+V can attach files and pictures.
-fn composer_keys(key: KeyPress, suggesting: bool, highlight: usize) -> Option<Binding<Message>> {
+fn composer_keys(
+    key: KeyPress,
+    suggesting: bool,
+    highlight: usize,
+    selected: bool,
+) -> Option<Binding<Message>> {
     if !matches!(key.status, text_editor::Status::Focused { .. }) {
         return None;
     }
@@ -224,7 +252,60 @@ fn composer_keys(key: KeyPress, suggesting: bool, highlight: usize) -> Option<Bi
     {
         return Some(Binding::Custom(Message::Paste));
     }
-    Binding::from_key_press(key)
+    crate::ui::widgets::editor_keys(key, selected)
+}
+
+/// Editing a message in place: Enter saves, Shift+Enter starts a new line, Escape cancels.
+fn edit_keys(key: KeyPress, selected: bool) -> Option<Binding<Message>> {
+    if !matches!(key.status, text_editor::Status::Focused { .. }) {
+        return None;
+    }
+    match key.key.as_ref() {
+        Key::Named(Named::Escape) => return Some(Binding::Custom(Message::CancelEdit)),
+        Key::Named(Named::Enter) if key.modifiers.shift() => return Some(Binding::Enter),
+        Key::Named(Named::Enter) if !key.modifiers.command() && !key.modifiers.alt() => {
+            return Some(Binding::Custom(Message::SaveEdit));
+        }
+        _ => {}
+    }
+    crate::ui::widgets::editor_keys(key, selected)
+}
+
+/// A message's text turned into its editor, where it stands in the conversation.
+fn inline_editor<'a>(e: &'a composer::InlineEdit) -> Element<'a, Message> {
+    let link = |label: &'a str, msg: Message| {
+        button(text(label).size(theme::TEXT_XS).font(theme::MEDIUM))
+            .padding(0)
+            .style(theme::link)
+            .on_press(msg)
+    };
+    column![
+        container(
+            editor(&e.editor)
+                .id(EDIT_INPUT)
+                .on_action(Message::EditAction)
+                .key_binding({
+                    let selected = e.editor.selection().is_some();
+                    move |key| edit_keys(key, selected)
+                })
+                .size(BODY)
+                .padding([6, 2])
+                .max_height(240.0)
+                .style(theme::bare_editor),
+        )
+        .padding([2, 10])
+        .style(theme::composer),
+        row![
+            subtle("Escape to").size(theme::TEXT_XS),
+            link("cancel", Message::CancelEdit),
+            subtle("· Enter to").size(theme::TEXT_XS),
+            link("save", Message::SaveEdit),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(4)
+    .into()
 }
 
 fn mention_list<'a>(app: &'a App, found: &[Candidate], highlight: usize) -> Element<'a, Message> {
@@ -506,29 +587,15 @@ fn composer_card<'a>(
     suggestions: usize,
 ) -> Element<'a, Message> {
     let can_send = !m.composer.is_empty();
-    let mut top = row![].spacing(8).align_y(Alignment::Center);
-    if m.editing.is_some() {
-        top = top.push(
-            row![
-                icon(Icon::Pencil, 12.0, theme::t().mention),
-                text("Editing")
-                    .size(theme::TEXT_XS)
-                    .color(theme::t().mention),
-                button(subtle("Cancel"))
-                    .padding([1, 6])
-                    .style(theme::ghost)
-                    .on_press(Message::CancelEdit),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
-    }
     let highlight = m.composer.highlight.min(suggestions.saturating_sub(1));
     let input = editor(&m.composer.editor)
         .id(COMPOSER)
         .placeholder(format!("Message {title}"))
         .on_action(Message::Compose)
-        .key_binding(move |key| composer_keys(key, suggestions > 0, highlight))
+        .key_binding({
+            let selected = m.composer.editor.selection().is_some();
+            move |key| composer_keys(key, suggestions > 0, highlight, selected)
+        })
         .size(BODY)
         .padding([6, 2])
         .max_height(180.0)
@@ -540,21 +607,36 @@ fn composer_card<'a>(
     } else {
         "Enter to send, Shift+Enter for a new line".to_string()
     };
-    let mut content = column![top].spacing(4);
+    let mut content = column![].spacing(4);
     if !m.composer.files.is_empty() {
         content = content.push(attachment_chips(m));
     }
     content = content.push(input).push(
         row![
             row![
-                if m.drop_hover {
-                    icon(Icon::Paperclip, 12.0, theme::t().primary_hover)
-                } else {
-                    icon(Icon::Paperclip, 12.0, theme::t().subtle)
-                },
+                tip(
+                    button(
+                        container(icon(
+                            Icon::Paperclip,
+                            14.0,
+                            if m.drop_hover {
+                                theme::t().primary_hover
+                            } else {
+                                theme::t().muted
+                            }
+                        ))
+                        .center_x(26)
+                        .center_y(26)
+                    )
+                    .padding(0)
+                    .style(theme::ghost)
+                    .on_press(Message::AttachFiles),
+                    "Attach photos, videos or files",
+                    iced::widget::tooltip::Position::Top,
+                ),
                 subtle(hint),
             ]
-            .spacing(6)
+            .spacing(4)
             .align_y(Alignment::Center)
             .width(Length::Fill),
             tip(
@@ -940,6 +1022,61 @@ fn styled<'a>(span: Span<'a, String>, style: markdown::Style) -> Span<'a, String
     span
 }
 
+/// A file in a message: its icon, name and kind; a click downloads it (opens its link).
+fn file_card<'a>(name: &str, kind: &str, url: String) -> Element<'a, Message> {
+    let name = if name.trim().is_empty() { "File" } else { name };
+    let kind = kind
+        .rsplit('/')
+        .next()
+        .filter(|k| !k.is_empty())
+        .map_or("File".to_string(), |k| k.to_uppercase());
+    tip(
+        button(
+            row![
+                icon(Icon::File, 18.0, theme::t().muted),
+                column![
+                    text(name.to_string()).size(theme::TEXT).font(theme::MEDIUM),
+                    text(kind).size(theme::TEXT_XS).color(theme::t().subtle),
+                ]
+                .spacing(1)
+                .width(Length::Shrink),
+                icon(Icon::Download, 15.0, theme::t().subtle),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 12])
+        .style(theme::outline)
+        .on_press(Message::OpenUrl(url)),
+        "Download",
+        Position::Top,
+    )
+}
+
+/// Where a picture will show while it loads, with its file name.
+fn photo_placeholder<'a>(name: &str) -> Element<'a, Message> {
+    container(
+        row![
+            icon(Icon::File, 16.0, theme::t().subtle),
+            text(
+                if name.trim().is_empty() {
+                    "Picture"
+                } else {
+                    name
+                }
+                .to_string()
+            )
+            .size(theme::TEXT_SM)
+            .color(theme::t().subtle),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([10, 12])
+    .style(theme::panel)
+    .into()
+}
+
 /// `moving`: an animated GIF plays; otherwise it shows its first frame.
 fn photo<'a>(images: &'a Images, url: &str, moving: bool) -> Option<Element<'a, Message>> {
     let img = images.get(url, PHOTO)?;
@@ -1023,17 +1160,25 @@ fn message<'a>(
         }
         body = body.push(head);
     }
-    if !msg.text.trim().is_empty() {
+    let editing = m.edit.as_ref().filter(|e| e.id == msg.id);
+    let caption = composer::caption(&msg.text, &msg.file_url, &msg.file_name);
+    if let Some(e) = editing {
+        body = body.push(inline_editor(e));
+    } else if !caption.trim().is_empty() {
         let color = if msg.state == MessageState::Sent {
             theme::t().foreground
         } else {
             theme::t().muted
         };
+        // Selectable with the mouse (and ⌘C, ⌘A), links still open on a click.
         body = body.push(
-            rich_text(spans(app, &msg.text))
+            iced_selection::text::Rich::with_spans(spans(app, caption))
                 .size(BODY)
                 .line_height(1.5)
-                .color(color)
+                .style(move |_| iced_selection::text::Style {
+                    color: Some(color),
+                    selection: theme::alpha(theme::t().primary, 0.35),
+                })
                 .on_link_click(Message::OpenUrl),
         );
     }
@@ -1042,28 +1187,30 @@ fn message<'a>(
         let url = engine
             .as_ref()
             .map_or(url.clone(), |e| e.authorized_file_url(&url));
-        if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
+        if is_pdf(msg) {
+            if let Some(p) = photo(&app.images, &url, false) {
+                body = body.push(p);
+            }
+            body = body.push(file_card(&msg.file_name, &msg.file_type, url));
+        } else if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
             body = body.push(p);
+        } else if app.images.failed(&url, PHOTO) {
+            // A picture Kumo cannot show (a format it does not read): the file, to download.
+            body = body.push(file_card(&msg.file_name, &msg.file_type, url));
+        } else {
+            body = body.push(photo_placeholder(&msg.file_name));
         }
     } else if let Some(url) = crate::video_preview::video_url(msg) {
         let url = engine
             .as_ref()
             .map_or(url.clone(), |e| e.authorized_file_url(&url));
-        body = body.push(crate::video_preview::view(
-            &app.images,
-            &url,
-            &msg.file_name,
-        ));
+        // The preview alone, as the official app shows a video: no file name.
+        body = body.push(crate::video_preview::view(&app.images, &url, ""));
     } else if !msg.file_url.is_empty() {
         let url = engine.as_ref().map_or(msg.file_url.clone(), |e| {
             e.authorized_file_url(&msg.file_url)
         });
-        body = body.push(
-            button(label(format!("📎  {}", msg.file_name)))
-                .padding([6, 10])
-                .style(theme::outline)
-                .on_press(Message::OpenUrl(url)),
-        );
+        body = body.push(file_card(&msg.file_name, &msg.file_type, url));
     }
     for url in markdown::parse(&msg.text).images {
         if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
@@ -1154,7 +1301,11 @@ fn message<'a>(
         .reaction_picker
         .as_ref()
         .is_some_and(|p| p.message_id == msg.id);
-    let hovered = (m.hovered_message == Some(msg.id) || picking) && msg.state == MessageState::Sent;
+    // Nothing under a dialog is hovered; a message being edited has its own controls.
+    let hovered = (m.hovered_message == Some(msg.id) || picking)
+        && msg.state == MessageState::Sent
+        && editing.is_none()
+        && !m.modal_open();
     let content = container(line)
         .padding([if grouped { 2 } else { 8 }, 10])
         .width(Length::Fill);
@@ -1187,7 +1338,8 @@ fn message<'a>(
 /// How far the hover toolbar rises above its row.
 const TOOLBAR_LIFT: f32 = 14.0;
 
-/// A message's hover actions: the quick reactions, any emoji, the thread, edit and delete.
+/// A message's hover actions: the quick reactions, any emoji, the thread, copying its text, edit
+/// and delete.
 fn toolbar<'a>(
     msg: &MessageRow,
     mine: bool,
@@ -1229,7 +1381,16 @@ fn toolbar<'a>(
             false,
         ));
     }
-    if mine && in_channel {
+    if !msg.text.trim().is_empty() {
+        tools = tools.push(tool(
+            Icon::Copy,
+            "Copy text",
+            Message::CopyText(msg.text.clone()),
+            false,
+            false,
+        ));
+    }
+    if mine && in_channel && composer::editable(&msg.file_url) {
         tools = tools.push(tool(
             Icon::Pencil,
             "Edit",
@@ -1237,10 +1398,12 @@ fn toolbar<'a>(
             false,
             false,
         ));
+    }
+    if mine && in_channel {
         tools = tools.push(tool(
             Icon::TrashTwo,
             "Delete",
-            Message::Delete(msg.id),
+            Message::AskDelete(msg.id),
             true,
             false,
         ));

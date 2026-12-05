@@ -1,0 +1,634 @@
+//! The Floor's call, its pop-out window and the Broadcasts.
+
+use std::collections::HashSet;
+
+use web_time::Instant;
+
+use iced::{Task, window};
+use kumo_core::ClientOp;
+
+use super::{App, Message, Screen};
+
+/// An open microphone prompt: its number, and the call it was asked in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MicAsk {
+    pub ask: u64,
+    pub call: Option<u64>,
+}
+
+/// Whether macOS's answer to prompt `ask` may still turn the microphone on.
+fn grant_applies(pending: Option<MicAsk>, ask: u64, call_now: Option<u64>) -> bool {
+    pending.is_some_and(|p| p.ask == ask && p.call == call_now)
+}
+
+const MIC_REFUSED: &str = "Kumo may not use the microphone: allow it in System Settings → Privacy & Security → Microphone, then turn the microphone on again.";
+
+/// The call's speakers and the people in it with their microphone off, by census key.
+fn call_marks(call: &kumo_core::call::CallView) -> (Vec<String>, Vec<String>) {
+    if call.phase != kumo_core::call::CallPhase::Joined {
+        return Default::default();
+    }
+    let keys = |keep: fn(&kumo_core::call::CallTile) -> bool| {
+        call.tiles
+            .iter()
+            .filter(|t| keep(t))
+            .map(|t| t.key.clone())
+            .collect()
+    };
+    (keys(|t| t.speaking), call.muted.clone())
+}
+
+impl App {
+    /// Opens or closes the call's pop-out window: small, above other windows, in the top
+    /// right corner of the screen.
+    pub(super) fn toggle_pip(&mut self) -> Task<Message> {
+        if let Some(id) = self.pip.take() {
+            return window::close(id);
+        }
+        let (id, open) = window::open(window::Settings {
+            size: iced::Size::new(300.0, 260.0),
+            min_size: Some(iced::Size::new(220.0, 160.0)),
+            position: window::Position::SpecificWith(|window, screen| {
+                iced::Point::new(screen.width - window.width - 24.0, 48.0)
+            }),
+            level: window::Level::AlwaysOnTop,
+            exit_on_close_request: false,
+            ..crate::window()
+        });
+        self.pip = Some(id);
+        open.discard()
+    }
+
+    /// The pop-out closes once you are out of the call.
+    pub(super) fn close_pip_after_call(&mut self) -> Task<Message> {
+        if self.pip.is_some() && self.call.phase != kumo_core::call::CallPhase::Joined {
+            return self.toggle_pip();
+        }
+        Task::none()
+    }
+
+    /// Who else you hear in the call, among those available (the official app rings only for
+    /// them).
+    pub(super) fn others_in_call(&self) -> HashSet<String> {
+        self.call
+            .tiles
+            .iter()
+            .filter(|t| {
+                !t.is_local && t.in_call && t.presence == kumo_core::desktop::Presence::Available
+            })
+            .map(|t| t.key.clone())
+            .collect()
+    }
+
+    pub(super) fn deafened(&self) -> bool {
+        matches!(&self.screen, Screen::Main(m) if m.office.map.me().is_some_and(|a| a.deafened))
+    }
+
+    /// After the office or the call changed: whom to hear, and the connection to report.
+    pub(super) fn sync_call(&mut self) {
+        let Screen::Main(m) = &self.screen else {
+            return;
+        };
+        let presenters = m.broadcast.voiced_presenters();
+        self.backend
+            .calls
+            .set_audio_rules(&self.call, self.deafened(), &presenters);
+        // Broadcasts play at `soundEnabled ? volume : 0`, as in the web client.
+        self.backend
+            .calls
+            .set_broadcast_muted(m.broadcast.audio_muted(self.deafened()));
+        if !m.office.connected {
+            // A new connection starts without it, as the web client resends it once ready.
+            self.network_sent = None;
+        }
+        if let Some(q) = self.call.network
+            && self.network_sent != Some(q)
+            && m.office.connected
+        {
+            self.network_sent = Some(q);
+            self.backend
+                .send(ClientOp::SetNetworkThreshold(q.wire().to_string()));
+        }
+    }
+
+    /// Watches the Broadcasts there are now (see `crate::broadcast`), and no others.
+    pub(super) fn sync_broadcasts(&mut self) {
+        let allowed = crate::calls::AVAILABLE && self.settings.watch_broadcasts;
+        let wanted = match &mut self.screen {
+            Screen::Main(m) => {
+                let wanted = m.broadcast.update(&m.office, allowed, Instant::now());
+                if let Some(at) = m.broadcast.wake_at() {
+                    self.backend.calls.wake_broadcasts_at(&self.backend, at);
+                }
+                let Some(wanted) = wanted else {
+                    return;
+                };
+                if !m.broadcast.visible() {
+                    m.broadcast_frame = None;
+                }
+                wanted
+            }
+            _ => Vec::new(),
+        };
+        self.backend.calls.sync_broadcasts(&self.backend, &wanted);
+    }
+
+    /// The Broadcast window's newest picture.
+    fn update_broadcast_frame(&mut self) {
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        let Some(peer) = m.broadcast.shown().and_then(|s| s.video_peer) else {
+            return;
+        };
+        if let Some((w, h, px)) = self
+            .backend
+            .calls
+            // Sharp at the window's size on a Retina screen.
+            .broadcast_frame(&peer, (m.broadcast.width * 2.0) as u32)
+        {
+            m.broadcast_frame = Some((iced::widget::image::Handle::from_rgba(w, h, px), peer));
+        }
+    }
+
+    /// Who is speaking and whose microphone is off, for the map.
+    pub(super) fn mark_call_tiles(&mut self) {
+        let (speaking, mic_off) = call_marks(&self.call);
+        self.speaking = speaking;
+        self.mic_off = mic_off;
+        self.presenting = if self.call.phase == kumo_core::call::CallPhase::Joined {
+            let near = self
+                .call
+                .tiles
+                .iter()
+                .filter(|t| t.has_screen && !t.is_local);
+            let far = self.call.beyond.iter().filter(|b| b.has_screen);
+            let own = match &self.screen {
+                Screen::Main(m) if self.backend.calls.sharing_screen() => {
+                    m.office.map.self_id.clone()
+                }
+                _ => None,
+            };
+            near.map(|t| t.key.clone())
+                .chain(far.map(|b| b.key.clone()))
+                .chain(own)
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
+
+    /// A waiting share has its first picture: you present now and, as in the official app, see
+    /// what you present, with the others' pointers and drawings on it.
+    fn share_live(&mut self) -> Option<Task<Message>> {
+        let Screen::Main(m) = &mut self.screen else {
+            return None;
+        };
+        if !m.share_waiting {
+            return None;
+        }
+        if !self.backend.calls.sharing_screen() {
+            m.share_waiting = false;
+            return None;
+        }
+        if !self.backend.calls.screen_live() {
+            return None;
+        }
+        m.share_waiting = false;
+        let me = m.office.map.self_id.clone();
+        self.announce_presenting(true);
+        me.map(|me| self.update(crate::present::Msg::View(me).into()))
+    }
+
+    pub(super) fn wants_video(&self) -> bool {
+        if matches!(&self.screen, Screen::Main(m) if m.share_waiting) {
+            return true;
+        }
+        if matches!(&self.screen, Screen::Main(m) if m.broadcast.shown().is_some_and(|s| s.video_peer.is_some()))
+        {
+            return true;
+        }
+        let viewing = matches!(&self.screen, Screen::Main(m) if m.present.viewing.is_some());
+        self.call.phase == kumo_core::call::CallPhase::Joined
+            && (viewing
+                || self.backend.calls.camera_on()
+                || self.call.tiles.iter().any(|t| t.has_camera)
+                || self.call.beyond.iter().any(|b| b.has_camera))
+    }
+
+    pub(super) fn update_videos(&mut self) {
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        let me = m.office.map.self_id.clone();
+        let (side, layer) = video_size(m.gallery || self.pip.is_some(), m.camera.zoom);
+        for (key, side, pixels) in self.backend.calls.video_frames(
+            &self.call,
+            me.as_deref(),
+            side,
+            self.settings.mirror_videos,
+        ) {
+            m.videos.insert(
+                key,
+                iced::widget::image::Handle::from_rgba(side, side, pixels),
+            );
+        }
+        let camera_on = self.backend.calls.camera_on();
+        let call = &self.call;
+        m.videos.retain(|key, _| {
+            (camera_on && me.as_deref() == Some(key.as_str()))
+                || call.tiles.iter().any(|t| t.has_camera && &t.key == key)
+                || call.beyond.iter().any(|b| b.has_camera && &b.key == key)
+        });
+        let everyone = m.gallery || self.pip.is_some() || self.settings.show_minimap;
+        let near = call
+            .tiles
+            .iter()
+            .filter(|t| t.has_camera && !t.is_local)
+            .filter_map(|t| Some((&t.key, t.participant_id.as_ref()?)));
+        let far = call
+            .beyond
+            .iter()
+            .filter(|b| b.has_camera)
+            .map(|b| (&b.key, &b.participant_id));
+        let mut from = shown_cameras(m.map_view.get(), m.camera, &m.positions, far);
+        if everyone {
+            from.extend(near.map(|(_, pid)| pid.clone()));
+        } else {
+            from.extend(shown_cameras(
+                m.map_view.get(),
+                m.camera,
+                &m.positions,
+                near,
+            ));
+        }
+        let screens = m
+            .present
+            .viewing
+            .as_ref()
+            .and_then(|v| {
+                call.beyond
+                    .iter()
+                    .find(|b| b.key == v.presenter && b.has_screen)
+            })
+            .map(|b| b.participant_id.clone())
+            .into_iter()
+            .collect();
+        let wish = (
+            self.backend.calls.session_number(),
+            Some(from),
+            screens,
+            layer,
+        );
+        if self.camera_wish.as_ref() != Some(&wish) {
+            self.backend
+                .calls
+                .camera_video(wish.1.clone(), layer, wish.2.clone());
+            self.camera_wish = Some(wish);
+        }
+    }
+
+    /// In the Floor's call, as the official app is, once the office has given its credentials
+    /// and the user has turned calls on.
+    pub(super) fn join_call_when_ready(&mut self) {
+        let Screen::Main(m) = &self.screen else {
+            return;
+        };
+        if self.settings.join_calls
+            && crate::calls::AVAILABLE
+            && m.office.call.is_some()
+            && !self.backend.calls.active()
+            && !self.backend.calls.handed_off()
+        {
+            self.backend.calls.start(&self.backend);
+            self.backend.calls.use_devices(
+                &self.backend,
+                self.settings.mic_device.as_deref(),
+                self.settings.speaker_device.as_deref(),
+            );
+        }
+    }
+
+    fn mic_on(&mut self) -> Task<Message> {
+        #[cfg(target_os = "macos")]
+        {
+            use crate::macos::MicAccess;
+            let access = crate::macos::microphone_access();
+            if std::env::var_os("DAILY_SFU_TRACE").is_some() {
+                eprintln!(
+                    "kumo: call: microphone access {access:?}; {:?}",
+                    self.backend.calls.recording_state()
+                );
+            }
+            match access {
+                MicAccess::Allowed => {}
+                MicAccess::Refused => {
+                    self.toast("Microphone", MIC_REFUSED);
+                    return Task::none();
+                }
+                MicAccess::Unasked => {
+                    self.mic_asks += 1;
+                    let ask = self.mic_asks;
+                    self.mic_asking = Some(MicAsk {
+                        ask,
+                        call: self.backend.calls.session_number(),
+                    });
+                    return Task::perform(
+                        crate::os::blocking(crate::macos::ask_microphone),
+                        move |r| Message::MicAllowed(ask, r.unwrap_or(false)),
+                    );
+                }
+            }
+        }
+        self.backend.calls.set_mic(true);
+        Task::none()
+    }
+
+    pub(super) fn on_call_msg(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::ToggleMic | Message::ToggleCamera if !crate::calls::AVAILABLE => {
+                self.toast("Calls", crate::calls::UNAVAILABLE);
+            }
+            Message::ToggleMic if self.call.mic_on || self.mic_asking.is_some() => {
+                self.mic_asking = None;
+                self.backend.calls.set_mic(false);
+            }
+            Message::MicOff => {
+                self.mic_asking = None;
+                self.backend.calls.set_mic(false);
+            }
+            Message::ToggleMic => return self.mic_on(),
+            Message::MicAllowed(ask, _)
+                if !grant_applies(self.mic_asking, ask, self.backend.calls.session_number()) =>
+            {
+                if self.mic_asking.is_some_and(|p| p.ask == ask) {
+                    self.mic_asking = None;
+                }
+            }
+            Message::MicAllowed(_, true) => {
+                self.mic_asking = None;
+                self.backend.calls.restart_recording();
+                self.backend.calls.use_devices(
+                    &self.backend,
+                    self.settings.mic_device.as_deref(),
+                    None,
+                );
+                self.backend.calls.set_mic(true);
+                if std::env::var_os("DAILY_SFU_TRACE").is_some() {
+                    eprintln!(
+                        "kumo: call: microphone allowed; {:?}",
+                        self.backend.calls.recording_state()
+                    );
+                }
+            }
+            Message::MicAllowed(_, false) => {
+                self.mic_asking = None;
+                self.toast("Microphone", MIC_REFUSED);
+            }
+            Message::VideoTick => {
+                if let Some(task) = self.share_live() {
+                    return task;
+                }
+                self.update_videos();
+                self.update_presentation_frame();
+                self.update_broadcast_frame();
+            }
+            Message::BroadcastMute(muted) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.broadcast.muted = muted;
+                }
+                self.sync_call();
+            }
+            Message::BroadcastRetry(key) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.broadcast.retry(&key);
+                }
+                self.backend.calls.forget_broadcast(&key);
+                self.sync_broadcasts();
+            }
+            Message::BroadcastDrag(d) => {
+                use crate::ui::broadcast::DragMsg;
+                if let Screen::Main(m) = &mut self.screen {
+                    match d {
+                        DragMsg::Start => m.broadcast.drag_start(),
+                        DragMsg::Resize => m.broadcast.resize_start(),
+                        DragMsg::Move(p) => m.broadcast.drag_to((p.x, p.y)),
+                        DragMsg::End => m.broadcast.drag_end(),
+                    }
+                }
+            }
+            Message::BroadcastZoom(grow) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.broadcast.zoom(grow);
+                }
+            }
+            Message::ToggleGallery => {
+                if let Screen::Main(m) = &mut self.screen
+                    && (m.gallery || self.call.phase == kumo_core::call::CallPhase::Joined)
+                {
+                    m.gallery = !m.gallery;
+                }
+            }
+            Message::AudioDevices(mics, speakers) => self.audio_devices = (mics, speakers),
+            Message::MicDevice(name) => {
+                self.backend
+                    .calls
+                    .use_devices(&self.backend, Some(&name), None);
+                self.settings.mic_device = Some(name);
+                self.settings.save(&self.backend.data_dir);
+            }
+            Message::SpeakerDevice(name) => {
+                self.backend
+                    .calls
+                    .use_devices(&self.backend, None, Some(&name));
+                self.settings.speaker_device = Some(name);
+                self.settings.save(&self.backend.data_dir);
+            }
+            Message::ToggleCamera => {
+                let on = !self.backend.calls.camera_on();
+                self.backend.calls.set_camera(&self.backend, on);
+            }
+            Message::ToggleScreenShare => {
+                if self.backend.calls.sharing_screen() {
+                    if let Screen::Main(m) = &mut self.screen {
+                        m.share_waiting = false;
+                    }
+                    self.backend.calls.set_screen_share(false);
+                    self.announce_presenting(false);
+                    if let Screen::Main(m) = &self.screen
+                        && m.present.viewing.as_ref().map(|v| &v.presenter)
+                            == m.office.map.self_id.as_ref()
+                    {
+                        return self.update(crate::present::Msg::CloseView.into());
+                    }
+                } else if let Screen::Main(m) = &mut self.screen {
+                    m.share_picker = match m.share_picker {
+                        Some(_) => None,
+                        None => Some(self.backend.calls.share_sources(&self.backend)),
+                    };
+                }
+            }
+            Message::ShareScreen(source) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.share_picker = None;
+                    m.share_waiting = true;
+                }
+                // Presenting starts with the first picture (`share_live`): macOS first asks
+                // which screen or window, and until then there is nothing to show.
+                self.backend.calls.share(
+                    &self.backend,
+                    source,
+                    self.settings.screen_quality.max_height(),
+                );
+            }
+            Message::ScreenQuality(quality) => {
+                self.settings.screen_quality = quality;
+                self.settings.save(&self.backend.data_dir);
+                self.backend
+                    .calls
+                    .set_screen_max_height(quality.max_height());
+            }
+            Message::CloseSharePicker => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.share_picker = None;
+                }
+            }
+            Message::MuteParticipant(key) => {
+                self.backend
+                    .send(ClientOp::MuteParticipant { muted_id: key });
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}
+
+/// Within an avatar of the edge counts: their video is ready as they come into view.
+fn shown_cameras<'a>(
+    view: iced::Size,
+    camera: crate::ui::map::Camera,
+    positions: &std::collections::HashMap<String, iced::Point>,
+    cameras: impl Iterator<Item = (&'a String, &'a String)>,
+) -> std::collections::BTreeSet<String> {
+    let margin = crate::ui::map::avatar_side(camera.zoom);
+    cameras
+        .filter(|(key, _)| {
+            positions.get(*key).is_some_and(|p| {
+                let s = camera.to_screen(view, *p);
+                (-margin..view.width + margin).contains(&s.x)
+                    && (-margin..view.height + margin).contains(&s.y)
+            })
+        })
+        .map(|(_, pid)| pid.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_the_cameras_of_people_on_screen_are_received() {
+        let cameras: Vec<(String, String)> = ["near", "edge", "far", "not-on-this-floor"]
+            .iter()
+            .map(|k| (k.to_string(), format!("d-{k}")))
+            .collect();
+        let positions = std::collections::HashMap::from([
+            ("near".to_string(), iced::Point::new(500.0, 500.0)),
+            ("edge".to_string(), iced::Point::new(950.0, 500.0)),
+            ("far".to_string(), iced::Point::new(3000.0, 500.0)),
+        ]);
+        let camera = crate::ui::map::Camera {
+            center: iced::Point::new(500.0, 500.0),
+            zoom: 1.0,
+        };
+        let shown = super::shown_cameras(
+            iced::Size::new(800.0, 600.0),
+            camera,
+            &positions,
+            cameras.iter().map(|(k, p)| (k, p)),
+        );
+        assert_eq!(shown.into_iter().collect::<Vec<_>>(), ["d-edge", "d-near"]);
+    }
+
+    #[test]
+    fn a_late_microphone_grant_unmutes_only_the_call_it_was_asked_in() {
+        let asked = Some(MicAsk {
+            ask: 3,
+            call: Some(7),
+        });
+        assert!(grant_applies(asked, 3, Some(7)));
+        // Muted again or toggled meanwhile: nothing is pending.
+        assert!(!grant_applies(None, 3, Some(7)));
+        // An older prompt's answer.
+        assert!(!grant_applies(asked, 2, Some(7)));
+        // Calls turned off, or off and on again (a new session).
+        assert!(!grant_applies(asked, 3, None));
+        assert!(!grant_applies(asked, 3, Some(8)));
+    }
+
+    use super::*;
+
+    #[test]
+    fn mic_badges_only_for_people_in_the_call() {
+        use kumo_core::call::{CallPhase, CallTile, CallView};
+        let tile = |key: &str, in_call: bool, mic_on: bool, speaking: bool| CallTile {
+            key: key.into(),
+            participant_id: None,
+            name: key.into(),
+            avatar: String::new(),
+            presence: kumo_core::desktop::Presence::Offline,
+            is_local: key == "me",
+            in_call,
+            mic_on,
+            has_camera: false,
+            has_screen: false,
+            speaking,
+        };
+        let mut call = CallView {
+            phase: CallPhase::Joined,
+            tiles: vec![
+                tile("me", true, false, false),
+                tile("amy", true, true, true),
+                tile("bob", true, false, false),
+                tile("cat", false, false, false),
+            ],
+            // Everyone muted in the call, also "dan" far away whom you don't hear.
+            muted: vec!["me".into(), "bob".into(), "dan".into()],
+            ..CallView::idle()
+        };
+        let (speaking, mic_off) = call_marks(&call);
+        assert_eq!(speaking, vec!["amy".to_string()]);
+        assert_eq!(mic_off, vec!["me", "bob", "dan"]);
+        call.phase = CallPhase::Joining;
+        assert_eq!(call_marks(&call), (vec![], vec![]));
+    }
+}
+
+/// How big others' cameras are kept, in pixels, and the simulcast layer that gives that much:
+/// as large as they are drawn (on a Retina screen), not one size for all. The smallest layer
+/// (about 320×180) cut to 160 px squares was blown up into blocks in the gallery and close up.
+fn video_size(large: bool, zoom: f32) -> (u32, u8) {
+    let drawn = if large {
+        720.0
+    } else {
+        crate::ui::map::avatar_side(zoom) * 2.0
+    };
+    let side = (drawn.ceil() as u32).clamp(crate::calls::THUMB, 720);
+    let layer = match side {
+        0..=200 => 0,
+        201..=400 => 1,
+        _ => 2,
+    };
+    (side, layer)
+}
+
+#[cfg(test)]
+mod video_size_tests {
+    #[test]
+    fn cameras_come_as_large_as_they_are_drawn() {
+        assert_eq!(super::video_size(true, 0.5), (720, 2), "the gallery");
+        let (far, layer) = super::video_size(false, 0.1);
+        assert_eq!((far, layer), (crate::calls::THUMB, 0), "small on the map");
+        let (near, layer) = super::video_size(false, 3.0);
+        assert!(near > 400 && layer == 2, "close up: {near}");
+    }
+}

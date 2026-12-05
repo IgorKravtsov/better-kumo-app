@@ -1,8 +1,6 @@
 //! Message cards at the top right (see `crate::cards`): who wrote, where, a preview, and
 //! Reply / Go to.
 
-use web_time::Instant;
-
 use iced::keyboard::{Key, key::Named};
 use iced::widget::text_editor::{self, Binding, KeyPress};
 use iced::widget::{Id, button, column, container, float, mouse_area, row, text};
@@ -28,7 +26,7 @@ pub fn view(app: &App) -> Vec<Element<'_, Message>> {
     let Screen::Main(m) = &app.screen else {
         return Vec::new();
     };
-    let now = Instant::now();
+    let now = crate::frame_clock::now();
     app.cards
         .list
         .iter()
@@ -155,7 +153,10 @@ fn reply_field<'a>(
         .id(reply_id(id))
         .placeholder(placeholder)
         .on_action(move |a| Message::Card(Msg::Edit(id, a)))
-        .key_binding(move |key| reply_keys(id, key))
+        .key_binding({
+            let selected = draft.selection().is_some();
+            move |key| reply_keys(id, key, selected)
+        })
         .size(theme::TEXT)
         .padding([6, 10])
         .max_height(120.0)
@@ -171,7 +172,7 @@ fn reply_field<'a>(
 }
 
 /// Enter sends, Shift+Enter breaks the line, Escape cancels.
-fn reply_keys(id: u64, key: KeyPress) -> Option<Binding<Message>> {
+fn reply_keys(id: u64, key: KeyPress, selected: bool) -> Option<Binding<Message>> {
     if !matches!(key.status, text_editor::Status::Focused { .. }) {
         return None;
     }
@@ -185,5 +186,5 @@ fn reply_keys(id: u64, key: KeyPress) -> Option<Binding<Message>> {
             _ => {}
         }
     }
-    Binding::from_key_press(key)
+    crate::ui::widgets::editor_keys(key, selected)
 }

@@ -83,7 +83,7 @@ impl NearbyLog {
             sender_name: sender_name.unwrap_or_default().to_string(),
             text: text.to_string(),
             zone_id,
-            at_ms: kumo_core::http::now_ms() as i64,
+            at_ms: kumo_core::platform::now_ms() as i64,
         });
     }
 }
@@ -428,7 +428,7 @@ impl KumoPage {
                     sender_name: me.name.clone(),
                     text: data["message"].as_str().unwrap_or_default().to_string(),
                     zone_id: me.zone_id.clone(),
-                    at_ms: kumo_core::http::now_ms() as i64,
+                    at_ms: kumo_core::platform::now_ms() as i64,
                 });
             }
             return Ok(Value::Bool(sent));

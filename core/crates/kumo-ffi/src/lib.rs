@@ -16,7 +16,7 @@ use kumo_core::chat::{
     self, Attachment, ChatEngine, ChatEngineDeps, ChatEvent, ChatListener, ChatStore,
     OutgoingMessage, SendbirdTransport,
 };
-use kumo_core::http::{HttpClient, build_http_client};
+use kumo_core::http::build_http_client;
 use kumo_core::{
     Auth, AuthSession, ChannelKind, ChannelUrl, CoreError, FirebaseAuth, KumoApi, KumoConfig,
     PasswordCredentials, SessionStore,
@@ -107,12 +107,12 @@ impl SessionStore for StorageAdapter {
         serde_json::from_str(&self.0.load()?).ok()
     }
 
-    fn save(&self, session: &AuthSession) -> kumo_core::Result<()> {
+    fn save(&self, session: &AuthSession) -> firebase_auth_client::Result<()> {
         self.0.save(serde_json::to_string(session)?);
         Ok(())
     }
 
-    fn clear(&self) -> kumo_core::Result<()> {
+    fn clear(&self) -> firebase_auth_client::Result<()> {
         self.0.clear();
         Ok(())
     }
@@ -145,7 +145,7 @@ struct ChatState {
 pub struct KumoApp {
     runtime: tokio::runtime::Runtime,
     config: KumoConfig,
-    http: HttpClient,
+    http: reqwest::Client,
     giphy: Arc<chat::gifs::Giphy>,
     auth: Arc<Auth>,
     api: KumoApi,
@@ -219,7 +219,7 @@ impl KumoApp {
                 ),
                 runtime,
                 config,
-                giphy: Arc::new(chat::gifs::Giphy::new(http.clone())),
+                giphy: Arc::new(chat::gifs::giphy(http.clone())),
                 http,
                 auth,
                 api,
@@ -271,7 +271,7 @@ impl KumoApp {
         let auth = self.auth.clone();
         let key = self.config.firebase_api_key.clone();
         let session = self
-            .spawn(async move { auth.sign_in_with_custom_token(&key, token.trim()).await })
+            .spawn(async move { Ok(auth.sign_in_with_custom_token(&key, token.trim()).await?) })
             .await?;
         Ok(UserInfo::from(&session))
     }
@@ -285,12 +285,13 @@ impl KumoApp {
         let key = self.config.firebase_api_key.clone();
         let session = self
             .spawn(async move {
-                auth.sign_in_with_password(PasswordCredentials {
-                    api_key: &key,
-                    email: email.trim(),
-                    password: &password,
-                })
-                .await
+                Ok(auth
+                    .sign_in_with_password(PasswordCredentials {
+                        api_key: &key,
+                        email: email.trim(),
+                        password: &password,
+                    })
+                    .await?)
             })
             .await?;
         Ok(UserInfo::from(&session))
@@ -316,7 +317,7 @@ impl KumoApp {
         std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .build()
-                .map(|rt| rt.block_on(auth.sign_out()))
+                .map(|rt| rt.block_on(auth.sign_out()).map_err(CoreError::from))
         })
         .join()
         .map_err(|_| KumoError::Other {
@@ -738,7 +739,7 @@ impl KumoApp {
     pub async fn search_gifs(&self, query: String, offset: u32) -> Result<GifPage, KumoError> {
         let giphy = self.giphy.clone();
         let page = self
-            .spawn(async move { giphy.search(&query, offset).await })
+            .spawn(async move { Ok(giphy.search(&query, offset).await?) })
             .await?;
         Ok(GifPage {
             gifs: page.gifs.into_iter().map(GifItem::from).collect(),
@@ -1121,7 +1122,7 @@ pub struct GifPage {
 impl From<chat::gifs::Gif> for GifItem {
     fn from(gif: chat::gifs::Gif) -> Self {
         Self {
-            markdown: gif.markdown(),
+            markdown: chat::gifs::GifMarkdown::markdown(&gif),
             id: gif.id,
             title: gif.title,
             preview_url: gif.preview_url,

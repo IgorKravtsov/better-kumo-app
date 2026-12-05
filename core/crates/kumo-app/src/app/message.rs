@@ -1,0 +1,325 @@
+//! Everything the app reacts to.
+
+use std::path::PathBuf;
+
+use web_time::Instant;
+
+use iced::keyboard;
+use iced::widget::text_editor;
+use iced::window;
+use kumo_core::chat::Attachment;
+use kumo_core::ws::Availability;
+
+use super::{Anchor, MapMenu, PromptChoice, Section, SideTab};
+use crate::backend::Event;
+use crate::chat_state::Pane;
+use crate::composer;
+use crate::images::{Key as ImageKey, Loaded};
+use crate::settings::SpaceRef;
+use crate::sound::Sound;
+use crate::ui::map::MapEvent;
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Backend(Event),
+    /// The tray, a second launch or a `kumospace://` link (see `desktop`).
+    Desktop(crate::desktop::DesktopEvent),
+    WindowOpened(window::Id),
+    CloseRequested(window::Id),
+    IdleCheck,
+    IdleRead(Option<u64>),
+    IdleMinutes(u32),
+    /// Looks for a newer Kumo; `true` when the user asked (a failure is then shown).
+    UpdateCheck(bool),
+    UpdateChecked(bool, Result<String, String>),
+    UpdateInstall,
+    UpdateProgress(u8),
+    UpdateInstalled(Result<(), String>),
+    CopyText(String),
+    /// Profile, calendar and space administration.
+    Account(crate::account::Msg),
+    Present(crate::present::Msg),
+    /// The invite link typed on the sign-in or spaces screen.
+    InviteLink(String),
+    GuestName(String),
+    JoinInvite,
+    InviteResolved(Result<SpaceRef, String>),
+    /// Build mode and interactive furniture.
+    Build(crate::build::Msg),
+    ImageLoaded(ImageKey, Result<Loaded, String>),
+    /// A furniture sound's file is kept (its link, then the file). The browser fetches none.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    AudioFetched(String, Result<PathBuf, String>),
+    // Sign-in
+    Email(String),
+    Password(String),
+    Link(String),
+    SignInWithPassword,
+    SignInWithLink,
+    ImportSession,
+    OpenBrowserSignIn,
+    SignedIn(Result<(), String>),
+    SpacesLoaded(Result<(Vec<SpaceRef>, Option<String>), String>),
+    PickSpace(SpaceRef),
+    SwitchSpace,
+    SignOut,
+    SignedOut,
+    // Shell
+    SelectTheme(String),
+    QuitBetterKumo,
+    KeepBetterKumo,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    BetterKumoSeen(bool),
+    BetterKumoGone,
+    ToggleStartAtLogin,
+    ToggleMic,
+    /// macOS's answer to the microphone prompt asked as `ask` (see `App::mic_asking`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    MicAllowed(u64, bool),
+    MicOff,
+    VideoTick,
+    /// Mutes (true) or unmutes the Broadcasts.
+    BroadcastMute(bool),
+    /// "Try again" on a Broadcast that could not be played (its viewer key).
+    BroadcastRetry(String),
+    BroadcastDrag(crate::ui::broadcast::DragMsg),
+    ToggleGallery,
+    MicDevice(String),
+    SpeakerDevice(String),
+    /// The microphones and speakers, read off the UI thread when Settings opens.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    AudioDevices(Vec<String>, Vec<String>),
+    ToggleCamera,
+    ToggleScreenShare,
+    /// Shares this screen or window (`None`: the system's picker).
+    ShareScreen(Option<crate::calls::ShareSource>),
+    /// The resolution your screen is shared at, now and from now on.
+    ScreenQuality(crate::settings::ScreenQuality),
+    CloseSharePicker,
+    /// Mutes someone's microphone (census key; members and up).
+    MuteParticipant(String),
+    /// Settings → Phones and agents.
+    OpenRelaySettings,
+    #[cfg(not(target_arch = "wasm32"))]
+    RelayPane(Box<crate::relay_pane::Msg>),
+    Look(crate::look::Edit),
+    /// The avatar look stopped changing: a slider was let go (`None`), or the edit numbered
+    /// so was the last for a moment.
+    LookSettled(Option<u64>),
+    /// Opens or closes the name font list (Settings → Avatars).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    FontPicker(bool),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    FontQuery(String),
+    NewTheme,
+    EditTheme(String),
+    DeleteTheme(String),
+    DraftName(String),
+    DraftDark(bool),
+    DraftColor(usize, String),
+    SaveTheme,
+    CancelTheme,
+    SystemTheme(iced::theme::Mode),
+    ToggleChat,
+    CloseConversation,
+    OpenSettings,
+    CloseSettings,
+    ToggleMapMenu(MapMenu),
+    Key(keyboard::Event),
+    Resized(window::Id, iced::Size),
+    Unfocused(window::Id),
+    Focused(window::Id),
+    /// Opens or closes the call's pop-out window.
+    TogglePip,
+    /// Brings the main window to the front (from the pop-out).
+    ShowWindow,
+    Frame(Instant),
+    Tick,
+    /// The window is alive (see `hang_watch`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Heartbeat,
+    /// The main window's content view (macOS), once it opened.
+    MainView(window::Id, Option<usize>),
+    /// `KUMO_TRAY_CYCLE`: the window goes to the tray, or comes back from it (a memory test).
+    TrayCycle,
+    DismissToast(u64),
+    Card(crate::cards::Msg),
+    OpenUrl(String),
+    ToggleSetting(SettingKey),
+    // Office
+    Map(MapEvent),
+    ZoomBy(f32),
+    CenterOnMe,
+    ChangeFloor(String),
+    SelectPerson(Option<String>),
+    PeopleQuery(String),
+    GoTo(String),
+    Follow(String),
+    Nudge(String),
+    OpenDirect(String),
+    ToggleStatus(Anchor),
+    TogglePeople,
+    ToggleSection(Section),
+    /// The order of the sidebar's direct messages.
+    SortSidebar(crate::settings::SidebarSort),
+    /// Opens or closes the sidebar's sort menu.
+    ToggleSortMenu,
+    SetStatus(Availability),
+    StatusNote(String),
+    /// Enter in the status menu's message: saves it with the current status.
+    StatusMenuSave,
+    /// A status set from a shortcut (`note`: then the message input opens) or the tray and
+    /// phones: the status message is kept.
+    QuickStatus {
+        availability: Availability,
+        note: bool,
+    },
+    StatusNoteInput(String),
+    /// The status message's typing paused: saved if no key came since edit `n`.
+    StatusTyped(u64),
+    StatusNoteSave,
+    StatusNoteClose,
+    Emote(String),
+    EmoteQuery(String),
+    EmoteGroup(usize),
+    /// A click outside the open popover.
+    CloseMenus,
+    Side(SideTab),
+    SessionDraft(String),
+    SessionPublic(bool),
+    SessionSend,
+    // Floor extras
+    ToggleDoor(String, String),
+    ToggleMyDoor,
+    ToggleHand,
+    RequestFollow(String),
+    StopFollowing(String),
+    RemoveFollower(String),
+    Prompt(u64, PromptChoice),
+    PasswordDraft(String),
+    SubmitPassword,
+    CancelPassword,
+    GoHome,
+    FindPeople,
+    /// The Map window (`M`).
+    ToggleMiniMap,
+    /// Settings → Office: the picture behind the Floor.
+    Backdrop(crate::backdrop::Msg),
+    ToggleShortcuts,
+    // Chat
+    ChatQuery(String),
+    OpenChannel(String),
+    DirectOpened(Result<String, String>),
+    Compose(text_editor::Action),
+    /// Picks the n-th `@mention` suggestion.
+    MentionPick(usize),
+    /// Moves the highlighted suggestion up (-1) or down (+1).
+    MentionMove(i32),
+    MentionDismiss,
+    ToggleEmoji,
+    /// The Broadcast window's − (false) or + (true).
+    BroadcastZoom(bool),
+    /// The next frame of the GIFs on screen.
+    GifTick,
+    ToggleGifs,
+    GifQuery(String),
+    /// A page of the GIF picker: the search it answers (stale ones are dropped), and where it
+    /// starts.
+    GifsFound(u64, u32, Result<kumo_core::chat::gifs::GifPage, String>),
+    /// The picker's list scrolled to `y`; `near_end` asks for the next page.
+    GifsScrolled {
+        y: f32,
+        near_end: bool,
+    },
+    /// The conversation (or the thread) scrolled to or away from its newest messages.
+    ChatScrolled {
+        thread: bool,
+        older: bool,
+    },
+    SendGif(usize),
+    EmojiQuery(String),
+    EmojiGroup(usize),
+    InsertEmoji(String),
+    /// Cmd/Ctrl+V in the composer: files and pictures are attached, text is pasted.
+    Paste,
+    Pasted(composer::Clip),
+    PasteText(Option<String>),
+    FileHovered,
+    FilesHoveredLeft,
+    FileDropped(PathBuf),
+    /// The composer's paperclip: choose files to attach.
+    AttachFiles,
+    FilesPicked(Result<Vec<PathBuf>, String>),
+    FileLoaded(Result<Attachment, String>),
+    RemoveFile(usize),
+    PreviewSound(Sound),
+    /// Settings → Sounds: what a sound plays.
+    ChooseSound(Sound, crate::ui::settings::SoundSource),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    SoundFilePicked(Sound, Result<Option<PathBuf>, String>),
+    SoundVolume(u8),
+    SoundVolumeSet(u8),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    SoundsFetched,
+    Send,
+    ChatDone(Result<(), String>),
+    LoadOlder,
+    OlderLoaded(Result<(), String>),
+    /// Expands the thread under its message, or collapses it.
+    OpenThread(i64),
+    /// Opens the thread in the side panel.
+    OpenThreadPanel(i64),
+    CloseThread,
+    /// Dragging a panel's edge: pressed, moved (window coordinates), released.
+    ResizeStart(Pane),
+    ResizeMove(iced::Point),
+    ResizeEnd,
+    /// The reaction picker for a message: opened (or closed), searched, a tab chosen.
+    ToggleReactionPicker(i64),
+    ReactionQuery(String),
+    ReactionGroup(usize),
+    ThreadDraft(String),
+    SendThread,
+    React(i64, String),
+    Hover(Option<i64>),
+    /// Edit a message where it is: start, type, save (Enter), cancel (Escape).
+    Edit(i64),
+    EditAction(text_editor::Action),
+    SaveEdit,
+    CancelEdit,
+    Delete(i64),
+    /// Asks before deleting a message (it cannot be undone); `Delete` once confirmed.
+    AskDelete(i64),
+    CancelDelete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingKey {
+    Messages,
+    Mentions,
+    Nudges,
+    FloorEntries,
+    Names,
+    RoomNames,
+    Calls,
+    CloseToTray,
+    DoubleClickWalk,
+    Shortcuts,
+    MiniMap,
+    PlaceCard,
+    Sounds,
+    SoundDirect,
+    SoundMentions,
+    SoundFloorChat,
+    SoundNudges,
+    SoundKnocks,
+    SoundEnter,
+    SoundDoors,
+    SoundRange,
+    SoundRecording,
+    SoundEffects,
+    AmbientSounds,
+    Broadcasts,
+    StopShareWithView,
+    MirrorVideos,
+}

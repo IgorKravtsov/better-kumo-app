@@ -7,8 +7,10 @@
 #![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 
 mod account;
+mod ambience;
 mod anim;
 mod app;
+mod backdrop;
 mod backend;
 mod bridge;
 mod broadcast;
@@ -23,9 +25,16 @@ mod chat_state;
 mod composer;
 mod demo;
 mod desktop;
+mod fonts;
+mod frame_clock;
+mod frame_trace;
 mod glide;
+#[cfg(not(target_arch = "wasm32"))]
+mod hang_watch;
 mod icons;
 mod idle;
+#[cfg(target_os = "macos")]
+mod imageio;
 mod images;
 mod look;
 #[cfg(target_os = "macos")]
@@ -38,6 +47,8 @@ mod os;
 mod paths;
 mod pick;
 mod present;
+#[cfg(not(target_arch = "wasm32"))]
+mod relay_pane;
 mod settings;
 mod sound;
 mod status_note;
@@ -51,6 +62,14 @@ mod video_preview;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod web_link;
+#[cfg(not(target_arch = "wasm32"))]
+mod webrtc_log;
+
+/// The app's name where people see it (window title, tray, notifications, Settings). The bundle
+/// (scripts/build-kumo-macos.sh) shows the same; files, paths and the binary keep "kumo".
+pub const APP_NAME: &str = "Better Kumo Desktop - beta";
+/// The name without the stage, for Open/Quit and update messages.
+pub const APP_SHORT: &str = "Better Kumo Desktop";
 
 #[cfg(not(target_arch = "wasm32"))]
 #[global_allocator]
@@ -58,8 +77,11 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> iced::Result {
-    memory::return_freed_memory_at_once();
     let args: Vec<String> = std::env::args().collect();
+    memory::return_freed_memory_at_once();
+    webrtc_log::install();
+    memory::log_gpu_memory();
+    hang_watch::start();
     // Started by the Kumo an update replaced: let it quit first.
     updater::wait_for_previous(&args);
     // One Kumo per data folder: a second launch (a `kumospace://` link on Windows and Linux,
@@ -84,6 +106,17 @@ fn main() -> iced::Result {
     run()
 }
 
+fn ui_scale() -> f32 {
+    static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SCALE.get_or_init(|| {
+        std::env::var("KUMO_UI_SCALE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .filter(|s: &f32| *s > 0.1)
+            .unwrap_or(1.0)
+    })
+}
+
 fn run() -> iced::Result {
     // A daemon: the main window, and the call's pop-out window beside it.
     let mut app = iced::daemon(app::App::boot, app::App::update, app::App::view);
@@ -94,6 +127,9 @@ fn run() -> iced::Result {
         .subscription(app::App::subscription)
         .theme(|_: &app::App, _| theme::theme())
         .default_font(theme::FONT)
+        // `KUMO_UI_SCALE=0.5` on a Retina screen draws as a display without Retina scaling
+        // does, for checking how small text looks there.
+        .scale_factor(|_: &app::App, _| ui_scale())
         // MSAA costs a 4×-sampled window-sized buffer (~100 MB on a retina screen); avatars and
         // their rings are images with soft edges instead.
         .antialiasing(false)

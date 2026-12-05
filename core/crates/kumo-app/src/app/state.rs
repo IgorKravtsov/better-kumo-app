@@ -1,0 +1,708 @@
+//! What the app holds: the screens, the open space (`Main`) and its pieces.
+
+use std::collections::{HashMap, HashSet};
+
+use web_time::Instant;
+
+use iced::Point;
+use iced::animation::Animation;
+use iced::widget::canvas::Cache;
+use kumo_core::ClientOp;
+use kumo_core::chat::{ChannelCategory, ChannelRow, ConnectionState, MessageRow};
+use kumo_core::space::{SessionChat, SpaceState};
+use kumo_core::ws::{Direction, DoorData, JoinData, Position};
+
+use super::{MESSAGE_PAGE, RIPPLE};
+use crate::anim;
+use crate::backend::Backend;
+use crate::chat_state::{Pane, ReactionPicker};
+use crate::composer::{self, Candidate, Composer};
+use crate::settings::SpaceRef;
+use crate::ui::map::Camera;
+
+/// The four colours of a theme under edit, as typed (hex).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemeDraft {
+    /// The custom theme being edited; `None` for a new one.
+    pub id: Option<String>,
+    pub name: String,
+    pub dark: bool,
+    /// Background, panels, text, accent.
+    pub colors: [String; 4],
+}
+
+impl ThemeDraft {
+    pub const SLOTS: [&'static str; 4] = ["Background", "Panels", "Text", "Accent"];
+
+    pub fn from_tokens(id: Option<String>, name: String, tokens: &crate::theme::Tokens) -> Self {
+        let b = tokens.base();
+        Self {
+            id,
+            name,
+            dark: b.dark,
+            colors: [b.background, b.surface, b.text, b.accent].map(crate::themes::to_hex),
+        }
+    }
+
+    pub fn base(&self) -> Option<crate::theme::Base> {
+        let c = |i: usize| crate::themes::parse_hex(&self.colors[i]);
+        Some(crate::theme::Base {
+            dark: self.dark,
+            background: c(0)?,
+            surface: c(1)?,
+            text: c(2)?,
+            accent: c(3)?,
+        })
+    }
+}
+
+pub enum Screen {
+    Loading,
+    SignIn(SignIn),
+    Spaces(Spaces),
+    Main(Box<Main>),
+}
+
+#[derive(Default)]
+pub struct SignIn {
+    pub email: String,
+    pub password: String,
+    pub link: String,
+    /// "Join as a guest": an invite link and the name to show.
+    pub invite: String,
+    pub guest_name: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub can_import: bool,
+}
+
+#[derive(Default)]
+pub struct Spaces {
+    pub list: Vec<SpaceRef>,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// "Join with an invite link".
+    pub invite: String,
+    /// Right after sign-in, the saved, only or default space opens without asking.
+    pub auto: bool,
+}
+
+/// Where the status menu opens from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    Sidebar,
+    Dock,
+}
+
+/// Small menus of the map's floating controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapMenu {
+    Floors,
+    Reactions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideTab {
+    People,
+    Talk,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionLine {
+    pub chat: SessionChat,
+    pub sender: String,
+    pub text: String,
+    pub at: i64,
+    pub mine: bool,
+}
+
+/// Something someone asks of you on the Floor, shown until you answer or dismiss it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prompt {
+    pub id: u64,
+    pub kind: PromptKind,
+    /// The asker's census key and Firebase uid (for "Message").
+    pub person: String,
+    pub uid: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PromptKind {
+    /// Someone knocked on a Door: the Zone and wall segment when the frame names them.
+    Knock {
+        zone: Option<String>,
+        wall: Option<String>,
+    },
+    /// Someone asks you to follow them.
+    Follow,
+    /// A meeting of your calendar is about to start (`person` is the event id, `name` its
+    /// title): "Go to Room", "Go to" or "Join Meeting".
+    Meeting {
+        line: String,
+        target: Option<kumo_core::calendar::MeetingTarget>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptChoice {
+    Accept,
+    Message,
+    Dismiss,
+}
+
+/// `ROOM_PASSWORD_REQUIRED`: the Floor asks for a password.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PasswordPrompt {
+    pub floor: String,
+    pub draft: String,
+    pub wrong: bool,
+}
+
+/// A `join` on its way: what to send once the Floor is entered, and what to repeat with a
+/// password.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct PendingJoin {
+    pub(super) floor: String,
+    pub(super) destination: Option<Position>,
+    pub(super) then: Option<ClientOp>,
+}
+
+pub struct Toast {
+    pub id: u64,
+    pub title: String,
+    pub body: String,
+    pub at: Instant,
+    /// Slides and fades in; out again before it is removed.
+    pub anim: Animation<bool>,
+}
+
+/// Collapsible groups of the sidebar's conversation list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    Channels,
+    Direct,
+    /// Group messages (more than one other person), after the direct ones.
+    Groups,
+    /// Direct messages with people online now, inside `Direct`.
+    Online,
+    Offline,
+}
+
+pub use crate::chat_state::Thread;
+
+/// The bar across the top while you are away or focusing (the official app's status banner).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusBanner {
+    /// Away; else focusing.
+    pub away: bool,
+    /// Since when (ms since the epoch), when known.
+    pub since: Option<i64>,
+}
+
+impl StatusBanner {
+    /// The banner for an availability: none while available (or offline).
+    pub fn of(availability: &str, since: Option<i64>) -> Option<Self> {
+        match availability {
+            "away" => Some(Self { away: true, since }),
+            "focusing" => Some(Self { away: false, since }),
+            _ => None,
+        }
+    }
+}
+
+pub struct Main {
+    pub space: SpaceRef,
+    /// The chat column (sidebar and conversation); the official app's Chat button.
+    pub chat_panel: Animation<bool>,
+    /// The open conversation, docked next to the map.
+    pub conversation: Animation<bool>,
+    pub settings_dialog: Animation<bool>,
+    pub status_anchor: Anchor,
+    pub map_menu: Option<MapMenu>,
+    /// The reactions menu's emoji search and group (see `ui::reactions`).
+    pub emote_query: String,
+    pub emote_group: usize,
+    // Office
+    pub office: SpaceState,
+    pub camera: Camera,
+    pub follow_me: bool,
+    /// Where you have stood still, and since when, while the camera looks elsewhere.
+    pub(super) still: Option<(Point, Instant)>,
+    pub floor_cache: Cache,
+    pub overhead_cache: Cache,
+    /// The Map window's Floor, drawn again only when the Floor or its pictures change (see
+    /// [`Main::redraw_overview`]), not as the camera moves.
+    pub overview_floor: Cache,
+    pub overview_overhead: Cache,
+    /// The map's size on screen as last laid out, for the camera's limits.
+    pub map_view: std::cell::Cell<iced::Size>,
+    /// The zoom's [`gif_divisor`](crate::ui::map::gif_divisor) the Floor's GIFs were last
+    /// asked for at.
+    pub(super) gif_divisor: u32,
+    /// Camera pictures in avatars, by census key (see `calls::video_frames`).
+    pub videos: HashMap<String, iced::widget::image::Handle>,
+    /// The Broadcast window (see `crate::broadcast`).
+    pub broadcast: crate::broadcast::Overlay,
+    /// Its newest picture and the engine peer it came from.
+    pub broadcast_frame: Option<(iced::widget::image::Handle, String)>,
+    pub positions: HashMap<String, Point>,
+    /// How each avatar gets from one server position to the next (see `glide`).
+    pub(super) glides: crate::glide::Glides,
+    /// The Floor is drawn once its pictures are in (or after [`FLOOR_WAIT`](super::FLOOR_WAIT)), never as bare
+    /// floor with the walls and furniture popping in.
+    pub floor_ready: bool,
+    pub(super) floor_since: Instant,
+    /// `KUMO_WALK_LOG`: when the last walk was sent and when the server last moved you.
+    pub walk_sent: Option<Instant>,
+    pub walk_moved: Option<Instant>,
+    pub(super) last_frame: Option<Instant>,
+    pub selected_person: Option<String>,
+    pub map_card: Option<String>,
+    pub card_hover: CardHover,
+    pub walk_target: Option<(Point, Instant)>,
+    /// When someone took the drink or food in their hand, by census key: it fades in over
+    /// [`DRINK_APPEAR`](crate::ui::map::DRINK_APPEAR).
+    pub sips: HashMap<String, Instant>,
+    /// A `join` was sent on this connection: the web protocol sends no Floor until the
+    /// client enters one.
+    pub(super) entered: bool,
+    /// The Floor to go back to after a reconnect.
+    pub(super) last_floor: Option<String>,
+    pub(super) keys_down: HashSet<Direction>,
+    pub side: SideTab,
+    pub people_query: String,
+    pub session: Vec<SessionLine>,
+    pub session_draft: String,
+    pub session_public: bool,
+    pub status_message: String,
+    pub status_menu: Animation<bool>,
+    /// The sidebar's sort menu (beside "Direct messages") is open.
+    pub sort_menu: bool,
+    /// The message whose deletion waits for a yes.
+    pub delete_confirm: Option<i64>,
+    /// The status message input a status shortcut opens (`status_note`).
+    pub status_note: Option<crate::status_note::StatusNote>,
+    /// Edits to a status message so far; the last one is saved once typing pauses.
+    pub status_edits: u64,
+    /// Your status banner: shown while `banner_open`, and kept as it was while it slides
+    /// away after you return.
+    pub status_banner: Option<StatusBanner>,
+    pub banner_open: bool,
+    /// The message being edited in its own place in the conversation.
+    pub edit: Option<crate::composer::InlineEdit>,
+    pub people_panel: Animation<bool>,
+    pub thread_panel: Animation<bool>,
+    /// Where the camera glides to after a button press (zoom, center on me).
+    pub camera_goal: Option<Camera>,
+    // Chat
+    pub self_id: String,
+    pub connection: ConnectionState,
+    pub channels: Vec<ChannelRow>,
+    pub chat_query: String,
+    pub open: Option<String>,
+    pub messages: Vec<MessageRow>,
+    /// The conversation is scrolled away from its newest messages (their GIFs stand still).
+    pub reading_older: bool,
+    pub message_limit: u32,
+    pub loading_older: bool,
+    pub composer: Composer,
+    /// Files are being dragged over the window.
+    pub drop_hover: bool,
+    pub hovered_message: Option<i64>,
+    pub thread: Option<Thread>,
+    /// The panel whose edge is being dragged.
+    pub resizing: Option<Pane>,
+    pub reaction_picker: Option<ReactionPicker>,
+    pub typing: HashMap<String, Vec<String>>,
+    // Floor extras
+    pub prompts: Vec<Prompt>,
+    /// The call's gallery over the map (the dock's Gallery).
+    pub gallery: bool,
+    /// Present's picker is open, with the screens and windows to choose from.
+    pub share_picker: Option<Vec<crate::calls::ShareSource>>,
+    /// A share was started and waits for its first picture (macOS asks which screen first):
+    /// only then are you presenting, and your own screen opens.
+    pub share_waiting: bool,
+    next_prompt: u64,
+    pub password: Option<PasswordPrompt>,
+    pub(super) pending_join: Option<PendingJoin>,
+    pub shortcuts_open: bool,
+    /// Profile, photo, calendar and space administration (see `account`).
+    pub account: crate::account::Account,
+    /// Build mode (see `build`).
+    pub build: crate::build::Build,
+    /// The furniture whose picture, text or link is showing.
+    pub shown: Option<crate::build::Shown>,
+    /// Pinned people, presentations with pointers, recordings (see `present`).
+    pub present: crate::present::Present,
+    /// The room an invite link leads to, walked into once its Floor is entered.
+    pub(super) invite_zone: Option<String>,
+}
+
+impl Main {
+    pub(super) fn new(space: SpaceRef, zoom: f32) -> Self {
+        Self {
+            space,
+            chat_panel: anim::toggle(true, anim::PANEL),
+            conversation: anim::toggle(false, anim::PANEL),
+            settings_dialog: anim::toggle(false, anim::QUICK),
+            status_anchor: Anchor::Sidebar,
+            map_menu: None,
+            emote_query: String::new(),
+            emote_group: 0,
+            office: SpaceState::default(),
+            camera: Camera {
+                zoom,
+                ..Camera::default()
+            },
+            follow_me: true,
+            still: None,
+            floor_cache: Cache::new(),
+            overhead_cache: Cache::new(),
+            overview_floor: Cache::new(),
+            overview_overhead: Cache::new(),
+            map_view: Default::default(),
+            gif_divisor: 0,
+            videos: HashMap::new(),
+            broadcast: Default::default(),
+            broadcast_frame: None,
+            positions: HashMap::new(),
+            glides: Default::default(),
+            floor_ready: false,
+            floor_since: Instant::now(),
+            walk_sent: None,
+            walk_moved: None,
+            last_frame: None,
+            selected_person: None,
+            map_card: None,
+            card_hover: CardHover::default(),
+            walk_target: None,
+            sips: HashMap::new(),
+            entered: false,
+            last_floor: None,
+            keys_down: HashSet::new(),
+            side: SideTab::People,
+            people_query: String::new(),
+            session: Vec::new(),
+            session_draft: String::new(),
+            session_public: false,
+            status_message: String::new(),
+            status_menu: anim::toggle(false, anim::QUICK),
+            sort_menu: false,
+            delete_confirm: None,
+            status_note: None,
+            status_edits: 0,
+            people_panel: anim::toggle(false, anim::PANEL),
+            thread_panel: anim::toggle(false, anim::PANEL),
+            camera_goal: None,
+            self_id: String::new(),
+            connection: ConnectionState::Offline,
+            channels: Vec::new(),
+            chat_query: String::new(),
+            open: None,
+            messages: Vec::new(),
+            message_limit: MESSAGE_PAGE,
+            loading_older: false,
+            composer: Composer::default(),
+            drop_hover: false,
+            edit: None,
+            status_banner: None,
+            banner_open: false,
+            hovered_message: None,
+            reading_older: false,
+            thread: None,
+            resizing: None,
+            reaction_picker: None,
+            typing: HashMap::new(),
+            prompts: Vec::new(),
+            gallery: false,
+            share_picker: None,
+            share_waiting: false,
+            next_prompt: 0,
+            password: None,
+            pending_join: None,
+            shortcuts_open: false,
+            account: crate::account::Account::default(),
+            build: crate::build::Build::default(),
+            shown: None,
+            present: crate::present::Present::default(),
+            invite_zone: None,
+        }
+    }
+
+    pub(crate) fn push_prompt(&mut self, kind: PromptKind, person: String, name: String) {
+        // One prompt per person and kind: a second knock replaces the first.
+        self.prompts.retain(|p| {
+            !(p.person == person
+                && std::mem::discriminant(&p.kind) == std::mem::discriminant(&kind))
+        });
+        self.next_prompt += 1;
+        let uid = self
+            .office
+            .person(&person)
+            .map(|p| p.uid.clone())
+            .unwrap_or_default();
+        self.prompts.push(Prompt {
+            id: self.next_prompt,
+            kind,
+            person,
+            uid,
+            name,
+        });
+        if self.prompts.len() > 3 {
+            self.prompts.remove(0);
+        }
+    }
+
+    /// Enters a Floor, then sends `then` (a walk) once there. A password Floor answers with
+    /// `ROOM_PASSWORD_REQUIRED`, and the prompt repeats this join with the password.
+    pub(crate) fn join_floor(
+        &mut self,
+        backend: &Backend,
+        floor: String,
+        destination: Option<Position>,
+        then: Option<ClientOp>,
+    ) {
+        backend.send(ClientOp::Join(JoinData {
+            room_name: Some(floor.clone()),
+            destination,
+            ..JoinData::default()
+        }));
+        self.pending_join = Some(PendingJoin {
+            floor,
+            destination,
+            then,
+        });
+    }
+
+    /// The Door op for a click on a Door: open a closed one (from outside the room that
+    /// knocks), close an open one, as the web client does.
+    pub(super) fn door_op(&self, zone_id: &str, wall_id: &str) -> Option<(ClientOp, bool)> {
+        let map = &self.office.map;
+        let zone = map.zones.get(zone_id)?;
+        let data = DoorData {
+            room_id: map.current_floor_id()?.to_string(),
+            zone_id: zone_id.to_string(),
+            wall_segment_id: wall_id.to_string(),
+        };
+        let inside = map.me().and_then(|a| a.zone_id.as_deref()) == Some(zone_id);
+        Some(if zone.open {
+            (ClientOp::CloseDoor(data), false)
+        } else {
+            (ClientOp::OpenDoor(data), !inside)
+        })
+    }
+
+    pub fn redraw_map(&self) {
+        self.floor_cache.clear();
+        self.overhead_cache.clear();
+    }
+
+    /// The Floor or its pictures changed: the Map window draws it again, and so does the map.
+    pub fn redraw_floor(&self) {
+        self.redraw_map();
+        self.overview_floor.clear();
+        self.overview_overhead.clear();
+    }
+
+    /// `cam` within the map's limits (see [`crate::ui::floor_map::clamp`]).
+    pub fn clamped(&self, cam: Camera) -> Camera {
+        let Some(floor) = self.office.map.current_floor() else {
+            return cam;
+        };
+        crate::ui::floor_map::clamp(
+            cam,
+            self.map_view.get(),
+            iced::Size::new(floor.width as f32, floor.height as f32),
+        )
+    }
+
+    fn avatars_moving(&self) -> bool {
+        self.office.map.avatars_here().any(|a| {
+            self.positions
+                .get(&a.id)
+                .is_some_and(|p| p.distance(Point::new(a.x as f32, a.y as f32)) > 0.5)
+        })
+    }
+
+    pub(super) fn animating(&self, now: Instant) -> bool {
+        self.avatars_moving()
+            || self
+                .walk_target
+                .is_some_and(|(_, at)| at.elapsed() < RIPPLE)
+            || self
+                .sips
+                .values()
+                .any(|at| now.saturating_duration_since(*at) < crate::ui::map::DRINK_APPEAR)
+            // The wait for a Floor's pictures is at most FLOOR_WAIT; with no Floor yet there is
+            // nothing to time.
+            || (!self.floor_ready && self.office.map.current_floor().is_some())
+            || self.camera_goal.is_some()
+            || self.status_menu.is_animating(now)
+            || self.chat_panel.is_animating(now)
+            || self.conversation.is_animating(now)
+            || self.settings_dialog.is_animating(now)
+            || self.people_panel.is_animating(now)
+            || self.thread_panel.is_animating(now)
+    }
+
+    /// A dialog covers the office: everything under it is inert.
+    pub fn modal_open(&self) -> bool {
+        self.settings_dialog.value()
+            || self.password.is_some()
+            || self.shortcuts_open
+            || self.account.crop.is_some()
+    }
+
+    pub fn status_open(&self) -> bool {
+        self.status_menu.value()
+    }
+
+    /// A popover of the map is open: the status menu over the dock, the floors list, the
+    /// reactions menu or the screen-share picker. A click anywhere else closes it.
+    pub fn map_popover_open(&self) -> bool {
+        self.map_menu.is_some()
+            || (self.status_open() && self.status_anchor == Anchor::Dock)
+            || self.share_picker.is_some()
+            || self.present.menu.is_some()
+            || self.status_note.is_some()
+    }
+
+    /// Closes every popover (a click outside, or Escape).
+    pub fn close_menus(&mut self, now: Instant) {
+        if self.status_open() {
+            self.status_menu.go_mut(false, now);
+        }
+        self.map_menu = None;
+        self.sort_menu = false;
+        self.delete_confirm = None;
+        self.build.sound = None;
+        self.share_picker = None;
+        self.present.menu = None;
+        self.status_note = None;
+    }
+
+    pub fn unread_total(&self) -> u64 {
+        self.channels.iter().map(|c| c.unread).sum()
+    }
+
+    pub fn open_channel(&self) -> Option<&ChannelRow> {
+        let url = self.open.as_deref()?;
+        self.channels.iter().find(|c| c.url == url)
+    }
+
+    /// Who the `@mention` being typed can complete to: the conversation's members, then the
+    /// rest of the space.
+    pub fn suggestions(&self, backend: &Backend) -> Vec<Candidate> {
+        let Some((.., query)) = self.composer.mention_query() else {
+            return Vec::new();
+        };
+        let channel = self.open_channel();
+        let members = channel.map(|c| c.members.as_slice()).unwrap_or_default();
+        let directory = if query.is_empty() {
+            Vec::new()
+        } else {
+            backend
+                .chat()
+                .map(|e| {
+                    e.directory_snapshot()
+                        .into_values()
+                        .map(|u| (u.user_id, u.name, u.avatar_url))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let in_channel = channel.is_some_and(|c| c.category() == ChannelCategory::Channel);
+        composer::candidates(members, directory, &self.self_id, &query, in_channel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_outside_or_escape_closes_every_popover() {
+        let space = SpaceRef {
+            name: "acme".into(),
+            uid: "u1".into(),
+            display_name: "Acme".into(),
+            guest: None,
+        };
+        let mut m = Main::new(space, 0.5);
+        assert!(!m.map_popover_open());
+        let now = Instant::now();
+        for open in [
+            |m: &mut Main, _| m.map_menu = Some(MapMenu::Reactions),
+            |m: &mut Main, _| m.map_menu = Some(MapMenu::Floors),
+            |m: &mut Main, _| m.share_picker = Some(Vec::new()),
+            |m: &mut Main, now| {
+                m.status_anchor = Anchor::Dock;
+                m.status_menu.go_mut(true, now);
+            },
+        ] as [fn(&mut Main, Instant); 4]
+        {
+            open(&mut m, now);
+            assert!(m.map_popover_open());
+            m.close_menus(now);
+            assert!(!m.map_popover_open() && !m.status_open());
+        }
+        // The sidebar's status menu has its own scrim; closing it is the same call.
+        m.status_anchor = Anchor::Sidebar;
+        m.status_menu.go_mut(true, now);
+        assert!(!m.map_popover_open());
+        m.close_menus(now);
+        assert!(!m.status_open());
+    }
+}
+
+/// A person's card shows after the pointer rests on them for [`CardHover::REST`], as in the
+/// Kumospace app, and goes [`CardHover::GRACE`] after the pointer left both them and the card.
+#[derive(Debug, Default)]
+pub struct CardHover {
+    pub on: Option<(String, Instant)>,
+    /// The shown card came from resting, not a click.
+    pub opened: bool,
+    /// Cleared by the card's `on_exit`, which never comes when the card goes away under the
+    /// pointer: every way of closing it resets this ([`Main::close_card`]).
+    pub over_card: bool,
+    pub left: Option<Instant>,
+}
+
+impl CardHover {
+    pub const REST: std::time::Duration = std::time::Duration::from_millis(700);
+    pub const GRACE: std::time::Duration = std::time::Duration::from_millis(350);
+
+    /// The map moved under the pointer: the person may no longer be there. A card opened by
+    /// resting starts to go; the canvas reports who is under the pointer at its next move,
+    /// which keeps it if they still are.
+    pub fn moved(&mut self) {
+        self.on = None;
+        if self.opened && !self.over_card {
+            self.left = Some(Instant::now());
+        }
+    }
+}
+
+impl Main {
+    pub fn close_card(&mut self) {
+        self.map_card = None;
+        self.card_hover = CardHover::default();
+    }
+
+    /// The person under the pointer may get their card by resting there.
+    pub fn card_may_open(&self) -> bool {
+        let h = &self.card_hover;
+        h.on.as_ref().is_some_and(|(id, _)| {
+            self.map_card.as_ref() != Some(id)
+                && (self.map_card.is_none() || h.opened)
+                && !self.settings_dialog.value()
+        })
+    }
+
+    /// The tick runs only while this holds: a card may open, or one may close.
+    pub fn card_waiting(&self) -> bool {
+        self.card_hover.left.is_some() || self.card_may_open()
+    }
+}

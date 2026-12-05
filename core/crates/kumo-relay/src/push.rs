@@ -1,121 +1,66 @@
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use anyhow::{Context, bail};
-use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use anyhow::Context;
 use kumo_core::chat::alert::{Alert, AlertKind};
 use serde_json::json;
 
 use crate::config::{ApnsConfig, NtfyConfig};
 
+pub use apns_client::Outcome;
+
 const PERSON_CATEGORY: &str = "PERSON";
 
-pub enum Outcome {
-    Delivered,
-    InvalidToken,
-}
-
-pub struct Apns {
-    config: ApnsConfig,
-    key: EncodingKey,
-    http: reqwest::Client,
-    jwt: Mutex<Option<(String, u64)>>,
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default()
-}
+pub struct Apns(apns_client::Apns);
 
 impl Apns {
     pub fn new(config: ApnsConfig, http: reqwest::Client) -> anyhow::Result<Self> {
         let pem = std::fs::read(&config.key_path)
             .with_context(|| format!("cannot read APNs key {}", config.key_path.display()))?;
-        let key =
-            EncodingKey::from_ec_pem(&pem).context("APNs key must be the .p8 file from Apple")?;
-        Ok(Self {
-            config,
-            key,
-            http,
-            jwt: Mutex::new(None),
-        })
-    }
-
-    fn token(&self) -> anyhow::Result<String> {
-        let mut cached = self.jwt.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
-        if let Some((jwt, issued)) = cached.as_ref()
-            && now_secs() < issued + 50 * 60
-        {
-            return Ok(jwt.clone());
-        }
-        let mut header = Header::new(Algorithm::ES256);
-        header.kid = Some(self.config.key_id.clone());
-        let issued = now_secs();
-        let claims = json!({ "iss": self.config.team_id, "iat": issued });
-        let jwt = jsonwebtoken::encode(&header, &claims, &self.key)?;
-        *cached = Some((jwt.clone(), issued));
-        Ok(jwt)
+        let credentials = apns_client::Credentials {
+            team_id: config.team_id,
+            key_id: config.key_id,
+            topic: config.topic,
+            sandbox: config.sandbox,
+        };
+        let apns = apns_client::Apns::new(http, credentials, &pem)
+            .context("APNs key must be the .p8 file from Apple")?;
+        Ok(Self(apns))
     }
 
     pub async fn send(&self, device_token: &str, alert: &Alert) -> anyhow::Result<Outcome> {
-        let host = if self.config.sandbox {
-            "https://api.sandbox.push.apple.com"
-        } else {
-            "https://api.push.apple.com"
-        };
-        let mut aps = json!({
-            "alert": { "title": alert.title, "body": alert.body },
-            "sound": "default",
-        });
-        if let Some(url) = &alert.channel_url {
-            aps["thread-id"] = json!(url);
-        }
-        if person_actions(alert).is_some() {
-            aps["category"] = json!(PERSON_CATEGORY);
-        }
-        let body = json!({
-            "aps": aps,
-            "channel_url": alert.channel_url,
-            "person_id": alert.person_id,
-            "kind": kind_name(alert.kind),
-        });
-        let res = self
-            .http
-            .post(format!("{host}/3/device/{device_token}"))
-            .bearer_auth(self.token()?)
-            .header("apns-topic", &self.config.topic)
-            .header("apns-push-type", "alert")
-            .header("apns-priority", "10")
-            .json(&body)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await?;
-        match res.status().as_u16() {
-            200 => Ok(Outcome::Delivered),
-            400 | 410 => {
-                let text = res.text().await.unwrap_or_default();
-                if text.contains("BadDeviceToken") || text.contains("Unregistered") {
-                    Ok(Outcome::InvalidToken)
-                } else {
-                    bail!("APNs rejected: {text}")
-                }
-            }
-            code => bail!("APNs {code}: {}", res.text().await.unwrap_or_default()),
-        }
+        Ok(self.0.send(device_token, &apns_payload(alert)).await?)
     }
+}
+
+/// What the phone app reads from a push: the alert, its thread and category, and Kumo's own
+/// fields.
+fn apns_payload(alert: &Alert) -> serde_json::Value {
+    let mut aps = json!({
+        "alert": { "title": alert.title, "body": alert.body },
+        "sound": "default",
+    });
+    if let Some(url) = &alert.channel_url {
+        aps["thread-id"] = json!(url);
+    }
+    if person_actions(alert).is_some() {
+        aps["category"] = json!(PERSON_CATEGORY);
+    }
+    json!({
+        "aps": aps,
+        "channel_url": alert.channel_url,
+        "person_id": alert.person_id,
+        "kind": kind_name(alert.kind),
+    })
 }
 
 #[derive(Clone)]
 pub struct Ntfy {
     config: NtfyConfig,
-    http: reqwest::Client,
+    client: ntfy_client::Ntfy,
 }
 
 impl Ntfy {
     pub fn new(config: NtfyConfig, http: reqwest::Client) -> Self {
-        Self { config, http }
+        let client = ntfy_client::Ntfy::new(http, config.server.clone());
+        Self { config, client }
     }
 
     pub fn enabled(&self) -> bool {
@@ -127,37 +72,39 @@ impl Ntfy {
     }
 
     pub async fn send(&self, alert: &Alert) -> anyhow::Result<()> {
-        let mut body = json!({
-            "topic": self.config.topic,
-            "title": alert.title,
-            "message": alert.body,
-            "priority": priority(alert.kind),
-            "tags": [tag(alert.kind)],
-        });
-        if let Some(url) = &alert.channel_url {
-            body["click"] = json!(format!("kumowatch://chat?channel={}", encode(url)));
-        }
-        if let Some(person) = person_actions(alert) {
-            body["click"] = json!(person_link(person, None));
-            body["actions"] = json!([
-                { "action": "view", "label": "Go to on desktop", "url": person_link(person, Some("desktop")), "clear": true },
-                { "action": "view", "label": "Join on phone", "url": person_link(person, Some("phone")), "clear": true },
-            ]);
-        }
-        let res = self
-            .http
-            .post(&self.config.server)
-            .json(&body)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            // The server's URL can carry a private path; the error is logged and reported.
-            .map_err(|e| e.without_url())?;
-        if !res.status().is_success() {
-            // Only the status: a server may echo the notification text back.
-            bail!("ntfy {}", res.status());
-        }
-        Ok(())
+        Ok(self
+            .client
+            .publish(&ntfy_message(&self.config.topic, alert))
+            .await?)
+    }
+}
+
+fn ntfy_message(topic: &str, alert: &Alert) -> ntfy_client::Message {
+    let mut click = alert
+        .channel_url
+        .as_ref()
+        .map(|url| format!("kumowatch://chat?channel={}", encode(url)));
+    let mut actions = Vec::new();
+    if let Some(person) = person_actions(alert) {
+        click = Some(person_link(person, None));
+        let view = |label: &str, via| ntfy_client::ViewAction {
+            label: label.into(),
+            url: person_link(person, Some(via)),
+            clear: true,
+        };
+        actions = vec![
+            view("Go to on desktop", "desktop"),
+            view("Join on phone", "phone"),
+        ];
+    }
+    ntfy_client::Message {
+        topic: topic.to_string(),
+        title: alert.title.clone(),
+        message: alert.body.clone(),
+        priority: priority(alert.kind),
+        tags: vec![tag(alert.kind).to_string()],
+        click,
+        actions,
     }
 }
 
@@ -227,32 +174,79 @@ pub fn tag(kind: AlertKind) -> &'static str {
 mod tests {
     use super::*;
 
-    const TEST_KEY: &str = "-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgO1tRImgfoxucZ3ov
-L91F1/6E161tbBWByrm3pllvcNChRANCAAQq4michGbNlyLBIPpx2icv9KgraS30
-yFZoHbshe5hHGmeZAyghIZ8vktMST5G7S9AFaYGbigH81DrGZZ8ImGb3
------END PRIVATE KEY-----";
+    fn alert(kind: AlertKind, person: Option<&str>) -> Alert {
+        Alert {
+            kind,
+            title: "Amy".into(),
+            body: "hi".into(),
+            channel_url: Some("c 1".into()),
+            person_id: person.map(Into::into),
+        }
+    }
 
     #[test]
-    fn signs_apns_jwt() {
+    fn a_nudge_links_to_the_person_with_actions() {
+        let body = ntfy_message("t", &alert(AlertKind::Nudge, Some("p1"))).to_json();
+        assert_eq!(
+            body,
+            json!({
+                "topic": "t", "title": "Amy", "message": "hi", "priority": 4, "tags": ["wave"],
+                "click": "kumowatch://person?id=p1",
+                "actions": [
+                    { "action": "view", "label": "Go to on desktop", "url": "kumowatch://person?id=p1&via=desktop", "clear": true },
+                    { "action": "view", "label": "Join on phone", "url": "kumowatch://person?id=p1&via=phone", "clear": true },
+                ],
+            })
+        );
+        let payload = apns_payload(&alert(AlertKind::Nudge, Some("p1")));
+        assert_eq!(payload["aps"]["category"], PERSON_CATEGORY);
+        assert_eq!(payload["kind"], "nudge");
+    }
+
+    #[test]
+    fn a_message_links_to_its_chat() {
+        let body = ntfy_message("t", &alert(AlertKind::Message, None)).to_json();
+        assert_eq!(body["click"], "kumowatch://chat?channel=c%201");
+        assert_eq!(body["priority"], 3);
+        assert!(body.get("actions").is_none());
+        let payload = apns_payload(&alert(AlertKind::Message, None));
+        assert_eq!(
+            payload,
+            json!({
+                "aps": { "alert": { "title": "Amy", "body": "hi" }, "sound": "default", "thread-id": "c 1" },
+                "channel_url": "c 1",
+                "person_id": null,
+                "kind": "message",
+            })
+        );
+    }
+
+    #[test]
+    fn reads_the_p8_key_from_its_file() {
         let dir = std::env::temp_dir().join(format!("kumo-relay-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("key.p8");
-        std::fs::write(&path, TEST_KEY).unwrap();
-        let apns = Apns::new(
-            ApnsConfig {
-                team_id: "TEAM123456".into(),
-                key_id: "KEY1234567".into(),
-                key_path: path,
-                topic: "com.kravtsov.kumowatch".into(),
-                sandbox: true,
-            },
-            reqwest::Client::new(),
-        )
-        .unwrap();
-        let jwt = apns.token().unwrap();
-        assert_eq!(jwt.split('.').count(), 3);
-        assert_eq!(apns.token().unwrap(), jwt);
+        let config = |key_path| ApnsConfig {
+            team_id: "TEAM123456".into(),
+            key_id: "KEY1234567".into(),
+            key_path,
+            topic: "com.kravtsov.kumowatch".into(),
+            sandbox: true,
+        };
+        let missing = Apns::new(config(dir.join("missing.p8")), reqwest::Client::new());
+        assert!(
+            missing
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("cannot read APNs key")
+        );
+        let path = dir.join("bad.p8");
+        std::fs::write(&path, "not a key").unwrap();
+        let bad = Apns::new(config(path), reqwest::Client::new());
+        assert_eq!(
+            bad.err().unwrap().to_string(),
+            "APNs key must be the .p8 file from Apple"
+        );
     }
 
     #[test]

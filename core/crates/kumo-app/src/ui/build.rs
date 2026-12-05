@@ -117,7 +117,11 @@ pub fn panel<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             .style(theme::segment(b.tab == which))
             .on_press(msg(Msg::Tab(which)))
     };
-    let tabs = row![tab("Furniture", Tab::Furniture), tab("Rooms", Tab::Rooms)].spacing(4);
+    // Rooms and walls are for Floor managers and above.
+    let mut tabs = row![tab("Furniture", Tab::Furniture)].spacing(4);
+    if kumo_core::space::build::can_build(m.office.my_role()) {
+        tabs = tabs.push(tab("Rooms", Tab::Rooms));
+    }
 
     let body: Element<_> = if b.loading {
         muted("Loading the catalog…").into()
@@ -499,6 +503,86 @@ pub fn shown<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
             .width(420)
             .max_height(560)
             .padding(14)
+            .style(theme::popover(1.0))
+            .into(),
+    )
+}
+
+/// A sound effect's settings (a right-click on it), as the web client asks them: what a click
+/// does, and, when it plays the sound, who hears it.
+pub fn sound_settings(m: &Main) -> Option<Element<'_, Message>> {
+    let (id, s) = m.build.sound.as_ref()?;
+    let f = m.office.map.furniture_by_id(id)?;
+    let title = if f.title.is_empty() {
+        "Sound effect"
+    } else {
+        f.title.as_str()
+    };
+    let choice = |glyph: Option<Icon>, label: &'static str, selected: bool, on: Msg| {
+        let mut content = row![].spacing(8).align_y(Alignment::Center);
+        if let Some(glyph) = glyph {
+            content = content.push(icon(glyph, 14.0, t().foreground));
+        }
+        button(content.push(text(label).size(theme::TEXT_SM)))
+            .width(Length::Fill)
+            .padding([6, 10])
+            .style(theme::segment(selected))
+            .on_press(msg(on))
+    };
+    let mut col = column![
+        text(title).size(theme::TEXT).font(theme::SEMIBOLD),
+        label("What should happen when this Furniture is clicked?"),
+        column(furniture::SOUND_ACTIONS.iter().map(|(value, name)| {
+            choice(
+                None,
+                name,
+                s.action == *value,
+                Msg::SoundAction((*value).into()),
+            )
+            .into()
+        }))
+        .spacing(4),
+    ]
+    .spacing(10);
+    if s.action == "playSound" {
+        col = col
+            .push(label("Who should hear this sound effect when played?"))
+            .push(
+                column(furniture::SOUND_RANGES.iter().map(|(value, name)| {
+                    let glyph = if *value == "room" {
+                        Icon::Layers
+                    } else {
+                        Icon::Users
+                    };
+                    choice(
+                        Some(glyph),
+                        name,
+                        s.audio_range == *value,
+                        Msg::SoundRange((*value).into()),
+                    )
+                    .into()
+                }))
+                .spacing(4),
+            );
+    }
+    col = col.push(
+        row![
+            Space::new().width(Length::Fill),
+            button(text("Cancel").size(theme::TEXT_SM))
+                .padding([5, 12])
+                .style(theme::outline)
+                .on_press(msg(Msg::CloseSound)),
+            button(text("Save").size(theme::TEXT_SM))
+                .padding([5, 12])
+                .style(theme::primary)
+                .on_press(msg(Msg::SaveSound)),
+        ]
+        .spacing(8),
+    );
+    Some(
+        container(opaque(col))
+            .width(360)
+            .padding(16)
             .style(theme::popover(1.0))
             .into(),
     )

@@ -4,7 +4,8 @@ use std::time::Duration;
 use super::network::NetworkQuality;
 use super::types::{
     AudioLevel, CallFailure, CallPhase, CallSource, CallTile, CallView, CallZone, Credentials,
-    Grant, HandoffFailure, Mate, MediaEvent, MediaParticipant, RenewOutcome, is_token_problem,
+    FarMedia, Grant, HandoffFailure, Mate, MediaEvent, MediaParticipant, RenewOutcome,
+    is_token_problem,
 };
 use crate::desktop::Presence;
 
@@ -242,7 +243,27 @@ impl CallMachine {
                 Stage::Joined => self.network,
                 _ => None,
             },
+            beyond: match self.stage {
+                Stage::Joined => self.beyond(),
+                _ => Vec::new(),
+            },
         }
+    }
+
+    fn beyond(&self) -> Vec<FarMedia> {
+        self.participants
+            .iter()
+            .filter(|p| !p.is_local && (p.has_camera || p.has_screen))
+            .filter_map(|p| {
+                let key = p.user_id.clone()?;
+                self.mate(&key).is_none().then(|| FarMedia {
+                    key,
+                    participant_id: p.id.clone(),
+                    has_camera: p.has_camera,
+                    has_screen: p.has_screen,
+                })
+            })
+            .collect()
     }
 
     fn on_media(&mut self, attempt: u64, event: MediaEvent, out: &mut Vec<Effect>) {
