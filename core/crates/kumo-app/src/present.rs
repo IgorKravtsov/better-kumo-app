@@ -706,12 +706,6 @@ impl App {
 
     /// A cloud recording's news from the call.
     pub fn on_recording(&mut self, news: RecordingNews) -> Task<Message> {
-        if matches!(news, RecordingNews::Started { .. }) {
-            self.chime(
-                crate::sound::Sound::Recording,
-                self.settings.sound_recording,
-            );
-        }
         let backend = self.backend.clone();
         let names: Vec<(String, String)> = self
             .call
@@ -733,6 +727,7 @@ impl App {
         let p = &mut m.present;
         let mut toast: Option<(String, String)> = None;
         let mut task = Task::none();
+        let started = matches!(news, RecordingNews::Started { .. });
         match news {
             RecordingNews::Started {
                 recording_id,
@@ -764,11 +759,14 @@ impl App {
                         .as_deref()
                         .and_then(|id| names.iter().find(|(p, _)| p == id))
                         .map_or("Someone".to_string(), |(_, n)| n.clone());
+                    // As the official client: only those in the recording hear of it. One floor
+                    // call holds every conversation, so a recording of two people elsewhere is
+                    // none of yours (and outlives its starter leaving the call).
                     if my_id.as_ref().is_some_and(|me| recorded.contains(me)) {
                         toast = Some((format!("{who} started recording"), String::new()));
+                        p.others_recording.retain(|(i, _)| *i != instance_id);
+                        p.others_recording.push((instance_id, who));
                     }
-                    p.others_recording.retain(|(i, _)| *i != instance_id);
-                    p.others_recording.push((instance_id, who));
                 }
             }
             RecordingNews::Stopped { instance_id } => {
@@ -807,6 +805,12 @@ impl App {
                     p.others_recording.retain(|(i, _)| *i != id);
                 }
             }
+        }
+        if started && toast.is_some() {
+            self.chime(
+                crate::sound::Sound::Recording,
+                self.settings.sound_recording,
+            );
         }
         if let Some((title, body)) = toast {
             self.toast(title, body);

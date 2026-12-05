@@ -154,6 +154,8 @@ pub enum Message {
     ToggleStatus(Anchor),
     TogglePeople,
     ToggleSection(Section),
+    /// Direct messages by name or by their newest message.
+    ToggleSidebarSort,
     SetStatus(Availability),
     StatusNote(String),
     /// Enter in the status menu's message: saves it with the current status.

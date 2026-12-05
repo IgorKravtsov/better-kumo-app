@@ -181,6 +181,11 @@ impl App {
                 self.call = self.backend.calls.view();
                 if was_joined && self.call.phase != kumo_core::call::CallPhase::Joined {
                     self.mic_asking = None;
+                    // A recording's stop is not heard once out of the call (the official client
+                    // forgets them on left-meeting too).
+                    if let Screen::Main(m) = &mut self.screen {
+                        m.present.others_recording.clear();
+                    }
                 }
                 // As the official app: someone entering or leaving your earshot rings while
                 // Kumo is in the background.

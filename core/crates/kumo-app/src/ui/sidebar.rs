@@ -14,7 +14,7 @@ use crate::icons::{Icon, icon};
 use crate::settings::SidebarCollapsed;
 use crate::theme;
 use crate::ui::motion::{fade, reveal};
-use crate::ui::widgets::{avatar, avatar_with_status, badge, dot, hline, muted, subtle};
+use crate::ui::widgets::{avatar, avatar_with_status, badge, dot, hline, muted, subtle, tip};
 
 pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let header = container(
@@ -64,9 +64,14 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q))
         .collect();
     channels.sort_by_key(|c| std::cmp::Reverse(c.last_message_at));
-    let (rooms, people): (Vec<&ChannelRow>, Vec<&ChannelRow>) = channels
+    let (rooms, mut people): (Vec<&ChannelRow>, Vec<&ChannelRow>) = channels
         .into_iter()
         .partition(|c| c.category() == ChannelCategory::Channel);
+    let by_name = app.settings.sidebar_by_name;
+    if by_name {
+        // Stable, so equal names keep the newest first.
+        people.sort_by_cached_key(|c| c.title.to_lowercase());
+    }
 
     let shut = &app.settings.sidebar_collapsed;
     let mut list = column![].spacing(1).padding([0, 8]);
@@ -86,12 +91,18 @@ pub fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         .spacing(1),
     ));
     list = list.push(Space::new().height(8));
-    list = list.push(group(
-        shut,
-        Section::Direct,
-        "Direct messages".into(),
-        Some(people.len()),
-    ));
+    list = list.push(
+        row![
+            group(
+                shut,
+                Section::Direct,
+                "Direct messages".into(),
+                Some(people.len()),
+            ),
+            sort_button(by_name),
+        ]
+        .align_y(Alignment::Center),
+    );
     list = list.push(reveal(!shut.get(Section::Direct), direct(app, m, people)));
 
     column![
@@ -217,6 +228,23 @@ fn group<'a>(
     .style(theme::ghost)
     .on_press(Message::ToggleSection(section))
     .into()
+}
+
+/// Switches direct messages between newest first ("Recent") and by name ("A–Z").
+fn sort_button<'a>(by_name: bool) -> Element<'a, Message> {
+    let (label, tip_text) = if by_name {
+        ("A–Z", "Sorted by name: click to sort by the newest message")
+    } else {
+        ("Recent", "Sorted by the newest message: click to sort by name")
+    };
+    tip(
+        button(subtle(label))
+            .padding([5, 6])
+            .style(theme::ghost)
+            .on_press(Message::ToggleSidebarSort),
+        tip_text,
+        iced::widget::tooltip::Position::Bottom,
+    )
 }
 
 /// A conversation's row; `availability` adds a status dot to the avatar, `offline` fades the

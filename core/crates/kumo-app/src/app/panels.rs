@@ -24,6 +24,10 @@ impl App {
                 self.settings.sidebar_collapsed.toggle(section);
                 self.settings.save(&backend.data_dir);
             }
+            Message::ToggleSidebarSort => {
+                self.settings.sidebar_by_name = !self.settings.sidebar_by_name;
+                self.settings.save(&backend.data_dir);
+            }
             Message::ToggleStatus(anchor) => {
                 let open = !m.status_open() || m.status_anchor != anchor;
                 if open && !m.status_open() {

@@ -495,6 +495,7 @@ impl App {
             | Message::Nudge(..)) => self.update_map(msg),
             msg @ (Message::TogglePeople
             | Message::ToggleSection(..)
+            | Message::ToggleSidebarSort
             | Message::ToggleStatus(..)
             | Message::ToggleChat
             | Message::CloseConversation

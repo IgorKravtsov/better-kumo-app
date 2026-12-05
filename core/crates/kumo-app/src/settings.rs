@@ -132,6 +132,8 @@ pub struct Settings {
     pub recent_reactions: Vec<String>,
     /// The sidebar's groups you closed.
     pub sidebar_collapsed: SidebarCollapsed,
+    /// Direct messages by name (A–Z) rather than by their newest message.
+    pub sidebar_by_name: bool,
 }
 
 impl Default for Settings {
@@ -180,6 +182,7 @@ impl Default for Settings {
             thread_width: crate::chat_state::DEFAULT_WIDTH,
             recent_reactions: Vec::new(),
             sidebar_collapsed: SidebarCollapsed::default(),
+            sidebar_by_name: false,
             avatar: crate::look::AvatarLook::official(),
         }
     }
