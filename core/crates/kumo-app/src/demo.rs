@@ -930,6 +930,21 @@ pub fn messages(url: &str) -> Vec<MessageRow> {
             vec![],
             0,
         ),
+        // Files: a photo Kumo cannot load (shown as the file), and a file of another kind.
+        MessageRow {
+            file_url: "https://example.invalid/IMG_2041.heic".into(),
+            file_name: "IMG_2041.heic".into(),
+            file_type: "image/heic".into(),
+            kind: "file".into(),
+            ..msg(7, 2, "a", "Avery Quinn", "", vec![], 0)
+        },
+        MessageRow {
+            file_url: "https://example.invalid/floor-plan.zip".into(),
+            file_name: "floor-plan.zip".into(),
+            file_type: "application/zip".into(),
+            kind: "file".into(),
+            ..msg(8, 1, SELF_ID, "You", "", vec![], 0)
+        },
     ]
 }
 

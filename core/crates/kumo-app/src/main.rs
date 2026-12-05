@@ -33,6 +33,8 @@ mod glide;
 mod hang_watch;
 mod icons;
 mod idle;
+#[cfg(target_os = "macos")]
+mod imageio;
 mod images;
 mod look;
 #[cfg(target_os = "macos")]

@@ -261,6 +261,17 @@ impl Images {
         }
     }
 
+    /// Given up on (it could not be fetched or decoded).
+    pub fn failed(&self, url: &str, shape: Shape) -> bool {
+        matches!(
+            self.entries.get(&Key {
+                url: url.to_string(),
+                shape,
+            }),
+            Some(Entry::Failed(_))
+        )
+    }
+
     /// Loaded or given up on: nothing more will come for it.
     pub fn settled(&self, key: &Key) -> bool {
         matches!(
@@ -1293,9 +1304,14 @@ pub(crate) fn decode_scaled(bytes: &[u8], want: (u32, u32)) -> Result<image::Rgb
             }
         }
     }
-    Ok(image::load_from_memory(bytes)
-        .map_err(|e| e.to_string())?
-        .into_rgba8())
+    match image::load_from_memory(bytes) {
+        Ok(img) => Ok(img.into_rgba8()),
+        // HEIC (iPhone photos) and the rest the image crate cannot read: macOS can.
+        #[cfg(target_os = "macos")]
+        Err(e) => crate::imageio::decode(bytes, want.0.max(want.1)).ok_or_else(|| e.to_string()),
+        #[cfg(not(target_os = "macos"))]
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Clears the corners outside a rounded square, with a one-pixel soft edge.

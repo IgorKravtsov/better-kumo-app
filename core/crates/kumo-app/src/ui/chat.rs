@@ -25,7 +25,7 @@ use crate::images::{Images, Shape};
 use crate::theme;
 use crate::ui::topbar;
 use crate::ui::widgets::{
-    avatar, clock, day, hline, icon_button, label, muted, same_day, subtle, tip, title,
+    avatar, clock, day, hline, icon_button, muted, same_day, subtle, tip, title,
 };
 
 pub const MESSAGES: Id = Id::new("messages");
@@ -1001,6 +1001,61 @@ fn styled<'a>(span: Span<'a, String>, style: markdown::Style) -> Span<'a, String
     span
 }
 
+/// A file in a message: its icon, name and kind; a click downloads it (opens its link).
+fn file_card<'a>(name: &str, kind: &str, url: String) -> Element<'a, Message> {
+    let name = if name.trim().is_empty() { "File" } else { name };
+    let kind = kind
+        .rsplit('/')
+        .next()
+        .filter(|k| !k.is_empty())
+        .map_or("File".to_string(), |k| k.to_uppercase());
+    tip(
+        button(
+            row![
+                icon(Icon::File, 18.0, theme::t().muted),
+                column![
+                    text(name.to_string()).size(theme::TEXT).font(theme::MEDIUM),
+                    text(kind).size(theme::TEXT_XS).color(theme::t().subtle),
+                ]
+                .spacing(1)
+                .width(Length::Shrink),
+                icon(Icon::Download, 15.0, theme::t().subtle),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 12])
+        .style(theme::outline)
+        .on_press(Message::OpenUrl(url)),
+        "Download",
+        Position::Top,
+    )
+}
+
+/// Where a picture will show while it loads, with its file name.
+fn photo_placeholder<'a>(name: &str) -> Element<'a, Message> {
+    container(
+        row![
+            icon(Icon::File, 16.0, theme::t().subtle),
+            text(
+                if name.trim().is_empty() {
+                    "Picture"
+                } else {
+                    name
+                }
+                .to_string()
+            )
+            .size(theme::TEXT_SM)
+            .color(theme::t().subtle),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([10, 12])
+    .style(theme::panel)
+    .into()
+}
+
 /// `moving`: an animated GIF plays; otherwise it shows its first frame.
 fn photo<'a>(images: &'a Images, url: &str, moving: bool) -> Option<Element<'a, Message>> {
     let img = images.get(url, PHOTO)?;
@@ -1113,6 +1168,11 @@ fn message<'a>(
             .map_or(url.clone(), |e| e.authorized_file_url(&url));
         if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
             body = body.push(p);
+        } else if app.images.failed(&url, PHOTO) {
+            // A picture Kumo cannot show (a format it does not read): the file, to download.
+            body = body.push(file_card(&msg.file_name, &msg.file_type, url));
+        } else {
+            body = body.push(photo_placeholder(&msg.file_name));
         }
     } else if let Some(url) = crate::video_preview::video_url(msg) {
         let url = engine
@@ -1124,12 +1184,7 @@ fn message<'a>(
         let url = engine.as_ref().map_or(msg.file_url.clone(), |e| {
             e.authorized_file_url(&msg.file_url)
         });
-        body = body.push(
-            button(label(format!("📎  {}", msg.file_name)))
-                .padding([6, 10])
-                .style(theme::outline)
-                .on_press(Message::OpenUrl(url)),
-        );
+        body = body.push(file_card(&msg.file_name, &msg.file_type, url));
     }
     for url in markdown::parse(&msg.text).images {
         if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
