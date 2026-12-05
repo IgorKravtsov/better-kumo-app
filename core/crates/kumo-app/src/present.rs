@@ -891,7 +891,7 @@ impl App {
             let (w, h) = (2560u32, 1656u32);
             let shift = (start.elapsed().as_millis() / 16) as u32;
             let mut px = vec![0u8; (w * h * 4) as usize];
-            for (i, p) in px.chunks_exact_mut(4).enumerate() {
+            for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (x, y) = (i as u32 % w, i as u32 / w);
                 p.copy_from_slice(&[((x + shift) / 10) as u8, (y / 7) as u8, 120, 255]);
             }
