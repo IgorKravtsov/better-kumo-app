@@ -573,6 +573,9 @@ impl App {
                     if v.pointer_on {
                         let data =
                             pointer::cursor(&v.presenter, x as f64, y as f64, &p.style, v.drawing);
+                        if let Some(me) = me.as_deref() {
+                            p.pointers.draw_mine(&v.presenter, me, &data, now);
+                        }
                         if let Some(op) = p.throttle.push(data, now) {
                             backend.send(op);
                         }
@@ -633,6 +636,12 @@ impl App {
                     && v.drawing
                 {
                     v.drawing = false;
+                    // Your stroke ends here, not at your next move.
+                    if let (Some(me), Some((x, y))) = (me.as_deref(), v.hover) {
+                        let data =
+                            pointer::cursor(&v.presenter, x as f64, y as f64, &p.style, false);
+                        p.pointers.draw_mine(&v.presenter, me, &data, now);
+                    }
                     if let Some(op) = p.throttle.flush(now) {
                         backend.send(op);
                     }

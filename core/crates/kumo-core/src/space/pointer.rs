@@ -180,6 +180,9 @@ struct Drawing {
 /// The pointers, drawings and stamps on presentations, as the server reports them.
 #[derive(Debug, Default, Clone)]
 pub struct Pointers {
+    /// You, once you drew: your strokes are drawn as you make them, and the server's echo of
+    /// them (if it sends one) is not added twice.
+    me: Option<String>,
     cursors: HashMap<String, HashMap<String, CursorPosition>>,
     drawings: HashMap<(String, String), Drawing>,
     stamps: Vec<(Stamp, Instant)>,
@@ -189,6 +192,44 @@ impl Pointers {
     /// Applies `cursorPositionV2`.
     pub fn apply(&mut self, updates: Vec<CursorUpdate>, now: Instant) {
         for u in updates {
+            // Your own strokes are drawn as you make them (`draw_mine`).
+            if self.me.as_deref() == Some(u.user_id.as_str()) {
+                if let Some(last) = u.cursor_positions.last().cloned() {
+                    self.cursors
+                        .entry(u.presenter_id)
+                        .or_default()
+                        .insert(u.user_id, last);
+                }
+                continue;
+            }
+            self.add(u, now);
+        }
+    }
+
+    /// Your own pointer on `presenter_id`'s presentation, drawing or not: drawn at once, as the
+    /// server does not send you your own strokes.
+    pub fn draw_mine(&mut self, presenter_id: &str, me: &str, data: &CursorData, now: Instant) {
+        self.me = Some(me.to_string());
+        self.add(
+            CursorUpdate {
+                presenter_id: presenter_id.to_string(),
+                user_id: me.to_string(),
+                cursor_positions: vec![CursorPosition {
+                    user_id: Some(me.to_string()),
+                    user_name: None,
+                    x: data.x.map(|f| f.0),
+                    y: data.y.map(|f| f.0),
+                    emoji: data.emoji.clone(),
+                    drawing_color: data.drawing_color.clone(),
+                    is_drawing: data.is_drawing,
+                }],
+            },
+            now,
+        );
+    }
+
+    fn add(&mut self, u: CursorUpdate, now: Instant) {
+        {
             let drawing = self
                 .drawings
                 .entry((u.presenter_id.clone(), u.user_id.clone()))
@@ -214,7 +255,7 @@ impl Pointers {
                 }
             }
             let Some(last) = u.cursor_positions.last().cloned() else {
-                continue;
+                return;
             };
             self.cursors
                 .entry(u.presenter_id)
@@ -281,7 +322,7 @@ impl Pointers {
         out
     }
 
-    /// The strokes drawn on a presentation (yours included, as the server echoes them).
+    /// The strokes drawn on a presentation, yours included (drawn locally, see `draw_mine`).
     pub fn strokes(&self, presenter_id: &str) -> Vec<&Stroke> {
         let mut keys: Vec<_> = self
             .drawings
@@ -447,6 +488,46 @@ pub fn leave(presenter_id: &str) -> ClientOp {
 mod tests {
     use super::*;
     use crate::ws::ServerOp;
+
+    #[test]
+    fn your_own_strokes_show_as_you_draw_and_their_echo_is_not_doubled() {
+        let now = Instant::now();
+        let style = PointerStyle::Color("#ff0000".into());
+        let mut p = Pointers::default();
+        for (x, drawing) in [(0.1, true), (0.2, true), (0.3, true), (0.4, false)] {
+            p.draw_mine("pres", "me", &cursor("pres", x, 0.5, &style, drawing), now);
+        }
+        assert_eq!(p.strokes("pres").len(), 1);
+        assert_eq!(p.strokes("pres")[0].points.len(), 3);
+        let echo = |x: f64| CursorPosition {
+            user_id: Some("me".into()),
+            x: Some(x),
+            y: Some(0.5),
+            drawing_color: Some("#ff0000".into()),
+            is_drawing: Some(true),
+            ..CursorPosition::default()
+        };
+        p.apply(
+            vec![CursorUpdate {
+                presenter_id: "pres".into(),
+                user_id: "me".into(),
+                cursor_positions: vec![echo(0.1), echo(0.2)],
+            }],
+            now,
+        );
+        assert_eq!(p.strokes("pres").len(), 1);
+        assert_eq!(p.strokes("pres")[0].points.len(), 3);
+        // Others' strokes still come from the server.
+        p.apply(
+            vec![CursorUpdate {
+                presenter_id: "pres".into(),
+                user_id: "amy".into(),
+                cursor_positions: vec![echo(0.6), echo(0.7)],
+            }],
+            now,
+        );
+        assert_eq!(p.strokes("pres").len(), 2);
+    }
 
     #[test]
     fn ops_match_the_web_client() {
