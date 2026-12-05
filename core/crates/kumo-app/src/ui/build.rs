@@ -117,7 +117,11 @@ pub fn panel<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             .style(theme::segment(b.tab == which))
             .on_press(msg(Msg::Tab(which)))
     };
-    let tabs = row![tab("Furniture", Tab::Furniture), tab("Rooms", Tab::Rooms)].spacing(4);
+    // Rooms and walls are for Floor managers and above.
+    let mut tabs = row![tab("Furniture", Tab::Furniture)].spacing(4);
+    if kumo_core::space::build::can_build(m.office.my_role()) {
+        tabs = tabs.push(tab("Rooms", Tab::Rooms));
+    }
 
     let body: Element<_> = if b.loading {
         muted("Loading the catalog…").into()

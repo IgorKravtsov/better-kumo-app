@@ -241,7 +241,12 @@ fn conversation<'a>(
         .width(Length::Fill)
         .padding([6, 10])
         .style(theme::row(selected))
-        .on_press(Message::OpenChannel(c.url.clone()))
+        // A second press on the open conversation closes it again.
+        .on_press(if selected {
+            Message::CloseConversation
+        } else {
+            Message::OpenChannel(c.url.clone())
+        })
         .into()
 }
 
@@ -338,6 +343,9 @@ fn footer<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
 }
 
 /// The status menu over the sidebar's footer; `t` is its entrance (0 → 1).
+/// The status menu's message field: focused when the menu opens, so typing sets it at once.
+pub const STATUS_INPUT: &str = "status-menu-message";
+
 pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
     let fade = |c: Color| theme::alpha(c, t);
     let option = |a: Availability| {
@@ -372,6 +380,7 @@ pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
             container(muted("Set a status").color(fade(theme::t().muted))).padding([4, 10]),
             container(
                 text_input("What are you working on?", &m.status_message)
+                    .id(STATUS_INPUT)
                     .on_input(Message::StatusNote)
                     .on_submit(Message::StatusMenuSave)
                     .size(theme::TEXT)

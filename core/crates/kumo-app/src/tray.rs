@@ -24,7 +24,7 @@ pub struct TrayState {
 
 impl TrayState {
     pub fn tooltip(&self) -> String {
-        let mut s = String::from("Kumo");
+        let mut s = String::from(crate::APP_NAME);
         if let Some(a) = self.availability {
             s.push_str(" · ");
             s.push_str(crate::theme::availability_label(a.as_str()));
@@ -136,8 +136,8 @@ mod platform {
     impl Tray {
         /// On the main thread, once the event loop runs.
         pub fn new() -> Option<Self> {
-            let open = MenuItem::with_id("open", "Open Kumo", true, None);
-            let quit = MenuItem::with_id("quit", "Quit Kumo", true, None);
+            let open = MenuItem::with_id("open", format!("Open {}", crate::APP_SHORT), true, None);
+            let quit = MenuItem::with_id("quit", format!("Quit {}", crate::APP_SHORT), true, None);
             let statuses: Vec<CheckMenuItem> = STATUSES
                 .iter()
                 .map(|(id, a)| CheckMenuItem::with_id(*id, label(*a), false, false, None))
@@ -268,7 +268,7 @@ mod platform {
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             let mut items: Vec<ksni::MenuItem<Self>> = vec![
                 StandardItem {
-                    label: "Open Kumo".into(),
+                    label: format!("Open {}", crate::APP_SHORT),
                     activate: Box::new(|_: &mut Self| send(DesktopEvent::Show)),
                     ..Default::default()
                 }
@@ -290,7 +290,7 @@ mod platform {
             items.push(ksni::MenuItem::Separator);
             items.push(
                 StandardItem {
-                    label: "Quit Kumo".into(),
+                    label: format!("Quit {}", crate::APP_SHORT),
                     activate: Box::new(|_: &mut Self| send(DesktopEvent::Quit)),
                     ..Default::default()
                 }
@@ -353,12 +353,12 @@ mod tests {
 
     #[test]
     fn the_tooltip_says_status_and_unread() {
-        assert_eq!(TrayState::default().tooltip(), "Kumo");
+        assert_eq!(TrayState::default().tooltip(), crate::APP_NAME);
         let s = TrayState {
             unread: 3,
             availability: Some(Availability::Away),
         };
-        assert_eq!(s.tooltip(), "Kumo · Away · 3 unread");
+        assert_eq!(s.tooltip(), format!("{} · Away · 3 unread", crate::APP_NAME));
     }
 
     #[test]

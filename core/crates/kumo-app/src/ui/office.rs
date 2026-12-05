@@ -605,7 +605,7 @@ fn map_view<'a>(
     m.map_view.set(view_size);
     let role = m.office.my_role();
     let host = kumo_core::admin::is_admin(role) || role == Some("floorManager");
-    let can_build = kumo_core::space::build::can_build(role);
+    let can_customize = kumo_core::space::build::can_customize(role);
     let layer = |layer: Layer| -> Element<'a, MapEvent> {
         let view = FloorView {
             map,
@@ -635,6 +635,7 @@ fn map_view<'a>(
                 tool: m.build.tool.is_some(),
                 wall_tool: matches!(m.build.tool, Some(crate::build::Tool::Wall { .. })),
                 ghost: m.build.ghost(),
+                locked: crate::build::locked_rooms(m),
             }),
         };
         // The labels are drawn person by person, the one in front over the one behind.
@@ -721,14 +722,15 @@ fn map_view<'a>(
             !zone.open,
         )));
     }
-    if can_build {
+    // Every member, as in the official app; what they may change is `build::Editing`'s.
+    if can_customize {
         controls = controls.push(card(view_button(
-            Icon::Hammer,
+            Icon::Armchair,
             Some(Message::Build(crate::build::Msg::Toggle)),
             if m.build.on {
-                "Leave build mode (E)"
+                "Done customizing (E)"
             } else {
-                "Build mode (E)"
+                "Customize Floor layout (E)"
             },
             m.build.on,
         )));

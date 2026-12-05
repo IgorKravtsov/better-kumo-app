@@ -244,6 +244,48 @@ fn floor_of(m: &Main) -> Option<String> {
     m.office.map.current_floor_id().map(String::from)
 }
 
+/// What you may change on this Floor (the web client's rules, [`build::Editing`]).
+fn editing(m: &Main) -> build::Editing<'_> {
+    build::Editing {
+        role: m.office.my_role(),
+        uid: m.office.self_uid.as_deref(),
+        roles: &m.office.roles,
+        restricted: m.office.map.current_floor().is_some_and(|f| f.restricted),
+    }
+}
+
+/// Rooms on this Floor you may not change, for the map to dim in build mode.
+pub fn locked_rooms(m: &Main) -> Vec<iced::Rectangle> {
+    let e = editing(m);
+    if build::can_build(e.role) {
+        return Vec::new();
+    }
+    m.office
+        .map
+        .zones
+        .values()
+        .filter(|z| !e.area(Some(z)))
+        .map(|z| {
+            iced::Rectangle::new(
+                iced::Point::new(z.x as f32, z.y as f32),
+                iced::Size::new(z.width as f32, z.height as f32),
+            )
+        })
+        .collect()
+}
+
+/// The footprint a catalog item would have at this rotation (its picture's size).
+fn stock_size(b: &Build, stock: &str, rotation: i64) -> (f64, f64) {
+    b.furniture
+        .iter()
+        .find(|s| s.id == stock)
+        .and_then(|s| s.images.get(&rotation).or_else(|| s.images.values().next()))
+        .map_or((0.0, 0.0), |i| (i.width, i.height))
+}
+
+const NOT_YOURS: &str = "Not your area";
+const NOT_YOURS_WHY: &str = "Members change furniture in the common area and in rooms they edit; rooms and walls are for Floor managers.";
+
 impl App {
     pub fn update_build(&mut self, msg: Msg) -> Task<Message> {
         let backend = self.backend.clone();
@@ -251,13 +293,29 @@ impl App {
             return Task::none();
         };
         let can_build = build::can_build(m.office.my_role());
+        let can_customize = build::can_customize(m.office.my_role());
+        // The selected item, if you may change it.
+        let selected_ok = m
+            .build
+            .selected
+            .as_deref()
+            .and_then(|id| m.office.map.furniture_by_id(id))
+            .is_none_or(|f| editing(m).furniture(&m.office.map, f, None));
         let b = &mut m.build;
         match msg {
+            Msg::Rotate(_) | Msg::Duplicate | Msg::Delete if b.tool.is_none() && !selected_ok => {
+                self.toast(NOT_YOURS, NOT_YOURS_WHY);
+                return Task::none();
+            }
+            Msg::Tab(Tab::Rooms) | Msg::SaveZone | Msg::DeleteZone if !can_build => {
+                self.toast(NOT_YOURS, NOT_YOURS_WHY);
+                return Task::none();
+            }
             Msg::Toggle => {
-                if !b.on && !can_build {
+                if !b.on && !can_customize {
                     self.toast(
-                        "Build mode is for admins",
-                        "The space's owner, admins and Floor managers can edit the Floor.",
+                        "Customizing is for members",
+                        "Guests cannot change the Floor.",
                     );
                     return Task::none();
                 }
@@ -331,6 +389,11 @@ impl App {
                         .as_deref()
                         .and_then(|id| m.office.map.furniture_by_id(id)),
                 ) {
+                    let at = (f.x + build::CLONE_OFFSET, f.y + build::CLONE_OFFSET);
+                    if !editing(m).furniture(&m.office.map, f, Some(at)) {
+                        self.toast(NOT_YOURS, NOT_YOURS_WHY);
+                        return Task::none();
+                    }
                     let body = build::clone_body(f);
                     return self.request_create(floor, body);
                 }
@@ -485,6 +548,43 @@ impl App {
             return Task::none();
         };
         let Some(floor) = floor_of(m) else {
+            return Task::none();
+        };
+        let can_build = build::can_build(m.office.my_role());
+        let allowed = match &action {
+            MapAction::SelectZone(Some(_))
+            | MapAction::MoveZone { .. }
+            | MapAction::ResizeZone { .. }
+            | MapAction::Wall { .. } => can_build,
+            MapAction::SelectFurniture(Some(id)) => m
+                .office
+                .map
+                .furniture_by_id(id)
+                .is_none_or(|f| editing(m).furniture(&m.office.map, f, None)),
+            MapAction::MoveFurniture { id, to } => {
+                m.office.map.furniture_by_id(id).is_none_or(|f| {
+                    let e = editing(m);
+                    e.furniture(&m.office.map, f, None)
+                        && e.furniture(&m.office.map, f, Some((to.x.into(), to.y.into())))
+                })
+            }
+            MapAction::Click(p) => match &m.build.tool {
+                Some(Tool::Place { stock, rotation }) => {
+                    let (w, h) = stock_size(&m.build, stock, *rotation);
+                    editing(m).footprint(&m.office.map, p.x.into(), p.y.into(), w, h)
+                }
+                Some(Tool::Room { .. } | Tool::Wall { .. }) => can_build,
+                None => true,
+            },
+            _ => true,
+        };
+        if !allowed {
+            if !matches!(action, MapAction::SelectFurniture(_)) {
+                self.toast(NOT_YOURS, NOT_YOURS_WHY);
+            }
+            return Task::none();
+        }
+        let Screen::Main(m) = &mut self.screen else {
             return Task::none();
         };
         let map = &m.office.map;

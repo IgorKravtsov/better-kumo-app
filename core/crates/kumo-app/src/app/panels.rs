@@ -37,6 +37,11 @@ impl App {
                 m.status_anchor = anchor;
                 m.map_menu = None;
                 m.status_menu.go_mut(open, Instant::now());
+                if open {
+                    use iced::widget::operation;
+                    let id = crate::ui::sidebar::STATUS_INPUT;
+                    return operation::focus(id).chain(operation::move_cursor_to_end(id));
+                }
             }
             Message::ToggleChat => {
                 let open = !m.chat_panel.value();

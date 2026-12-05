@@ -188,7 +188,9 @@ fn header<'a>(
             );
         }
     }
-    if v.pointer_on {
+    // Your own screen: you point with your real cursor, so there is no pointer to show.
+    let mine = m.office.map.self_id.as_deref() == Some(v.presenter.as_str());
+    if v.pointer_on && !mine {
         for c in COLORS {
             let selected = m.present.style == PointerStyle::Color(c.to_string());
             header = header.push(
@@ -220,25 +222,9 @@ fn header<'a>(
             );
         }
     }
-    header = header.push(tip(
-        button(
-            row![
-                icon(
-                    Icon::MousePointer,
-                    14.0,
-                    if v.pointer_on { t().primary } else { t().muted }
-                ),
-                text(pointer_label).size(theme::TEXT_SM)
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .padding([5, 9])
-        .style(theme::outline)
-        .on_press(Msg::TogglePointer.into()),
-        "Your pointer on the screen for everyone watching: a colour draws, an emoji stamps",
-        iced::widget::tooltip::Position::Bottom,
-    ));
+    if !mine {
+        header = header.push(pointer_button(v.pointer_on, pointer_label));
+    }
     let mode = |glyph: Icon, to: ViewMode, hint: &'static str| {
         crate::ui::widgets::icon_button(glyph, Some(Msg::Mode(to).into()), hint)
     };
@@ -953,6 +939,29 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
         }
     }
     scrollable(list).height(Length::Shrink).into()
+}
+
+/// Show or hide your pointer on someone else's screen.
+fn pointer_button<'a>(pointer_on: bool, pointer_label: &'a str) -> Element<'a, Message> {
+    tip(
+        button(
+            row![
+                icon(
+                    Icon::MousePointer,
+                    14.0,
+                    if pointer_on { t().primary } else { t().muted }
+                ),
+                text(pointer_label).size(theme::TEXT_SM)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 9])
+        .style(theme::outline)
+        .on_press(Msg::TogglePointer.into()),
+        "Your pointer on the screen for everyone watching: a colour draws, an emoji stamps",
+        iced::widget::tooltip::Position::Bottom,
+    )
 }
 
 #[cfg(test)]

@@ -602,20 +602,21 @@ fn update_row(app: &App) -> Element<'_, Message> {
             .on_press_maybe(msg)
             .into()
     };
+    const APP: &str = crate::APP_SHORT;
     let check = || action("Check now".into(), Some(Message::UpdateCheck(true)), false);
     let (hint, control): (String, Element<'_, Message>) = match (&app.update, &app.update_way) {
         (_, Way::Never) => (
-            format!("Kumo {VERSION}, built from source: update with git pull."),
+            format!("{APP} {VERSION}, built from source: update with git pull."),
             Space::new().width(0).into(),
         ),
         (U::Available(v), Way::InApp) => (
             format!(
-                "Kumo {v} is available (you have {VERSION}). Kumo checks its signature, installs it and restarts."
+                "{APP} {v} is available (you have {VERSION}). It checks its signature, installs it and restarts."
             ),
             action(format!("Update to {v}"), Some(Message::UpdateInstall), true),
         ),
         (U::Available(v), Way::Command(cmd)) => (
-            format!("Kumo {v} is available (you have {VERSION}). Update it in a terminal: {cmd}"),
+            format!("{APP} {v} is available (you have {VERSION}). Update it in a terminal: {cmd}"),
             action(
                 "Copy command".into(),
                 Some(Message::CopyText(cmd.to_string())),
@@ -623,7 +624,7 @@ fn update_row(app: &App) -> Element<'_, Message> {
             ),
         ),
         (U::Available(v), Way::Download) => (
-            format!("Kumo {v} is available (you have {VERSION})."),
+            format!("{APP} {v} is available (you have {VERSION})."),
             action(
                 "Download".into(),
                 Some(Message::OpenUrl(RELEASES.to_string())),
@@ -631,20 +632,20 @@ fn update_row(app: &App) -> Element<'_, Message> {
             ),
         ),
         (U::Checking, _) => (
-            format!("Kumo {VERSION}. Checking for updates…"),
+            format!("{APP} {VERSION}. Checking for updates…"),
             action("Check now".into(), None, false),
         ),
         (U::Downloading { version, percent }, _) => (
-            format!("Downloading Kumo {version}… {percent}%"),
+            format!("Downloading {APP} {version}… {percent}%"),
             action("Updating…".into(), None, true),
         ),
         (U::Restarting(v), _) => (
-            format!("Kumo {v} is installed; restarting…"),
+            format!("{APP} {v} is installed; restarting…"),
             Space::new().width(0).into(),
         ),
-        (U::Failed(e), _) => (format!("Kumo {VERSION}. The update failed: {e}."), check()),
-        (U::UpToDate, _) => (format!("Kumo {VERSION} is the latest version."), check()),
-        (U::Unknown, _) => (format!("Kumo {VERSION}."), check()),
+        (U::Failed(e), _) => (format!("{APP} {VERSION}. The update failed: {e}."), check()),
+        (U::UpToDate, _) => (format!("{APP} {VERSION} is the latest version."), check()),
+        (U::Unknown, _) => (format!("{APP} {VERSION}."), check()),
     };
     setting_row("Updates", hint, control)
 }
@@ -980,7 +981,7 @@ fn tabs(app: &App) -> Element<'_, Message> {
         .style(if on { theme::outline } else { theme::ghost })
         .on_press(Message::from(Msg::Tab(which)))
     };
-    row![tab("Kumo", Tab::Kumo), tab("Phones and agents", Tab::Relay)]
+    row![tab("Kumo", Tab::Kumo), tab("Advanced", Tab::Relay)]
         .spacing(4)
         .into()
 }
@@ -1432,7 +1433,8 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             ),
             column![
                 subtle(format!(
-                    "Kumo {} · native Kumospace client · Rust and iced",
+                    "{} {} · native Kumospace client · Rust and iced",
+                    crate::APP_NAME,
                     env!("CARGO_PKG_VERSION")
                 )),
                 subtle(format!("Data in {}", app.backend.data_dir.display())),

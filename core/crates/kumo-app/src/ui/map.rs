@@ -341,6 +341,8 @@ pub struct BuildView<'a> {
     pub tool: bool,
     pub wall_tool: bool,
     pub ghost: Option<Ghost>,
+    /// Rooms you may not change (world rectangles), dimmed as the web client's build fog does.
+    pub locked: Vec<Rectangle>,
 }
 
 /// A press in build mode that may become a drag.
@@ -856,6 +858,16 @@ impl<'a> FloorView<'a> {
             }
             return;
         };
+        for r in &build.locked {
+            let a = self.camera.to_screen(size, r.position());
+            let b = self
+                .camera
+                .to_screen(size, Point::new(r.x + r.width, r.y + r.height));
+            frame.fill(
+                &Path::rectangle(a, Size::new(b.x - a.x, b.y - a.y)),
+                Color::from_rgba(0.0, 0.0, 0.0, 0.3),
+            );
+        }
         let world = state.cursor.map(|c| self.camera.to_world(size, c));
         let moved = |from: Point| world.map_or(Vector::ZERO, |w| w - from);
         match build.tab {

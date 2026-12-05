@@ -66,6 +66,9 @@ pub struct FloorInfo {
     pub privacy: String,
     /// `features.fog`: the parts of the Floor you cannot hear are dimmed (see [`FloorMap::fog`]).
     pub fog: bool,
+    /// "Restrict Floor editing" (`disableMemberEditing`): only a room's editors, Floor managers
+    /// and above change its furniture (see [`super::build::Editing`]).
+    pub restricted: bool,
 }
 
 impl FloorInfo {
@@ -584,6 +587,7 @@ fn parse_floor(v: &Value) -> Option<FloorInfo> {
             .unwrap_or("open")
             .to_string(),
         fog: v["features"]["fog"].as_bool().unwrap_or(false),
+        restricted: v["disableMemberEditing"].as_bool().unwrap_or(false),
     })
 }
 

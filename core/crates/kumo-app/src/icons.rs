@@ -11,6 +11,7 @@ use crate::theme;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Airplay,
+    Armchair,
     Hammer,
     UndoTwo,
     RedoTwo,
@@ -86,8 +87,9 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 73] = [
+    const ALL: [Icon; 74] = [
         Icon::Airplay,
+        Icon::Armchair,
         Icon::Hammer,
         Icon::UndoTwo,
         Icon::RedoTwo,
@@ -164,6 +166,7 @@ impl Icon {
 
     fn bytes(self) -> &'static [u8] {
         match self {
+            Icon::Armchair => include_bytes!("../assets/icons/armchair.svg"),
             Icon::Hammer => include_bytes!("../assets/icons/hammer.svg"),
             Icon::UndoTwo => include_bytes!("../assets/icons/undo-2.svg"),
             Icon::RedoTwo => include_bytes!("../assets/icons/redo-2.svg"),

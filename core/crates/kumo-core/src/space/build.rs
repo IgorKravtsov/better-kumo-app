@@ -31,11 +31,109 @@ pub const ROOM_STEP: f64 = 200.0;
 /// "Duplicate" puts the copy this far right and down.
 pub const CLONE_OFFSET: f64 = 100.0;
 
-/// Who may use build mode in Kumo: the space's owner and admins, and Floor managers. **(The
-/// web client also lets members edit furniture in rooms that list them as editors; Kumo keeps
-/// build mode to the roles that may edit the whole Floor.)**
+/// Space roles from least to most (the web client's `Ae`; a Floor's own `floorManager` counts
+/// as the space role of that name).
+const ROLES: [&str; 7] = [
+    "banned",
+    "guest",
+    "member",
+    "floorManager",
+    "cohost",
+    "admin",
+    "owner",
+];
+
+fn rank(role: Option<&str>) -> usize {
+    // No role, or one Kumo does not know: a guest, as in the web client.
+    role.and_then(|r| ROLES.iter().position(|x| *x == r))
+        .unwrap_or(1)
+}
+
+/// "Customize Floor layout": any member of the space opens build mode (guests see it
+/// disabled); what they may change there is [`Editing`]'s.
+pub fn can_customize(role: Option<&str>) -> bool {
+    rank(role) >= rank(Some("member"))
+}
+
+/// Floor managers and above edit the whole Floor: rooms, walls, sound settings, any furniture.
 pub fn can_build(role: Option<&str>) -> bool {
-    matches!(role, Some("owner" | "admin" | "floorManager"))
+    rank(role) >= rank(Some("floorManager"))
+}
+
+/// Who may change what in build mode, as the web client decides it (`hooks` bundle, read
+/// 2026-12-05: `Lr` for one area, `Rr`/`zr` for a piece of furniture's footprint).
+pub struct Editing<'a> {
+    pub role: Option<&'a str>,
+    pub uid: Option<&'a str>,
+    /// Space roles by uid: a room's editors count only while they are members (not banned).
+    pub roles: &'a std::collections::HashMap<String, String>,
+    /// The Floor's "Restrict Floor editing" (`disableMemberEditing`).
+    pub restricted: bool,
+}
+
+impl Editing<'_> {
+    /// One area: a room, or the common area (`None`). A room with editors is theirs; one
+    /// without, like the common area, is every member's unless the Floor is restricted.
+    pub fn area(&self, zone: Option<&ZoneShape>) -> bool {
+        if !can_customize(self.role) {
+            return false;
+        }
+        if can_build(self.role) {
+            return true;
+        }
+        let editors: Vec<&String> = zone
+            .map(|z| {
+                z.editor_ids
+                    .iter()
+                    .filter(|id| self.roles.get(*id).is_some_and(|r| r != "banned"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if editors.is_empty() {
+            !self.restricted
+        } else {
+            self.uid.is_some_and(|me| editors.iter().any(|e| *e == me))
+        }
+    }
+
+    /// A footprint `width × height` around `(x, y)`: allowed when it is in the common area
+    /// (in part) and that is editable, or in a room it lies in (`zr`: nearly its full width
+    /// inside, its top in the room and its bottom at most 240 below it) that is editable.
+    pub fn footprint(&self, map: &FloorMap, x: f64, y: f64, width: f64, height: f64) -> bool {
+        if can_build(self.role) {
+            return true;
+        }
+        if !can_customize(self.role) {
+            return false;
+        }
+        let (left, top) = (x - width / 2.0, y - height / 2.0);
+        let mut covered = 0.0;
+        let mut rooms = Vec::new();
+        for z in map.zones.values() {
+            let w = (z.x + z.width).min(left + width) - z.x.max(left);
+            let h = (z.y + z.height).min(top + height) - z.y.max(top);
+            if w <= 0.0 || h <= 0.0 {
+                continue;
+            }
+            if w > width - 100.0 && top >= z.y && top + height < z.y + z.height + 240.0 {
+                rooms.push(z);
+            }
+            covered += w * h;
+        }
+        let common = covered < width * height;
+        (common && self.area(None)) || rooms.into_iter().any(|z| self.area(Some(z)))
+    }
+
+    /// A piece of furniture where it stands (or would stand at `at`).
+    pub fn furniture(&self, map: &FloorMap, f: &Furniture, at: Option<(f64, f64)>) -> bool {
+        let (x, y) = at.unwrap_or((f.x, f.y));
+        let (w, h) = if f.width > 0.0 && f.height > 0.0 {
+            (f.width, f.height)
+        } else {
+            (f.img_width, f.img_height)
+        };
+        self.footprint(map, x, y, w, h)
+    }
 }
 
 pub fn snap(v: f64, step: f64) -> f64 {
@@ -943,5 +1041,55 @@ mod tests {
             ""
         ));
         assert!(map.furniture.is_empty());
+    }
+
+    #[test]
+    fn members_edit_the_common_area_and_their_own_rooms() {
+        let mut map = FloorMap::default();
+        let room = |id: &str, x: f64, editors: &[&str]| ZoneShape {
+            id: id.into(),
+            x,
+            width: 400.0,
+            height: 400.0,
+            editor_ids: editors.iter().map(|e| e.to_string()).collect(),
+            ..ZoneShape::default()
+        };
+        let zones = Arc::make_mut(&mut map.zones);
+        zones.insert("mine".into(), room("mine", 0.0, &["me", "gone"]));
+        zones.insert("theirs".into(), room("theirs", 1000.0, &["anna"]));
+        zones.insert("open".into(), room("open", 2000.0, &[]));
+        zones.insert("left".into(), room("left", 3000.0, &["gone"]));
+        let roles: std::collections::HashMap<String, String> =
+            [("me", "member"), ("anna", "member"), ("gone", "banned")]
+                .into_iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect();
+        let e = |role, restricted| Editing {
+            role: Some(role),
+            uid: Some("me"),
+            roles: &roles,
+            restricted,
+        };
+        let member = e("member", false);
+        let inside = |x: f64| member.footprint(&map, x + 200.0, 200.0, 100.0, 100.0);
+        assert!(inside(0.0), "a room listing you");
+        assert!(!inside(1000.0), "someone else's room");
+        assert!(inside(2000.0), "a room with no editors");
+        assert!(inside(3000.0), "its only editor is banned: no editors");
+        assert!(
+            member.footprint(&map, 5000.0, 200.0, 100.0, 100.0),
+            "common area"
+        );
+        assert!(
+            member.footprint(&map, 1000.0, 200.0, 100.0, 100.0),
+            "half in the common area"
+        );
+        let restricted = e("member", true);
+        assert!(!restricted.footprint(&map, 5000.0, 200.0, 100.0, 100.0));
+        assert!(restricted.footprint(&map, 200.0, 200.0, 100.0, 100.0));
+        assert!(e("floorManager", true).footprint(&map, 1200.0, 200.0, 100.0, 100.0));
+        assert!(!e("guest", false).footprint(&map, 5000.0, 200.0, 100.0, 100.0));
+        assert!(can_customize(Some("member")) && !can_customize(None));
+        assert!(!can_build(Some("member")) && can_build(Some("cohost")));
     }
 }

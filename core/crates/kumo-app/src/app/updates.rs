@@ -29,7 +29,7 @@ impl App {
                     Ok(latest) if is_newer(&latest, VERSION) => {
                         if before != U::Available(latest.clone()) && !clicked {
                             self.toast(
-                                format!("Kumo {latest} is available"),
+                                format!("{} {latest} is available", crate::APP_SHORT),
                                 "Settings → This computer → Updates.",
                             );
                         }

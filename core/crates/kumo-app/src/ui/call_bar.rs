@@ -88,7 +88,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         mic_item(app, true),
         dock_item(
             Icon::PanelRight,
-            "Open Kumo",
+            "Open window",
             t().foreground,
             Some(Message::ShowWindow),
             false,

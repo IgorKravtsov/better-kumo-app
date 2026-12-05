@@ -220,18 +220,18 @@ impl App {
 
     pub fn title(&self, id: window::Id) -> String {
         if Some(id) == self.pip {
-            return "Kumo · Call".into();
+            return format!("{} · Call", crate::APP_SHORT);
         }
         match &self.screen {
             Screen::Main(m) => {
                 let unread = m.unread_total();
                 if unread > 0 {
-                    format!("Kumo · {} ({unread})", m.space.display_name)
+                    format!("{} · {} ({unread})", crate::APP_NAME, m.space.display_name)
                 } else {
-                    format!("Kumo · {}", m.space.display_name)
+                    format!("{} · {}", crate::APP_NAME, m.space.display_name)
                 }
             }
-            _ => "Kumo".into(),
+            _ => crate::APP_NAME.into(),
         }
     }
 

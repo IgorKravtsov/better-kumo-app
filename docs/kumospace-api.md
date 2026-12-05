@@ -437,8 +437,15 @@ the Floor fresh `furniture` / `zones` frames. `{floor}` is the Floor id (`roomCo
 | Delete a room | `DELETE …/zones/{id}`, with `?deleteFurniture=true` to take its furniture too |
 | Wall or Door | `PUT …/zones/{zone}/walls/{segment} {stockWallId}` puts a catalog wall or Door on one wall segment |
 
-Who may edit: the web client's `df(space, floor, zone, censusSelf)` allows owners, admins and Floor managers anywhere,
-and members in rooms that list them in `editorIds`. **Kumo offers build mode to owners, admins and Floor managers.**
+Who may edit (`hooks-f_NwUCxq.js`, read 2026-12-05): the map's chair button "Customize Floor layout" (key E) is
+enabled for members and above (guests see it disabled: "This feature is only available to Members of this Space").
+For one area (`Lr`): Floor managers and above anywhere; a member in a room whose `editorIds` (only those still in the
+space's `userRoles` and not banned) list them; in a room with no such editors, or the common area, unless the Floor's
+`disableMemberEditing` ("Restrict Floor editing") is on. For a piece of furniture's footprint (`Rr`/`zr`, `width ×
+height` around `x, y`): a room counts when the footprint lies across nearly its width (more than `width − 100`) with
+its top inside the room and its bottom less than 240 below it; the footprint is allowed when it reaches the common
+area and that is editable, or when one of its rooms is. **Kumo follows these rules; rooms, walls and sound settings
+stay with Floor managers and above.**
 
 **Furniture apps.** A click on furniture runs its `behavior.type`'s handler (corrected 2026-12-02 from the same
 bundle: the Phaser furniture class sends `interactFurniture {furnitureId, roomId: <Floor>}` on a click only for the
