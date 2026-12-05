@@ -857,6 +857,16 @@ impl<E: MediaEngine> CallTask<E> {
                         let _ = send.stop(&p.local_id).await;
                     }
                     engine.close_source(&p.track_id);
+                    // Nothing else is sent: the transport goes too. Its first media section
+                    // is only ever paused (it holds the bundle), so a screen or camera shared
+                    // alone kept its encoder, with frames of the whole screen, until the call
+                    // ended (some 400 MB after a share on a 2880 px screen). The next `produce`
+                    // makes a new transport.
+                    if sfu.producers.is_empty()
+                        && let Some(t) = sfu.send.take()
+                    {
+                        t.close();
+                    }
                 }
                 _ => {}
             }

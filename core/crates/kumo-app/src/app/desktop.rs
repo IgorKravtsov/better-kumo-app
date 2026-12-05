@@ -181,7 +181,9 @@ impl App {
             }
             Message::IdleRead(seconds) => return self.on_idle(seconds),
             Message::CopyText(text) => {
-                self.toast("Copied", text.clone());
+                // A long message is told by its start.
+                let shown = crate::ui::map::ellipsize(text.lines().next().unwrap_or(""), 80);
+                self.toast("Copied", shown.into_owned());
                 return iced::clipboard::write(text);
             }
             Message::IdleMinutes(minutes) => {

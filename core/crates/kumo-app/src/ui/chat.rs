@@ -1253,7 +1253,8 @@ fn message<'a>(
 /// How far the hover toolbar rises above its row.
 const TOOLBAR_LIFT: f32 = 14.0;
 
-/// A message's hover actions: the quick reactions, any emoji, the thread, edit and delete.
+/// A message's hover actions: the quick reactions, any emoji, the thread, copying its text, edit
+/// and delete.
 fn toolbar<'a>(
     msg: &MessageRow,
     mine: bool,
@@ -1291,6 +1292,15 @@ fn toolbar<'a>(
             Icon::PanelRight,
             "Open thread in side panel",
             Message::OpenThreadPanel(msg.id),
+            false,
+            false,
+        ));
+    }
+    if !msg.text.trim().is_empty() {
+        tools = tools.push(tool(
+            Icon::Copy,
+            "Copy text",
+            Message::CopyText(msg.text.clone()),
             false,
             false,
         ));
