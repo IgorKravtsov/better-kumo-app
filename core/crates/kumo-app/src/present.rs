@@ -194,6 +194,28 @@ pub enum LocalPhase {
     },
 }
 
+/// Someone else's cloud recording. It follows its starter's conversation (the official client
+/// records whoever is in earshot of them), so it is yours exactly while they are in your earshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherRecording {
+    pub instance_id: String,
+    /// The starter's call session id.
+    pub started_by: Option<String>,
+    pub who: String,
+}
+
+impl OtherRecording {
+    /// Its starter, while in your earshot (`near`: the call's tiles).
+    pub fn near<'a>(
+        &self,
+        near: &'a [kumo_core::call::CallTile],
+    ) -> Option<&'a kumo_core::call::CallTile> {
+        let id = self.started_by.as_deref()?;
+        near.iter()
+            .find(|t| !t.is_local && t.participant_id.as_deref() == Some(id))
+    }
+}
+
 /// The local recorder's state, as Better Kumo shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalRecording {
@@ -387,8 +409,9 @@ pub struct Present {
     pub pointers: Pointers,
     throttle: CursorThrottle,
     pub recording: Option<MyRecording>,
-    /// Others' recordings you are in: instance id → who started it.
-    pub others_recording: Vec<(String, String)>,
+    /// Others' recordings in the call, wherever they are; shown only while their starter is
+    /// in earshot (see [`OtherRecording`]).
+    pub others_recording: Vec<OtherRecording>,
     pub recordings_open: bool,
     pub recordings: Option<Result<Vec<Recording>, String>>,
     pub menu: Option<DockMenu>,
@@ -707,6 +730,7 @@ impl App {
     /// A cloud recording's news from the call.
     pub fn on_recording(&mut self, news: RecordingNews) -> Task<Message> {
         let backend = self.backend.clone();
+        let near = self.call.tiles.clone();
         let names: Vec<(String, String)> = self
             .call
             .tiles
@@ -764,9 +788,13 @@ impl App {
                     // none of yours (and outlives its starter leaving the call).
                     if my_id.as_ref().is_some_and(|me| recorded.contains(me)) {
                         toast = Some((format!("{who} started recording"), String::new()));
-                        p.others_recording.retain(|(i, _)| *i != instance_id);
-                        p.others_recording.push((instance_id, who));
                     }
+                    p.others_recording.retain(|r| r.instance_id != instance_id);
+                    p.others_recording.push(OtherRecording {
+                        instance_id,
+                        started_by,
+                        who,
+                    });
                 }
             }
             RecordingNews::Stopped { instance_id } => {
@@ -780,10 +808,12 @@ impl App {
                 } else if let Some(i) = p
                     .others_recording
                     .iter()
-                    .position(|(i, _)| *i == instance_id)
+                    .position(|r| r.instance_id == instance_id)
                 {
-                    let (_, who) = p.others_recording.remove(i);
-                    toast = Some((format!("{who} stopped recording"), String::new()));
+                    let r = p.others_recording.remove(i);
+                    if r.near(&near).is_some() {
+                        toast = Some((format!("{} stopped recording", r.who), String::new()));
+                    }
                 }
             }
             RecordingNews::Error {
@@ -802,7 +832,7 @@ impl App {
                     };
                     toast = Some((title.into(), message));
                 } else if let Some(id) = instance_id {
-                    p.others_recording.retain(|(i, _)| *i != id);
+                    p.others_recording.retain(|r| r.instance_id != id);
                 }
             }
         }
@@ -1013,6 +1043,40 @@ mod tests {
             model_download: None,
             problem: None,
         }
+    }
+
+    #[test]
+    fn others_recording_is_yours_while_its_starter_is_in_earshot() {
+        let tile = |id: &str, local: bool| kumo_core::call::CallTile {
+            key: id.into(),
+            participant_id: Some(id.into()),
+            name: id.into(),
+            avatar: String::new(),
+            presence: kumo_core::desktop::Presence::Available,
+            is_local: local,
+            in_call: true,
+            mic_on: false,
+            has_camera: false,
+            has_screen: false,
+            speaking: false,
+        };
+        let r = OtherRecording {
+            instance_id: "i1".into(),
+            started_by: Some("s-vai".into()),
+            who: "Vaibhav".into(),
+        };
+        let near = [tile("s-me", true), tile("s-vai", false)];
+        assert_eq!(r.near(&near).map(|t| t.key.as_str()), Some("s-vai"));
+        // Walked away (or they left the call): no banner; back in earshot, it shows again.
+        assert!(r.near(&near[..1]).is_none());
+        assert!(
+            OtherRecording {
+                started_by: None,
+                ..r
+            }
+            .near(&near)
+            .is_none()
+        );
     }
 
     #[test]

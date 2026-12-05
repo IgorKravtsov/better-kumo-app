@@ -1038,7 +1038,7 @@ fn map_view<'a>(
     if let Some(window) = crate::ui::broadcast::window(app, m, view_size) {
         layers.push(window);
     }
-    if let Some(chip) = crate::ui::present::recording_chip(m) {
+    if let Some(chip) = crate::ui::present::recording_chip(app, m) {
         layers.push(
             container(chip)
                 .width(Length::Fill)

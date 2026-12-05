@@ -235,7 +235,10 @@ fn sort_button<'a>(by_name: bool) -> Element<'a, Message> {
     let (label, tip_text) = if by_name {
         ("A–Z", "Sorted by name: click to sort by the newest message")
     } else {
-        ("Recent", "Sorted by the newest message: click to sort by name")
+        (
+            "Recent",
+            "Sorted by the newest message: click to sort by name",
+        )
     };
     tip(
         button(subtle(label))

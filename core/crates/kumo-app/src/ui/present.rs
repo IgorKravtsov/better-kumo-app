@@ -823,10 +823,20 @@ fn local_unavailable(app: &App) -> String {
 }
 
 /// Who records the call now: you (with the time) or someone else.
-pub fn recording_chip<'a>(m: &'a Main) -> Option<Element<'a, Message>> {
-    let line = match (&m.present.recording, m.present.others_recording.first()) {
+pub fn recording_chip<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
+    // Someone else's recording is yours only while its starter is in your earshot: it goes
+    // when you walk away and comes back when you return.
+    let other = m
+        .present
+        .others_recording
+        .iter()
+        .find_map(|r| r.near(&app.call.tiles).map(|t| (r, t)));
+    let line = match (&m.present.recording, other) {
         (Some(r), _) => format!("Recording {}", crate::present::elapsed(r.since)),
-        (None, Some((_, who))) => format!("{who} is recording"),
+        (None, Some((r, t))) => {
+            let who = if t.name.is_empty() { &r.who } else { &t.name };
+            format!("{who} is recording")
+        }
         (None, None) => match &m.present.local {
             Some(l) if l.recording() => {
                 format!("Local · {}", l.line(kumo_core::platform::now_ms() as i64))
