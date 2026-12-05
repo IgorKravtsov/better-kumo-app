@@ -138,6 +138,8 @@ pub enum Message {
     /// The window is alive (see `hang_watch`).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Heartbeat,
+    /// `KUMO_TRAY_CYCLE`: the window goes to the tray, or comes back from it (a memory test).
+    TrayCycle,
     DismissToast(u64),
     Card(crate::cards::Msg),
     OpenUrl(String),

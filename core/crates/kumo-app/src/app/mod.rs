@@ -482,6 +482,16 @@ impl App {
                 Task::none()
             }
             Message::Heartbeat => Task::none(),
+            Message::TrayCycle => match self.window {
+                Some(id) => {
+                    eprintln!("tray-cycle: closed");
+                    self.update(Message::CloseRequested(id))
+                }
+                None => {
+                    eprintln!("tray-cycle: opened");
+                    self.show_window()
+                }
+            },
             Message::Card(msg) => self.on_card(msg),
             Message::Backdrop(msg) => self.on_backdrop(msg),
             Message::DismissToast(id) => {
@@ -605,6 +615,11 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let now = Instant::now();
+        // `KUMO_TRAY_CYCLE=<seconds>`: to the tray and back, over and over, to measure what a
+        // closed window leaves behind.
+        let tray_cycle = crate::os::env("KUMO_TRAY_CYCLE")
+            .and_then(|s| s.parse::<u64>().ok())
+            .map(|secs| iced::time::every(Duration::from_secs(secs)).map(|_| Message::TrayCycle));
         let mut subs = vec![
             Subscription::run(backend::events).map(Message::Backend),
             Subscription::run(crate::desktop::events).map(Message::Desktop),
@@ -628,6 +643,7 @@ impl App {
                 _ => None,
             }),
         ];
+        subs.extend(tray_cycle);
         if let Screen::Main(m) = &self.screen {
             subs.push(keyboard::listen().map(Message::Key));
             subs.push(iced::event::listen_with(keys::settings_shortcut));

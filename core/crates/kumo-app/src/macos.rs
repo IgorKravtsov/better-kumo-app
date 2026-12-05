@@ -181,6 +181,22 @@ pub fn hide_from_capture(hidden: bool) {
     }
 }
 
+/// Makes a window invisible (`alphaValue` 0) while it still draws: shrunk before it closes
+/// (see `App`'s close to the tray), it is not seen shrinking. `ns_view` is its content view.
+pub fn make_invisible(ns_view: *mut std::ffi::c_void) {
+    if ns_view.is_null() {
+        return;
+    }
+    // SAFETY: a live NSView from the window's handle; `window` gives its NSWindow or nil, and
+    // `setAlphaValue:` takes a CGFloat; on the main thread (iced's window `run`).
+    unsafe {
+        let window: *mut AnyObject = msg_send![ns_view.cast::<AnyObject>(), window];
+        if !window.is_null() {
+            let _: () = msg_send![window, setAlphaValue: 0.0f64];
+        }
+    }
+}
+
 /// Lets go of a window's Metal drawables before it closes: the closed window's CAMetalLayer
 /// is kept alive somewhere (two 20 MB drawables stayed per window closed to the tray), so its
 /// drawables are shrunk to a pixel and its contents (the last one shown) let go. `ns_view` is the window's

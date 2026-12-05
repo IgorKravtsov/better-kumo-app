@@ -209,17 +209,33 @@ impl App {
                     // Closed, not hidden: a hidden window kept its renderer's GPU memory (image
                     // atlas, buffers, drawables: some 100 MB) the whole time in the tray. Kumo
                     // runs on without windows (`iced::daemon`); `show_window` opens it again.
+                    // wgpu's Metal layer outlives its window, with the last frame drawn and the
+                    // drawable pool: the window is first made invisible and shrunk to 16 px so
+                    // that last frame is a small one, then its drawables are let go (measured
+                    // with `KUMO_TRAY_CYCLE`: a 20 MB drawable stayed per close before, 16 KB now).
                     self.window = None;
                     #[cfg(target_os = "macos")]
-                    return window::run(id, |w| {
-                        use iced::window::raw_window_handle::RawWindowHandle;
-                        if let Ok(handle) = w.window_handle()
-                            && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
-                        {
-                            crate::macos::release_drawables(appkit.ns_view.as_ptr());
-                        }
-                    })
-                    .then(move |_| window::close(id));
+                    {
+                        let on_view = |f: fn(*mut std::ffi::c_void)| {
+                            window::run(id, move |w| {
+                                use iced::window::raw_window_handle::RawWindowHandle;
+                                if let Ok(handle) = w.window_handle()
+                                    && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
+                                {
+                                    f(appkit.ns_view.as_ptr());
+                                }
+                            })
+                            .discard()
+                        };
+                        return on_view(crate::macos::make_invisible)
+                            .chain(window::resize(id, iced::Size::new(16.0, 16.0)))
+                            .chain(
+                                Task::perform(crate::os::sleep(Duration::from_millis(300)), |_| ())
+                                    .discard(),
+                            )
+                            .chain(on_view(crate::macos::release_drawables))
+                            .chain(window::close(id));
+                    }
                     #[cfg(not(target_os = "macos"))]
                     return window::close(id);
                 }
