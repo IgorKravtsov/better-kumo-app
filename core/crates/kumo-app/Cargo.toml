@@ -57,7 +57,8 @@ kumo-relay = { path = "../kumo-relay" }
 kumo-meetings = { path = "../kumo-meetings" }
 minisign-verify = "0.3.0"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
-mimalloc = { version = "0.1.52", default-features = false }
+# v2: v3 (the default) kept 10–15 MB more after a screen share and a few MB idle.
+mimalloc = { version = "0.1.52", default-features = false, features = ["v2"] }
 # Your own microphone for meetings, opened a second time (libwebrtc hands its device track
 # to no sink).
 cpal = { version = "0.18.2", optional = true }

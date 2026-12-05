@@ -26,3 +26,7 @@ url = "2.5.8"
 lto = true
 codegen-units = 1
 strip = true
+
+# A copy of iced_wgpu with memory fixes (vendor/README.md).
+[patch.crates-io]
+iced_wgpu = { path = "vendor/iced_wgpu" }
