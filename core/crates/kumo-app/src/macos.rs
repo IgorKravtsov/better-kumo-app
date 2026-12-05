@@ -156,6 +156,31 @@ pub fn activate() {
     }
 }
 
+/// Leaves Kumo's windows out of screen captures (`NSWindowSharingNone`), or puts them back
+/// (`NSWindowSharingReadOnly`, the default).
+pub fn hide_from_capture(hidden: bool) {
+    // SAFETY: AppKit's `-[NSApplication windows]` gives an NSArray of NSWindow, and
+    // `-[NSWindow setSharingType:]` takes an NSUInteger; run on the main thread (`update`).
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        if app.is_null() {
+            return;
+        }
+        let windows: *mut AnyObject = msg_send![app, windows];
+        if windows.is_null() {
+            return;
+        }
+        let count: usize = msg_send![windows, count];
+        let sharing: usize = if hidden { 0 } else { 1 };
+        for i in 0..count {
+            let w: *mut AnyObject = msg_send![windows, objectAtIndex: i];
+            if !w.is_null() {
+                let _: () = msg_send![w, setSharingType: sharing];
+            }
+        }
+    }
+}
+
 /// Opens AppKit's open panel at once (no helper process): files of the Uniform Type
 /// Identifiers `types` (any if empty), several if `multiple`. Must run on the main thread.
 /// Resolves to what was chosen, empty if cancelled.

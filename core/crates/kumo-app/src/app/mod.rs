@@ -73,6 +73,8 @@ pub struct App {
     pub screen: Screen,
     pub toasts: Vec<Toast>,
     next_toast: u64,
+    /// Kumo's windows are left out of screen captures (see `sync_capture_hiding`).
+    capture_hidden: bool,
     /// The open microphone prompt and the call it was asked in: a late answer must not unmute
     /// after a mute or in another call.
     mic_asking: Option<call::MicAsk>,
@@ -161,6 +163,7 @@ impl App {
             screen: Screen::Loading,
             toasts: Vec::new(),
             next_toast: 0,
+            capture_hidden: false,
             mic_asking: None,
             mic_asks: 0,
             camera_wish: None,
@@ -270,8 +273,30 @@ impl App {
             let task = self.handle(message);
             self.sync_tray();
             self.sync_banner();
+            self.sync_capture_hiding();
             task
         })
+    }
+
+    /// While you watch your own screen share in the app or a window of it, Kumo's windows are
+    /// left out of the capture: the screen showing itself showing itself flickered (a hall of
+    /// mirrors); the others see what is under Kumo instead. Full screen stays as it is (it
+    /// shows a still picture of itself).
+    fn sync_capture_hiding(&mut self) {
+        let hide = match &self.screen {
+            Screen::Main(m) => {
+                self.backend.calls.sharing_screen()
+                    && m.present.place.mode != crate::present::ViewMode::Screen
+                    && m.present.viewing.as_ref().map(|v| &v.presenter)
+                        == m.office.map.self_id.as_ref()
+            }
+            _ => false,
+        };
+        if hide != self.capture_hidden {
+            self.capture_hidden = hide;
+            #[cfg(target_os = "macos")]
+            crate::macos::hide_from_capture(hide);
+        }
     }
 
     /// The tray follows the unread count and your status.
