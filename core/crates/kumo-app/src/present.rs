@@ -872,6 +872,32 @@ impl App {
         let Some(v) = m.present.viewing.as_mut() else {
             return;
         };
+        // `KUMO_DEMO_LIVE=<seconds>` (demo): a moving 2560×1656 screen at the video tick for
+        // that long, then the view closes, to measure what live frames cost and leave behind.
+        if crate::demo::dir().is_some()
+            && let Some(secs) = crate::os::env("KUMO_DEMO_LIVE").and_then(|s| s.parse::<u64>().ok())
+        {
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let start = *START.get_or_init(Instant::now);
+            if start.elapsed() > Duration::from_secs(secs) {
+                if std::env::var_os("KUMO_DEMO_LIVE_DONE").is_none() {
+                    eprintln!("demo-live: closed");
+                    // SAFETY: only this (UI) thread reads or writes it.
+                    unsafe { std::env::set_var("KUMO_DEMO_LIVE_DONE", "1") };
+                }
+                m.present.viewing = None;
+                return;
+            }
+            let (w, h) = (2560u32, 1656u32);
+            let shift = (start.elapsed().as_millis() / 16) as u32;
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            for (i, p) in px.chunks_exact_mut(4).enumerate() {
+                let (x, y) = (i as u32 % w, i as u32 / w);
+                p.copy_from_slice(&[((x + shift) / 10) as u8, (y / 7) as u8, 120, 255]);
+            }
+            v.show(w, h, px);
+            return;
+        }
         if m.office.map.self_id.as_ref() == Some(&v.presenter) {
             if let Some((w, h, px)) = self.backend.calls.own_screen_frame(PRESENTATION_WIDTH) {
                 v.show(w, h, px);

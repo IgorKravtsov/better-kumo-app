@@ -88,6 +88,7 @@ impl shader::Primitive for Primitive {
             pipeline.drawable = false;
             return;
         }
+        pipeline.used = true;
         pipeline.upload(device, queue, f);
         // The fitted picture in clip space (y up). iced sets the render pass's viewport to the
         // widget's bounds, so clip space spans the widget, not the window.
@@ -131,6 +132,8 @@ pub struct Pipeline {
     bind: Option<wgpu::BindGroup>,
     frame_id: u64,
     drawable: bool,
+    /// Drawn this frame; a frame without it lets the texture go (`trim`).
+    used: bool,
 }
 
 impl Pipeline {
@@ -319,7 +322,19 @@ impl shader::Pipeline for Pipeline {
             bind: None,
             frame_id: 0,
             drawable: false,
+            used: false,
         }
+    }
+
+    /// After a frame with no shared screen on it, its texture goes (17 MB for a 2560 px
+    /// screen): the view closed.
+    fn trim(&mut self) {
+        if !self.used && self.texture.is_some() {
+            self.texture = None;
+            self.bind = None;
+            self.frame_id = 0;
+        }
+        self.used = false;
     }
 }
 
