@@ -129,8 +129,56 @@ fn watch_pinches() {
     std::mem::forget(monitor);
 }
 
+/// `DesktopEvent::Activated` whenever Kumo becomes the active app (⌘Tab and clicks too, not only
+/// the Dock's reopen): a window put to sleep (`App::sleep_window`) opens again.
+fn watch_activation() {
+    let handler = RcBlock::new(|_note: NonNull<AnyObject>| {
+        desktop::send(DesktopEvent::Activated);
+    });
+    let name = NSString::from_str("NSApplicationDidBecomeActiveNotification");
+    // SAFETY: `-[NSNotificationCenter addObserverForName:object:queue:usingBlock:]` takes an
+    // NSString, nil, an NSOperationQueue (main) and a block `void (^)(NSNotification *)`, and
+    // returns the observer.
+    let observer: Option<Retained<AnyObject>> = unsafe {
+        let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+        let queue: *mut AnyObject = msg_send![class!(NSOperationQueue), mainQueue];
+        let none: *mut AnyObject = std::ptr::null_mut();
+        msg_send![
+            center,
+            addObserverForName: &*name,
+            object: none,
+            queue: queue,
+            usingBlock: &*handler
+        ]
+    };
+    // It lasts as long as the app.
+    std::mem::forget(observer);
+}
+
+/// The window of `ns_view` (its content view) is out of sight: minimized, or wholly covered or
+/// off screen (AppKit's occlusion state without its visible bit).
+pub fn out_of_sight(ns_view: usize) -> bool {
+    if ns_view == 0 {
+        return false;
+    }
+    /// `NSWindowOcclusionStateVisible`.
+    const VISIBLE: usize = 1 << 1;
+    // SAFETY: a live NSView (the caller forgets it when its window closes); `window`,
+    // `isMiniaturized` and `occlusionState` are plain getters; on the main thread (`update`).
+    unsafe {
+        let window: *mut AnyObject = msg_send![ns_view as *mut AnyObject, window];
+        if window.is_null() {
+            return false;
+        }
+        let minimized: bool = msg_send![window, isMiniaturized];
+        let occlusion: usize = msg_send![window, occlusionState];
+        minimized || occlusion & VISIBLE == 0
+    }
+}
+
 fn after_launch_once() {
     watch_pinches();
+    watch_activation();
     install(sel!(reopen:withReply:), CORE_EVENT_CLASS, REOPEN);
     // Again, in case AppKit replaced it while launching; the launch link was delivered by now.
     install(sel!(getUrl:withReply:), GET_URL, GET_URL);

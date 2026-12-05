@@ -127,6 +127,13 @@ pub struct App {
     window_size: Option<iced::Size>,
     /// A window is being opened again from the tray.
     window_opening: bool,
+    /// The main window's content view (macOS), to see when it is out of sight.
+    main_view: Option<usize>,
+    /// Since when the main window has been out of sight (`sleep_window`).
+    out_of_sight_since: Option<Instant>,
+    /// The window was put to sleep (not closed by you): it opens again when Kumo is brought
+    /// forward.
+    slept: bool,
     /// Made once the window is open (macOS wants the event loop running).
     tray: Option<crate::tray::Tray>,
     /// Away while nobody is at the computer (see `idle`).
@@ -192,6 +199,9 @@ impl App {
             window_width: None,
             window_size: None,
             window_opening: false,
+            main_view: None,
+            out_of_sight_since: None,
+            slept: false,
             tray: None,
             idle: Default::default(),
             update: Default::default(),
@@ -355,6 +365,7 @@ impl App {
             Message::Desktop(event) => self.on_desktop(event),
             msg @ (Message::WindowOpened(..)
             | Message::CloseRequested(..)
+            | Message::MainView(..)
             | Message::Resized(..)
             | Message::Unfocused(..)
             | Message::Focused(..)
@@ -481,7 +492,7 @@ impl App {
                 self.tick();
                 Task::none()
             }
-            Message::Heartbeat => Task::none(),
+            Message::Heartbeat => self.sleep_window(),
             Message::TrayCycle => match self.window {
                 Some(id) => {
                     eprintln!("tray-cycle: closed");

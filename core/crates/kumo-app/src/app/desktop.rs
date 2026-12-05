@@ -9,6 +9,14 @@ use kumo_core::ws::{Availability, Command, UserStatusChange};
 use super::{App, Message, Screen};
 use crate::ui::map::MapEvent;
 
+/// An unused window sleeps after this long out of sight; `KUMO_SLEEP_AFTER=<seconds>` for tests.
+#[cfg(target_os = "macos")]
+fn sleep_after() -> Duration {
+    crate::os::env("KUMO_SLEEP_AFTER")
+        .and_then(|s| s.parse().ok())
+        .map_or(Duration::from_secs(5 * 60), Duration::from_secs)
+}
+
 impl App {
     /// Both apps cannot hold the Relay's port and relay.toml: while Better Kumo runs, it keeps
     /// them and Kumo's Relay waits; once it quits, Kumo's starts again. Better Kumo retries its
@@ -65,6 +73,10 @@ impl App {
         use crate::desktop::{DesktopEvent, LinkAction};
         match event {
             DesktopEvent::Show => return self.show_window(),
+            DesktopEvent::Activated if self.slept && self.window.is_none() => {
+                return self.show_window();
+            }
+            DesktopEvent::Activated => {}
             DesktopEvent::Quit => return iced::exit(),
             DesktopEvent::Pinch(magnification) => {
                 // Only while the cursor is over the map, zooming around it.
@@ -149,6 +161,7 @@ impl App {
 
     /// Brings the window back from the tray, the Dock or behind other windows.
     pub(super) fn show_window(&mut self) -> Task<Message> {
+        self.slept = false;
         let Some(id) = self.window else {
             // Closed to the tray: a new one, as big as it was.
             if self.window_opening {
@@ -173,6 +186,73 @@ impl App {
         ])
     }
 
+    /// Closes the main window, Kumo running on in the tray. Closed, not hidden: a hidden window
+    /// kept its renderer's GPU memory (image atlas, buffers, drawables: some 100 MB) the whole
+    /// time. Kumo runs on without windows (`iced::daemon`); `show_window` opens it again.
+    pub(super) fn close_window(&mut self, id: window::Id) -> Task<Message> {
+        self.window = None;
+        self.main_view = None;
+        self.out_of_sight_since = None;
+        // wgpu's Metal layer outlives its window, with the last frame drawn and the
+        // drawable pool: the window is first made invisible and shrunk to 16 px so
+        // that last frame is a small one, then its drawables are let go (measured
+        // with `KUMO_TRAY_CYCLE`: a 20 MB drawable stayed per close before, 16 KB now).
+        #[cfg(target_os = "macos")]
+        {
+            let on_view = |f: fn(*mut std::ffi::c_void)| {
+                window::run(id, move |w| {
+                    use iced::window::raw_window_handle::RawWindowHandle;
+                    if let Ok(handle) = w.window_handle()
+                        && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
+                    {
+                        f(appkit.ns_view.as_ptr());
+                    }
+                })
+                .discard()
+            };
+            // A minimized window draws nothing: brought back (invisible) so it draws the
+            // small frame.
+            on_view(crate::macos::make_invisible)
+                .chain(window::minimize(id, false))
+                .chain(window::resize(id, iced::Size::new(16.0, 16.0)))
+                .chain(
+                    Task::perform(crate::os::sleep(Duration::from_millis(300)), |_| ()).discard(),
+                )
+                .chain(on_view(crate::macos::release_drawables))
+                .chain(window::close(id))
+        }
+        #[cfg(not(target_os = "macos"))]
+        window::close(id)
+    }
+
+    /// Puts an unused window to sleep: out of sight (minimized or covered) for
+    /// `SLEEP_AFTER`, it is closed as to the tray, its GPU memory freed; it opens again when Kumo
+    /// is brought forward (`DesktopEvent::Activated`, the Dock, the tray).
+    pub(super) fn sleep_window(&mut self) -> Task<Message> {
+        #[cfg(target_os = "macos")]
+        if let Some(id) = self.window
+            && let Some(view) = self.main_view
+        {
+            if !crate::macos::out_of_sight(view) {
+                self.out_of_sight_since = None;
+                return Task::none();
+            }
+            let since = *self
+                .out_of_sight_since
+                .get_or_insert_with(web_time::Instant::now);
+            if since.elapsed() >= sleep_after() {
+                eprintln!(
+                    "kumo: window out of sight for {:?}: put to sleep",
+                    since.elapsed()
+                );
+                let task = self.close_window(id);
+                self.slept = true;
+                return task;
+            }
+        }
+        Task::none()
+    }
+
     pub(super) fn on_desktop_msg(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::WindowOpened(id) => {
@@ -184,6 +264,26 @@ impl App {
                 #[cfg(target_os = "macos")]
                 crate::macos::after_launch();
                 let size = window::size(id).map(move |s| Message::Resized(id, s));
+                // Its content view, to see when it is out of sight (`sleep_window`).
+                let view = window::run(id, |w| {
+                    use iced::window::raw_window_handle::RawWindowHandle;
+                    match w.window_handle().map(|h| h.as_raw()) {
+                        Ok(RawWindowHandle::AppKit(appkit)) => {
+                            Some(appkit.ns_view.as_ptr() as usize)
+                        }
+                        _ => None,
+                    }
+                })
+                .map(move |v| Message::MainView(id, v));
+                // `KUMO_SLEEP_TEST`: minimized 3 s after it opens, to see it put to sleep.
+                let minimize = if crate::os::env("KUMO_SLEEP_TEST").is_some() {
+                    Task::perform(crate::os::sleep(Duration::from_secs(3)), |_| ())
+                        .discard()
+                        .chain(window::minimize(id, true))
+                } else {
+                    Task::none()
+                };
+                let size = Task::batch([size, view, minimize]);
                 #[cfg(not(target_arch = "wasm32"))]
                 return Task::batch([size, crate::demo::screenshot(id)]);
                 #[cfg(target_arch = "wasm32")]
@@ -206,40 +306,15 @@ impl App {
             Message::CloseRequested(id) if Some(id) == self.pip => return self.toggle_pip(),
             Message::CloseRequested(id) => {
                 if self.settings.close_to_tray && crate::tray::available() {
-                    // Closed, not hidden: a hidden window kept its renderer's GPU memory (image
-                    // atlas, buffers, drawables: some 100 MB) the whole time in the tray. Kumo
-                    // runs on without windows (`iced::daemon`); `show_window` opens it again.
-                    // wgpu's Metal layer outlives its window, with the last frame drawn and the
-                    // drawable pool: the window is first made invisible and shrunk to 16 px so
-                    // that last frame is a small one, then its drawables are let go (measured
-                    // with `KUMO_TRAY_CYCLE`: a 20 MB drawable stayed per close before, 16 KB now).
-                    self.window = None;
-                    #[cfg(target_os = "macos")]
-                    {
-                        let on_view = |f: fn(*mut std::ffi::c_void)| {
-                            window::run(id, move |w| {
-                                use iced::window::raw_window_handle::RawWindowHandle;
-                                if let Ok(handle) = w.window_handle()
-                                    && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
-                                {
-                                    f(appkit.ns_view.as_ptr());
-                                }
-                            })
-                            .discard()
-                        };
-                        return on_view(crate::macos::make_invisible)
-                            .chain(window::resize(id, iced::Size::new(16.0, 16.0)))
-                            .chain(
-                                Task::perform(crate::os::sleep(Duration::from_millis(300)), |_| ())
-                                    .discard(),
-                            )
-                            .chain(on_view(crate::macos::release_drawables))
-                            .chain(window::close(id));
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    return window::close(id);
+                    self.slept = false;
+                    return self.close_window(id);
                 }
                 return iced::exit();
+            }
+            Message::MainView(id, view) => {
+                if Some(id) == self.window {
+                    self.main_view = view;
+                }
             }
             Message::QuitBetterKumo => {
                 crate::bundled::quit_better_kumo();

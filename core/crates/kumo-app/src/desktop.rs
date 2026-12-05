@@ -32,6 +32,8 @@ pub enum DesktopEvent {
     SetStatus(Availability),
     /// A trackpad pinch (macOS): AppKit's magnification, + to zoom in.
     Pinch(f32),
+    /// Kumo became the active app (a click on it, ⌘Tab, the Dock).
+    Activated,
     Quit,
 }
 
