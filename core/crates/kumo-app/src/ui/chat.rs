@@ -49,9 +49,30 @@ const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 const GROUP_MS: i64 = 5 * 60 * 1000;
 const BODY: f32 = 14.0;
 
-/// The picture a file message shows inline, if it is an image.
+/// Picture files by extension, for uploads sent with a generic type (iPhones and mail clients
+/// send HEIC as `application/octet-stream`). Those the image crate cannot read are decoded by
+/// macOS (ImageIO): HEIC/HEIF, AVIF, camera RAW, PSD; elsewhere they show as their file.
+const PICTURE_EXTENSIONS: [&str; 20] = [
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "ico", "heic", "heif", "avif",
+    "dng", "cr2", "cr3", "nef", "arw", "orf", "raf", "psd",
+];
+
+/// The picture a file message shows inline, if it is an image (by its type or its name).
 pub fn image_url(m: &MessageRow) -> Option<String> {
-    (!m.file_url.is_empty() && m.file_type.starts_with("image/")).then(|| m.file_url.clone())
+    if m.file_url.is_empty() {
+        return None;
+    }
+    let by_name = m
+        .file_name
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| PICTURE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
+    (m.file_type.starts_with("image/") || by_name || is_pdf(m)).then(|| m.file_url.clone())
+}
+
+/// A PDF: macOS draws its first page as the preview (ImageIO), shown above its file card.
+fn is_pdf(m: &MessageRow) -> bool {
+    cfg!(target_os = "macos")
+        && (m.file_type == "application/pdf" || m.file_name.to_ascii_lowercase().ends_with(".pdf"))
 }
 
 pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
@@ -1166,7 +1187,12 @@ fn message<'a>(
         let url = engine
             .as_ref()
             .map_or(url.clone(), |e| e.authorized_file_url(&url));
-        if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
+        if is_pdf(msg) {
+            if let Some(p) = photo(&app.images, &url, false) {
+                body = body.push(p);
+            }
+            body = body.push(file_card(&msg.file_name, &msg.file_type, url));
+        } else if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
             body = body.push(p);
         } else if app.images.failed(&url, PHOTO) {
             // A picture Kumo cannot show (a format it does not read): the file, to download.

@@ -174,4 +174,33 @@ mod tests {
         assert!(right[2] > 200 && right[0] < 60, "{right:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Every format macOS can write is shown: the image crate's own, or ImageIO's.
+    #[test]
+    fn pictures_of_many_formats_decode() {
+        let dir = std::env::temp_dir().join(format!("kumo-formats-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        image::RgbaImage::from_pixel(300, 150, image::Rgba([0, 160, 0, 255]))
+            .save(&png)
+            .unwrap();
+        for format in ["heic", "tiff", "bmp", "jpeg", "gif", "jp2", "ico", "psd", "pdf"] {
+            let out = dir.join(format!("a.{format}"));
+            let made = std::process::Command::new("sips")
+                .args(["-s", "format", format])
+                .arg(&png)
+                .arg("--out")
+                .arg(&out)
+                .output();
+            if !made.is_ok_and(|o| o.status.success()) {
+                continue;
+            }
+            let bytes = std::fs::read(&out).unwrap();
+            let img = crate::images::decode_scaled(&bytes, (200, 200))
+                .unwrap_or_else(|e| panic!("{format}: {e}"));
+            let p = img.get_pixel(img.width() / 2, img.height() / 2);
+            assert!(p[1] > 120 && p[0] < 60, "{format}: {p:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
