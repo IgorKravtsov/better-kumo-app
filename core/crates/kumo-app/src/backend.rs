@@ -760,14 +760,15 @@ impl Backend {
                 .stock_catalog(Catalog::Furniture)
                 .await
                 .map_err(|e| e.to_string())?;
-            let zones = api
-                .stock_catalog(Catalog::Zones)
-                .await
-                .map_err(|e| e.to_string())?;
-            let walls = api
-                .stock_catalog(Catalog::Walls)
-                .await
-                .map_err(|e| e.to_string())?;
+            // Rooms and walls are for Floor managers: furniture still works without them.
+            let optional = async |c: Catalog| {
+                api.stock_catalog(c).await.unwrap_or_else(|e| {
+                    eprintln!("build: the {c:?} catalog did not load: {e}");
+                    Vec::new()
+                })
+            };
+            let zones = optional(Catalog::Zones).await;
+            let walls = optional(Catalog::Walls).await;
             Ok(crate::build::Catalogs {
                 furniture: furniture
                     .iter()
