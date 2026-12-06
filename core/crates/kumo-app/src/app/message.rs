@@ -78,6 +78,8 @@ pub enum Message {
     MicAllowed(u64, bool),
     MicOff,
     VideoTick,
+    /// A while after the last camera picture: only redraws (see `App::update`).
+    VideoGone,
     /// Mutes (true) or unmutes the Broadcasts.
     BroadcastMute(bool),
     /// "Try again" on a Broadcast that could not be played (its viewer key).

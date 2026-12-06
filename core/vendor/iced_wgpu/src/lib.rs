@@ -136,7 +136,7 @@ impl Renderer {
         clear_color: Option<Color>,
         target: &wgpu::TextureView,
         viewport: &Viewport,
-    ) -> wgpu::CommandEncoder {
+    ) -> (wgpu::CommandEncoder, bool) {
         let mut encoder = self.engine.device.create_command_encoder(
             &wgpu::CommandEncoderDescriptor {
                 label: Some("iced_wgpu encoder"),
@@ -153,13 +153,18 @@ impl Renderer {
         // TODO: Provide window id (?)
         self.engine.trim();
 
+        // Kumo: the atlas may shrink on this frame's encoder (see `Atlas::shrink`).
         #[cfg(any(feature = "svg", feature = "image"))]
-        {
+        let shrank = {
             self.image.trim();
-            self.image_cache.borrow_mut().trim();
-        }
+            self.image_cache
+                .borrow_mut()
+                .trim(&self.engine.device, &mut encoder)
+        };
+        #[cfg(not(any(feature = "svg", feature = "image")))]
+        let shrank = false;
 
-        encoder
+        (encoder, shrank)
     }
 
     pub fn present(
@@ -169,10 +174,23 @@ impl Renderer {
         frame: &wgpu::TextureView,
         viewport: &Viewport,
     ) -> wgpu::SubmissionIndex {
-        let encoder = self.draw(clear_color, frame, viewport);
+        let (encoder, shrank) = self.draw(clear_color, frame, viewport);
 
         self.staging_belt.finish();
         let submission = self.engine.queue.submit([encoder.finish()]);
+
+        // Kumo: wgpu frees a submission's resources only on a later submit or poll, and an idle
+        // Kumo may not draw again for a long time; the old atlas texture is up to 96 MB.
+        #[cfg(target_arch = "wasm32")]
+        let _ = shrank;
+        #[cfg(not(target_arch = "wasm32"))]
+        if shrank {
+            let _ = self.engine.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(submission.clone()),
+                timeout: None,
+            });
+        }
+
         self.staging_belt.recall();
         submission
     }
@@ -236,7 +254,7 @@ impl Renderer {
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let mut encoder = self.draw(Some(background_color), &view, viewport);
+        let (mut encoder, _) = self.draw(Some(background_color), &view, viewport);
 
         let texture = crate::color::convert(
             &self.engine.device,

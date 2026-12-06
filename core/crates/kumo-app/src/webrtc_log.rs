@@ -3,7 +3,8 @@
 //! only there.
 //!
 //! With `KUMO_MEM_LOG` set, iced's image atlas reports its size whenever it changes: the atlas
-//! is one texture of 2048×2048 pages (16 MB each) that grows and never shrinks.
+//! is one texture of 2048×2048 pages (16 MB each); it grows on demand and lets the empty pages
+//! at its end go (`core/vendor/README.md`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 

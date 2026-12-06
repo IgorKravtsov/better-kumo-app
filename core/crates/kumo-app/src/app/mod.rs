@@ -75,6 +75,9 @@ pub struct App {
     next_toast: u64,
     /// Kumo's windows are left out of screen captures (see `sync_capture_hiding`).
     capture_hidden: bool,
+    /// Camera pictures wanted, and drawn large (gallery, picture in picture), after the last
+    /// update: when either stops, `VideoGone` follows.
+    video_shown: [bool; 2],
     /// The open microphone prompt and the call it was asked in: a late answer must not unmute
     /// after a mute or in another call.
     mic_asking: Option<call::MicAsk>,
@@ -175,6 +178,7 @@ impl App {
             toasts: Vec::new(),
             next_toast: 0,
             capture_hidden: false,
+            video_shown: [false; 2],
             mic_asking: None,
             mic_asks: 0,
             camera_wish: None,
@@ -299,6 +303,18 @@ impl App {
         {
             crate::quiet();
         }
+        let wanted = self.wants_video();
+        let large = matches!(&self.screen, Screen::Main(m) if m.gallery) || self.pip.is_some();
+        let shown = [wanted, wanted && large];
+        let before = std::mem::replace(&mut self.video_shown, shown);
+        if before.iter().zip(shown).any(|(was, is)| *was && !is) {
+            // Drawn once more after iced_wgpu's 2 s atlas hold (`Atlas::shrink`), so it lets the
+            // cameras' layers go even in a window that otherwise doesn't redraw.
+            let later = Task::perform(crate::os::sleep(Duration::from_secs(3)), |_| {
+                Message::VideoGone
+            });
+            return Task::batch([task, later]);
+        }
         task
     }
 
@@ -391,6 +407,9 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
+        if let Message::VideoGone = message {
+            return Task::none();
+        }
         if let Message::SetStatus(_)
         | Message::QuickStatus { .. }
         | Message::StatusNoteSave

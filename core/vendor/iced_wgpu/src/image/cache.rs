@@ -39,6 +39,7 @@ impl Cache {
                 cache: crate::image::raster::Cache::default(),
                 pending: HashMap::new(),
                 belt: wgpu::util::StagingBelt::new(2 * 1024 * 1024),
+                rgba: Vec::new(),
             },
             #[cfg(feature = "svg")]
             vector: crate::image::vector::Cache::default(),
@@ -253,6 +254,10 @@ impl Cache {
                 allocation: None,
             };
 
+            if let core::image::Handle::Rgba { .. } = handle {
+                self.raster.rgba.push(handle.id());
+            }
+
             if let Memory::Device { entry, .. } = memory {
                 return Some((entry, self.atlas.bind_group()));
             }
@@ -294,10 +299,16 @@ impl Cache {
             .map(|entry| (entry, self.atlas.bind_group()))
     }
 
-    pub fn trim(&mut self) {
+    /// Kumo: `true` when the atlas shrank, for `Renderer::present` to wait for the old texture.
+    pub fn trim(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
         #[cfg(feature = "image")]
         {
             self.receive();
+            self.raster.cache.uploaded(self.raster.rgba.drain(..));
             self.raster.cache.trim(&mut self.atlas, |_bind_group| {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.worker.drop(_bind_group);
@@ -306,6 +317,8 @@ impl Cache {
 
         #[cfg(feature = "svg")]
         self.vector.trim(&mut self.atlas); // TODO: Concurrency
+
+        self.atlas.shrink(device, encoder)
     }
 
     #[cfg(feature = "image")]
@@ -376,6 +389,9 @@ struct Raster {
     cache: crate::image::raster::Cache,
     pending: HashMap<core::image::Id, Vec<Callback>>,
     belt: wgpu::util::StagingBelt,
+    /// Kumo: `Handle::Rgba` uploads to the shared atlas, held here until `trim` because
+    /// `upload_raster` holds a borrow into `cache` when it makes them.
+    rgba: Vec<core::image::Id>,
 }
 
 #[cfg(feature = "image")]

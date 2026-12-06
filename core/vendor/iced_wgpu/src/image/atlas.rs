@@ -14,6 +14,7 @@ pub const DEFAULT_SIZE: u32 = 2048;
 pub const MAX_SIZE: u32 = 2048;
 
 use crate::core::Size;
+use crate::core::time::{Duration, Instant};
 use crate::graphics::color;
 
 use std::sync::Arc;
@@ -27,6 +28,8 @@ pub struct Atlas {
     texture_bind_group: Arc<wgpu::BindGroup>,
     texture_layout: wgpu::BindGroupLayout,
     layers: Vec<Layer>,
+    /// Kumo: since when each layer has been seen empty (see `shrink`).
+    empty_since: Vec<Option<Instant>>,
 }
 
 impl Atlas {
@@ -100,6 +103,7 @@ impl Atlas {
             texture_bind_group: Arc::new(texture_bind_group),
             texture_layout,
             layers,
+            empty_since: Vec::new(),
         }
     }
 
@@ -122,7 +126,7 @@ impl Atlas {
 
             // We grow the internal texture after allocating if necessary
             let new_layers = self.layers.len() - current_size;
-            self.grow(new_layers, device, encoder, self.backend);
+            self.grow(new_layers, device, encoder);
 
             entry
         };
@@ -153,6 +157,12 @@ impl Atlas {
             }
         }
 
+        self.log_layers();
+
+        Some(entry)
+    }
+
+    fn log_layers(&self) {
         if log::log_enabled!(log::Level::Debug) {
             log::debug!(
                 "Atlas layers: {} (busy: {}, allocations: {})",
@@ -161,8 +171,6 @@ impl Atlas {
                 self.layers.iter().map(Layer::allocations).sum::<usize>(),
             );
         }
-
-        Some(entry)
     }
 
     pub fn remove(&mut self, entry: &Entry) {
@@ -438,28 +446,87 @@ impl Atlas {
         );
     }
 
-    fn grow(
+    /// Kumo: drops the trailing layers (entries hold their layer's index) once they have been
+    /// empty for `HOLD`, since while cameras run each tick's frames fill the holes the previous
+    /// tick's left, so the top layers empty between ticks and fill again on the next.
+    pub fn shrink(
         &mut self,
-        amount: usize,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        backend: wgpu::Backend,
-    ) {
-        if amount == 0 {
-            return;
+    ) -> bool {
+        const HOLD: Duration = Duration::from_secs(2);
+
+        let now = Instant::now();
+        self.empty_since.resize(self.layers.len(), None);
+
+        for (layer, since) in self.layers.iter().zip(&mut self.empty_since) {
+            if layer.is_empty() {
+                let _ = since.get_or_insert(now);
+            } else {
+                *since = None;
+            }
         }
 
+        let keep = self
+            .empty_since
+            .iter()
+            .rposition(|since| {
+                since.is_none_or(|since| now.duration_since(since) < HOLD)
+            })
+            .map_or(0, |last| last + 1)
+            .max(self.min_layers());
+
+        if self.depth(keep) >= self.depth(self.layers.len()) {
+            return false;
+        }
+
+        self.layers.truncate(keep);
+        self.empty_since.truncate(keep);
+        self.resize(keep, device, encoder);
+        self.log_layers();
+
+        true
+    }
+
+    fn min_layers(&self) -> usize {
+        match self.backend {
+            wgpu::Backend::Gl => 2,
+            _ => 1,
+        }
+    }
+
+    fn depth(&self, layers: usize) -> u32 {
         // On the GL backend if layers.len() is a multiple of 6 we need to help wgpu figure out that this texture
         // is still a `GL_TEXTURE_2D_ARRAY` rather than `GL_TEXTURE_CUBE_MAP` or `GL_TEXTURE_CUBE_ARRAY`.
         // This will over-allocate some unused memory on GL, but it's better than not being able to
         // grow the atlas past multiples of 6!
         // https://github.com/gfx-rs/wgpu/blob/004e3efe84a320d9331371ed31fa50baa2414911/wgpu-hal/src/gles/mod.rs#L371
-        let depth_or_array_layers = match backend {
-            wgpu::Backend::Gl if self.layers.len().is_multiple_of(6) => {
-                self.layers.len() as u32 + 1
-            }
-            _ => self.layers.len() as u32,
-        };
+        match self.backend {
+            wgpu::Backend::Gl if layers.is_multiple_of(6) => layers as u32 + 1,
+            _ => layers as u32,
+        }
+    }
+
+    fn grow(
+        &mut self,
+        amount: usize,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if amount == 0 {
+            return;
+        }
+
+        self.resize(self.layers.len() - amount, device, encoder);
+    }
+
+    fn resize(
+        &mut self,
+        amount_to_copy: usize,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        let depth_or_array_layers = self.depth(self.layers.len());
 
         let new_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("iced_wgpu::image texture atlas"),
@@ -481,8 +548,6 @@ impl Atlas {
                 | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-
-        let amount_to_copy = self.layers.len() - amount;
 
         for (i, layer) in
             self.layers.iter_mut().take(amount_to_copy).enumerate()

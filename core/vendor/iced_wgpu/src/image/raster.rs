@@ -55,6 +55,8 @@ pub struct Cache {
     map: FxHashMap<image::Id, Memory>,
     hits: FxHashSet<image::Id>,
     should_trim: bool,
+    /// Kumo: the `Handle::Rgba` entries in the shared atlas (see `trim`).
+    rgba: FxHashSet<image::Id>,
 }
 
 impl Cache {
@@ -71,6 +73,12 @@ impl Cache {
         self.should_trim = true;
     }
 
+    /// Kumo: see `rgba`.
+    pub fn uploaded(&mut self, ids: impl IntoIterator<Item = image::Id>) {
+        let map = &self.map;
+        self.rgba.extend(ids.into_iter().filter(|id| map.contains_key(id)));
+    }
+
     pub fn contains(&self, handle: &image::Handle) -> bool {
         self.map.contains_key(&handle.id())
     }
@@ -80,26 +88,37 @@ impl Cache {
         atlas: &mut Atlas,
         on_drop: impl Fn(Arc<wgpu::BindGroup>),
     ) {
-        // Only trim if new entries have landed in the `Cache`
-        if !self.should_trim {
+        // Kumo: upstream trims only when a new entry lands, so each camera's last frame stayed;
+        // undrawn RGBA entries in the shared atlas go at once, since only they upload again in
+        // the same frame (the rest decode or upload on the worker and would blink).
+        let only_rgba = !self.should_trim;
+
+        if only_rgba
+            && self.rgba.iter().all(|id| {
+                self.hits.contains(id) || self.map.get(id).is_some_and(pinned)
+            })
+        {
+            for id in &self.rgba {
+                let _ = self.hits.remove(id);
+            }
+
             return;
         }
 
         let hits = &self.hits;
+        let rgba = &mut self.rgba;
 
         self.map.retain(|id, memory| {
             // Retain active allocations
-            if let Memory::Device { allocation, .. } = memory
-                && allocation
-                    .as_ref()
-                    .is_some_and(|allocation| allocation.strong_count() > 0)
-            {
+            if pinned(memory) {
                 return true;
             }
 
-            let retain = hits.contains(id);
+            let retain = hits.contains(id) || only_rgba && !rgba.contains(id);
 
             if !retain {
+                let _ = rgba.remove(id);
+
                 log::debug!("Dropping image allocation: {id:?}");
 
                 if let Memory::Device {
@@ -117,7 +136,25 @@ impl Cache {
             retain
         });
 
-        self.hits.clear();
+        if only_rgba {
+            // The others keep their hits for the next full trim, as upstream.
+            for id in rgba.iter() {
+                let _ = self.hits.remove(id);
+            }
+        } else {
+            self.hits.clear();
+        }
+
         self.should_trim = false;
     }
+}
+
+/// Kumo: an `image::Allocation` still holds the entry (upstream's test, shared with `trim`'s
+/// early return).
+fn pinned(memory: &Memory) -> bool {
+    matches!(
+        memory,
+        Memory::Device { allocation: Some(allocation), .. }
+            if allocation.strong_count() > 0
+    )
 }

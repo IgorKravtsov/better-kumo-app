@@ -201,7 +201,10 @@ impl App {
     }
 
     pub(super) fn wants_video(&self) -> bool {
-        if demo_video().is_some() {
+        if let Some((_, secs)) = demo_video()
+            && let Screen::Main(m) = &self.screen
+            && (demo_start().elapsed().as_secs() < secs || !m.videos.is_empty())
+        {
             return true;
         }
         if matches!(&self.screen, Screen::Main(m) if m.share_waiting) {
@@ -226,8 +229,7 @@ impl App {
         // `KUMO_DEMO_VIDEO=<side>[,<seconds>]` (demo): everyone on the Floor sends a moving
         // camera of that side at the video tick (for that long), to measure what cameras cost.
         if let Some((side, secs)) = demo_video() {
-            static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
-            let start = *START.get_or_init(web_time::Instant::now);
+            let start = demo_start();
             if start.elapsed().as_secs() >= secs {
                 if !m.videos.is_empty() {
                     eprintln!("demo-video: stopped");
@@ -631,9 +633,6 @@ mod tests {
     }
 }
 
-/// How big others' cameras are kept, in pixels, and the simulcast layer that gives that much:
-/// as large as they are drawn (on a Retina screen), not one size for all. The smallest layer
-/// (about 320×180) cut to 160 px squares was blown up into blocks in the gallery and close up.
 /// `KUMO_DEMO_VIDEO=<side>[,<seconds>]` on the demo Floor (see `update_videos`).
 fn demo_video() -> Option<(u32, u64)> {
     crate::demo::dir()?;
@@ -644,6 +643,14 @@ fn demo_video() -> Option<(u32, u64)> {
     Some((side, secs))
 }
 
+fn demo_start() -> web_time::Instant {
+    static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(web_time::Instant::now)
+}
+
+/// How big others' cameras are kept, in pixels, and the simulcast layer that gives that much:
+/// as large as they are drawn (on a Retina screen), not one size for all. The smallest layer
+/// (about 320×180) cut to 160 px squares was blown up into blocks in the gallery and close up.
 fn video_size(large: bool, zoom: f32) -> (u32, u8) {
     let drawn = if large {
         720.0
