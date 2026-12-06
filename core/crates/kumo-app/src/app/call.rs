@@ -243,7 +243,12 @@ impl App {
                 let mut px = vec![0u8; (side * side * 4) as usize];
                 for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     let (x, y) = (i as u32 % side, i as u32 / side);
-                    p.copy_from_slice(&[((x + shift) / 4) as u8, (y / 3) as u8, (n * 40) as u8, 255]);
+                    p.copy_from_slice(&[
+                        ((x + shift) / 4) as u8,
+                        (y / 3) as u8,
+                        (n * 40) as u8,
+                        255,
+                    ]);
                 }
                 m.videos
                     .insert(id, iced::widget::image::Handle::from_rgba(side, side, px));
@@ -639,7 +644,10 @@ fn demo_video() -> Option<(u32, u64)> {
     let v = crate::os::env("KUMO_DEMO_VIDEO")?;
     let mut parts = v.split(',');
     let side = parts.next()?.parse().ok()?;
-    let secs = parts.next().and_then(|s| s.parse().ok()).unwrap_or(u64::MAX);
+    let secs = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(u64::MAX);
     Some((side, secs))
 }
 

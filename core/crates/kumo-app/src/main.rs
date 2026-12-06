@@ -157,11 +157,15 @@ pub fn window() -> iced::window::Settings {
         exit_on_close_request: false,
         // macOS takes the Dock icon from the app bundle; Windows and Linux show this one.
         #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
-        icon: iced::window::icon::from_file_data(
-            include_bytes!("../../../../packaging/kumo/linux/kumo-256.png"),
-            None,
-        )
-        .ok(),
+        icon: image::load_from_memory(include_bytes!(
+            "../../../../packaging/kumo/linux/kumo-256.png"
+        ))
+        .ok()
+        .and_then(|png| {
+            let png = png.into_rgba8();
+            let (w, h) = png.dimensions();
+            iced::window::icon::from_rgba(png.into_raw(), w, h).ok()
+        }),
         // Wayland matches the window to kumo.desktop by this id (X11 by its WM class).
         #[cfg(target_os = "linux")]
         platform_specific: iced::window::settings::PlatformSpecific {

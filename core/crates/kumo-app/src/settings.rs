@@ -441,8 +441,14 @@ mod tests {
         assert_eq!(loaded.backdrop, Backdrop::default());
         assert!(!loaded.show_place, "the place card is hidden by default");
         assert!(loaded.sounds && loaded.sound_knocks);
-        assert!(loaded.sound_effects, "furniture sounds are on, as in the official app");
-        assert!(!loaded.ambient_sounds, "music furniture is quiet until turned on");
+        assert!(
+            loaded.sound_effects,
+            "furniture sounds are on, as in the official app"
+        );
+        assert!(
+            !loaded.ambient_sounds,
+            "music furniture is quiet until turned on"
+        );
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.away_when_idle_minutes, 10);
         assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);

@@ -1302,13 +1302,10 @@ fn sidebar<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 button(
                     row![
                         icon(page.icon(), 16.0, color),
-                        text(page.title()).size(theme::TEXT).color(color).font(
-                            if selected {
-                                theme::MEDIUM
-                            } else {
-                                theme::FONT
-                            }
-                        ),
+                        text(page.title())
+                            .size(theme::TEXT)
+                            .color(color)
+                            .font(if selected { theme::MEDIUM } else { theme::FONT }),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -1334,7 +1331,10 @@ fn sidebar<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
 fn page_sections<'a>(app: &'a App, m: &'a Main, page: Page) -> Vec<Element<'a, Message>> {
     use crate::ui::account;
     match page {
-        Page::Profile => vec![account::profile_section(app, m), account::calendar_section(m)],
+        Page::Profile => vec![
+            account::profile_section(app, m),
+            account::calendar_section(m),
+        ],
         Page::Invite => vec![account::invite_section(m)],
         Page::Space => vec![account::space_section(app, m)],
         Page::Appearance => vec![appearance_section(app)],
@@ -1398,7 +1398,10 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             }
         }
         if !any {
-            content = content.push(muted(format!("No settings match \u{201c}{}\u{201d}", query.trim())));
+            content = content.push(muted(format!(
+                "No settings match \u{201c}{}\u{201d}",
+                query.trim()
+            )));
         }
     }
     let content = content.push(Space::new().height(24));
@@ -1559,12 +1562,16 @@ fn calls_section(app: &App) -> Element<'_, Message> {
         devices.push(setting_row(
             "Speakers",
             "",
-            pick_list(speakers.as_slice(), s.speaker_device.clone(), Message::SpeakerDevice)
-                .placeholder("System default")
-                .text_size(theme::TEXT)
-                .width(220)
-                .style(theme::pick)
-                .menu_style(theme::pick_menu),
+            pick_list(
+                speakers.as_slice(),
+                s.speaker_device.clone(),
+                Message::SpeakerDevice,
+            )
+            .placeholder("System default")
+            .text_size(theme::TEXT)
+            .width(220)
+            .style(theme::pick)
+            .menu_style(theme::pick_menu),
         ));
     }
     section(

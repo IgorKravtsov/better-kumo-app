@@ -23,10 +23,18 @@ pub enum Page {
 
 /// The sidebar's groups, in order: a heading (none for the first) and its pages.
 pub const GROUPS: [(&str, &[Page]); 4] = [
-    ("", &[Page::Profile, Page::Appearance, Page::Avatars, Page::Office]),
+    (
+        "",
+        &[Page::Profile, Page::Appearance, Page::Avatars, Page::Office],
+    ),
     (
         "Communication",
-        &[Page::Notifications, Page::Sounds, Page::Calls, Page::Recordings],
+        &[
+            Page::Notifications,
+            Page::Sounds,
+            Page::Calls,
+            Page::Recordings,
+        ],
     ),
     ("Space", &[Page::Invite, Page::Space]),
     ("", &[Page::Computer, Page::Advanced, Page::Account]),
@@ -142,7 +150,10 @@ mod tests {
         assert!(!Page::Calls.matches("campfire"));
         assert!(Page::Computer.matches("tray"));
         assert!(Page::Office.matches("double-click"));
-        assert!(Page::Calls.matches("mic speakers"), "every word must be found");
+        assert!(
+            Page::Calls.matches("mic speakers"),
+            "every word must be found"
+        );
         assert!(!Page::Calls.matches("mic campfire"));
         assert!(Page::Account.matches(""));
     }

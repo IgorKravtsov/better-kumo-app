@@ -322,7 +322,8 @@ impl App {
     /// [`Tick`]).
     fn tick_state(&self, tick: Tick) -> u64 {
         use std::hash::{BuildHasher, Hash, Hasher};
-        let hasher = std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+        let hasher =
+            std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
         let mut h = hasher.build_hasher();
         let m = match &self.screen {
             Screen::Main(m) => Some(m),
@@ -343,10 +344,15 @@ impl App {
                         .map(|(k, v)| hasher.hash_one((k, v.id())))
                         .fold(0, u64::wrapping_add);
                     videos.hash(&mut h);
-                    m.broadcast_frame.as_ref().map(|(f, p)| (f.id(), p)).hash(&mut h);
-                    m.present.viewing.as_ref().map(|v| {
-                        (&v.presenter, v.frame.as_ref().map(|f| f.id))
-                    }).hash(&mut h);
+                    m.broadcast_frame
+                        .as_ref()
+                        .map(|(f, p)| (f.id(), p))
+                        .hash(&mut h);
+                    m.present
+                        .viewing
+                        .as_ref()
+                        .map(|v| (&v.presenter, v.frame.as_ref().map(|f| f.id)))
+                        .hash(&mut h);
                     m.share_waiting.hash(&mut h);
                 }
             }
