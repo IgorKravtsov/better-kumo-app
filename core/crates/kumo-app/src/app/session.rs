@@ -216,17 +216,29 @@ impl App {
                 main.account.crop = Some(crate::account::Crop::new(std::sync::Arc::new(img)));
                 main.settings_dialog.go_mut(true, now);
             }
-            // Settings scrolled to Avatars, to This computer (tray, idle, updates), or to
-            // `KUMO_DEMO_SCROLL=<px>`, for screenshots of its lower sections.
-            let scroll = crate::os::env("KUMO_DEMO_SCROLL")
-                .and_then(|v| v.parse::<f32>().ok())
-                .or(if show.contains("avatars") {
-                    Some(2000.0)
-                } else if show.contains("desktop") {
-                    Some(2960.0)
-                } else {
-                    None
-                });
+            // Settings on Avatars, on This computer (tray, idle, updates), on Sounds, with
+            // `KUMO_DEMO_SEARCH=<words>` in its search, or scrolled by `KUMO_DEMO_SCROLL=<px>`,
+            // for screenshots.
+            use crate::settings_page::Page;
+            for (word, page) in [
+                ("avatars", Page::Avatars),
+                ("desktop", Page::Computer),
+                ("sounds", Page::Sounds),
+                ("office", Page::Office),
+            ] {
+                if show.contains(word) {
+                    main.settings_page = page;
+                    main.settings_dialog.go_mut(true, now);
+                }
+            }
+            if let Some(query) = crate::os::env("KUMO_DEMO_SEARCH") {
+                main.settings_query = query;
+                main.settings_dialog.go_mut(true, now);
+            }
+            if show.contains("settings") {
+                main.settings_dialog.go_mut(true, now);
+            }
+            let scroll = crate::os::env("KUMO_DEMO_SCROLL").and_then(|v| v.parse::<f32>().ok());
             if scroll.is_some() {
                 main.settings_dialog.go_mut(true, now);
             }

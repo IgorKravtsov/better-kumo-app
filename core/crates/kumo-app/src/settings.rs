@@ -71,7 +71,7 @@ pub struct Settings {
     /// them.
     pub sound_effects: bool,
     /// Music furniture near you, looping (a campfire, a stereo). The official app has no
-    /// switch for it either; a loop you cannot stop can be too much.
+    /// switch for it either; a loop you cannot stop can be too much. Off until turned on.
     pub ambient_sounds: bool,
     /// What each sound plays, by [`crate::sound::Sound::id`]; missing ones play the official
     /// app's.
@@ -159,7 +159,7 @@ impl Default for Settings {
             sound_range: true,
             sound_recording: true,
             sound_effects: true,
-            ambient_sounds: true,
+            ambient_sounds: false,
             sound_choices: Default::default(),
             sound_volume: 20,
             show_names: true,
@@ -441,10 +441,8 @@ mod tests {
         assert_eq!(loaded.backdrop, Backdrop::default());
         assert!(!loaded.show_place, "the place card is hidden by default");
         assert!(loaded.sounds && loaded.sound_knocks);
-        assert!(
-            loaded.sound_effects && loaded.ambient_sounds,
-            "furniture sounds are on, as in the official app"
-        );
+        assert!(loaded.sound_effects, "furniture sounds are on, as in the official app");
+        assert!(!loaded.ambient_sounds, "music furniture is quiet until turned on");
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.away_when_idle_minutes, 10);
         assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);

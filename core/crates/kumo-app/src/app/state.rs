@@ -218,6 +218,10 @@ pub struct Main {
     /// The open conversation, docked next to the map.
     pub conversation: Animation<bool>,
     pub settings_dialog: Animation<bool>,
+    /// Settings' page, picked in its sidebar.
+    pub settings_page: crate::settings_page::Page,
+    /// Settings' search.
+    pub settings_query: String,
     pub status_anchor: Anchor,
     pub map_menu: Option<MapMenu>,
     /// The reactions menu's emoji search and group (see `ui::reactions`).
@@ -347,6 +351,8 @@ impl Main {
             chat_panel: anim::toggle(true, anim::PANEL),
             conversation: anim::toggle(false, anim::PANEL),
             settings_dialog: anim::toggle(false, anim::QUICK),
+            settings_page: crate::settings_page::Page::default(),
+            settings_query: String::new(),
             status_anchor: Anchor::Sidebar,
             map_menu: None,
             emote_query: String::new(),

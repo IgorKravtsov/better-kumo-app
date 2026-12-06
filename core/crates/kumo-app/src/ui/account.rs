@@ -387,19 +387,6 @@ pub fn space_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     section("Space", "Settings and Privacy, as on kumospace.com.", rows)
 }
 
-/// Every account section Settings shows for this user.
-pub fn sections<'a>(app: &'a App, m: &'a Main) -> Vec<Element<'a, Message>> {
-    let role = m.office.my_role();
-    let mut out = vec![profile_section(app, m), calendar_section(m)];
-    if admin::can_invite(role) {
-        out.push(invite_section(m));
-    }
-    if admin::is_admin(role) {
-        out.push(space_section(app, m));
-    }
-    out
-}
-
 /// "Profile Picture": the square that will be uploaded, moved and zoomed with sliders.
 pub fn crop_dialog(c: &Crop) -> Element<'_, Message> {
     let slide =

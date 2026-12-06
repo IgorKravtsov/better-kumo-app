@@ -597,6 +597,9 @@ impl App {
             | Message::CloseConversation
             | Message::OpenSettings
             | Message::CloseSettings
+            | Message::SettingsPage(..)
+            | Message::SettingsQuery(..)
+            | Message::FocusSettingsSearch
             | Message::ToggleMapMenu(..)
             | Message::StatusNote(..)
             | Message::SetStatus(..)

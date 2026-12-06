@@ -50,6 +50,7 @@ mod present;
 #[cfg(not(target_arch = "wasm32"))]
 mod relay_pane;
 mod settings;
+mod settings_page;
 mod sound;
 mod status_note;
 mod theme;

@@ -109,7 +109,7 @@ impl App {
 /// included, as in every Mac app; by the key's place, whatever the layout.
 pub(super) fn settings_shortcut(
     event: iced::Event,
-    _: iced::event::Status,
+    status: iced::event::Status,
     _: iced::window::Id,
 ) -> Option<Message> {
     match event {
@@ -119,6 +119,14 @@ pub(super) fn settings_shortcut(
             modifiers,
             ..
         }) if opens_settings(&key, physical_key, modifiers) => Some(Message::OpenSettings),
+        // `/` (not typed into a field) puts the cursor in Settings' search while it is open.
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+            if status == iced::event::Status::Ignored
+                && modifiers.is_empty()
+                && key == Key::Character("/".into()) =>
+        {
+            Some(Message::FocusSettingsSearch)
+        }
         _ => None,
     }
 }

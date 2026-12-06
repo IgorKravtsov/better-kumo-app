@@ -84,7 +84,34 @@ impl App {
                 }
                 return Task::batch([self.check_better_kumo(), devices]);
             }
+            Message::SettingsPage(page) => {
+                m.settings_query.clear();
+                m.settings_page = page;
+                let top = iced::widget::operation::scroll_to(
+                    crate::ui::settings::SETTINGS_SCROLL,
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    use crate::relay_pane::{Msg, Tab};
+                    let tab = if page == crate::settings_page::Page::Advanced {
+                        Tab::Relay
+                    } else {
+                        Tab::Kumo
+                    };
+                    if self.relay_pane.tab != tab {
+                        return Task::batch([top, self.on_relay_pane(Msg::Tab(tab))]);
+                    }
+                }
+                return top;
+            }
+            Message::SettingsQuery(query) => m.settings_query = query,
+            Message::FocusSettingsSearch if !m.settings_dialog.value() => {}
+            Message::FocusSettingsSearch => {
+                return iced::widget::operation::focus(crate::ui::settings::SETTINGS_SEARCH);
+            }
             Message::CloseSettings => {
+                m.settings_query.clear();
                 m.settings_dialog.go_mut(false, Instant::now());
                 #[cfg(not(target_arch = "wasm32"))]
                 self.relay_pane.closed();

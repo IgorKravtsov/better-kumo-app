@@ -124,6 +124,12 @@ pub enum Message {
     CloseConversation,
     OpenSettings,
     CloseSettings,
+    /// A page picked in Settings' sidebar.
+    SettingsPage(crate::settings_page::Page),
+    /// Settings' search changed.
+    SettingsQuery(String),
+    /// `/` in Settings: the cursor goes to its search.
+    FocusSettingsSearch,
     ToggleMapMenu(MapMenu),
     Key(keyboard::Event),
     Resized(window::Id, iced::Size),
