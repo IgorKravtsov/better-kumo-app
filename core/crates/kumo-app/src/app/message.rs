@@ -74,7 +74,7 @@ pub enum Message {
     ToggleStartAtLogin,
     ToggleMic,
     /// macOS's answer to the microphone prompt asked as `ask` (see `App::mic_asking`).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     MicAllowed(u64, bool),
     MicOff,
     VideoTick,

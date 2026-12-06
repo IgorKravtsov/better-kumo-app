@@ -31,8 +31,10 @@ pub enum DesktopEvent {
     /// A status picked in the tray menu.
     SetStatus(Availability),
     /// A trackpad pinch (macOS): AppKit's magnification, + to zoom in.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Pinch(f32),
     /// Kumo became the active app (a click on it, ⌘Tab, the Dock).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Activated,
     Quit,
 }

@@ -19,23 +19,22 @@ pub fn return_freed_memory_at_once() {
 /// With `KUMO_MEM_LOG` set, a line a minute on stderr: the GPU memory Metal has given this
 /// process (textures, buffers, the window's drawables), to tell a growing atlas from the rest.
 pub fn log_gpu_memory() {
-    if std::env::var_os("KUMO_MEM_LOG").is_none() {
-        return;
-    }
     #[cfg(target_os = "macos")]
-    std::thread::spawn(|| {
-        loop {
-            if let Some(bytes) = metal_allocated() {
-                eprintln!("mem: Metal allocated {} MB", bytes / 1_000_000);
+    if std::env::var_os("KUMO_MEM_LOG").is_some() {
+        std::thread::spawn(|| {
+            loop {
+                if let Some(bytes) = metal_allocated() {
+                    eprintln!("mem: Metal allocated {} MB", bytes / 1_000_000);
+                }
+                std::thread::sleep(std::time::Duration::from_secs(
+                    std::env::var("KUMO_MEM_EVERY")
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(60),
+                ));
             }
-            std::thread::sleep(std::time::Duration::from_secs(
-                std::env::var("KUMO_MEM_EVERY")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(60),
-            ));
-        }
-    });
+        });
+    }
 }
 
 /// `MTLDevice.currentAllocatedSize` summed over the devices (wgpu draws with one of them).

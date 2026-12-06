@@ -1,6 +1,6 @@
 //! A speaker that plays slower than real time. The audio device pulls each remote stream's
 //! decoded audio 10 ms at a time, so a stream's `totalSamplesReceived` grows by 48 000 a second
-//! while it plays well. On a Mac shared with another call app, Kumo's playout was seen pulling
+//! while it plays well. On a Mac shared with another call app, the playout was seen pulling
 //! only 70 % of that until playout restarted, and the speakers stuttered ("someone drumming on
 //! the screen") until then. [`PlayoutWatch`] notices it and asks for that restart.
 
