@@ -283,7 +283,13 @@ impl App {
                 } else {
                     Task::none()
                 };
-                let size = Task::batch([size, view, minimize]);
+                // `KUMO_FULLSCREEN`: full screen at once, to measure what a full-screen window costs.
+                let full = if crate::os::env("KUMO_FULLSCREEN").is_some() {
+                    window::set_mode(id, window::Mode::Fullscreen)
+                } else {
+                    Task::none()
+                };
+                let size = Task::batch([size, view, minimize, full]);
                 #[cfg(not(target_arch = "wasm32"))]
                 return Task::batch([size, crate::demo::screenshot(id)]);
                 #[cfg(target_arch = "wasm32")]

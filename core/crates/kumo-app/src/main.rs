@@ -136,10 +136,22 @@ fn run() -> iced::Result {
         .run()
 }
 
+/// The update now running changed nothing on screen: no redraw for it (see `app::Tick`).
+pub fn quiet() {
+    #[cfg(not(target_arch = "wasm32"))]
+    iced_winit::quiet::mark();
+}
+
 /// The main window (`App::boot` opens it).
 pub fn window() -> iced::window::Settings {
     iced::window::Settings {
-        size: iced::Size::new(1440.0, 900.0),
+        // `KUMO_WINDOW=<w>x<h>`: another size, to measure what the window's size costs.
+        size: crate::os::env("KUMO_WINDOW")
+            .and_then(|v| {
+                let (w, h) = v.split_once('x')?;
+                Some(iced::Size::new(w.parse().ok()?, h.parse().ok()?))
+            })
+            .unwrap_or(iced::Size::new(1440.0, 900.0)),
         // Closing the window hides it in the tray (or quits, per Settings): `App::update`.
         exit_on_close_request: false,
         // macOS takes the Dock icon from the app bundle; Windows and Linux show this one.

@@ -285,13 +285,57 @@ impl App {
         {
             m.close_card();
         }
-        crate::frame_trace::time(crate::frame_trace::Span::Update, || {
+        let tick = Tick::of(&message);
+        let before = tick.map(|t| self.tick_state(t));
+        let task = crate::frame_trace::time(crate::frame_trace::Span::Update, || {
             let task = self.handle(message);
             self.sync_tray();
             self.sync_banner();
             self.sync_capture_hiding();
             task
-        })
+        });
+        if let Some(t) = tick
+            && before == Some(self.tick_state(t))
+        {
+            crate::quiet();
+        }
+        task
+    }
+
+    /// What a timer's message can change on screen, to tell whether it changed anything (see
+    /// [`Tick`]).
+    fn tick_state(&self, tick: Tick) -> u64 {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let hasher = std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+        let mut h = hasher.build_hasher();
+        let m = match &self.screen {
+            Screen::Main(m) => Some(m),
+            _ => None,
+        };
+        match tick {
+            Tick::Heartbeat => (self.slept, self.window).hash(&mut h),
+            Tick::Idle => {}
+            Tick::LocalRecording => {
+                format!("{:?}", m.map(|m| &m.present.local)).hash(&mut h);
+            }
+            Tick::Video => {
+                if let Some(m) = m {
+                    // The cameras in any order.
+                    let videos: u64 = m
+                        .videos
+                        .iter()
+                        .map(|(k, v)| hasher.hash_one((k, v.id())))
+                        .fold(0, u64::wrapping_add);
+                    videos.hash(&mut h);
+                    m.broadcast_frame.as_ref().map(|(f, p)| (f.id(), p)).hash(&mut h);
+                    m.present.viewing.as_ref().map(|v| {
+                        (&v.presenter, v.frame.as_ref().map(|f| f.id))
+                    }).hash(&mut h);
+                    m.share_waiting.hash(&mut h);
+                }
+            }
+        }
+        h.finish()
     }
 
     /// While you watch your own screen share (in any of its modes), Kumo's windows are left out
@@ -791,4 +835,32 @@ fn better_kumo_changes() -> impl iced::futures::Stream<Item = bool> {
             }
         }
     })
+}
+
+/// Timers whose message often changes nothing on screen: then it is marked quiet and the
+/// window isn't redrawn for it (`iced_winit::quiet`). A window redrawn every second keeps the
+/// GPU driver's pools in use (90 MB on an M4); they go some 12 seconds after it stops.
+#[derive(Clone, Copy)]
+enum Tick {
+    /// Every second: puts the window to sleep when it has been out of sight.
+    Heartbeat,
+    /// Every 15 seconds: reads how long the computer has been idle; an "away" goes to the
+    /// server and comes back as a change of its own.
+    Idle,
+    /// The local recorder's state, every 1–5 seconds.
+    LocalRecording,
+    /// About 15 times a second while someone in the call has a camera on.
+    Video,
+}
+
+impl Tick {
+    fn of(message: &Message) -> Option<Self> {
+        match message {
+            Message::Heartbeat => Some(Self::Heartbeat),
+            Message::IdleCheck | Message::IdleRead(_) => Some(Self::Idle),
+            Message::Present(crate::present::Msg::LocalTick) => Some(Self::LocalRecording),
+            Message::VideoTick => Some(Self::Video),
+            _ => None,
+        }
+    }
 }

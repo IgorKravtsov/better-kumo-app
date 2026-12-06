@@ -52,6 +52,8 @@ web-time = "1.1.0"
 arboard = "3.7.0"
 auto-launch = "0.6.0"
 iced = { version = "0.14.0", features = ["tokio"] }
+# Its `quiet` (Kumo's copy in core/vendor): updates that changed nothing skip the redraw.
+iced_winit = "0.14.1"
 kumo-relay = { path = "../kumo-relay" }
 # The meetings recorder's status, for the dock's Record (the Relay runs it).
 kumo-meetings = { path = "../kumo-meetings" }

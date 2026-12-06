@@ -201,6 +201,9 @@ impl App {
     }
 
     pub(super) fn wants_video(&self) -> bool {
+        if demo_video().is_some() {
+            return true;
+        }
         if matches!(&self.screen, Screen::Main(m) if m.share_waiting) {
             return true;
         }
@@ -220,6 +223,31 @@ impl App {
         let Screen::Main(m) = &mut self.screen else {
             return;
         };
+        // `KUMO_DEMO_VIDEO=<side>[,<seconds>]` (demo): everyone on the Floor sends a moving
+        // camera of that side at the video tick (for that long), to measure what cameras cost.
+        if let Some((side, secs)) = demo_video() {
+            static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
+            let start = *START.get_or_init(web_time::Instant::now);
+            if start.elapsed().as_secs() >= secs {
+                if !m.videos.is_empty() {
+                    eprintln!("demo-video: stopped");
+                }
+                m.videos.clear();
+                return;
+            }
+            let shift = (start.elapsed().as_millis() / 16) as u32;
+            let ids: Vec<String> = m.office.people.keys().cloned().collect();
+            for (n, id) in ids.into_iter().enumerate() {
+                let mut px = vec![0u8; (side * side * 4) as usize];
+                for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let (x, y) = (i as u32 % side, i as u32 / side);
+                    p.copy_from_slice(&[((x + shift) / 4) as u8, (y / 3) as u8, (n * 40) as u8, 255]);
+                }
+                m.videos
+                    .insert(id, iced::widget::image::Handle::from_rgba(side, side, px));
+            }
+            return;
+        }
         let me = m.office.map.self_id.clone();
         let (side, layer) = video_size(m.gallery || self.pip.is_some(), m.camera.zoom);
         for (key, side, pixels) in self.backend.calls.video_frames(
@@ -606,6 +634,16 @@ mod tests {
 /// How big others' cameras are kept, in pixels, and the simulcast layer that gives that much:
 /// as large as they are drawn (on a Retina screen), not one size for all. The smallest layer
 /// (about 320×180) cut to 160 px squares was blown up into blocks in the gallery and close up.
+/// `KUMO_DEMO_VIDEO=<side>[,<seconds>]` on the demo Floor (see `update_videos`).
+fn demo_video() -> Option<(u32, u64)> {
+    crate::demo::dir()?;
+    let v = crate::os::env("KUMO_DEMO_VIDEO")?;
+    let mut parts = v.split(',');
+    let side = parts.next()?.parse().ok()?;
+    let secs = parts.next().and_then(|s| s.parse().ok()).unwrap_or(u64::MAX);
+    Some((side, secs))
+}
+
 fn video_size(large: bool, zoom: f32) -> (u32, u8) {
     let drawn = if large {
         720.0
