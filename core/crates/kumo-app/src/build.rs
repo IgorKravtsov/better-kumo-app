@@ -10,7 +10,7 @@ use kumo_core::ClientOp;
 use kumo_core::space::build::{
     self, Edit, EditHistory, FurnitureRequest, StockFurniture, StockWall, StockZone, ZoneRequest,
 };
-use kumo_core::space::furniture::{self, Interaction};
+use kumo_core::space::furniture::{self, Interaction, SoundSettings};
 use kumo_core::ws::FurnitureRef;
 
 use crate::app::{App, Main, Message, Screen};
@@ -74,6 +74,9 @@ pub struct Build {
     pub history: EditHistory,
     /// Requests on their way.
     pub pending: usize,
+    /// A sound effect's settings window (a right-click on it): its id and the settings as
+    /// chosen so far.
+    pub sound: Option<(String, SoundSettings)>,
 }
 
 impl Build {
@@ -215,6 +218,12 @@ pub enum Msg {
     Push(String),
     OpenLink(String),
     CloseShown,
+    /// A right-click on a sound effect: its settings window, for those who may build.
+    SoundSettings(String),
+    SoundAction(String),
+    SoundRange(String),
+    SaveSound,
+    CloseSound,
 }
 
 #[derive(Debug, Clone)]
@@ -235,6 +244,48 @@ fn floor_of(m: &Main) -> Option<String> {
     m.office.map.current_floor_id().map(String::from)
 }
 
+/// What you may change on this Floor (the web client's rules, [`build::Editing`]).
+fn editing(m: &Main) -> build::Editing<'_> {
+    build::Editing {
+        role: m.office.my_role(),
+        uid: m.office.self_uid.as_deref(),
+        roles: &m.office.roles,
+        restricted: m.office.map.current_floor().is_some_and(|f| f.restricted),
+    }
+}
+
+/// Rooms on this Floor you may not change, for the map to dim in build mode.
+pub fn locked_rooms(m: &Main) -> Vec<iced::Rectangle> {
+    let e = editing(m);
+    if build::can_build(e.role) {
+        return Vec::new();
+    }
+    m.office
+        .map
+        .zones
+        .values()
+        .filter(|z| !e.area(Some(z)))
+        .map(|z| {
+            iced::Rectangle::new(
+                iced::Point::new(z.x as f32, z.y as f32),
+                iced::Size::new(z.width as f32, z.height as f32),
+            )
+        })
+        .collect()
+}
+
+/// The footprint a catalog item would have at this rotation (its picture's size).
+fn stock_size(b: &Build, stock: &str, rotation: i64) -> (f64, f64) {
+    b.furniture
+        .iter()
+        .find(|s| s.id == stock)
+        .and_then(|s| s.images.get(&rotation).or_else(|| s.images.values().next()))
+        .map_or((0.0, 0.0), |i| (i.width, i.height))
+}
+
+const NOT_YOURS: &str = "Not your area";
+const NOT_YOURS_WHY: &str = "Members change furniture in the common area and in rooms they edit; rooms and walls are for Floor managers.";
+
 impl App {
     pub fn update_build(&mut self, msg: Msg) -> Task<Message> {
         let backend = self.backend.clone();
@@ -242,13 +293,29 @@ impl App {
             return Task::none();
         };
         let can_build = build::can_build(m.office.my_role());
+        let can_customize = build::can_customize(m.office.my_role());
+        // The selected item, if you may change it.
+        let selected_ok = m
+            .build
+            .selected
+            .as_deref()
+            .and_then(|id| m.office.map.furniture_by_id(id))
+            .is_none_or(|f| editing(m).furniture(&m.office.map, f, None));
         let b = &mut m.build;
         match msg {
+            Msg::Rotate(_) | Msg::Duplicate | Msg::Delete if b.tool.is_none() && !selected_ok => {
+                self.toast(NOT_YOURS, NOT_YOURS_WHY);
+                return Task::none();
+            }
+            Msg::Tab(Tab::Rooms) | Msg::SaveZone | Msg::DeleteZone if !can_build => {
+                self.toast(NOT_YOURS, NOT_YOURS_WHY);
+                return Task::none();
+            }
             Msg::Toggle => {
-                if !b.on && !can_build {
+                if !b.on && !can_customize {
                     self.toast(
-                        "Build mode is for admins",
-                        "The space's owner, admins and Floor managers can edit the Floor.",
+                        "Customizing is for members",
+                        "Guests cannot change the Floor.",
                     );
                     return Task::none();
                 }
@@ -322,6 +389,11 @@ impl App {
                         .as_deref()
                         .and_then(|id| m.office.map.furniture_by_id(id)),
                 ) {
+                    let at = (f.x + build::CLONE_OFFSET, f.y + build::CLONE_OFFSET);
+                    if !editing(m).furniture(&m.office.map, f, Some(at)) {
+                        self.toast(NOT_YOURS, NOT_YOURS_WHY);
+                        return Task::none();
+                    }
                     let body = build::clone_body(f);
                     return self.request_create(floor, body);
                 }
@@ -434,6 +506,39 @@ impl App {
                 crate::web_link::open(&url);
             }
             Msg::CloseShown => m.shown = None,
+            // The web client opens it for anyone and leaves the rest to the server; Kumo
+            // keeps it to those who may edit the Floor.
+            Msg::SoundSettings(id) if can_build => {
+                b.sound = m
+                    .office
+                    .map
+                    .furniture_by_id(&id)
+                    .and_then(SoundSettings::of)
+                    .map(|s| (id, s));
+            }
+            Msg::SoundSettings(_) => {}
+            Msg::SoundAction(action) => {
+                if let Some((_, s)) = &mut b.sound {
+                    s.action = action;
+                }
+            }
+            Msg::SoundRange(range) => {
+                if let Some((_, s)) = &mut b.sound {
+                    s.audio_range = range;
+                }
+            }
+            Msg::CloseSound => b.sound = None,
+            Msg::SaveSound => {
+                let Some((id, s)) = b.sound.take() else {
+                    return Task::none();
+                };
+                if let (Some(floor), Some(f)) = (floor_of(m), m.office.map.furniture_by_id(&id))
+                    && SoundSettings::of(f).as_ref() != Some(&s)
+                {
+                    let edit = Edit::behavior(f, s.behavior(f));
+                    return self.request_furniture(floor, edit);
+                }
+            }
         }
         Task::none()
     }
@@ -443,6 +548,43 @@ impl App {
             return Task::none();
         };
         let Some(floor) = floor_of(m) else {
+            return Task::none();
+        };
+        let can_build = build::can_build(m.office.my_role());
+        let allowed = match &action {
+            MapAction::SelectZone(Some(_))
+            | MapAction::MoveZone { .. }
+            | MapAction::ResizeZone { .. }
+            | MapAction::Wall { .. } => can_build,
+            MapAction::SelectFurniture(Some(id)) => m
+                .office
+                .map
+                .furniture_by_id(id)
+                .is_none_or(|f| editing(m).furniture(&m.office.map, f, None)),
+            MapAction::MoveFurniture { id, to } => {
+                m.office.map.furniture_by_id(id).is_none_or(|f| {
+                    let e = editing(m);
+                    e.furniture(&m.office.map, f, None)
+                        && e.furniture(&m.office.map, f, Some((to.x.into(), to.y.into())))
+                })
+            }
+            MapAction::Click(p) => match &m.build.tool {
+                Some(Tool::Place { stock, rotation }) => {
+                    let (w, h) = stock_size(&m.build, stock, *rotation);
+                    editing(m).footprint(&m.office.map, p.x.into(), p.y.into(), w, h)
+                }
+                Some(Tool::Room { .. } | Tool::Wall { .. }) => can_build,
+                None => true,
+            },
+            _ => true,
+        };
+        if !allowed {
+            if !matches!(action, MapAction::SelectFurniture(_)) {
+                self.toast(NOT_YOURS, NOT_YOURS_WHY);
+            }
+            return Task::none();
+        }
+        let Screen::Main(m) = &mut self.screen else {
             return Task::none();
         };
         let map = &m.office.map;
@@ -596,6 +738,20 @@ impl App {
                     "Kumo does not have it yet.",
                 );
             }
+            Interaction::Drink { allowed } => {
+                let holding = m.office.map.me().and_then(|a| a.drink.as_ref());
+                let pick = |n: usize| (uuid::Uuid::new_v4().as_u128() % n as u128) as usize;
+                if let Some(drink_type) =
+                    furniture::pick_drink(&allowed, holding.map(|d| d.kind.as_str()), pick)
+                {
+                    let sound = furniture::drink_sound(&drink_type);
+                    backend.send(ClientOp::FillDrink { drink_type });
+                    // The web client pours it itself, once per tray at a time.
+                    if let Some(url) = sound {
+                        return self.sound_effect(url.to_string(), Some(id), false);
+                    }
+                }
+            }
             Interaction::Server | Interaction::Nothing => {}
         }
         Task::none()
@@ -630,8 +786,17 @@ impl App {
 }
 
 /// `KUMO_DEMO_SHOW` for screenshots: `build` (with `rooms`, `place`, `selected`) opens build
-/// mode, `note` shows the first note or text on the Floor.
+/// mode, `note` shows the first note or text on the Floor, `catsound` the first sound
+/// effect's settings.
 pub fn demo_show(m: &mut Main, show: &str) {
+    if show.contains("catsound") {
+        m.build.sound = m
+            .office
+            .map
+            .furniture
+            .iter()
+            .find_map(|f| Some((f.id.clone(), SoundSettings::of(f)?)));
+    }
     if show.contains("build") {
         let c = crate::demo::catalogs(&m.office);
         let b = &mut m.build;

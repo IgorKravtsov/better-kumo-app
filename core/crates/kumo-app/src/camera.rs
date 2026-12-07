@@ -1,16 +1,16 @@
-//! The camera for calls. libwebrtc (in `kumo-daily`) has no capture of its own, so a thread reads
+//! The camera for calls. libwebrtc (`webrtc-engine-libwebrtc`) has no capture of its own, so a thread reads
 //! the camera with `nokhwa` and pushes RGBA frames into the call's camera track while it is on.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use kumo_daily::media::WebRtcEngine;
 use nokhwa::Camera;
 use nokhwa::pixel_format::RgbAFormat;
 use nokhwa::utils::{
     CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType, Resolution,
 };
+use webrtc_engine_libwebrtc::WebRtcEngine;
 
 /// What Kumospace's tiles show at most; more costs CPU and memory for nothing.
 const WIDTH: u32 = 1280;

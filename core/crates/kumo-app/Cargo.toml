@@ -11,9 +11,9 @@ path = "src/main.rs"
 
 [features]
 default = ["calls"]
-# Calls through Kumo's own Daily client (kumo-daily) and LiveKit's prebuilt libwebrtc, which the
+# Calls through Kumo's own Daily client (daily-sfu) and LiveKit's prebuilt libwebrtc, which the
 # build downloads. Without it Kumo is the office and chat only.
-calls = ["dep:kumo-daily", "kumo-daily/media", "dep:kumo-agora", "kumo-agora/media", "dep:nokhwa"]
+calls = ["dep:daily-sfu", "dep:agora-audience", "dep:webrtc-engine", "dep:webrtc-engine-libwebrtc", "dep:cpal", "dep:nokhwa"]
 
 [dependencies]
 bytes = "1.12.1"
@@ -21,16 +21,22 @@ anyhow = "1.0.104"
 base64 = "0.22.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 iana-time-zone = "0.1.65"
-iced = { version = "0.14.0", features = ["image", "canvas", "advanced", "svg"] }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+iced = { version = "0.14.0", features = ["image-without-codecs", "canvas", "advanced", "svg"] }
+# Text that can be selected with the mouse and copied (chat messages).
+iced_selection = "0.5"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "ico"] }
 jiff = "0.2.16"
 jpeg-decoder = { version = "0.3.2", default-features = false }
 kumo-core.workspace = true
 # Range requests for video previews (kumo-core picks the TLS backend).
 reqwest = { version = "0.13.5", default-features = false }
-kumo-daily = { path = "../kumo-daily", optional = true }
-# Broadcasts: Kumo's own Agora audience client, on kumo-daily's libwebrtc engine.
-kumo-agora = { path = "../kumo-agora", optional = true }
+# Calls: Kumo's own Daily client on the WebRTC engine interface.
+daily-sfu = { path = "../../libs/daily-sfu", optional = true }
+webrtc-engine = { path = "../../libs/webrtc-engine", optional = true }
+# The WebRTC engine for both, on LiveKit's prebuilt libwebrtc (the build downloads it).
+webrtc-engine-libwebrtc = { path = "../../libs/webrtc-engine-libwebrtc", optional = true }
+# Broadcasts: an Agora audience client, on the same libwebrtc engine.
+agora-audience = { path = "../../libs/agora-audience", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1.54.1", features = ["macros", "sync"] }
@@ -46,14 +52,22 @@ web-time = "1.1.0"
 arboard = "3.7.0"
 auto-launch = "0.6.0"
 iced = { version = "0.14.0", features = ["tokio"] }
+# Its `quiet` (Kumo's copy in core/vendor): updates that changed nothing skip the redraw.
+iced_winit = "0.14.1"
 kumo-relay = { path = "../kumo-relay" }
 # The meetings recorder's status, for the dock's Record (the Relay runs it).
 kumo-meetings = { path = "../kumo-meetings" }
 minisign-verify = "0.3.0"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
-mimalloc = { version = "0.1.52", default-features = false }
+# v2: v3 (the default) kept 10–15 MB more after a screen share and a few MB idle.
+mimalloc = { version = "0.1.52", default-features = false, features = ["v2"] }
+# Your own microphone for meetings, opened a second time (libwebrtc hands its device track
+# to no sink).
+cpal = { version = "0.18.2", optional = true }
 # The camera for calls (libwebrtc has no capture): AVFoundation, Media Foundation, V4L2.
 nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
+# libwebrtc's own messages, printed with DAILY_SFU_TRACE.
+log = "0.4.35"
 notify-rust = "4.19.0"
 open = "5.4.5"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "wav", "vorbis", "flac"] }
@@ -61,6 +75,9 @@ sysinfo = { version = "0.40.4", default-features = false, features = ["system"] 
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
 # Chat video previews: the first H.264 frame, OpenH264 built from its bundled source.
 openh264 = "0.9.10"
+# Font tables, to leave out of the name font list the fonts iced's text engine cannot draw
+# (already in the tree through fontdb).
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
 
 # The browser (wasm32-unknown-unknown): iced on WebGL2, the page's APIs through web-sys.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -73,10 +90,11 @@ wasm-bindgen-futures = "0.4.50"
 web-sys = { version = "0.3.77", features = ["Window", "Document", "Location", "Storage", "Notification", "NotificationOptions", "NotificationPermission", "AudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioDestinationNode", "AudioNode", "AudioScheduledSourceNode", "BaseAudioContext", "HtmlAudioElement", "HtmlMediaElement"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Apple Events: kumospace:// links and Dock clicks; trackpad pinches (macos.rs).
+# Apple Events: kumospace:// links and Dock clicks; trackpad pinches; bringing Kumo to the
+# front; the open file panel (macos.rs).
 block2 = "0.6.2"
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSGeometry", "NSString", "NSURL"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tray-icon = "0.26.1"

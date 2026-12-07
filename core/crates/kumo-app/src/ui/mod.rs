@@ -4,17 +4,22 @@ pub mod build;
 pub mod call_bar;
 pub mod cards;
 pub mod chat;
+pub mod drinks;
+pub mod floor_map;
+pub mod layered;
 pub mod map;
-pub mod minimap;
+pub mod motion;
 pub mod office;
+pub mod popup;
 pub mod present;
 pub mod reactions;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod relay_pane;
+pub mod screen_texture;
 pub mod settings;
 pub mod sidebar;
 pub mod sign_in;
 pub mod widgets;
-
-use web_time::Instant;
 
 use iced::widget::{Space, button, column, container, float, mouse_area, opaque, row, stack, text};
 use iced::{Alignment, Element, Length, Padding, Vector, alignment};
@@ -55,27 +60,48 @@ fn drawer<'a>(content: Element<'a, Message>, width: f32, t: f32) -> Option<Eleme
 
 /// The office is always on screen, as in the official app; chat slides in beside it.
 fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let now = Instant::now();
+    let now = crate::frame_clock::now();
+    // A presentation over the whole window: the chat's panels open over it.
+    if let Some(screen) = crate::ui::present::fill(app, m) {
+        if !m.present.place.chat {
+            return screen;
+        }
+        let panels = row(chat_panels(app, m, 1.0)).height(Length::Fill);
+        return stack![
+            screen,
+            row![opaque(panels), crate::ui::present::chat_toggle(true)]
+        ]
+        .into();
+    }
     let chat_t = anim::progress(&m.chat_panel, now);
+    let mut screen = row(chat_panels(app, m, chat_t)).height(Length::Fill);
+    screen = screen.push(office::view(app, m));
+    shell_layers(app, m, screen, now)
+}
+
+/// The sidebar and the open conversation and thread beside it, `chat_t` of the way open.
+fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Message>> {
+    let now = crate::frame_clock::now();
     let conversation_t = anim::progress(&m.conversation, now) * chat_t;
     let thread_t = anim::progress(&m.thread_panel, now) * conversation_t;
-
-    let mut screen = row![].height(Length::Fill);
+    let mut screen: Vec<Element<'a, Message>> = Vec::new();
+    let sidebar_width = crate::chat_state::clamp_sidebar(app.settings.sidebar_width);
     if let Some(d) = drawer(
         row![
-            container(sidebar::view(app, m))
+            container(sidebar::view(app, m, sidebar_width))
                 .height(Length::Fill)
                 .style(theme::sidebar),
-            vline()
+            resize_handle(Pane::Sidebar)
         ]
         .into(),
-        theme::SIDEBAR_WIDTH + 1.0,
+        sidebar_width + HANDLE,
         chat_t,
     ) {
-        screen = screen.push(d);
+        screen.push(d);
     }
     // Never so wide that the map (and the other panel's handle) leaves the window.
     let (chat_width, thread_width) = crate::chat_state::drawn_widths(
+        sidebar_width,
         app.settings.chat_width,
         app.settings.thread_width,
         m.open.is_some(),
@@ -98,7 +124,7 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             conversation_t,
         )
     {
-        screen = screen.push(d);
+        screen.push(d);
     }
     if let Some(thread) = m.thread.as_ref().filter(|t| t.mode == ThreadMode::Panel)
         && thread_width > 0.0
@@ -114,16 +140,30 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             thread_t,
         )
     {
-        screen = screen.push(d);
+        screen.push(d);
     }
-    screen = screen.push(office::view(app, m));
+    screen
+}
 
+/// The window's office layout with what goes over it: menus, dialogs and the rest.
+fn shell_layers<'a>(
+    app: &'a App,
+    m: &'a Main,
+    screen: iced::widget::Row<'a, Message>,
+    now: web_time::Instant,
+) -> Element<'a, Message> {
     // A map popover also closes on a click in the chat column (the map has its own scrim).
     let screen: Element<_> = if m.map_popover_open() {
         mouse_area(screen).on_press(Message::CloseMenus).into()
     } else {
         screen.into()
     };
+    // Away or focusing: the status bar across the top pushes everything down.
+    let screen: Element<_> = column![
+        motion::reveal(m.banner_open, office::status_banner(m)),
+        screen
+    ]
+    .into();
     let mut layers = vec![screen];
     let status_t = anim::progress(&m.status_menu, now);
     if status_t > 0.001 && m.status_anchor == Anchor::Sidebar {
@@ -147,24 +187,25 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 .into(),
         );
     }
-    let settings_t = anim::progress(&m.settings_dialog, now);
+    // The dialog and its backdrop fade and scale in and out as one piece.
+    let settings_t = anim::gentle(&m.settings_dialog, now);
     if settings_t > 0.001 {
-        let scrim = mouse_area(
-            container(Space::new().width(Length::Fill).height(Length::Fill))
-                .style(theme::scrim(settings_t)),
-        )
-        .on_press(Message::CloseSettings);
-        let dialog = float(opaque(settings::dialog(app, m, settings_t)))
-            .translate(move |_, _| Vector::new(0.0, (1.0 - settings_t) * 10.0));
+        let dialog = theme::with_fade(settings_t, || settings::dialog(app, m));
+        let dialog = float(motion::fade(settings_t, opaque(dialog)))
+            .scale(0.97 + 0.03 * settings_t)
+            .translate(move |_, _| Vector::new(0.0, (1.0 - settings_t) * 6.0));
         layers.push(modal(
-            stack![scrim, container(dialog).center(Length::Fill).padding(40)].into(),
+            stack![
+                scrim(settings_t, Some(Message::CloseSettings)),
+                container(dialog).center(Length::Fill).padding(40)
+            ]
+            .into(),
         ));
     }
     if let Some(crop) = &m.account.crop {
         layers.push(modal(
             stack![
-                container(Space::new().width(Length::Fill).height(Length::Fill))
-                    .style(theme::scrim(1.0)),
+                scrim(1.0, None),
                 container(opaque(account::crop_dialog(crop)))
                     .center(Length::Fill)
                     .padding(40)
@@ -178,15 +219,26 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         _ => None,
     };
     if let Some((dialog, close)) = floor_dialog {
-        let scrim = mouse_area(
-            container(Space::new().width(Length::Fill).height(Length::Fill))
-                .style(theme::scrim(1.0)),
-        )
-        .on_press(close);
         layers.push(modal(
             stack![
-                scrim,
+                scrim(1.0, Some(close)),
                 container(opaque(dialog)).center(Length::Fill).padding(40)
+            ]
+            .into(),
+        ));
+    }
+    if let Some(id) = m.delete_confirm {
+        let file = m
+            .messages
+            .iter()
+            .chain(m.thread.iter().flat_map(|t| t.messages.iter()))
+            .any(|x| x.id == id && !x.file_url.is_empty());
+        layers.push(modal(
+            stack![
+                scrim(1.0, Some(Message::CancelDelete)),
+                container(opaque(delete_dialog(id, file)))
+                    .center(Length::Fill)
+                    .padding(40)
             ]
             .into(),
         ));
@@ -194,8 +246,7 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     if app.better_kumo_conflict {
         layers.push(modal(
             stack![
-                container(Space::new().width(Length::Fill).height(Length::Fill))
-                    .style(theme::scrim(1.0)),
+                scrim(1.0, None),
                 container(opaque(better_kumo_dialog()))
                     .center(Length::Fill)
                     .padding(40)
@@ -222,7 +273,11 @@ fn resize_handle<'a>(pane: Pane) -> Element<'a, Message> {
     mouse_area(
         container(row![Space::new().width(HANDLE - 1.0), vline()])
             .height(Length::Fill)
-            .style(theme::panel),
+            .style(if pane == Pane::Sidebar {
+                theme::sidebar
+            } else {
+                theme::panel
+            }),
     )
     .on_press(Message::ResizeStart(pane))
     .interaction(iced::mouse::Interaction::ResizingHorizontally)
@@ -230,6 +285,34 @@ fn resize_handle<'a>(pane: Pane) -> Element<'a, Message> {
 }
 
 /// Shown while the Better Kumo tray app runs next to Kumo.
+/// "Delete this message?", before a message (or a file) is deleted for everyone.
+fn delete_dialog<'a>(id: i64, file: bool) -> Element<'a, Message> {
+    let what = if file { "file" } else { "message" };
+    container(
+        column![
+            title(format!("Delete this {what}?")),
+            muted("It is deleted for everyone in the conversation. This cannot be undone."),
+            row![
+                Space::new().width(Length::Fill),
+                button(text("Cancel").size(theme::TEXT).font(theme::MEDIUM))
+                    .padding([7, 14])
+                    .style(theme::outline)
+                    .on_press(Message::CancelDelete),
+                button(text("Delete").size(theme::TEXT).font(theme::MEDIUM))
+                    .padding([7, 14])
+                    .style(theme::danger)
+                    .on_press(Message::Delete(id)),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12)
+        .width(380),
+    )
+    .padding(20)
+    .style(theme::popover(1.0))
+    .into()
+}
+
 fn better_kumo_dialog<'a>() -> Element<'a, Message> {
     container(
         column![
@@ -263,6 +346,20 @@ fn better_kumo_dialog<'a>() -> Element<'a, Message> {
     .padding(20)
     .style(theme::popover(1.0))
     .into()
+}
+
+/// A modal's backdrop. It keeps the pointer from everything under it (no hover effects,
+/// toolbars or clicks there): a layer with an interaction lifts the cursor off the layers
+/// below it.
+fn scrim<'a>(a: f32, close: Option<Message>) -> Element<'a, Message> {
+    let area = mouse_area(
+        container(Space::new().width(Length::Fill).height(Length::Fill)).style(theme::scrim(a)),
+    )
+    .interaction(iced::mouse::Interaction::Idle);
+    match close {
+        Some(close) => area.on_press(close).into(),
+        None => area.into(),
+    }
 }
 
 /// A full-window overlay drawn above everything. iced merges consecutive layers with the same
@@ -317,7 +414,7 @@ pub fn topbar<'a>(
 }
 
 fn toasts(app: &App) -> Element<'_, Message> {
-    let now = Instant::now();
+    let now = crate::frame_clock::now();
     // Message cards first (newest on top), then the other notices.
     let cards = cards::view(app);
     let list = column(cards.into_iter().chain(app.toasts.iter().map(|toast| {

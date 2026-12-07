@@ -7,7 +7,7 @@ use kumo_core::chat::{
     OutgoingMessage, ReactionRequest,
 };
 use kumo_core::desktop::AiNote;
-use kumo_core::http::now_ms;
+use kumo_core::platform::now_ms;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};

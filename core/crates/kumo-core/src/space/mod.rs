@@ -6,7 +6,8 @@ pub mod session;
 pub mod socket;
 
 pub use floor::{
-    AudioRange, Avatar, FloorInfo, FloorMap, Fog, Furniture, SpawnHome, Tile, Wall, ZoneShape,
+    AudioRange, Avatar, Drink, FloorInfo, FloorMap, Fog, Furniture, SpawnHome, Tile, Wall,
+    ZoneShape,
 };
 pub use session::{
     ActiveBroadcast, AgoraChannel, BroadcastKind, CallCredentials, JoinPlace, Person, SENDER_KEYS,

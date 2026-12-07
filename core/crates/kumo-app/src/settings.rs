@@ -66,6 +66,13 @@ pub struct Settings {
     pub sound_range: bool,
     /// A recording of your call starts.
     pub sound_recording: bool,
+    /// Furniture sounds the server plays to the people near it (a cat, a car, a gong), a drink
+    /// poured, emoji sounds. The official app has no switch for them: only sound off silences
+    /// them.
+    pub sound_effects: bool,
+    /// Music furniture near you, looping (a campfire, a stereo). The official app has no
+    /// switch for it either; a loop you cannot stop can be too much. Off until turned on.
+    pub ambient_sounds: bool,
     /// What each sound plays, by [`crate::sound::Sound::id`]; missing ones play the official
     /// app's.
     pub sound_choices: std::collections::BTreeMap<String, crate::sound::SoundChoice>,
@@ -79,11 +86,15 @@ pub struct Settings {
     pub double_click_to_walk: bool,
     /// Single-key shortcuts on the map (`?` lists them), as in the official app.
     pub keyboard_shortcuts: bool,
-    /// The mini-map in the map's bottom right corner (`M`).
+    /// The Map window: the whole Floor with everyone on it (`M`).
     pub show_minimap: bool,
+    /// What is drawn around the Floor.
+    pub backdrop: Backdrop,
     /// The card in the map's top left corner: Floor, room and how many are online. Off by
     /// default; while the office connects it shows anyway.
     pub show_place: bool,
+    /// Cameras (yours and everyone's) show as in a mirror, as the official app's default.
+    pub mirror_videos: bool,
     pub zoom: f32,
     /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
     pub theme: String,
@@ -101,6 +112,8 @@ pub struct Settings {
     /// See and hear Broadcasts (Agora audience). On by default, as in the Kumospace app: viewers
     /// are not shown to anyone, unlike being in the call.
     pub watch_broadcasts: bool,
+    /// Closing the window that shows your own shared screen stops sharing it.
+    pub stop_share_with_view: bool,
     /// "Keep both" when the Better Kumo tray app runs: no more asking. While it runs, it keeps
     /// the phones and agents and Kumo's own Relay waits.
     pub keep_better_kumo: bool,
@@ -117,6 +130,14 @@ pub struct Settings {
     /// The newest reactions first (see `kumo_core::chat::emoji::remember`): the reaction
     /// picker's "Recently used".
     pub recent_reactions: Vec<String>,
+    /// The sidebar's groups you closed.
+    pub sidebar_collapsed: SidebarCollapsed,
+    /// The resolution your screen is shared at.
+    pub screen_quality: ScreenQuality,
+    /// The sidebar's width (dragged on its right edge).
+    pub sidebar_width: f32,
+    /// How the sidebar orders direct messages.
+    pub sidebar_sort: SidebarSort,
 }
 
 impl Default for Settings {
@@ -137,6 +158,8 @@ impl Default for Settings {
             sound_doors: true,
             sound_range: true,
             sound_recording: true,
+            sound_effects: true,
+            ambient_sounds: false,
             sound_choices: Default::default(),
             sound_volume: 20,
             show_names: true,
@@ -144,13 +167,16 @@ impl Default for Settings {
             double_click_to_walk: true,
             keyboard_shortcuts: true,
             show_minimap: false,
+            backdrop: Backdrop::default(),
             show_place: false,
+            mirror_videos: true,
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
             join_calls: true,
             calls_on_by_default: true,
             watch_broadcasts: true,
+            stop_share_with_view: true,
             keep_better_kumo: false,
             mic_device: None,
             speaker_device: None,
@@ -159,7 +185,142 @@ impl Default for Settings {
             chat_width: crate::chat_state::DEFAULT_WIDTH,
             thread_width: crate::chat_state::DEFAULT_WIDTH,
             recent_reactions: Vec::new(),
+            sidebar_collapsed: SidebarCollapsed::default(),
+            sidebar_sort: SidebarSort::default(),
+            sidebar_width: crate::theme::SIDEBAR_WIDTH,
+            screen_quality: ScreenQuality::default(),
             avatar: crate::look::AvatarLook::official(),
+        }
+    }
+}
+
+/// The resolution a shared screen is sent at: its own, or at most 1080 or 720 pixels high.
+/// Lower takes less memory and processor (the encoder keeps several frames of the screen);
+/// higher keeps small text sharp.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScreenQuality {
+    #[default]
+    Full,
+    P1080,
+    P720,
+}
+
+impl ScreenQuality {
+    pub const ALL: [ScreenQuality; 3] = [Self::Full, Self::P1080, Self::P720];
+
+    /// The highest picture sent; 0: the screen's own.
+    pub fn max_height(self) -> u32 {
+        match self {
+            Self::Full => 0,
+            Self::P1080 => 1080,
+            Self::P720 => 720,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+        }
+    }
+}
+
+/// The order of the sidebar's direct messages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SidebarSort {
+    #[default]
+    Newest,
+    Oldest,
+    NameAz,
+    NameZa,
+}
+
+impl SidebarSort {
+    pub const ALL: [SidebarSort; 4] = [Self::Newest, Self::Oldest, Self::NameAz, Self::NameZa];
+
+    pub fn icon(self) -> crate::icons::Icon {
+        use crate::icons::Icon;
+        match self {
+            Self::Newest => Icon::ClockArrowDown,
+            Self::Oldest => Icon::ClockArrowUp,
+            Self::NameAz => Icon::ArrowDownAZ,
+            Self::NameZa => Icon::ArrowDownZA,
+        }
+    }
+}
+
+impl std::fmt::Display for SidebarSort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Newest => "Newest first",
+            Self::Oldest => "Oldest first",
+            Self::NameAz => "Name A–Z",
+            Self::NameZa => "Name Z–A",
+        })
+    }
+}
+
+/// Which of the sidebar's conversation groups are closed; all open by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarCollapsed {
+    pub channels: bool,
+    pub direct: bool,
+    pub groups: bool,
+    /// Direct messages with people online now.
+    pub online: bool,
+    pub offline: bool,
+}
+
+impl SidebarCollapsed {
+    pub fn get(&self, section: crate::app::Section) -> bool {
+        *self.slot(section)
+    }
+
+    pub fn toggle(&mut self, section: crate::app::Section) {
+        let slot = self.slot_mut(section);
+        *slot = !*slot;
+    }
+
+    fn slot(&self, section: crate::app::Section) -> &bool {
+        use crate::app::Section;
+        match section {
+            Section::Channels => &self.channels,
+            Section::Direct => &self.direct,
+            Section::Groups => &self.groups,
+            Section::Online => &self.online,
+            Section::Offline => &self.offline,
+        }
+    }
+
+    fn slot_mut(&mut self, section: crate::app::Section) -> &mut bool {
+        use crate::app::Section;
+        match section {
+            Section::Channels => &mut self.channels,
+            Section::Direct => &mut self.direct,
+            Section::Groups => &mut self.groups,
+            Section::Online => &mut self.online,
+            Section::Offline => &mut self.offline,
+        }
+    }
+}
+
+/// Around the Floor: the theme's gradient, or a picture of your own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Backdrop {
+    /// The picture's file name in the data folder (a copy, so the original may move).
+    pub picture: Option<String>,
+    /// The picture shifts a little as the view moves, as if far behind the Floor.
+    pub parallax: bool,
+}
+
+impl Default for Backdrop {
+    fn default() -> Self {
+        Self {
+            picture: None,
+            parallax: true,
         }
     }
 }
@@ -277,8 +438,17 @@ mod tests {
         assert!(loaded.notify_messages);
         assert!(loaded.double_click_to_walk && loaded.keyboard_shortcuts);
         assert!(!loaded.show_minimap);
+        assert_eq!(loaded.backdrop, Backdrop::default());
         assert!(!loaded.show_place, "the place card is hidden by default");
         assert!(loaded.sounds && loaded.sound_knocks);
+        assert!(
+            loaded.sound_effects,
+            "furniture sounds are on, as in the official app"
+        );
+        assert!(
+            !loaded.ambient_sounds,
+            "music furniture is quiet until turned on"
+        );
         assert!(loaded.close_to_tray);
         assert_eq!(loaded.away_when_idle_minutes, 10);
         assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);

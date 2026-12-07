@@ -1,0 +1,15 @@
+[package]
+name = "webrtc-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A WebRTC engine interface (PeerConnections, capture, playback) for signalling clients, with an sdp-transform-shaped SDP model"
+publish = false
+
+[dependencies]
+indexmap = { version = "2.14.2", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+serde_json = "1.0.154"

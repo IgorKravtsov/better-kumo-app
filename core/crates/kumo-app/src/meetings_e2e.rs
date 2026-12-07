@@ -2,7 +2,7 @@
 //! service, assembled as the bundled Relay assembles it (`kumo_relay::meetings_with_page`, the
 //! real `ProcessTranscriber` running a transcriber program), reads a fake call through
 //! [`KumoMeetings`], and the Relay's settings routes are served on a loopback port. The fake
-//! call's audio goes through kumo-daily's own tap pipeline (48 kHz stereo frames → `Resampler`
+//! call's audio goes through Kumo's own tap pipeline (`calls/heard.rs`) (48 kHz stereo frames → `Resampler`
 //! → `Chunker`), and taps run only while the service asks for capture, as the real ones do.
 //!
 //! Nothing here joins Daily, reaches Kumospace or posts to Nearby Chat: the announcement is
@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use kumo_core::call::{CallPhase, CallTile, CallView};
 use kumo_core::desktop::{NearbyRoom, Presence};
-use kumo_daily::pcm::{Chunker, Resampler};
+use kumo_meetings::pcm::{Chunker, Resampler};
 use kumo_meetings::recording::{RecordedMeeting, read_track};
 use kumo_meetings::{ANNOUNCEMENT, Activity, Meetings, MeetingsConfig};
 use kumo_relay::{Config, Relay, RelayParts};
@@ -87,7 +87,7 @@ fn call_with(people: &[Who]) -> CallView {
     }
 }
 
-/// A tap as kumo-daily's: libwebrtc's 10 ms frames, here 48 kHz stereo, made 16 kHz mono and
+/// A tap as Kumo's: libwebrtc's 10 ms frames, here 48 kHz stereo, made 16 kHz mono and
 /// cut into 100 ms chunks on a steady clock.
 struct Tap {
     resampler: Resampler,
@@ -139,7 +139,7 @@ struct State {
     error: Option<String>,
 }
 
-/// Kumo's call, faked: what `LiveCall` reads from `Calls` and kumo-daily's listener.
+/// Kumo's call, faked: what `LiveCall` reads from `Calls` and its listener.
 struct FakeCall {
     state: Mutex<State>,
     announced: Mutex<Vec<String>>,
@@ -299,11 +299,8 @@ printf '# Transcript\n\nfake\n' > "$meeting/transcript.md"
         runs = runs.display()
     );
     std::fs::write(&path, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path
 }
 

@@ -1,0 +1,20 @@
+[package]
+name = "webrtc-engine-libwebrtc"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A webrtc-engine implementation on LiveKit's prebuilt libwebrtc: PeerConnections, devices, screen capture, remote frames and audio taps"
+publish = false
+
+[dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+# LiveKit's bindings; the build downloads a prebuilt libwebrtc.
+libwebrtc = "0.4.2"
+tokio = { version = "1.54.1", features = ["rt", "macros", "sync", "time"] }
+webrtc-engine = { path = "../webrtc-engine", version = "0.1" }
+
+[dev-dependencies]
+agora-audience = { path = "../agora-audience", version = "0.1" }
+mediasoup-client-port = { path = "../mediasoup-client-port", version = "0.1" }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "test-util", "io-std", "io-util"] }

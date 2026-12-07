@@ -151,7 +151,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(24 * 3600);
 /// Fetches the official sounds not kept yet: from where they were last known, else from where
 /// the web app's scripts say they are now. Sounds that cannot be fetched play Kumo's tone.
 #[cfg(not(target_arch = "wasm32"))]
-pub async fn fetch_official(http: kumo_core::http::HttpClient, dir: PathBuf) {
+pub async fn fetch_official(http: reqwest::Client, dir: PathBuf) {
     let mut wanted: Vec<Official> = Sound::ALL.iter().map(|s| s.official()).collect();
     wanted.dedup_by_key(|o| o.name);
     wanted.retain(|o| !cached(&dir, *o).is_file());
@@ -184,7 +184,7 @@ pub async fn fetch_official(http: kumo_core::http::HttpClient, dir: PathBuf) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn download(http: &kumo_core::http::HttpClient, url: &str, to: &Path) -> bool {
+async fn download(http: &reqwest::Client, url: &str, to: &Path) -> bool {
     let Ok(res) = http.get(url).send().await else {
         return false;
     };
@@ -347,6 +347,110 @@ fn tone(sound: Sound, volume: f32) {
     crate::web::play(&tone, RATE as f32);
 }
 
+/// What the server's `playSound {notificationType, url?, id?, overrideMute?}` plays, as the web
+/// client decides it (`WebSocketProvider`, `EF`/`aF`, 2026-12-02): its own sounds for a nudge,
+/// a knock and a Door, else the sound at the link (a furniture sound effect, an emoji's).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServerSound {
+    Alert(Sound),
+    Effect {
+        url: String,
+        /// Not started again while one with this id plays.
+        id: Option<String>,
+        /// Plays even while your sound is off.
+        override_mute: bool,
+    },
+    Nothing,
+}
+
+pub fn server_sound(data: &serde_json::Value) -> ServerSound {
+    match data["notificationType"].as_str() {
+        Some("nudge") => ServerSound::Alert(Sound::Nudge),
+        Some("doorKnock") => ServerSound::Alert(Sound::Knock),
+        Some("doorOpen") => ServerSound::Alert(Sound::DoorOpen),
+        Some("doorClose") => ServerSound::Alert(Sound::DoorClose),
+        _ => match data["url"]
+            .as_str()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            Some(url) => ServerSound::Effect {
+                url: url.to_string(),
+                id: data["id"].as_str().map(String::from),
+                override_mute: data["overrideMute"].as_bool().unwrap_or(false),
+            },
+            None => ServerSound::Nothing,
+        },
+    }
+}
+
+/// A furniture sound plays this long at most.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_EFFECT: Duration = Duration::from_secs(20);
+
+/// Furniture whose sound plays now, by id.
+#[cfg(not(target_arch = "wasm32"))]
+static EFFECTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Plays a sound effect (a cat, a gong, a drink poured) from a kept file, mixed with whatever
+/// else plays: unlike alerts they do not take turns. With an `id`, it does not start again
+/// while that one still plays, as the web client keeps one per furniture.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn play_effect(file: &Path, volume: f32, id: Option<String>) {
+    if volume <= 0.0 {
+        return;
+    }
+    if let Some(id) = &id {
+        let Ok(mut playing) = EFFECTS.lock() else {
+            return;
+        };
+        if playing.contains(id) {
+            return;
+        }
+        playing.push(id.clone());
+    }
+    let file = file.to_path_buf();
+    let release = move || {
+        if let (Some(id), Ok(mut playing)) = (&id, EFFECTS.lock()) {
+            playing.retain(|p| p != id);
+        }
+    };
+    let spawned = std::thread::Builder::new()
+        .name("kumo-effect".into())
+        .spawn({
+            let release = release.clone();
+            move || {
+                let played = || -> Option<()> {
+                    use rodio::Source;
+                    let decoder =
+                        rodio::Decoder::try_from(std::fs::File::open(&file).ok()?).ok()?;
+                    let mut sink = rodio::DeviceSinkBuilder::open_default_sink().ok()?;
+                    sink.log_on_drop(false);
+                    let player = rodio::Player::connect_new(sink.mixer());
+                    player.set_volume(volume);
+                    player.append(decoder.take_duration(MAX_EFFECT));
+                    player.sleep_until_end();
+                    // Let the device drain before it is closed.
+                    std::thread::sleep(Duration::from_millis(150));
+                    Some(())
+                };
+                let _ = played();
+                release();
+            }
+        });
+    if spawned.is_err() {
+        release();
+    }
+}
+
+/// The browser plays a sound effect straight from its link.
+#[cfg(target_arch = "wasm32")]
+pub fn play_effect(url: &str, volume: f32, _id: Option<String>) {
+    if volume > 0.0 {
+        crate::web::play_url(url, volume, || {});
+    }
+}
+
 /// A note: start (s), frequency (Hz), length (s), decay rate (1/s), loudness.
 type Note = (f32, f32, f32, f32, f32);
 
@@ -458,6 +562,41 @@ mod tests {
             assert!(o.url.contains(o.name), "{s:?}");
         }
         assert_eq!(Sound::Mention.official(), Sound::Message.official());
+    }
+
+    #[test]
+    fn server_sounds_play_as_the_web_client_plays_them() {
+        use serde_json::json;
+        assert_eq!(
+            server_sound(&json!({"notificationType": "doorKnock", "url": "https://x/k.mp3"})),
+            ServerSound::Alert(Sound::Knock),
+            "Kumo's own knock, not the link"
+        );
+        assert_eq!(
+            server_sound(&json!({"notificationType": "doorClose"})),
+            ServerSound::Alert(Sound::DoorClose)
+        );
+        assert_eq!(
+            server_sound(&json!({"notificationType": "other",
+                "url": "https://assets.kumospace.com/audio/cat.mp3", "id": "f1"})),
+            ServerSound::Effect {
+                url: "https://assets.kumospace.com/audio/cat.mp3".into(),
+                id: Some("f1".into()),
+                override_mute: false,
+            }
+        );
+        assert_eq!(
+            server_sound(&json!({"url": "https://a/gong.mp3", "overrideMute": true})),
+            ServerSound::Effect {
+                url: "https://a/gong.mp3".into(),
+                id: None,
+                override_mute: true,
+            }
+        );
+        assert_eq!(
+            server_sound(&json!({"notificationType": "emoji", "url": " "})),
+            ServerSound::Nothing
+        );
     }
 
     #[test]

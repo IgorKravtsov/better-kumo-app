@@ -54,6 +54,16 @@ pub struct CallView {
     pub active_speaker: Option<String>,
     /// Your connection, from the call's packet loss; `None` until measured.
     pub network: Option<NetworkQuality>,
+    /// The official app shows media from people out of earshot too.
+    pub beyond: Vec<FarMedia>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FarMedia {
+    pub key: String,
+    pub participant_id: String,
+    pub has_camera: bool,
+    pub has_screen: bool,
 }
 
 impl CallView {
@@ -68,6 +78,7 @@ impl CallView {
             muted: Vec::new(),
             active_speaker: None,
             network: None,
+            beyond: Vec::new(),
         }
     }
 }

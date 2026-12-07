@@ -12,7 +12,6 @@ use web_time::Instant;
 
 use iced::widget::image::Handle;
 use image::ImageEncoder;
-use kumo_core::http::HttpClient;
 use tokio::sync::Semaphore;
 
 /// How an image is prepared.
@@ -22,8 +21,11 @@ pub enum Shape {
     Fit { w: u32, h: u32 },
     /// As `Fit`, and an animated GIF keeps all its frames (chat; the Floor's sprites stay still).
     Animated { w: u32, h: u32 },
-    /// A square `size` pixels across with corners rounded by a quarter of the side: the
-    /// official app's avatar (160 world px, 40 px radius).
+    /// As `Animated`, for a picture hung on the Floor: small ones keep as many frames as large
+    /// ones, since a Floor shows a few of them, not a picker page of dozens.
+    Picture { w: u32, h: u32 },
+    /// A square `size` pixels across with corners rounded by `corner` percent of the side
+    /// (25: the official app's avatar, 160 world px with a 40 px radius).
     Avatar { size: u32, corner: u8 },
     /// A video's first frame, fit within `w × h` (`video_preview`).
     Video { w: u32, h: u32 },
@@ -70,6 +72,11 @@ struct Animation {
 /// Frames one animation may keep; beyond it every other frame goes (each shown twice as long).
 const ANIMATION_BYTES: usize = 16 << 20;
 const ANIMATION_FRAMES: usize = 24;
+/// A Floor picture over [`ANIMATION_BYTES`] gets smaller by this much at a time, down to this
+/// longer side, before it loses frames: a GIF a little blurred still moves as it should, one
+/// with frames dropped plays like a slideshow.
+const SHRINK_STEP: (u32, u32) = (3, 4);
+const MIN_SHRUNK_SIDE: u32 = 64;
 /// Picker previews (at most this many pixels across) keep fewer: a page holds dozens.
 const PREVIEW_SIDE: u32 = 200;
 const PREVIEW_FRAMES: usize = 10;
@@ -84,6 +91,11 @@ const MAX_GIF_CANVAS: u64 = 4096 * 4096;
 const MAX_GIF_PIXELS: u64 = 160 << 20;
 /// Browsers show GIF frames with no or a tiny delay for this long.
 const DEFAULT_FRAME_MS: u32 = 100;
+
+fn recent(at: &Cell<Option<Instant>>, now: Instant) -> bool {
+    at.get()
+        .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1))
+}
 
 /// Every animation runs on one clock, so a GIF shown twice plays in step.
 fn animation_clock() -> Instant {
@@ -100,9 +112,34 @@ impl Loaded {
         self.anim.is_some()
     }
 
+    /// An animation, moving or stopped for the budget (it then keeps its first frame): only
+    /// animations are held without a PNG. Unlike [`Loaded::is_animated`] it stays the same
+    /// while the frames are dropped and loaded again, so the Floor's cache need not follow.
+    pub fn was_animated(&self) -> bool {
+        self.png.is_empty()
+    }
+
     /// What to draw now: the current frame of an animation, the picture otherwise.
     fn frame(&self) -> &Handle {
         self.frame_at(Instant::now())
+    }
+
+    /// When the frame on show next changes, for a redraw just then; `None` for a still.
+    pub fn next_change(&self, now: Instant) -> Option<Instant> {
+        let a = self
+            .anim
+            .as_deref()
+            .filter(|a| a.total_ms > 0 && a.frames.len() > 1)?;
+        let t = now.saturating_duration_since(animation_clock()).as_millis() as u64 % a.total_ms;
+        let mut end = 0;
+        for (_, ms) in &a.frames {
+            end += u64::from(*ms);
+            if t < end {
+                break;
+            }
+        }
+        // `t` is rounded down, so this is at or just after the change.
+        Some(now + Duration::from_millis(end.max(t + 1) - t))
     }
 
     fn frame_at(&self, now: Instant) -> &Handle {
@@ -144,12 +181,22 @@ const BUDGET_BYTES: usize = 128 << 20;
 const KEEP_USED: Duration = Duration::from_secs(60);
 /// A failed image is fetched again when asked for this long after.
 const RETRY_FAILED: Duration = Duration::from_secs(60);
+/// Earlier avatar corners whose textures are kept as stand-ins (see [`Images::avatar`]).
+const RETIRED_CORNERS: usize = 2;
 
 pub struct Images {
     entries: HashMap<Key, Entry>,
+    /// The corner avatar textures are masked with (they are masked when prepared).
+    avatar_corner: u8,
+    /// Corners avatars were masked with before, the newest last: their textures are drawn
+    /// until the current corner's load, so changing the corner never leaves a gap.
+    retired_corners: Vec<u8>,
     loader: Loader,
     /// When an animation was last drawn or loaded: while recent, the app redraws for it.
     animated: Cell<Option<Instant>>,
+    /// When a Floor animation was last drawn: the Floor redraws for it by itself, at its
+    /// frames' own pace; the app only looks after its frames now and then.
+    floor_animated: Cell<Option<Instant>>,
     /// A stopped animation was drawn moving: [`Images::missing`] loads its frames again.
     reload: Cell<bool>,
     /// `KUMO_MEM_LOG` is set.
@@ -160,10 +207,10 @@ pub struct Images {
 pub struct Loader {
     /// `None` when the restricted media client could not be built: pictures and videos are
     /// then not fetched at all, rather than with a client that reaches any address.
-    http: Option<HttpClient>,
+    http: Option<reqwest::Client>,
     /// The general client (proxies honoured) for the hosts Kumospace and its services serve
     /// pictures from: the Floor and avatars keep loading on a network that only lets a proxy out.
-    trusted: HttpClient,
+    trusted: reqwest::Client,
     dir: PathBuf,
     /// Downloads in flight.
     permits: Arc<Semaphore>,
@@ -174,10 +221,13 @@ pub struct Loader {
 }
 
 impl Images {
-    pub fn new(http: HttpClient, dir: PathBuf) -> Self {
+    pub fn new(http: reqwest::Client, dir: PathBuf) -> Self {
         Self {
             entries: HashMap::new(),
+            avatar_corner: crate::look::AvatarLook::official().resolve().corner_pct(),
+            retired_corners: Vec::new(),
             animated: Cell::new(None),
+            floor_animated: Cell::new(None),
             reload: Cell::new(false),
             loader: Loader {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -211,6 +261,17 @@ impl Images {
         }
     }
 
+    /// Given up on (it could not be fetched or decoded).
+    pub fn failed(&self, url: &str, shape: Shape) -> bool {
+        matches!(
+            self.entries.get(&Key {
+                url: url.to_string(),
+                shape,
+            }),
+            Some(Entry::Failed(_))
+        )
+    }
+
     /// Loaded or given up on: nothing more will come for it.
     pub fn settled(&self, key: &Key) -> bool {
         matches!(
@@ -223,10 +284,21 @@ impl Images {
     /// animation's current frame, which keeps the GIF tick going ([`Images::animating`]).
     /// A stopped animation keeps the tick going too, so the next tick asks for its frames.
     pub fn moving<'a>(&self, l: &'a Loaded) -> &'a Handle {
+        self.drawn_moving(l, &self.animated)
+    }
+
+    /// As [`Images::moving`], for the Floor, which schedules its own redraws
+    /// ([`Loaded::next_change`]): it keeps only the slow tick going
+    /// ([`Images::floor_animating`]).
+    pub fn moving_on_floor<'a>(&self, l: &'a Loaded) -> &'a Handle {
+        self.drawn_moving(l, &self.floor_animated)
+    }
+
+    fn drawn_moving<'a>(&self, l: &'a Loaded, mark: &Cell<Option<Instant>>) -> &'a Handle {
         if l.is_animated() || l.stopped.is_some() {
             let now = Instant::now();
             l.drawn.set(now);
-            self.animated.set(Some(now));
+            mark.set(Some(now));
             if l.stopped.is_some() && l.over_budget.is_none() {
                 self.reload.set(true);
             }
@@ -247,9 +319,13 @@ impl Images {
 
     /// Whether an animation was on screen lately, so frames should keep coming.
     pub fn animating(&self, now: Instant) -> bool {
-        self.animated
-            .get()
-            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1))
+        recent(&self.animated, now)
+    }
+
+    /// Whether a Floor animation was on screen lately: its frames are looked after (loaded
+    /// again, or at another size after a zoom), though the Floor redraws by itself.
+    pub fn floor_animating(&self, now: Instant) -> bool {
+        recent(&self.floor_animated, now)
     }
 
     /// Keys not requested yet (or failed a while ago), now marked as loading. The caller turns
@@ -374,12 +450,84 @@ impl Images {
         }
     }
 
-    /// Drops avatar textures masked with another corner radius than `corner`.
-    pub fn keep_avatars(&mut self, corner: u8) {
-        self.entries.retain(|k, _| match k.shape {
-            Shape::Avatar { corner: c, .. } => c == corner,
-            Shape::Fit { .. } | Shape::Animated { .. } | Shape::Video { .. } => true,
-        });
+    /// The key of an avatar's texture, masked with the current corner.
+    pub fn avatar_key(&self, url: &str, size: u32) -> Key {
+        Key {
+            url: url.to_string(),
+            shape: Shape::Avatar {
+                size,
+                corner: self.avatar_corner,
+            },
+        }
+    }
+
+    /// An avatar's texture and the corner it is masked with: the current corner's, or while
+    /// that one loads, the newest earlier one's.
+    pub fn avatar(&self, url: &str, size: u32) -> Option<(&Loaded, u8)> {
+        std::iter::once(self.avatar_corner)
+            .chain(self.retired_corners.iter().rev().copied())
+            .find_map(|corner| {
+                self.get(url, Shape::Avatar { size, corner })
+                    .map(|l| (l, corner))
+            })
+    }
+
+    /// Masks avatars with `corner` from now on; true when it changed. The textures masked
+    /// with the corner before stay, drawn until the new ones load ([`Images::finish`] drops
+    /// them then); only the last [`RETIRED_CORNERS`] corners' stay.
+    pub fn set_avatar_corner(&mut self, corner: u8) -> bool {
+        let old = self.avatar_corner;
+        if corner == old {
+            return false;
+        }
+        self.avatar_corner = corner;
+        self.retired_corners.retain(|&c| c != corner && c != old);
+        self.retired_corners.push(old);
+        while self.retired_corners.len() > RETIRED_CORNERS {
+            let gone = self.retired_corners.remove(0);
+            self.entries
+                .retain(|k, _| !matches!(k.shape, Shape::Avatar { corner: c, .. } if c == gone));
+        }
+        let left: std::collections::HashSet<u8> = self
+            .entries
+            .keys()
+            .filter_map(|k| match k.shape {
+                Shape::Avatar { corner: c, .. } => Some(c),
+                _ => None,
+            })
+            .collect();
+        self.retired_corners.retain(|c| left.contains(c));
+        true
+    }
+
+    /// Whether an avatar texture that finished loading is kept: the current corner's always;
+    /// an earlier corner's only as a stand-in, while the current one is not ready. A current
+    /// one makes the stand-ins for its picture go.
+    fn keep_avatar(&mut self, key: &Key, ok: bool) -> bool {
+        let Shape::Avatar { size, corner } = key.shape else {
+            return true;
+        };
+        let at = |corner| Key {
+            url: key.url.clone(),
+            shape: Shape::Avatar { size, corner },
+        };
+        if corner == self.avatar_corner {
+            if ok {
+                for c in self.retired_corners.clone() {
+                    self.entries.remove(&at(c));
+                }
+            }
+            return true;
+        }
+        let current_ready = matches!(
+            self.entries.get(&at(self.avatar_corner)),
+            Some(Entry::Ready(..))
+        );
+        if !ok || current_ready || !self.retired_corners.contains(&corner) {
+            self.entries.remove(key);
+            return false;
+        }
+        true
     }
 
     pub fn loader(&self) -> Loader {
@@ -387,6 +535,9 @@ impl Images {
     }
 
     pub fn finish(&mut self, key: Key, result: Result<Loaded, String>) {
+        if !self.keep_avatar(&key, result.is_ok()) {
+            return;
+        }
         let now = Instant::now();
         let entry = match result {
             Ok(l) => {
@@ -420,6 +571,28 @@ impl Images {
     /// Counts and decoded bytes by kind, for `KUMO_MEM_LOG`.
     pub fn stats(&self) -> String {
         let (mut avatars, mut avatar_bytes, mut fits, mut fit_bytes, mut failed) = (0, 0, 0, 0, 0);
+        // What they take on the GPU once drawn: RGBA, 4 bytes a pixel. iced keeps pictures of
+        // 2 MB or more as textures of their own, outside its atlas pages.
+        let (mut decoded, mut large): (usize, Vec<(usize, u32, u32, &str)>) = (0, Vec::new());
+        for (k, e) in &self.entries {
+            if let Entry::Ready(l, _) = e {
+                let b = l.width as usize * l.height as usize * 4;
+                decoded += b;
+                if b >= 2_000_000 {
+                    let tail = k.url.rsplit('/').next().unwrap_or(&k.url);
+                    large.push((b, l.width, l.height, tail));
+                }
+            }
+        }
+        large.sort_by_key(|l| std::cmp::Reverse(l.0));
+        let large_total: usize = large.iter().map(|l| l.0).sum();
+        let biggest: Vec<String> = large
+            .iter()
+            .take(4)
+            .map(|(b, w, h, tail)| {
+                format!("{w}×{h} {:.1} MB {}", *b as f64 / 1e6, ellipsize(tail, 40))
+            })
+            .collect();
         for (k, e) in &self.entries {
             match e {
                 Entry::Ready(l, _) => {
@@ -429,7 +602,10 @@ impl Images {
                             avatars += 1;
                             avatar_bytes += b;
                         }
-                        Shape::Fit { .. } | Shape::Animated { .. } | Shape::Video { .. } => {
+                        Shape::Fit { .. }
+                        | Shape::Animated { .. }
+                        | Shape::Picture { .. }
+                        | Shape::Video { .. } => {
                             fits += 1;
                             fit_bytes += b;
                         }
@@ -440,11 +616,23 @@ impl Images {
             }
         }
         format!(
-            "images (PNG in memory): {avatars} avatars {:.1} MB, {fits} sprites/photos {:.1} MB, {failed} failed",
+            "images (PNG in memory): {avatars} avatars {:.1} MB, {fits} sprites/photos {:.1} MB, {failed} failed; decoded {:.1} MB, {} of 2 MB or more {:.1} MB{}",
             avatar_bytes as f64 / 1e6,
-            fit_bytes as f64 / 1e6
+            fit_bytes as f64 / 1e6,
+            decoded as f64 / 1e6,
+            large.len(),
+            large_total as f64 / 1e6,
+            if biggest.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", biggest.join(", "))
+            }
         )
     }
+}
+
+fn ellipsize(s: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    crate::ui::map::ellipsize(s, max)
 }
 
 impl Loader {
@@ -536,7 +724,7 @@ impl Loader {
         }
     }
 
-    fn client_for(&self, url: &str) -> Option<&HttpClient> {
+    fn client_for(&self, url: &str) -> Option<&reqwest::Client> {
         if url::Url::parse(url).is_ok_and(|u| u.host_str().is_some_and(trusted_host)) {
             Some(&self.trusted)
         } else {
@@ -544,8 +732,37 @@ impl Loader {
         }
     }
 
+    /// A furniture sound (a sound effect, music): links come from the server and the Floor's
+    /// editors, so they are fetched as pictures are (https to a public host, see [`fetchable`])
+    /// and kept beside them by link. Returns the kept file.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn audio(self, url: String) -> Result<PathBuf, String> {
+        if !fetchable(&url) {
+            return Err("not an https link to a public host".into());
+        }
+        prune_once(&self.dir);
+        let path = self.raw_path(&url);
+        if tokio::fs::metadata(&path).await.is_ok_and(|m| m.len() > 0) {
+            return Ok(path);
+        }
+        let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
+        self.bytes(&url).await?;
+        if tokio::fs::metadata(&path).await.is_ok() {
+            Ok(path)
+        } else {
+            Err("could not keep the file".into())
+        }
+    }
+
+    fn raw_path(&self, url: &str) -> PathBuf {
+        self.dir.join(format!("{:016x}", fnv1a(&cache_key(url))))
+    }
+
     async fn bytes(&self, url: &str) -> Result<Vec<u8>, String> {
-        let path = self.dir.join(format!("{:016x}", fnv1a(&cache_key(url))));
+        if let Some(bytes) = crate::demo::picture(url) {
+            return Ok(bytes);
+        }
+        let path = self.raw_path(url);
         if let Some(bytes) = cache_read(&path).await {
             return Ok(bytes);
         }
@@ -583,7 +800,7 @@ const MAX_IMAGE_BYTES: usize = 32 << 20;
 /// Whether `url` may be fetched: any member can put an image link in a message, and it is
 /// fetched as soon as the message shows, so only https to a named or public host (a name that
 /// resolves to a private address is not caught here).
-fn fetchable(url: &str) -> bool {
+pub(crate) fn fetchable(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| fetchable_url(&u))
 }
 
@@ -618,7 +835,7 @@ fn may_follow(to: &url::Url, redirects_so_far: usize) -> bool {
 /// The client pictures and videos are fetched with: a link in a message must not reach this
 /// computer or its network, by an address, a redirect, or a name that resolves there.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn media_client() -> Result<HttpClient, String> {
+pub fn media_client() -> Result<reqwest::Client, String> {
     struct PublicOnly;
     impl reqwest::dns::Resolve for PublicOnly {
         fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
@@ -845,12 +1062,21 @@ fn fnv1a(s: &str) -> u64 {
 /// for one large sprite), which the allocator then keeps.
 pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
     let want = match shape {
-        Shape::Fit { w, h } | Shape::Animated { w, h } | Shape::Video { w, h } => (w, h),
+        Shape::Fit { w, h }
+        | Shape::Animated { w, h }
+        | Shape::Picture { w, h }
+        | Shape::Video { w, h } => (w, h),
         Shape::Avatar { size, .. } => (size, size),
     };
-    if let Shape::Animated { w, h } = shape
+    let keep = match shape {
+        Shape::Animated { w, h } if w.max(h) <= PREVIEW_SIDE => Some(Keep::Frames(PREVIEW_FRAMES)),
+        Shape::Animated { .. } => Some(Keep::Frames(ANIMATION_FRAMES)),
+        Shape::Picture { .. } => Some(Keep::Every),
+        Shape::Fit { .. } | Shape::Avatar { .. } | Shape::Video { .. } => None,
+    };
+    if let Some(keep) = keep
         && image::guess_format(bytes).ok() == Some(image::ImageFormat::Gif)
-        && let Some(loaded) = animation(bytes, w, h)
+        && let Some(loaded) = animation(bytes, want.0, want.1, keep)
     {
         return Ok(loaded);
     }
@@ -861,7 +1087,10 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
 fn shrink(img: image::RgbaImage, shape: Shape) -> Result<Loaded, String> {
     use image::imageops;
     let rgba = match shape {
-        Shape::Fit { w, h } | Shape::Animated { w, h } | Shape::Video { w, h } => fit(img, w, h),
+        Shape::Fit { w, h }
+        | Shape::Animated { w, h }
+        | Shape::Picture { w, h }
+        | Shape::Video { w, h } => fit(img, w, h),
         Shape::Avatar { size, corner } => {
             let (iw, ih) = img.dimensions();
             let size = size.max(2);
@@ -913,9 +1142,27 @@ fn fit(img: image::RgbaImage, w: u32, h: u32) -> image::RgbaImage {
     }
 }
 
+/// How much of an animation is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// At most this many frames' worth at the drawn size: beyond it every other frame goes.
+    Frames(usize),
+    /// Every frame within [`ANIMATION_BYTES`]: the frames get smaller first (to
+    /// [`MIN_SHRUNK_SIDE`]), and only then does every other frame go.
+    Every,
+}
+
+/// The next smaller size for [`Keep::Every`], if it may still shrink.
+fn smaller((w, h): (u32, u32)) -> Option<(u32, u32)> {
+    let (n, d) = SHRINK_STEP;
+    let (sw, sh) = ((w * n / d).max(1), (h * n / d).max(1));
+    (sw.max(sh) >= MIN_SHRUNK_SIDE && (sw, sh) != (w, h)).then_some((sw, sh))
+}
+
 /// An animated GIF's frames, each shrunk as soon as it is decoded so the full-size frames never
-/// pile up. `None` for a single frame (drawn as a plain picture) or a broken file.
-fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
+/// pile up, as much as `keep` allows. `None` for a single frame (drawn as a plain picture) or a
+/// broken file.
+fn animation(bytes: &[u8], w: u32, h: u32, keep: Keep) -> Option<Loaded> {
     use image::AnimationDecoder;
     use image::ImageDecoder;
     let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
@@ -924,12 +1171,10 @@ fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
     if canvas > MAX_GIF_CANVAS {
         return None;
     }
-    let keep = if w.max(h) <= PREVIEW_SIDE {
-        PREVIEW_FRAMES
-    } else {
-        ANIMATION_FRAMES
+    let cap = match keep {
+        Keep::Frames(n) => (w as usize * h as usize * 4 * n).min(ANIMATION_BYTES),
+        Keep::Every => ANIMATION_BYTES,
     };
-    let cap = (w as usize * h as usize * 4 * keep).min(ANIMATION_BYTES);
     let mut frames: Vec<(image::RgbaImage, u32)> = Vec::new();
     let (mut bytes_kept, mut step, mut seen) = (0usize, 1usize, 0usize);
     let mut carried = 0u32;
@@ -950,19 +1195,39 @@ fn animation(bytes: &[u8], w: u32, h: u32) -> Option<Loaded> {
             }
             continue;
         }
-        let img = fit(frame.into_buffer(), w, h);
+        let img = match frames.first().map(|(f, _)| f.dimensions()) {
+            // Once shrunk, later frames take the first one's size.
+            Some((fw, fh)) => {
+                let img = frame.into_buffer();
+                if img.dimensions() == (fw, fh) {
+                    img
+                } else {
+                    image::imageops::thumbnail(&img, fw, fh)
+                }
+            }
+            None => fit(frame.into_buffer(), w, h),
+        };
         bytes_kept += img.len();
         frames.push((img, ms.saturating_add(std::mem::take(&mut carried))));
-        if bytes_kept > cap && frames.len() > 1 {
-            let mut halved = Vec::with_capacity(frames.len() / 2 + 1);
-            let mut it = frames.into_iter();
-            while let Some((img, ms)) = it.next() {
-                let extra = it.next().map_or(0, |(_, m)| m);
-                halved.push((img, ms.saturating_add(extra)));
+        while bytes_kept > cap && frames.len() > 1 {
+            match smaller(frames[0].0.dimensions()).filter(|_| keep == Keep::Every) {
+                Some((sw, sh)) => {
+                    for (img, _) in &mut frames {
+                        *img = image::imageops::thumbnail(img, sw, sh);
+                    }
+                }
+                None => {
+                    let mut halved = Vec::with_capacity(frames.len() / 2 + 1);
+                    let mut it = frames.into_iter();
+                    while let Some((img, ms)) = it.next() {
+                        let extra = it.next().map_or(0, |(_, m)| m);
+                        halved.push((img, ms.saturating_add(extra)));
+                    }
+                    frames = halved;
+                    step *= 2;
+                }
             }
-            frames = halved;
             bytes_kept = frames.iter().map(|(i, _)| i.len()).sum();
-            step *= 2;
         }
     }
     if frames.len() < 2 {
@@ -1039,9 +1304,14 @@ pub(crate) fn decode_scaled(bytes: &[u8], want: (u32, u32)) -> Result<image::Rgb
             }
         }
     }
-    Ok(image::load_from_memory(bytes)
-        .map_err(|e| e.to_string())?
-        .into_rgba8())
+    match image::load_from_memory(bytes) {
+        Ok(img) => Ok(img.into_rgba8()),
+        // HEIC (iPhone photos) and the rest the image crate cannot read: macOS can.
+        #[cfg(target_os = "macos")]
+        Err(e) => crate::imageio::decode(bytes, want.0.max(want.1)).ok_or_else(|| e.to_string()),
+        #[cfg(not(target_os = "macos"))]
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Clears the corners outside a rounded square, with a one-pixel soft edge.
@@ -1192,7 +1462,7 @@ mod tests {
     }
 
     fn images() -> Images {
-        Images::new(HttpClient::new(), std::env::temp_dir())
+        Images::new(reqwest::Client::new(), std::env::temp_dir())
     }
 
     fn key(n: u32) -> Key {
@@ -1253,6 +1523,113 @@ mod tests {
         assert_eq!(images.entries.len(), 8);
         assert!(!images.entries.contains_key(&key(0)) && !images.entries.contains_key(&key(1)));
         assert!(images.entries.contains_key(&key(9)));
+    }
+
+    fn tiny() -> Loaded {
+        Loaded {
+            handle: Handle::from_rgba(1, 1, vec![0; 4]),
+            png: bytes::Bytes::new(),
+            width: 1,
+            height: 1,
+            anim: None,
+            drawn: Cell::new(Instant::now()),
+            stopped: None,
+            over_budget: None,
+            reserved: None,
+        }
+    }
+
+    const FACE: &str = "https://x/face.png";
+
+    fn corner_of(images: &Images) -> Option<u8> {
+        images.avatar(FACE, 256).map(|(_, c)| c)
+    }
+
+    #[test]
+    fn a_new_avatar_corner_draws_the_old_texture_until_the_new_one_is_in() {
+        let mut images = images();
+        let first = images.avatar_key(FACE, 256);
+        assert_eq!(
+            images.missing([first.clone()]),
+            std::slice::from_ref(&first)
+        );
+        images.finish(first, Ok(tiny()));
+        assert_eq!(corner_of(&images), Some(25));
+
+        assert!(images.set_avatar_corner(50));
+        assert!(
+            !images.set_avatar_corner(50),
+            "the same corner changes nothing"
+        );
+        let second = images.avatar_key(FACE, 256);
+        assert_eq!(
+            images.missing([second.clone()]),
+            std::slice::from_ref(&second)
+        );
+        assert_eq!(corner_of(&images), Some(25), "no gap while it loads");
+
+        images.finish(second, Ok(tiny()));
+        assert_eq!(corner_of(&images), Some(50));
+        assert_eq!(images.entries.len(), 1, "the stand-in went");
+    }
+
+    #[test]
+    fn a_texture_for_an_earlier_corner_that_loads_late_is_not_kept() {
+        let mut images = images();
+        let old = images.avatar_key(FACE, 256);
+        images.missing([old.clone()]);
+        images.set_avatar_corner(40);
+        let new = images.avatar_key(FACE, 256);
+        images.missing([new.clone()]);
+        images.finish(new, Ok(tiny()));
+        images.finish(old, Ok(tiny()));
+        assert_eq!(corner_of(&images), Some(40));
+        assert_eq!(images.entries.len(), 1);
+        // Still loading the new one: the late old one stands in.
+        images.set_avatar_corner(10);
+        let newer = images.avatar_key(FACE, 256);
+        images.missing([newer.clone()]);
+        images.finish(
+            Key {
+                url: FACE.into(),
+                shape: Shape::Avatar {
+                    size: 256,
+                    corner: 40,
+                },
+            },
+            Ok(tiny()),
+        );
+        assert_eq!(corner_of(&images), Some(40));
+        images.finish(newer.clone(), Err("HTTP 503".into()));
+        assert_eq!(
+            corner_of(&images),
+            Some(40),
+            "a failed load keeps the stand-in"
+        );
+    }
+
+    #[test]
+    fn only_the_last_corners_stand_in() {
+        let mut images = images();
+        for corner in [25, 30, 35, 40] {
+            images.set_avatar_corner(corner);
+            let k = images.avatar_key(FACE, 256);
+            images
+                .entries
+                .insert(k, Entry::Ready(tiny(), Cell::new(Instant::now())));
+        }
+        images.set_avatar_corner(45);
+        assert_eq!(images.retired_corners, [35, 40]);
+        assert_eq!(images.entries.len(), 2, "25 and 30 went");
+        assert_eq!(corner_of(&images), Some(40));
+        // Back to a corner that is still there: it is current again, and ready.
+        images.set_avatar_corner(35);
+        assert_eq!(corner_of(&images), Some(35));
+        assert_eq!(
+            images.retired_corners,
+            [40],
+            "45 had no textures to stand in with"
+        );
     }
 
     #[test]
@@ -1574,13 +1951,46 @@ mod tests {
     }
 
     #[test]
+    fn floor_pictures_keep_every_frame_at_a_small_size() {
+        let picture = prepare(&gif(200, 200, 20, 4), Shape::Picture { w: 100, h: 100 }).unwrap();
+        assert!(picture.was_animated());
+        assert_eq!(picture.anim.unwrap().frames.len(), 20);
+        let still = prepare(&png(40, 40), Shape::Picture { w: 100, h: 100 }).unwrap();
+        assert!(!still.was_animated(), "a still picture is a plain picture");
+    }
+
+    #[test]
+    fn long_floor_gifs_keep_every_frame_smaller_rather_than_drop_frames() {
+        // 400 × 400 × 4 = 640 KB a frame: 60 frames are 38 MB, over the 16 MB cap.
+        let picture = prepare(&gif(400, 400, 60, 3), Shape::Picture { w: 400, h: 400 }).unwrap();
+        let (w, h) = picture.size();
+        let a = picture.anim.unwrap();
+        assert_eq!(a.frames.len(), 60, "every frame");
+        assert!(a.bytes <= ANIMATION_BYTES, "{} bytes", a.bytes);
+        assert!(w < 400 && w == h && w >= MIN_SHRUNK_SIDE, "{w} × {h}");
+        assert_eq!(a.total_ms, 60 * 30, "each at its own delay");
+    }
+
+    #[test]
+    fn the_floor_redraws_when_the_frame_changes() {
+        let moving = prepare(&gif(8, 8, 3, 5), Shape::Picture { w: 8, h: 8 }).unwrap();
+        let start = animation_clock();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(moving.next_change(at(10)), Some(at(50)));
+        assert_eq!(moving.next_change(at(50)), Some(at(100)));
+        assert_eq!(moving.next_change(at(149)), Some(at(150)), "then it loops");
+        let still = prepare(&png(8, 8), Shape::Picture { w: 8, h: 8 }).unwrap();
+        assert_eq!(still.next_change(at(10)), None);
+    }
+
+    #[test]
     fn huge_gif_canvases_are_not_composited() {
         // A header for a 5000 × 5000 canvas, no colour table, then the trailer.
         let mut bytes = b"GIF89a".to_vec();
         bytes.extend_from_slice(&5000u16.to_le_bytes());
         bytes.extend_from_slice(&5000u16.to_le_bytes());
         bytes.extend_from_slice(&[0, 0, 0, 0x3b]);
-        assert!(animation(&bytes, 480, 360).is_none());
+        assert!(animation(&bytes, 480, 360, Keep::Frames(ANIMATION_FRAMES)).is_none());
     }
 
     fn file_at(dir: &std::path::Path, name: &str, len: usize, secs: u64) {

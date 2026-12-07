@@ -76,7 +76,7 @@ pub fn view(form: &SignIn) -> Element<'_, Message> {
     let mut col = column![
         logo(),
         Space::new().height(4),
-        heading("Sign in to Kumo", 20.0),
+        heading(format!("Sign in to {}", crate::APP_SHORT), 20.0),
         muted("A fast, native client for your Kumospace office."),
         Space::new().height(8),
     ]

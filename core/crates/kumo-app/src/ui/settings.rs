@@ -3,19 +3,30 @@
 
 use iced::widget::{
     Canvas, Space, button, canvas, column, container, pick_list, row, scrollable, slider, text,
-    text_input, toggler, tooltip,
+    text_input, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Length, color};
 
 use crate::app::{App, Main, Message, SettingKey, ThemeDraft};
 use crate::icons::{Icon, icon};
 use crate::look::{Edit, NameFont, NameWeight, Preset};
+use crate::settings_page::Page;
 use crate::sound::{Sound, SoundChoice};
 use crate::theme::{self, DARK, LIGHT, Tokens, t};
 use crate::themes;
+use crate::ui::motion::{self, reveal};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::ui::popup::popup;
 use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle, tip};
 
 pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
+/// The sidebar's search (`/` puts the cursor in it).
+pub const SETTINGS_SEARCH: iced::widget::Id = iced::widget::Id::new("settings-search");
+const SIDEBAR_WIDTH: f32 = 220.0;
+const DIALOG_WIDTH: f32 = 900.0;
+const DIALOG_HEIGHT: f32 = 700.0;
+#[cfg(not(target_arch = "wasm32"))]
+const RELAY_SCROLL: iced::widget::Id = iced::widget::Id::new("settings-relay");
 
 pub(crate) fn setting_row<'a>(
     title: &'a str,
@@ -34,6 +45,19 @@ pub(crate) fn setting_row<'a>(
     )
     .padding([12, 16])
     .into()
+}
+
+/// A row with more rows under it that grow open while `open` and shrink away when not.
+pub(crate) fn expanding<'a>(
+    head: Element<'a, Message>,
+    open: bool,
+    more: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut list = column![];
+    for r in more {
+        list = list.push(hline()).push(r);
+    }
+    column![head, reveal(open, list)].into()
 }
 
 pub(crate) fn section<'a>(
@@ -364,12 +388,13 @@ fn editor(d: &ThemeDraft) -> Element<'_, Message> {
     .into()
 }
 
-/// A live sample of the avatar look: you, and a colleague without a photo who is away.
+/// A live sample of the avatar look: two made-up people without photos, one of them away.
+/// Never real people: Settings may be on a shared screen.
 struct AvatarPreview<'a> {
     images: &'a crate::images::Images,
-    me_url: String,
-    me_name: String,
 }
+
+const SAMPLE_PEOPLE: [&str; 2] = ["John Doe", "Jane Doe"];
 
 impl canvas::Program<Message> for AvatarPreview<'_> {
     type State = ();
@@ -387,15 +412,20 @@ impl canvas::Program<Message> for AvatarPreview<'_> {
         // Avatars first, then plates and badges in a second geometry: iced draws a
         // geometry's meshes before its images.
         let mut floor = canvas::Frame::new(renderer, bounds.size());
-        floor.fill_rectangle(iced::Point::ORIGIN, bounds.size(), color!(0xd8c3a0));
+        floor.fill_rectangle(
+            iced::Point::ORIGIN,
+            bounds.size(),
+            theme::alpha(color!(0xd8c3a0), theme::fade()),
+        );
         let d = (AVATAR_SIZE * 0.62 * look.scale).max(16.0);
         let me = iced::Point::new(bounds.width * 0.32, bounds.height * 0.46);
         let other = iced::Point::new(bounds.width * 0.68, bounds.height * 0.46);
-        draw_avatar(&mut floor, self.images, &self.me_url, &self.me_name, me, d);
-        draw_avatar(&mut floor, self.images, "", "Kirill Hryhorenko", other, d);
+        let [john, jane] = SAMPLE_PEOPLE;
+        draw_avatar(&mut floor, self.images, "", john, me, d);
+        draw_avatar(&mut floor, self.images, "", jane, other, d);
         let mut labels = canvas::Frame::new(renderer, bounds.size());
-        name_plate(&mut labels, &self.me_name, me, d, &look);
-        name_plate(&mut labels, "Kirill Hryhorenko", other, d, &look);
+        name_plate(&mut labels, john, me, d, &look);
+        name_plate(&mut labels, jane, other, d, &look);
         if look.badges {
             status_badge(
                 &mut labels,
@@ -421,6 +451,7 @@ fn slider_row<'a>(
     row![
         text(title).size(theme::TEXT).font(theme::MEDIUM).width(130),
         slider(range, value, move |v| Message::Look(on_change(v)))
+            .on_release(Message::LookSettled(None))
             .step(step)
             .width(Length::Fill),
         text(shown)
@@ -509,76 +540,6 @@ fn hex_row<'a>(
     .into()
 }
 
-/// Settings → Phones and AI agents: Better Kumo's Relay, running inside Kumo.
-fn bundled_section(app: &App) -> Element<'_, Message> {
-    let b = &app.backend.bundled;
-    let status = b.status();
-    let (state, detail) = match (&status, b.error()) {
-        (Some(st), _) => (
-            "Running in Kumo".to_string(),
-            format!(
-                "{} phone{} paired · ntfy {} · chat {}",
-                st.phones,
-                if st.phones == 1 { "" } else { "s" },
-                if st.ntfy { "on" } else { "off" },
-                if st.chat_online {
-                    "online"
-                } else {
-                    "connecting"
-                }
-            ),
-        ),
-        (None, Some(e)) => ("Not running".to_string(), e),
-        (None, None) if app.better_kumo_conflict || crate::bundled::better_kumo_running() => (
-            "Better Kumo is running".to_string(),
-            "Quit Better Kumo to move phones and agents to Kumo.".to_string(),
-        ),
-        (None, None) => ("Starting…".to_string(), String::new()),
-    };
-    let link = |label: &'static str, fragment: &'static str| {
-        button(text(label).size(theme::TEXT).font(theme::MEDIUM))
-            .padding([6, 12])
-            .style(theme::outline)
-            .on_press_maybe(status.is_some().then_some(Message::OpenRelayPage(fragment)))
-    };
-    let mut rows = vec![
-        setting_row(
-            "Status",
-            format!("{state}. {detail}"),
-            Space::new().width(0),
-        ),
-        setting_row(
-            "Phones",
-            "Pair the Better Kumo app on iPhone or Android: notifications, chat, the office.",
-            link("Pair a phone", "#phones"),
-        ),
-        setting_row(
-            "Everything else",
-            "Notifications per status, ntfy, AI agents (MCP), webhooks, meetings: the Better Kumo settings page.",
-            link("Open", ""),
-        ),
-    ];
-    if crate::bundled::better_kumo_running() && status.is_none() {
-        rows.push(setting_row(
-            "Better Kumo",
-            "The tray app is running and holds the phone connection.",
-            button(
-                text("Quit Better Kumo")
-                    .size(theme::TEXT)
-                    .font(theme::MEDIUM),
-            )
-            .padding([6, 12])
-            .style(theme::primary)
-            .on_press(Message::QuitBetterKumo),
-        ));
-    }
-    section(
-        "Phones and AI agents",
-        "Better Kumo is built in: no tray app needed.",
-        rows,
-    )
-}
-
 /// Settings → This computer: start at login, the tray, idle, updates.
 fn desktop_section(app: &App) -> Element<'_, Message> {
     let s = &app.settings;
@@ -586,10 +547,7 @@ fn desktop_section(app: &App) -> Element<'_, Message> {
         setting_row(
             title,
             hint,
-            toggler(on)
-                .size(18)
-                .style(theme::toggle)
-                .on_toggle(move |_| msg.clone()),
+            motion::switch(on).on_toggle(move |_| msg.clone()),
         )
     };
     let rows = vec![
@@ -650,20 +608,21 @@ fn update_row(app: &App) -> Element<'_, Message> {
             .on_press_maybe(msg)
             .into()
     };
+    const APP: &str = crate::APP_SHORT;
     let check = || action("Check now".into(), Some(Message::UpdateCheck(true)), false);
     let (hint, control): (String, Element<'_, Message>) = match (&app.update, &app.update_way) {
         (_, Way::Never) => (
-            format!("Kumo {VERSION}, built from source: update with git pull."),
+            format!("{APP} {VERSION}, built from source: update with git pull."),
             Space::new().width(0).into(),
         ),
         (U::Available(v), Way::InApp) => (
             format!(
-                "Kumo {v} is available (you have {VERSION}). Kumo checks its signature, installs it and restarts."
+                "{APP} {v} is available (you have {VERSION}). It checks its signature, installs it and restarts."
             ),
             action(format!("Update to {v}"), Some(Message::UpdateInstall), true),
         ),
         (U::Available(v), Way::Command(cmd)) => (
-            format!("Kumo {v} is available (you have {VERSION}). Update it in a terminal: {cmd}"),
+            format!("{APP} {v} is available (you have {VERSION}). Update it in a terminal: {cmd}"),
             action(
                 "Copy command".into(),
                 Some(Message::CopyText(cmd.to_string())),
@@ -671,7 +630,7 @@ fn update_row(app: &App) -> Element<'_, Message> {
             ),
         ),
         (U::Available(v), Way::Download) => (
-            format!("Kumo {v} is available (you have {VERSION})."),
+            format!("{APP} {v} is available (you have {VERSION})."),
             action(
                 "Download".into(),
                 Some(Message::OpenUrl(RELEASES.to_string())),
@@ -679,35 +638,151 @@ fn update_row(app: &App) -> Element<'_, Message> {
             ),
         ),
         (U::Checking, _) => (
-            format!("Kumo {VERSION}. Checking for updates…"),
+            format!("{APP} {VERSION}. Checking for updates…"),
             action("Check now".into(), None, false),
         ),
         (U::Downloading { version, percent }, _) => (
-            format!("Downloading Kumo {version}… {percent}%"),
+            format!("Downloading {APP} {version}… {percent}%"),
             action("Updating…".into(), None, true),
         ),
         (U::Restarting(v), _) => (
-            format!("Kumo {v} is installed; restarting…"),
+            format!("{APP} {v} is installed; restarting…"),
             Space::new().width(0).into(),
         ),
-        (U::Failed(e), _) => (format!("Kumo {VERSION}. The update failed: {e}."), check()),
-        (U::UpToDate, _) => (format!("Kumo {VERSION} is the latest version."), check()),
-        (U::Unknown, _) => (format!("Kumo {VERSION}."), check()),
+        (U::Failed(e), _) => (format!("{APP} {VERSION}. The update failed: {e}."), check()),
+        (U::UpToDate, _) => (format!("{APP} {VERSION} is the latest version."), check()),
+        (U::Unknown, _) => (format!("{APP} {VERSION}."), check()),
     };
     setting_row("Updates", hint, control)
 }
 
+/// The browser cannot list its fonts: the built-in ones only.
+#[cfg(target_arch = "wasm32")]
+fn name_font_row(app: &App) -> Element<'_, Message> {
+    choice_row(
+        "Name font",
+        &NameFont::ALL,
+        app.settings.avatar.font,
+        NameFont::label,
+        Edit::Font,
+    )
+}
+
+/// The most families the list shows at once: each is drawn in its own font, and the first
+/// look at a font reads its file. Searching narrows it.
+#[cfg(not(target_arch = "wasm32"))]
+const FONTS_SHOWN: usize = 80;
+
+/// The name font: a button showing it in itself, opening a searchable list of the built-in
+/// fonts and every family installed, each drawn in its own font.
+#[cfg(not(target_arch = "wasm32"))]
+fn name_font_row(app: &App) -> Element<'_, Message> {
+    let l = &app.settings.avatar;
+    let family = l.font_family.as_deref().and_then(crate::fonts::installed);
+    let (current, current_font) = match family {
+        Some(f) if crate::fonts::shows_own_name(f) => (f, iced::Font::with_name(f)),
+        Some(f) => (f, theme::FONT),
+        None => (l.font.label(), l.font.font()),
+    };
+    let open = app.font_picker.is_some();
+    let toggle = button(
+        row![
+            text(current)
+                .size(theme::TEXT)
+                .font(current_font)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::None),
+            icon(Icon::ChevronDown, 14.0, t().muted),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 10])
+    .width(220)
+    .style(theme::outline)
+    .on_press(Message::FontPicker(!open));
+    // Built only while open: drawing the families loads their fonts.
+    let panel = app.font_picker.as_ref().map(|query| {
+        let item = |label: &'static str, font: iced::Font, on: bool, edit: Edit| {
+            button(text(label).size(theme::TEXT).font(font))
+                .padding([5, 10])
+                .width(Length::Fill)
+                .style(theme::row(on))
+                .on_press(Message::Look(edit))
+                .into()
+        };
+        let mut items: Vec<Element<_>> = NameFont::ALL
+            .iter()
+            .filter(|f| !crate::fonts::matching(&[f.label()], query).is_empty())
+            .map(|f| {
+                item(
+                    f.label(),
+                    f.font(),
+                    family.is_none() && *f == l.font,
+                    Edit::Font(*f),
+                )
+            })
+            .collect();
+        let found = crate::fonts::matching(crate::fonts::families(), query);
+        let more = found.len().saturating_sub(FONTS_SHOWN);
+        items.extend(found.into_iter().take(FONTS_SHOWN).map(|f| {
+            item(
+                f,
+                if crate::fonts::shows_own_name(f) {
+                    iced::Font::with_name(f)
+                } else {
+                    theme::FONT
+                },
+                family == Some(f),
+                Edit::Family(f.to_string()),
+            )
+        }));
+        let mut list = column(items).spacing(1);
+        if more > 0 {
+            list = list.push(
+                container(muted(format!("{more} more: type to narrow the list"))).padding([6, 10]),
+            );
+        }
+        container(
+            column![
+                text_input("Search fonts", query)
+                    .id(FONT_SEARCH)
+                    .on_input(Message::FontQuery)
+                    .size(theme::TEXT)
+                    .padding([6, 10])
+                    .style(theme::input),
+                scrollable(container(list).padding([0, 4]))
+                    .height(Length::Fixed(240.0))
+                    .style(theme::scrollbar),
+            ]
+            .spacing(6),
+        )
+        .padding(6)
+        .style(theme::popover(1.0))
+        .into()
+    });
+    row![
+        text("Name font")
+            .size(theme::TEXT)
+            .font(theme::MEDIUM)
+            .width(130),
+        popup(toggle, panel, Message::FontPicker(false))
+            .width(280.0)
+            .max_height(300.0),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// The name font list's search field, focused when the list opens.
+pub const FONT_SEARCH: iced::widget::Id = iced::widget::Id::new("font-search");
+
 /// Settings → Avatars and names: everything about how people look on the map.
 fn avatar_section(app: &App) -> Element<'_, Message> {
     let l = &app.settings.avatar;
-    let me = match &app.screen {
-        crate::app::Screen::Main(m) => m.office.me(),
-        _ => None,
-    };
     let preview = Canvas::new(AvatarPreview {
         images: &app.images,
-        me_url: me.map(|p| p.avatar_url.clone()).unwrap_or_default(),
-        me_name: me.map_or("You".to_string(), |p| p.name.clone()),
     })
     .width(Length::Fill)
     .height(190);
@@ -758,13 +833,7 @@ fn avatar_section(app: &App) -> Element<'_, Message> {
             format!("{}%", (l.scale * 100.0).round()),
             Edit::Scale
         ),
-        choice_row(
-            "Name font",
-            &NameFont::ALL,
-            l.font,
-            NameFont::label,
-            Edit::Font
-        ),
+        name_font_row(app),
         choice_row(
             "Name weight",
             &NameWeight::ALL,
@@ -819,10 +888,19 @@ fn avatar_section(app: &App) -> Element<'_, Message> {
             ]
             .spacing(2)
             .width(Length::Fill),
-            toggler(l.badges)
-                .size(18)
-                .style(theme::toggle)
-                .on_toggle(|on| Message::Look(Edit::Badges(on))),
+            motion::switch(l.badges).on_toggle(|on| Message::Look(Edit::Badges(on))),
+        ]
+        .align_y(Alignment::Center),
+        row![
+            column![
+                label("Readable names far out").font(theme::MEDIUM),
+                muted(
+                    "Names keep a readable size when you zoom out; off, they shrink with the map"
+                ),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            motion::switch(l.far_names).on_toggle(|on| Message::Look(Edit::FarNames(on))),
         ]
         .align_y(Alignment::Center),
     ]
@@ -871,12 +949,14 @@ fn appearance_section(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// The settings dialog; `a` is its entrance (0 → 1).
-pub fn dialog<'a>(app: &'a App, m: &'a Main, a: f32) -> Element<'a, Message> {
+/// The settings dialog (faded in and out as a whole by the shell): a sidebar of pages with a
+/// search, and the page.
+pub fn dialog<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     container(column![
         container(
             row![
-                heading("Settings", 18.0).width(Length::Fill),
+                heading("Settings", 18.0),
+                Space::new().width(Length::Fill),
                 icon_button(Icon::X, Some(Message::CloseSettings), "Close"),
             ]
             .align_y(Alignment::Center)
@@ -885,9 +965,9 @@ pub fn dialog<'a>(app: &'a App, m: &'a Main, a: f32) -> Element<'a, Message> {
         hline(),
         view(app, m),
     ])
-    .width(Length::Fixed(680.0))
-    .max_height(760)
-    .style(theme::popover(a))
+    .width(Length::Fixed(DIALOG_WIDTH))
+    .height(Length::Fixed(DIALOG_HEIGHT))
+    .style(theme::popover(1.0))
     .into()
 }
 
@@ -930,129 +1010,177 @@ impl std::fmt::Display for SoundSource {
 fn sounds_section(app: &App) -> Element<'_, Message> {
     let s = &app.settings;
     let switch = |on: bool, key: SettingKey| {
-        toggler(on)
-            .size(18)
-            .style(theme::toggle)
-            .on_toggle(move |_| Message::ToggleSetting(key))
+        motion::switch(on).on_toggle(move |_| Message::ToggleSetting(key))
     };
-    let mut rows = vec![setting_row(
+    let play = setting_row(
         "Play sounds",
         "Off silences every sound below",
         switch(s.sounds, SettingKey::Sounds),
-    )];
-    if s.sounds {
-        rows.push(setting_row(
-            "Volume",
-            "The Kumospace app plays its sounds at 20 %",
-            row![
-                slider(0..=100u8, s.sound_volume, Message::SoundVolume).width(160),
-                text(format!("{} %", s.sound_volume))
-                    .size(theme::TEXT_SM)
-                    .width(44),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        ));
-        let kinds: [(&str, &str, bool, SettingKey, Sound); 10] = [
-            (
-                "Direct messages",
-                "A new DM or group DM",
-                s.sound_direct,
-                SettingKey::SoundDirect,
-                Sound::Message,
-            ),
-            (
-                "Mentions",
-                "@you, @here and @channel in channels",
-                s.sound_mentions,
-                SettingKey::SoundMentions,
-                Sound::Mention,
-            ),
-            (
-                "Floor messages",
-                "Nearby and Public Chat",
-                s.sound_floor_chat,
-                SettingKey::SoundFloorChat,
-                Sound::Message,
-            ),
-            (
-                "Someone nudges me",
-                "",
-                s.sound_nudges,
-                SettingKey::SoundNudges,
-                Sound::Nudge,
-            ),
-            (
-                "Someone knocks on a Door",
-                "",
-                s.sound_knocks,
-                SettingKey::SoundKnocks,
-                Sound::Knock,
-            ),
-            (
-                "A Door opens",
-                "Your Room's",
-                s.sound_doors,
-                SettingKey::SoundDoors,
-                Sound::DoorOpen,
-            ),
-            (
-                "A Door closes",
-                "Your Room's",
-                s.sound_doors,
-                SettingKey::SoundDoors,
-                Sound::DoorClose,
-            ),
-            (
-                "Someone enters",
-                "Only while fewer than 30 people are on the Floor",
-                s.sound_enter,
-                SettingKey::SoundEnter,
-                Sound::Enter,
-            ),
-            (
-                "Someone enters or leaves earshot",
-                "In a call, while Kumo is in the background",
-                s.sound_range,
-                SettingKey::SoundRange,
-                Sound::RangeEnter,
-            ),
-            (
-                "A recording starts",
-                "Of a call you are in",
-                s.sound_recording,
-                SettingKey::SoundRecording,
-                Sound::Recording,
-            ),
-        ];
-        // Direct messages and floor messages share the message sound; the second row only
-        // switches its kind.
-        let mut shown_choice: Vec<Sound> = Vec::new();
-        for (title, hint, on, key, sound) in kinds {
-            let mut controls = row![].spacing(10).align_y(Alignment::Center);
-            if !shown_choice.contains(&sound) {
-                shown_choice.push(sound);
-                controls = controls.push(sound_source(app, sound));
-                if sound == Sound::RangeEnter {
-                    // Entering and leaving earshot are two sounds under one switch.
-                    controls = controls.push(sound_source(app, Sound::RangeLeave));
-                }
+    );
+    let mut rows = Vec::new();
+    rows.push(setting_row(
+        "Volume",
+        "The Kumospace app plays its sounds at 20 %",
+        row![
+            slider(0..=100u8, s.sound_volume, Message::SoundVolume).width(160),
+            text(format!("{} %", s.sound_volume))
+                .size(theme::TEXT_SM)
+                .width(44),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    ));
+    let kinds: [(&str, &str, bool, SettingKey, Sound); 10] = [
+        (
+            "Direct messages",
+            "A new DM or group DM",
+            s.sound_direct,
+            SettingKey::SoundDirect,
+            Sound::Message,
+        ),
+        (
+            "Mentions",
+            "@you, @here and @channel in channels",
+            s.sound_mentions,
+            SettingKey::SoundMentions,
+            Sound::Mention,
+        ),
+        (
+            "Floor messages",
+            "Nearby and Public Chat",
+            s.sound_floor_chat,
+            SettingKey::SoundFloorChat,
+            Sound::Message,
+        ),
+        (
+            "Someone nudges me",
+            "",
+            s.sound_nudges,
+            SettingKey::SoundNudges,
+            Sound::Nudge,
+        ),
+        (
+            "Someone knocks on a Door",
+            "",
+            s.sound_knocks,
+            SettingKey::SoundKnocks,
+            Sound::Knock,
+        ),
+        (
+            "A Door opens",
+            "Your Room's",
+            s.sound_doors,
+            SettingKey::SoundDoors,
+            Sound::DoorOpen,
+        ),
+        (
+            "A Door closes",
+            "Your Room's",
+            s.sound_doors,
+            SettingKey::SoundDoors,
+            Sound::DoorClose,
+        ),
+        (
+            "Someone enters",
+            "Only while fewer than 30 people are on the Floor",
+            s.sound_enter,
+            SettingKey::SoundEnter,
+            Sound::Enter,
+        ),
+        (
+            "Someone enters or leaves earshot",
+            "In a call, while Kumo is in the background",
+            s.sound_range,
+            SettingKey::SoundRange,
+            Sound::RangeEnter,
+        ),
+        (
+            "A recording starts",
+            "Of a call you are in",
+            s.sound_recording,
+            SettingKey::SoundRecording,
+            Sound::Recording,
+        ),
+    ];
+    // Direct messages and floor messages share the message sound; the second row only
+    // switches its kind.
+    let mut shown_choice: Vec<Sound> = Vec::new();
+    for (title, hint, on, key, sound) in kinds {
+        let mut controls = row![].spacing(10).align_y(Alignment::Center);
+        if !shown_choice.contains(&sound) {
+            shown_choice.push(sound);
+            controls = controls.push(sound_source(app, sound));
+            if sound == Sound::RangeEnter {
+                // Entering and leaving earshot are two sounds under one switch.
+                controls = controls.push(sound_source(app, Sound::RangeLeave));
             }
-            controls = controls
-                .push(icon_button(
-                    Icon::Play,
-                    Some(Message::PreviewSound(sound)),
-                    "Play",
-                ))
-                .push(switch(on, key));
-            rows.push(setting_row(title, hint, controls));
         }
+        controls = controls
+            .push(icon_button(
+                Icon::Play,
+                Some(Message::PreviewSound(sound)),
+                "Play",
+            ))
+            .push(switch(on, key));
+        rows.push(setting_row(title, hint, controls));
     }
+    rows.push(setting_row(
+        "Sound effects",
+        "Pets, cars, gongs and other furniture you or people near you click, a drink poured",
+        switch(s.sound_effects, SettingKey::SoundEffects),
+    ));
+    rows.push(setting_row(
+        "Ambient sounds",
+        "Music and ambience of furniture near you, like a campfire",
+        switch(s.ambient_sounds, SettingKey::AmbientSounds),
+    ));
+    let rows = vec![expanding(play, s.sounds, rows)];
     section(
         "Sounds",
         "As in the Kumospace app, or your own: Kumo's tones or sound files (MP3, WAV, Ogg, FLAC).",
         rows,
     )
+}
+
+/// Around the Floor: the theme's gradient or a picture, which may drift with the view.
+fn backdrop_row(app: &App) -> Element<'_, Message> {
+    use crate::backdrop::Msg;
+    let b = &app.settings.backdrop;
+    let small = |label: &'static str, msg: Msg| {
+        button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([4, 10])
+            .style(theme::outline)
+            .on_press(Message::Backdrop(msg))
+    };
+    let mut controls = row![].spacing(8).align_y(Alignment::Center);
+    if b.picture.is_some() {
+        controls = controls.push(small("Remove", Msg::Clear));
+    }
+    if cfg!(not(target_arch = "wasm32")) {
+        controls = controls.push(small(
+            if b.picture.is_some() {
+                "Change…"
+            } else {
+                "Choose a picture…"
+            },
+            Msg::Choose,
+        ));
+    }
+    let head = setting_row(
+        "Backdrop",
+        if b.picture.is_some() {
+            "Your picture, behind the Floor"
+        } else {
+            "Around the Floor: the theme's colours, or a picture of your own"
+        },
+        controls,
+    );
+    let parallax = setting_row(
+        "Drift with the view",
+        "The picture moves a little as you look around, as if far below the Floor",
+        motion::switch(b.parallax).on_toggle(|on| Message::Backdrop(Msg::Parallax(on))),
+    );
+    expanding(head, b.picture.is_some(), vec![parallax])
 }
 
 /// Where one sound comes from: a list, and the file's name (as a hint) when it is one.
@@ -1077,202 +1205,424 @@ fn sound_source(app: &App, sound: Sound) -> Element<'_, Message> {
     }
 }
 
+/// A setting that is on or off.
+fn switch<'a>(title: &'a str, hint: &'a str, on: bool, key: SettingKey) -> Element<'a, Message> {
+    setting_row(
+        title,
+        hint,
+        motion::switch(on).on_toggle(move |_| Message::ToggleSetting(key)),
+    )
+}
+
+/// Whether Settings offers `page` to you (inviting and the space's own settings take a role;
+/// the browser has no Relay).
+fn offered(page: Page, m: &Main) -> bool {
+    let role = m.office.my_role();
+    match page {
+        Page::Invite => kumo_core::admin::can_invite(role),
+        Page::Space => kumo_core::admin::is_admin(role),
+        Page::Advanced => cfg!(not(target_arch = "wasm32")),
+        _ => true,
+    }
+}
+
+/// The page shown: Phones and agents while the Relay's tab is open, else the one picked.
+fn current(app: &App, m: &Main) -> Page {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.relay_pane.tab == crate::relay_pane::Tab::Relay {
+        return Page::Advanced;
+    }
+    let _ = app;
+    m.settings_page
+}
+
+/// The sidebar: the search, then the pages in their groups (after T3 Code's settings).
+fn sidebar<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
+    let query = m.settings_query.as_str();
+    let searching = !query.trim().is_empty();
+    let on = current(app, m);
+    let search = container(
+        row![
+            icon(Icon::Search, 14.0, t().subtle),
+            text_input("Search", query)
+                .id(SETTINGS_SEARCH)
+                .on_input(Message::SettingsQuery)
+                .size(theme::TEXT)
+                .padding([7, 0])
+                .style(theme::bare_input),
+            container(text("/").size(theme::TEXT_XS).color(t().subtle))
+                .padding([1, 6])
+                .style(|_| container::Style {
+                    background: Some(theme::tint(0.06).into()),
+                    border: Border {
+                        radius: 4.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([0, 10])
+    .style(|_| container::Style {
+        background: Some(theme::tint(0.03).into()),
+        border: Border {
+            color: t().input,
+            width: 1.0,
+            radius: theme::RADIUS.into(),
+        },
+        ..container::Style::default()
+    });
+    let mut list = column![search, Space::new().height(8)].spacing(2);
+    let mut found = 0;
+    for (heading_text, pages) in crate::settings_page::GROUPS {
+        let pages: Vec<Page> = pages
+            .iter()
+            .copied()
+            .filter(|p| offered(*p, m) && p.matches(query))
+            .collect();
+        if pages.is_empty() {
+            continue;
+        }
+        if found > 0 {
+            list = list.push(Space::new().height(10));
+        }
+        if !heading_text.is_empty() && !searching {
+            list = list.push(
+                container(text(heading_text).size(theme::TEXT_XS).color(t().subtle))
+                    .padding([2, 10]),
+            );
+        }
+        for page in pages {
+            found += 1;
+            let selected = !searching && page == on;
+            let color = if selected { t().foreground } else { t().muted };
+            list = list.push(
+                button(
+                    row![
+                        icon(page.icon(), 16.0, color),
+                        text(page.title())
+                            .size(theme::TEXT)
+                            .color(color)
+                            .font(if selected { theme::MEDIUM } else { theme::FONT }),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(theme::row(selected))
+                .on_press(Message::SettingsPage(page)),
+            );
+        }
+    }
+    if found == 0 {
+        list = list.push(container(muted("No settings match")).padding([6, 10]));
+    }
+    scrollable(container(list).padding([14, 12]))
+        .width(Length::Fixed(SIDEBAR_WIDTH))
+        .height(Length::Fill)
+        .style(theme::scrollbar)
+        .into()
+}
+
+/// The sections on a page.
+fn page_sections<'a>(app: &'a App, m: &'a Main, page: Page) -> Vec<Element<'a, Message>> {
+    use crate::ui::account;
+    match page {
+        Page::Profile => vec![
+            account::profile_section(app, m),
+            account::calendar_section(m),
+        ],
+        Page::Invite => vec![account::invite_section(m)],
+        Page::Space => vec![account::space_section(app, m)],
+        Page::Appearance => vec![appearance_section(app)],
+        Page::Avatars => vec![avatar_section(app)],
+        Page::Office => vec![office_section(app)],
+        Page::Notifications => vec![notifications_section(app)],
+        Page::Sounds => vec![sounds_section(app)],
+        Page::Calls => vec![calls_section(app)],
+        Page::Recordings => vec![section(
+            "Recordings",
+            "What you and others recorded in this space's calls",
+            vec![
+                container(crate::ui::present::recordings_section(m))
+                    .padding([10, 12])
+                    .into(),
+            ],
+        )],
+        Page::Computer => vec![desktop_section(app)],
+        #[cfg(not(target_arch = "wasm32"))]
+        Page::Advanced => crate::ui::relay_pane::sections(app),
+        #[cfg(target_arch = "wasm32")]
+        Page::Advanced => vec![],
+        Page::Account => vec![account_section(app, m)],
+    }
+}
+
 fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let s = &app.settings;
-    let switch = |title: &'a str, hint: &'a str, on: bool, key: SettingKey| {
-        setting_row(
-            title,
-            hint,
-            toggler(on)
-                .size(18)
-                .style(theme::toggle)
-                .on_toggle(move |_| Message::ToggleSetting(key)),
-        )
+    let query = m.settings_query.as_str();
+    let mut content = column![].spacing(24);
+    if query.trim().is_empty() {
+        for s in page_sections(app, m, current(app, m)) {
+            content = content.push(s);
+        }
+    } else {
+        // Every page the search finds, one after the other; Phones and agents is read only
+        // when opened, so it shows as a way there.
+        let mut any = false;
+        for page in crate::settings_page::GROUPS
+            .iter()
+            .flat_map(|(_, pages)| pages.iter().copied())
+            .filter(|p| offered(*p, m) && p.matches(query))
+        {
+            any = true;
+            if page == Page::Advanced {
+                content = content.push(section(
+                    page.title(),
+                    "",
+                    vec![setting_row(
+                        page.title(),
+                        "Phones, meeting recording, AI agents, storage",
+                        button(icon_label(Icon::ChevronRight, "Open", t().muted))
+                            .padding([6, 10])
+                            .style(theme::outline)
+                            .on_press(Message::SettingsPage(Page::Advanced)),
+                    )],
+                ));
+                continue;
+            }
+            for s in page_sections(app, m, page) {
+                content = content.push(s);
+            }
+        }
+        if !any {
+            content = content.push(muted(format!(
+                "No settings match \u{201c}{}\u{201d}",
+                query.trim()
+            )));
+        }
+    }
+    let content = content.push(Space::new().height(24));
+    #[cfg(not(target_arch = "wasm32"))]
+    let id = if current(app, m) == Page::Advanced && query.trim().is_empty() {
+        RELAY_SCROLL
+    } else {
+        SETTINGS_SCROLL
     };
+    #[cfg(target_arch = "wasm32")]
+    let id = SETTINGS_SCROLL;
+    row![
+        sidebar(app, m),
+        container(Space::new())
+            .width(1)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(t().border.into()),
+                ..container::Style::default()
+            }),
+        scrollable(container(content).padding([20, 20]))
+            .id(id)
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .style(theme::scrollbar),
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+fn notifications_section(app: &App) -> Element<'_, Message> {
+    let s = &app.settings;
+    section(
+        "Notifications",
+        "System notifications while Kumo is in the background, toasts while you use it.",
+        vec![
+            switch(
+                "Direct messages",
+                "DMs and group DMs",
+                s.notify_messages,
+                SettingKey::Messages,
+            ),
+            switch(
+                "Mentions",
+                "@you, @here and @channel in channels",
+                s.notify_mentions,
+                SettingKey::Mentions,
+            ),
+            switch(
+                "Nudges and knocks",
+                "Someone nudges you or knocks on your door",
+                s.notify_nudges,
+                SettingKey::Nudges,
+            ),
+            switch(
+                "People joining your floor",
+                "\u{201c}Amy joined the Floor\u{201d}",
+                s.notify_floor_entries,
+                SettingKey::FloorEntries,
+            ),
+        ],
+    )
+}
+
+fn office_section(app: &App) -> Element<'_, Message> {
+    let s = &app.settings;
+    section(
+        "Office",
+        "How the floor map looks and works.",
+        vec![
+            switch(
+                "Names on the map",
+                "Show everyone's name under their avatar",
+                s.show_names,
+                SettingKey::Names,
+            ),
+            switch(
+                "Room names on the map",
+                "Off by default, as in the Kumospace app: they can cover the name plates",
+                s.show_rooms,
+                SettingKey::RoomNames,
+            ),
+            switch(
+                "Double-click to walk",
+                "Off: one click walks",
+                s.double_click_to_walk,
+                SettingKey::DoubleClickWalk,
+            ),
+            switch(
+                "Map",
+                "The whole Floor with everyone on it, in a window (M)",
+                s.show_minimap,
+                SettingKey::MiniMap,
+            ),
+            backdrop_row(app),
+            switch(
+                "Where you are",
+                "Floor, room and how many are online, in the map's top left corner",
+                s.show_place,
+                SettingKey::PlaceCard,
+            ),
+            switch(
+                "Keyboard shortcuts",
+                "Single keys on the map: O Door, H Home, M map… (? lists them)",
+                s.keyboard_shortcuts,
+                SettingKey::Shortcuts,
+            ),
+        ],
+    )
+}
+
+fn calls_section(app: &App) -> Element<'_, Message> {
+    let s = &app.settings;
+    let join = switch(
+        "Join calls on the Floor",
+        "Hear the people in earshot and talk with the mic, like the Kumospace app. \
+         Colleagues see you in the call while this is on.",
+        s.join_calls,
+        SettingKey::Calls,
+    );
+    let broadcasts = switch(
+        "Watch Broadcasts",
+        "See and hear someone's camera or screen Broadcast, as in the Kumospace \
+         app. Nobody sees who watches.",
+        s.watch_broadcasts,
+        SettingKey::Broadcasts,
+    );
+    let (mics, speakers) = &app.audio_devices;
+    let mut devices = vec![
+        switch(
+            "Mirror videos",
+            "Cameras show as in a mirror, as in the Kumospace app. Others see your \
+             camera as it is.",
+            s.mirror_videos,
+            SettingKey::MirrorVideos,
+        ),
+        switch(
+            "Closing your screen's window stops sharing",
+            "When you share your screen, Kumo shows it to you in a window. Closing \
+             that window stops the share; off, the share goes on without it.",
+            s.stop_share_with_view,
+            SettingKey::StopShareWithView,
+        ),
+    ];
+    if !mics.is_empty() {
+        devices.push(setting_row(
+            "Microphone",
+            "",
+            pick_list(mics.as_slice(), s.mic_device.clone(), Message::MicDevice)
+                .placeholder("System default")
+                .text_size(theme::TEXT)
+                .width(220)
+                .style(theme::pick)
+                .menu_style(theme::pick_menu),
+        ));
+    }
+    if !speakers.is_empty() {
+        devices.push(setting_row(
+            "Speakers",
+            "",
+            pick_list(
+                speakers.as_slice(),
+                s.speaker_device.clone(),
+                Message::SpeakerDevice,
+            )
+            .placeholder("System default")
+            .text_size(theme::TEXT)
+            .width(220)
+            .style(theme::pick)
+            .menu_style(theme::pick_menu),
+        ));
+    }
+    section(
+        "Calls",
+        if crate::calls::AVAILABLE {
+            "Kumo's own Daily client: no browser engine."
+        } else {
+            "This build of Kumo has no calls."
+        },
+        vec![join, expanding(broadcasts, s.join_calls, devices)],
+    )
+}
+
+fn account_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let account = app.backend.session();
     let who = account.as_ref().map_or("—".to_string(), |a| {
         a.email.clone().unwrap_or(a.uid.clone())
     });
-    let mut content = column![].spacing(24);
-    for s in crate::ui::account::sections(app, m) {
-        content = content.push(s);
-    }
-    let content = content.push(
+    column![
+        section(
+            "Account",
+            "",
+            vec![
+                setting_row(
+                    "Signed in",
+                    who,
+                    button(icon_label(Icon::LogOut, "Sign out", t().muted))
+                        .padding([6, 10])
+                        .style(theme::outline)
+                        .on_press(Message::SignOut),
+                ),
+                setting_row(
+                    "Space",
+                    format!("{} · kumospace.com/{}", m.space.display_name, m.space.name),
+                    button(icon_label(Icon::Repeat, "Switch", t().muted))
+                        .padding([6, 10])
+                        .style(theme::outline)
+                        .on_press(Message::SwitchSpace),
+                ),
+            ],
+        ),
         column![
-            appearance_section(app),
-            avatar_section(app),
-            bundled_section(app),
-            desktop_section(app),
-            section(
-                "Notifications",
-                "System notifications while Kumo is in the background, toasts while you use it.",
-                vec![
-                    switch(
-                        "Direct messages",
-                        "DMs and group DMs",
-                        s.notify_messages,
-                        SettingKey::Messages
-                    ),
-                    switch(
-                        "Mentions",
-                        "@you, @here and @channel in channels",
-                        s.notify_mentions,
-                        SettingKey::Mentions
-                    ),
-                    switch(
-                        "Nudges and knocks",
-                        "Someone nudges you or knocks on your door",
-                        s.notify_nudges,
-                        SettingKey::Nudges
-                    ),
-                    switch(
-                        "People joining your floor",
-                        "\u{201c}Amy joined the Floor\u{201d}",
-                        s.notify_floor_entries,
-                        SettingKey::FloorEntries
-                    ),
-                ]
-            ),
-            sounds_section(app),
-            section(
-                "Office",
-                "How the floor map looks and works.",
-                vec![
-                    switch(
-                        "Names on the map",
-                        "Show everyone's name under their avatar",
-                        s.show_names,
-                        SettingKey::Names
-                    ),
-                    switch(
-                        "Room names on the map",
-                        "Off by default, as in the Kumospace app: they can cover the name plates",
-                        s.show_rooms,
-                        SettingKey::RoomNames
-                    ),
-                    switch(
-                        "Double-click to walk",
-                        "Off: one click walks",
-                        s.double_click_to_walk,
-                        SettingKey::DoubleClickWalk
-                    ),
-                    switch(
-                        "Mini-map",
-                        "The whole Floor in the map's corner (M)",
-                        s.show_minimap,
-                        SettingKey::MiniMap
-                    ),
-                    switch(
-                        "Where you are",
-                        "Floor, room and how many are online, in the map's top left corner",
-                        s.show_place,
-                        SettingKey::PlaceCard
-                    ),
-                    switch(
-                        "Keyboard shortcuts",
-                        "Single keys on the map: O Door, H Home, M mini-map… (? lists them)",
-                        s.keyboard_shortcuts,
-                        SettingKey::Shortcuts
-                    )
-                ]
-            ),
-            section(
-                "Calls",
-                if crate::calls::AVAILABLE {
-                    "Kumo's own Daily client: no browser engine."
-                } else {
-                    "This build of Kumo has no calls."
-                },
-                {
-                    let mut rows = vec![switch(
-                        "Join calls on the Floor",
-                        "Hear the people in earshot and talk with the mic, like the Kumospace app. \
-                     Colleagues see you in the call while this is on.",
-                        s.join_calls,
-                        SettingKey::Calls,
-                    )];
-                    rows.push(switch(
-                        "Watch Broadcasts",
-                        "See and hear someone's camera or screen Broadcast, as in the Kumospace \
-                     app. Nobody sees who watches.",
-                        s.watch_broadcasts,
-                        SettingKey::Broadcasts,
-                    ));
-                    let (mics, speakers) = &app.audio_devices;
-                    let pick = |list: &'a [String],
-                                chosen: &'a Option<String>,
-                                on: fn(String) -> Message| {
-                        iced::widget::pick_list(list, chosen.clone(), on)
-                            .placeholder("System default")
-                            .text_size(theme::TEXT)
-                            .width(220)
-                            .style(theme::pick)
-                            .menu_style(theme::pick_menu)
-                    };
-                    if s.join_calls && !mics.is_empty() {
-                        rows.push(setting_row(
-                            "Microphone",
-                            "",
-                            pick(mics, &s.mic_device, Message::MicDevice),
-                        ));
-                    }
-                    if s.join_calls && !speakers.is_empty() {
-                        rows.push(setting_row(
-                            "Speakers",
-                            "",
-                            pick(speakers, &s.speaker_device, Message::SpeakerDevice),
-                        ));
-                    }
-                    rows
-                }
-            ),
-            section(
-                "Recordings",
-                "What you and others recorded in this space's calls",
-                vec![
-                    container(crate::ui::present::recordings_section(m))
-                        .padding([10, 12])
-                        .into()
-                ]
-            ),
-            section(
-                "Account",
-                "",
-                vec![
-                    setting_row(
-                        "Signed in",
-                        who,
-                        button(icon_label(Icon::LogOut, "Sign out", theme::t().muted))
-                            .padding([6, 10])
-                            .style(theme::outline)
-                            .on_press(Message::SignOut),
-                    ),
-                    setting_row(
-                        "Space",
-                        format!("{} · kumospace.com/{}", m.space.display_name, m.space.name),
-                        button(icon_label(Icon::Repeat, "Switch", theme::t().muted))
-                            .padding([6, 10])
-                            .style(theme::outline)
-                            .on_press(Message::SwitchSpace),
-                    ),
-                ]
-            ),
-            column![
-                subtle(format!(
-                    "Kumo {} · native Kumospace client · Rust and iced",
-                    env!("CARGO_PKG_VERSION")
-                )),
-                subtle(format!("Data in {}", app.backend.data_dir.display())),
-            ]
-            .spacing(2),
-            Space::new().height(24),
+            subtle(format!(
+                "{} {} · native Kumospace client · Rust and iced",
+                crate::APP_NAME,
+                env!("CARGO_PKG_VERSION")
+            )),
+            subtle(format!("Data in {}", app.backend.data_dir.display())),
         ]
-        .spacing(24),
-    );
-    scrollable(container(content).padding([20, 20]))
-        .id(SETTINGS_SCROLL)
-        .height(Length::Shrink)
-        .width(Length::Fill)
-        .style(theme::scrollbar)
-        .into()
+        .spacing(2),
+    ]
+    .spacing(24)
+    .into()
 }

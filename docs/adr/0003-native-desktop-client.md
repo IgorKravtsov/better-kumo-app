@@ -1,5 +1,8 @@
 # A native desktop client (Kumo) replaces the Kumospace desktop app
 
+_Superseded in part by [0004](0004-outside-services-in-standalone-crates.md) (where adapter code lives) and
+[0005](0005-webrtc-engine-seam.md) (the crate layout of the media stack); the decisions below stand._
+
 Kumo (`core/crates/kumo-app`, binary `kumo`) is a Kumospace client for macOS, Windows and Linux written in Rust with
 the iced UI toolkit. It is not a layer over the official Electron app: it signs in, holds the Office socket and the
 chat itself, and draws the Floor on a GPU canvas. Everything that talks to a backend stays in `kumo-core`, as for the
@@ -85,7 +88,8 @@ phones; `kumo-app` is UI and glue.
     the SFU expects what Chrome sends. The SDP model is shaped like sdp-transform's objects; local descriptions are
     parsed for what mediasoup-client reads and edited as text (Opus `stereo`), never rewritten wholesale.
   - **WebRTC: LiveKit's `libwebrtc` crate (0.4.2)**, i.e. Google's libwebrtc, prebuilt and downloaded at build time,
-    behind the `media` feature (off by default, so CI and the phones never download it). It brings what a call needs
+    behind the `media` feature (off by default; the phones never download it, but CI does, through kumo-app's default
+    `calls` feature). It brings what a call needs
     and `webrtc-rs` lacks: codecs incl. hardware ones, the platform audio device module with libwebrtc's audio
     processing (echo cancellation, noise suppression, gain control) on the microphone and playout of remote audio,
     device enumeration and selection, and a desktop capturer for screen share. Costs: ~2 min and a large download

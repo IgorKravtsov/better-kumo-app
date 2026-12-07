@@ -33,6 +33,9 @@ pub const TEXT_SM: f32 = 12.0;
 pub const TEXT_XS: f32 = 11.0;
 pub const TITLE: f32 = 14.0;
 
+/// How opaque rows of people who are offline are (the sidebar's direct messages).
+pub const OFFLINE_OPACITY: f32 = 0.45;
+
 // ----- Palettes -----
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,6 +64,8 @@ pub struct Tokens {
     /// Controls floating over the map (the official app's white cards).
     pub floating: Color,
     pub map_bg: Color,
+    /// The glow of the backdrop around the Floor, which fades from it into `map_bg`.
+    pub backdrop: Color,
     pub scrim: Color,
     shadow: Color,
     /// White on dark, black on light: overlays that darken or lighten.
@@ -88,6 +93,7 @@ pub const DARK: Tokens = Tokens {
     field: Color::from_rgba(1.0, 1.0, 1.0, 0.03),
     floating: color!(0x161616),
     map_bg: color!(0x0a0a0a),
+    backdrop: color!(0x1a2233),
     scrim: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
     shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
     ink: Color::WHITE,
@@ -115,6 +121,7 @@ pub const LIGHT: Tokens = Tokens {
     field: color!(0xffffff),
     floating: color!(0xffffff),
     map_bg: color!(0xe7e5e4),
+    backdrop: color!(0xd3dbe6),
     scrim: Color::from_rgba(0.0, 0.0, 0.0, 0.28),
     shadow: Color::from_rgba(0.0, 0.0, 0.0, 0.14),
     ink: Color::BLACK,
@@ -129,9 +136,29 @@ pub fn set_tokens(tokens: Tokens) {
     }
 }
 
-/// The active palette (a small `Copy` value).
+/// The active palette (a small `Copy` value), faded while [`with_fade`] runs.
 pub fn t() -> Tokens {
-    CURRENT.read().map(|c| *c).unwrap_or(DARK)
+    let tokens = CURRENT.read().map(|c| *c).unwrap_or(DARK);
+    let a = fade();
+    if a < 1.0 { tokens.faded(a) } else { tokens }
+}
+
+thread_local! {
+    static FADE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// How opaque what is being built or drawn now is (see [`with_fade`]).
+pub fn fade() -> f32 {
+    FADE.get()
+}
+
+/// Runs `f` with every token at `a` of its opacity: a dialog built and drawn inside fades in
+/// and out as one piece (iced has no group opacity). Nested calls multiply.
+pub fn with_fade<R>(a: f32, f: impl FnOnce() -> R) -> R {
+    let outer = FADE.replace(FADE.get() * a.clamp(0.0, 1.0));
+    let r = f();
+    FADE.set(outer);
+    r
 }
 
 /// The colours a theme is made of; every other token is derived from them.
@@ -225,6 +252,11 @@ impl Tokens {
             },
             floating: popover,
             map_bg: mix(b.background, b.text, 0.04),
+            backdrop: mix(
+                mix(b.background, b.text, 0.04),
+                b.accent,
+                if b.dark { 0.16 } else { 0.14 },
+            ),
             scrim: Color::from_rgba(0.0, 0.0, 0.0, if b.dark { 0.55 } else { 0.28 }),
             shadow: Color::from_rgba(0.0, 0.0, 0.0, if b.dark { 0.5 } else { 0.14 }),
             ink: if b.dark { Color::WHITE } else { Color::BLACK },
@@ -232,6 +264,37 @@ impl Tokens {
     }
 
     /// The four colours this palette shows in a theme preview and starts an editor from.
+    /// Every colour at `a` of its opacity.
+    fn faded(self, a: f32) -> Tokens {
+        let f = |c: Color| alpha(c, a);
+        Tokens {
+            dark: self.dark,
+            background: f(self.background),
+            card: f(self.card),
+            popover: f(self.popover),
+            foreground: f(self.foreground),
+            muted: f(self.muted),
+            subtle: f(self.subtle),
+            primary: f(self.primary),
+            primary_hover: f(self.primary_hover),
+            on_primary: f(self.on_primary),
+            link: f(self.link),
+            destructive: f(self.destructive),
+            mention: f(self.mention),
+            border: f(self.border),
+            input: f(self.input),
+            hover: f(self.hover),
+            selected: f(self.selected),
+            field: f(self.field),
+            floating: f(self.floating),
+            map_bg: f(self.map_bg),
+            backdrop: f(self.backdrop),
+            scrim: f(self.scrim),
+            shadow: f(self.shadow),
+            ink: f(self.ink),
+        }
+    }
+
     pub fn base(&self) -> Base {
         Base {
             dark: self.dark,
@@ -258,6 +321,11 @@ pub const ZONE_FILL: Color = color!(0xece8e1);
 pub const ZONE_EDGE: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.16);
 pub const ROOM_LABEL_BG: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.62);
 pub const INK: Color = color!(0x18181b);
+/// What lights up under the cursor on the Floor (furniture, Doors): the official app's white,
+/// laid over at a fraction.
+pub const MAP_HOVER: Color = Color::WHITE;
+/// The fog over what you cannot hear (the official app's black, at `FOG_ALPHA`).
+pub const MAP_FOG: Color = Color::BLACK;
 
 // ----- Geometry -----
 
@@ -376,6 +444,20 @@ pub fn hairline(_: &Theme) -> container::Style {
 pub fn map_bg(_: &Theme) -> container::Style {
     container::Style {
         background: Some(t().map_bg.into()),
+        ..container::Style::default()
+    }
+}
+
+/// Around the Floor when no picture is chosen: a soft glow of the theme's accent from the top
+/// left fading into the map's background.
+pub fn map_backdrop(_: &Theme) -> container::Style {
+    let tk = t();
+    let gradient = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI * 0.75))
+        .add_stop(0.0, tk.backdrop)
+        .add_stop(0.65, tk.map_bg)
+        .add_stop(1.0, mix(tk.map_bg, tk.backdrop, 0.35));
+    container::Style {
+        background: Some(Background::Gradient(gradient.into())),
         ..container::Style::default()
     }
 }
@@ -506,6 +588,24 @@ pub fn primary(_: &Theme, status: button::Status) -> button::Style {
         button::Status::Hovered => base(Some(tk.primary_hover), tk.on_primary, Some(hi), RADIUS),
         button::Status::Pressed => base(Some(alpha(tk.primary, 0.85)), tk.on_primary, None, RADIUS),
         button::Status::Active => base(Some(tk.primary), tk.on_primary, Some(hi), RADIUS),
+    }
+}
+
+/// A filled button for what cannot be undone (deleting): the theme's destructive colour.
+pub fn danger(_: &Theme, status: button::Status) -> button::Style {
+    let tk = t();
+    let hi = Color::from_rgba(1.0, 1.0, 1.0, 0.12);
+    let white = Color::WHITE;
+    match status {
+        button::Status::Disabled => base(
+            Some(alpha(tk.destructive, 0.4)),
+            alpha(white, 0.7),
+            None,
+            RADIUS,
+        ),
+        button::Status::Hovered => base(Some(alpha(tk.destructive, 0.9)), white, Some(hi), RADIUS),
+        button::Status::Pressed => base(Some(alpha(tk.destructive, 0.8)), white, None, RADIUS),
+        button::Status::Active => base(Some(tk.destructive), white, Some(hi), RADIUS),
     }
 }
 
@@ -697,6 +797,27 @@ pub fn bare_input(_: &Theme, _: text_input::Status) -> text_input::Style {
     }
 }
 
+/// A text editor that looks as [`input`] does.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn editor(_: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let tk = t();
+    let focused = matches!(status, text_editor::Status::Focused { .. });
+    text_editor::Style {
+        background: Background::Color(tk.field),
+        border: border(
+            if focused {
+                alpha(tk.primary, 0.7)
+            } else {
+                tk.input
+            },
+            RADIUS,
+        ),
+        placeholder: tk.subtle,
+        value: tk.foreground,
+        selection: alpha(tk.primary, 0.3),
+    }
+}
+
 /// The composer's editor: no box of its own, the card around it is the field.
 pub fn bare_editor(_: &Theme, _: text_editor::Status) -> text_editor::Style {
     let tk = t();
@@ -739,6 +860,19 @@ pub fn toggle(_: &Theme, status: toggler::Status) -> toggler::Style {
     }
 }
 
+/// A switch's track and knob, `on` and `hover` being how far (0 → 1) each has gone.
+pub fn switch(on: f32, hover: f32, enabled: bool) -> (Color, Color) {
+    let tk = t();
+    let off = mix(tint(0.14), tint(0.2), hover);
+    let lit = mix(tk.primary, tk.primary_hover, hover);
+    let track = mix(off, lit, on);
+    if enabled {
+        (track, Color::WHITE)
+    } else {
+        (alpha(track, 0.5), alpha(Color::WHITE, 0.7))
+    }
+}
+
 /// Thin overlay scrollbars like T3 Code's.
 pub fn scrollbar(_: &Theme, status: scrollable::Status) -> scrollable::Style {
     let tk = t();
@@ -773,6 +907,31 @@ pub fn scrollbar(_: &Theme, status: scrollable::Status) -> scrollable::Style {
 
 pub fn icon_color(c: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_, _| svg::Style { color: Some(c) }
+}
+
+// ----- Status banner -----
+
+/// The official app's Away and Focusing colours (`--color-secondary-tangerine` and
+/// `-lavender`), behind its "You've been away since …" bar.
+pub const AWAY: Color = color!(0xdc8250);
+pub const FOCUSING: Color = color!(0xc37fed);
+
+/// The bar across the top while you are away (dark text) or focusing (white text).
+pub fn status_banner(away: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(if away { AWAY } else { FOCUSING }.into()),
+        text_color: Some(if away { INK } else { Color::WHITE }),
+        ..container::Style::default()
+    }
+}
+
+/// The bar's "Return to available": the official secondary button, white on the colour.
+pub fn banner_button(_: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered | button::Status::Pressed => Color::WHITE,
+        _ => alpha(Color::WHITE, 0.9),
+    };
+    base(Some(bg), INK, None, RADIUS)
 }
 
 #[cfg(test)]

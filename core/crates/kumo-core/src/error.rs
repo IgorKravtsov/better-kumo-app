@@ -34,16 +34,44 @@ impl From<reqwest::Error> for CoreError {
     }
 }
 
+impl From<firebase_auth_client::Error> for CoreError {
+    fn from(e: firebase_auth_client::Error) -> Self {
+        use firebase_auth_client::Error as E;
+        match e {
+            E::Api { code } => CoreError::Auth { code },
+            E::NotSignedIn => CoreError::NotSignedIn,
+            E::Network(m) => CoreError::Network(m),
+            E::Decode(m) => CoreError::Decode(m),
+            E::Storage(m) => CoreError::Storage(m),
+        }
+    }
+}
+
 impl From<serde_json::Error> for CoreError {
     fn from(e: serde_json::Error) -> Self {
         CoreError::Decode(e.to_string())
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-impl From<tokio_tungstenite::tungstenite::Error> for CoreError {
-    fn from(e: tokio_tungstenite::tungstenite::Error) -> Self {
-        CoreError::Socket(e.to_string())
+impl From<native_web_rt::WsError> for CoreError {
+    fn from(e: native_web_rt::WsError) -> Self {
+        match e {
+            native_web_rt::WsError::Socket(m) => CoreError::Socket(m),
+            native_web_rt::WsError::Timeout => CoreError::Timeout,
+        }
+    }
+}
+
+impl From<sendbird_chat::Error> for CoreError {
+    fn from(e: sendbird_chat::Error) -> Self {
+        use sendbird_chat::Error as E;
+        match e {
+            E::Api { code, message } => CoreError::Sendbird { code, message },
+            E::Network(m) => CoreError::Network(m),
+            E::Decode(m) => CoreError::Decode(m),
+            E::Socket(m) => CoreError::Socket(m),
+            E::Timeout => CoreError::Timeout,
+        }
     }
 }
 

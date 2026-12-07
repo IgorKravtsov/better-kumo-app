@@ -7,13 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iced::futures::Stream;
-use kumo_core::auth::{Auth, AuthSession, FirebaseAuth, PasswordCredentials};
 use kumo_core::chat::{
     ChatEngine, ChatEngineDeps, ChatEvent, ChatListener, ChatStore, SendbirdTransport,
 };
-use kumo_core::http::{HttpClient, build_http_client};
+use kumo_core::http::build_http_client;
 use kumo_core::platform::MaybeSend;
 use kumo_core::space::{SpaceListener, SpaceSession, SpaceSessionParams, SpaceState, SpaceUpdate};
+use kumo_core::{Auth, AuthSession, FirebaseAuth, PasswordCredentials};
 use kumo_core::{ClientOp, KumoApi, KumoConfig, Platform};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -80,7 +80,7 @@ pub struct Backend {
     #[cfg(not(target_arch = "wasm32"))]
     rt: tokio::runtime::Runtime,
     pub config: KumoConfig,
-    pub http: HttpClient,
+    pub http: reqwest::Client,
     pub auth: Arc<Auth>,
     pub api: KumoApi,
     pub data_dir: PathBuf,
@@ -117,7 +117,7 @@ impl Backend {
         if let Ok(mut slot) = EVENTS.lock() {
             *slot = Some(rx);
         }
-        let giphy = Arc::new(kumo_core::chat::gifs::Giphy::new(http.clone()));
+        let giphy = Arc::new(kumo_core::chat::gifs::giphy(http.clone()));
         Ok(Arc::new(Self {
             #[cfg(not(target_arch = "wasm32"))]
             rt,
@@ -191,7 +191,7 @@ impl Backend {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use kumo_core::FileSessionStore;
-            use kumo_core::auth::SessionStore;
+            use kumo_core::SessionStore;
             FileSessionStore::new(FileSessionStore::default_path()).load()
         }
         // A page cannot read another program's files.
@@ -760,14 +760,15 @@ impl Backend {
                 .stock_catalog(Catalog::Furniture)
                 .await
                 .map_err(|e| e.to_string())?;
-            let zones = api
-                .stock_catalog(Catalog::Zones)
-                .await
-                .map_err(|e| e.to_string())?;
-            let walls = api
-                .stock_catalog(Catalog::Walls)
-                .await
-                .map_err(|e| e.to_string())?;
+            // Rooms and walls are for Floor managers: furniture still works without them.
+            let optional = async |c: Catalog| {
+                api.stock_catalog(c).await.unwrap_or_else(|e| {
+                    eprintln!("build: the {c:?} catalog did not load: {e}");
+                    Vec::new()
+                })
+            };
+            let zones = optional(Catalog::Zones).await;
+            let walls = optional(Catalog::Walls).await;
             Ok(crate::build::Catalogs {
                 furniture: furniture
                     .iter()
@@ -873,6 +874,9 @@ impl Backend {
         {
             if crate::demo::echo(state, &op) {
                 let _ = self.tx.send(Event::SpaceChanged);
+            }
+            for update in crate::demo::reply(state, &op) {
+                let _ = self.tx.send(Event::Space(update));
             }
             return;
         }

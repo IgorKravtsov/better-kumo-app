@@ -8,7 +8,7 @@ use iced::{Alignment, Color, Element, Length};
 use crate::app::{App, Message, Screen};
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
-use crate::ui::office::{call_hint, camera_item, dock_item, mic_item, sound_item};
+use crate::ui::office::{call_hint, camera_item, dock_item, mic_item};
 use crate::ui::widgets::{muted, tip};
 
 const W: f32 = 128.0;
@@ -86,10 +86,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut controls = row![
         camera_item(app, true),
         mic_item(app, true),
-        sound_item(m, true),
         dock_item(
             Icon::PanelRight,
-            "Open Kumo",
+            "Open window",
             t().foreground,
             Some(Message::ShowWindow),
             false,

@@ -4,8 +4,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::Auth;
 use crate::api::{ApiError, Endpoint, HttpMethod, Paginated};
-use crate::auth::Auth;
 use crate::error::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,14 +346,25 @@ impl KumoApi {
         let mut out = Vec::new();
         let mut next = None;
         loop {
-            let page: Paginated<Value> = self
+            // A page (`{items, metadata: {next}}`), or a plain list.
+            let page: Value = self
                 .get(&Endpoint::StockCatalog {
                     catalog,
                     next: next.take(),
                 })
                 .await?;
-            out.extend(page.items);
-            match page.metadata.next {
+            let (items, cursor) = match page {
+                Value::Array(items) => (items, None),
+                mut v => (
+                    match v["items"].take() {
+                        Value::Array(items) => items,
+                        _ => Vec::new(),
+                    },
+                    v["metadata"]["next"].as_str().map(String::from),
+                ),
+            };
+            out.extend(items);
+            match cursor {
                 Some(cursor) if !cursor.is_empty() && out.len() < 5000 => next = Some(cursor),
                 _ => return Ok(out),
             }

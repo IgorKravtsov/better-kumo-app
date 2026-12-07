@@ -1,9 +1,8 @@
 mod session;
 
-use anyhow::{Context, anyhow};
-use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
+use anyhow::anyhow;
+use cdp_client::Target;
+use serde_json::Value;
 
 pub use session::import_session;
 
@@ -13,25 +12,8 @@ pub fn local_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-pub fn local_ws_url(devtools_url: &str, ws_url: &str) -> String {
-    let host = devtools_url
-        .split("://")
-        .nth(1)
-        .unwrap_or(devtools_url)
-        .split('/')
-        .next()
-        .unwrap_or_default();
-    match ws_url
-        .split_once("://")
-        .and_then(|(scheme, rest)| rest.split_once('/').map(|(_, path)| (scheme, path)))
-    {
-        Some((scheme, path)) if !host.is_empty() => format!("{scheme}://{host}/{path}"),
-        _ => ws_url.to_string(),
-    }
-}
-
-fn is_desktop_app_page(target: &Value) -> bool {
-    target["type"] == "page" && target["url"].as_str().is_some_and(is_kumospace_url)
+fn is_desktop_app_page(target: &Target) -> bool {
+    target.kind == "page" && is_kumospace_url(&target.url)
 }
 
 fn is_kumospace_url(url: &str) -> bool {
@@ -45,14 +27,17 @@ fn is_kumospace_url(url: &str) -> bool {
         && (host == "kumospace.com" || host.ends_with(".kumospace.com"))
 }
 
-async fn desktop_app_targets(devtools_url: &str) -> anyhow::Result<Vec<Value>> {
+async fn desktop_app_targets(devtools_url: &str) -> anyhow::Result<Vec<Target>> {
     let base = devtools_url.trim_end_matches('/');
-    let targets: Vec<Value> = reqwest::get(format!("{base}/json/list"))
+    let targets = cdp_client::targets(&reqwest::Client::new(), base)
         .await
-        .with_context(|| format!("Kumospace desktop is not reachable at {base}"))?
-        .json()
-        .await
-        .with_context(|| format!("Kumospace desktop at {base} sent an unreadable page list"))?;
+        .map_err(|e| match e {
+            cdp_client::Error::Http(e) if e.is_decode() => anyhow::Error::new(e).context(format!(
+                "Kumospace desktop at {base} sent an unreadable page list"
+            )),
+            e => anyhow::Error::new(e)
+                .context(format!("Kumospace desktop is not reachable at {base}")),
+        })?;
     Ok(targets.into_iter().filter(is_desktop_app_page).collect())
 }
 
@@ -67,27 +52,29 @@ pub async fn find_desktop_app_page_in(
     space: Option<&str>,
 ) -> anyhow::Result<String> {
     let targets = desktop_app_targets(devtools_url).await?;
-    let attachable: Vec<(&Value, &str)> = targets
+    let attachable: Vec<(&Target, &str)> = targets
         .iter()
-        .filter_map(|t| Some((t, t["webSocketDebuggerUrl"].as_str()?)))
+        .filter_map(|t| Some((t, t.web_socket_debugger_url.as_deref()?)))
         .collect();
-    let in_space = |(t, _): &&(&Value, &str)| {
-        space
-            .is_some_and(|space| t["url"].as_str().and_then(space_in_url).as_deref() == Some(space))
+    let in_space = |(t, _): &&(&Target, &str)| {
+        space.is_some_and(|space| space_in_url(&t.url).as_deref() == Some(space))
     };
     let (_, ws_url) = attachable
         .iter()
         .find(in_space)
         .or_else(|| attachable.first())
         .ok_or_else(|| anyhow!("Kumospace desktop has no kumospace.com page open yet"))?;
-    Ok(local_ws_url(devtools_url.trim_end_matches('/'), ws_url))
+    Ok(cdp_client::local_ws_url(
+        devtools_url.trim_end_matches('/'),
+        ws_url,
+    ))
 }
 
 /// Non-space routes also yield candidates, so callers must check each is a real space.
 pub async fn desktop_app_spaces(devtools_url: &str) -> anyhow::Result<Vec<String>> {
     let mut spaces: Vec<String> = Vec::new();
     for target in desktop_app_targets(devtools_url).await? {
-        if let Some(space) = target["url"].as_str().and_then(space_in_url)
+        if let Some(space) = space_in_url(&target.url)
             && !spaces.contains(&space)
         {
             spaces.push(space);
@@ -106,31 +93,17 @@ pub async fn desktop_app_page_open(devtools_url: &str) -> bool {
     find_desktop_app_page(devtools_url).await.is_ok()
 }
 
+/// Runs `expression` on the page at `ws_url` and returns its value.
 pub async fn evaluate(ws_url: &str, expression: &str) -> anyhow::Result<Value> {
-    let (mut socket, _) = tokio_tungstenite::connect_async(ws_url).await?;
-    let request = json!({
-        "id": 1,
-        "method": "Runtime.evaluate",
-        "params": { "expression": expression, "returnByValue": true },
-    });
-    socket.send(Message::text(request.to_string())).await?;
-    let value = loop {
-        let msg = socket
-            .next()
-            .await
-            .ok_or_else(|| anyhow!("DevTools closed"))??;
-        let Message::Text(text) = msg else { continue };
-        let reply: Value = serde_json::from_str(text.as_str())?;
-        if reply["id"] == 1 {
-            break reply["result"]["result"]["value"].clone();
-        }
-    };
-    let _ = socket.close(None).await;
-    Ok(value)
+    Ok(cdp_client::evaluate(ws_url, expression).await?)
 }
 
 #[cfg(test)]
 mod tests {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::Message;
+
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -284,24 +257,6 @@ mod tests {
         assert_eq!(
             evaluate(&ws_url, "1").await.unwrap(),
             json!({ "answer": 42 })
-        );
-    }
-
-    #[test]
-    fn ws_url_follows_devtools_host() {
-        assert_eq!(
-            local_ws_url(
-                "http://192.168.65.254:9333",
-                "ws://127.0.0.1:9222/devtools/page/AB"
-            ),
-            "ws://192.168.65.254:9333/devtools/page/AB"
-        );
-        assert_eq!(
-            local_ws_url(
-                "http://127.0.0.1:9222/",
-                "ws://127.0.0.1:9222/devtools/page/AB"
-            ),
-            "ws://127.0.0.1:9222/devtools/page/AB"
         );
     }
 

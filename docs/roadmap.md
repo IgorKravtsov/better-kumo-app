@@ -248,8 +248,9 @@ milestone is usable on its own.
 
 ## D3. Calls (own Daily client)
 
-- [x] `kumo-daily`: Daily signalling (from daily-js 0.92.2), a port of its mediasoup-client and WebRTC through
-      LiveKit's `libwebrtc` (feature `media`) behind `kumo-core::call::MediaPort`. Verified offline only.
+- [x] Own Daily client (`daily-sfu`): Daily signalling (from daily-js 0.92.2), a port of its mediasoup-client
+      (`mediasoup-client-port`) and WebRTC through LiveKit's `libwebrtc` (`webrtc-engine-libwebrtc`), behind
+      `kumo-core::call::MediaPort` (kumo-app's `DailyMedia`). Verified offline only. Standalone crates (ADR 0005).
 - [x] Wired into Kumo (`calls` feature, on by default): the phones' call machine with `DailyMedia`, credentials from
       the office's `room` frame, behind Settings → Calls (on for new installs, as the official app is always in
       the call; installs that saved them off are turned on once, and off afterwards sticks; with calls off, Present and Record offer to join in one click).
@@ -261,7 +262,9 @@ milestone is usable on its own.
 - [x] Volume by distance outside rooms (the web client's is all or nothing: full volume in earshot, none while
       Sound is off or for a camera Broadcast's presenters); mute on room enter (`muteOnEnter`, done by the server
       with `hostMute`; Kumo turns the mic off and says which room did it).
-- [x] Video in avatars (yours and others', 160 px squares), a ring on whoever speaks.
+- [x] Video in avatars (yours and others', 160 px squares), a ring on whoever speaks: everyone we hear and
+      ourselves with the mic on, at once, from libwebrtc's audio levels (`kumo_core::call::Speech`; Daily's
+      server-side active speaker only where levels are not measured).
 - [x] A call bar: the official app's Picture-in-Picture as the dock's Pop-out (an always-on-top window with the
       call's tiles, Camera, Mic and Sound). Gallery in the dock.
 - [x] Pinned users: first in the gallery, larger, in pin order (local, as in the web client).
@@ -281,8 +284,8 @@ milestone is usable on its own.
 ## D4. Everything else
 
 - [x] Meetings and transcription (reuse `kumo-meetings`): the bundled Relay records Kumo's own call
-  (`kumo-app/src/meetings.rs` answers `window.__kumoMeet`; kumo-daily taps each remote audio track and
-  your microphone as 16 kHz mono only while recording or listening for a meeting), with Better Kumo's
+  (`kumo-app/src/meetings.rs` answers `window.__kumoMeet`; kumo-app's `calls/heard.rs` reads each remote audio track
+  through the WebRTC engine's audio tap, and your microphone, as 16 kHz mono only while recording or listening for a meeting), with Better Kumo's
   settings.
 - [x] Calendar: today's events, the current meeting on people, reminders with Go to Room / Join Meeting;
       connecting Google or Outlook stays on kumospace.com (OAuth).
@@ -310,9 +313,9 @@ milestone is usable on its own.
 - [x] kumo-app on iced's WebGL2 backend: sign-in (password, `kumospace://login` link, invite), the Floor, chat,
       notifications, sounds, settings; desktop-only parts stand in or say so. `scripts/build-kumo-web.sh`,
       `?demo` built-in demo Floor, CI job `web`, optional GitHub Pages under `/kumo/`.
-- [ ] Calls in the browser: a kumo-daily `MediaEngine` on `RTCPeerConnection` / `getUserMedia` /
-      `getDisplayMedia` (web-sys), reusing the signalling and SDP code. First kumo-daily's `Send` bounds become
-      `MaybeSend` and its signal client moves onto the platform WebSocket and timers; remote video reaches the
+- [ ] Calls in the browser: a second `webrtc-engine` implementation on `RTCPeerConnection` / `getUserMedia` /
+      `getDisplayMedia` (web-sys), reusing the signalling and SDP code. First the engine traits' `Send` bounds become
+      `MaybeSend` and the clients' signalling moves onto the platform WebSocket and timers; remote video reaches the
       tiles by drawing each `<video>` into a canvas, remote audio plays through `<audio>` elements.
 - [ ] Files: choosing a photo or file (`<input type=file>`), pasting pictures, dropping files on the page.
 - [ ] Try the Office socket from a non-kumospace.com origin with a test account (the `Origin` question).

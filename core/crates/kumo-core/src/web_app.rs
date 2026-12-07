@@ -6,8 +6,6 @@ use std::collections::HashMap;
 
 use url::Url;
 
-use crate::http::HttpClient;
-
 pub const KUMOSPACE_APP_URL: &str = "https://www.kumospace.com/app";
 const MAX_BODY_BYTES: usize = 6 * 1024 * 1024;
 /// Scripts read at most when looking for something, and their bytes together.
@@ -24,7 +22,7 @@ pub fn on_kumospace(url: &Url) -> bool {
 
 /// A Kumospace page or script as text. The answer must come from Kumospace too: a redirect
 /// elsewhere is not read.
-pub async fn get_text(http: &HttpClient, url: &Url) -> Option<String> {
+pub async fn get_text(http: &reqwest::Client, url: &Url) -> Option<String> {
     let res = http
         .get(url.as_str())
         .send()
@@ -81,7 +79,11 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 
 /// The web app's own files (`/assets/<name>-<hash>.<ext>`) for each of `names`, as its scripts
 /// name them now; names not found are left out.
-pub async fn find_assets(http: &HttpClient, names: &[&str], ext: &str) -> HashMap<String, Url> {
+pub async fn find_assets(
+    http: &reqwest::Client,
+    names: &[&str],
+    ext: &str,
+) -> HashMap<String, Url> {
     let mut found = HashMap::new();
     let Ok(page) = Url::parse(KUMOSPACE_APP_URL) else {
         return found;

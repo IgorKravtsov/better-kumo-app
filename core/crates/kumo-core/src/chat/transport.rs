@@ -6,7 +6,9 @@ use tokio::sync::mpsc;
 use super::store::DirectoryUser;
 use crate::client::{ChatConfigChannel, KumoApi};
 use crate::config::KumoConfig;
-use crate::error::Result;
+use futures_util::TryFutureExt;
+
+use crate::error::{CoreError, Result};
 use crate::sendbird::{
     ChannelListQuery, FileSend, FileUpload, MessageChangelog, MessageQuery, SbChannel, SbEvent,
     SbMessage, SendbirdRest, SendbirdSocket, SocketParams,
@@ -182,7 +184,8 @@ impl ChatLink for SendbirdLink {
     ) -> ChatCall<'a, SbMessage> {
         Box::pin(
             self.socket
-                .send_message(channel_url, text, req_id, parent_id, data),
+                .send_message(channel_url, text, req_id, parent_id, data)
+                .map_err(CoreError::from),
         )
     }
 
@@ -195,7 +198,8 @@ impl ChatLink for SendbirdLink {
     ) -> ChatCall<'a, SbMessage> {
         Box::pin(
             self.socket
-                .edit_message_with_data(channel_url, message_id, text, data),
+                .edit_message_with_data(channel_url, message_id, text, data)
+                .map_err(CoreError::from),
         )
     }
 
@@ -240,31 +244,41 @@ impl ChatLink for SendbirdLink {
     fn mark_read<'a>(&'a self, channel_url: &'a str, live: bool) -> ChatCall<'a, ()> {
         Box::pin(async move {
             if live {
-                self.socket.mark_read(channel_url).await
+                self.socket.mark_read(channel_url).await?;
             } else {
-                self.rest.mark_as_read(channel_url).await
+                self.rest.mark_as_read(channel_url).await?;
             }
+            Ok(())
         })
     }
 
     fn typing<'a>(&'a self, channel_url: &'a str, started: bool) -> ChatCall<'a, ()> {
-        Box::pin(self.socket.typing(channel_url, started))
+        Box::pin(
+            self.socket
+                .typing(channel_url, started)
+                .map_err(CoreError::from),
+        )
     }
 
     fn channels(&self) -> ChatCall<'_, Vec<SbChannel>> {
         Box::pin(async move {
-            self.rest
+            Ok(self
+                .rest
                 .all_group_channels(&ChannelListQuery {
                     include_empty: true,
                     limit: 100,
                     ..Default::default()
                 })
-                .await
+                .await?)
         })
     }
 
     fn channel<'a>(&'a self, channel_url: &'a str) -> ChatCall<'a, SbChannel> {
-        Box::pin(self.rest.group_channel(channel_url))
+        Box::pin(
+            self.rest
+                .group_channel(channel_url)
+                .map_err(CoreError::from),
+        )
     }
 
     fn messages<'a>(
@@ -272,7 +286,11 @@ impl ChatLink for SendbirdLink {
         channel_url: &'a str,
         query: &'a MessageQuery,
     ) -> ChatCall<'a, Vec<SbMessage>> {
-        Box::pin(self.rest.messages(channel_url, query))
+        Box::pin(
+            self.rest
+                .messages(channel_url, query)
+                .map_err(CoreError::from),
+        )
     }
 
     fn thread_replies<'a>(
@@ -281,7 +299,11 @@ impl ChatLink for SendbirdLink {
         parent_id: i64,
         query: &'a MessageQuery,
     ) -> ChatCall<'a, Vec<SbMessage>> {
-        Box::pin(self.rest.thread_replies(channel_url, parent_id, query))
+        Box::pin(
+            self.rest
+                .thread_replies(channel_url, parent_id, query)
+                .map_err(CoreError::from),
+        )
     }
 
     fn message_changelogs<'a>(
@@ -290,7 +312,11 @@ impl ChatLink for SendbirdLink {
         since_ts: i64,
         token: &'a str,
     ) -> ChatCall<'a, MessageChangelog> {
-        Box::pin(self.rest.message_changelogs(channel_url, since_ts, token))
+        Box::pin(
+            self.rest
+                .message_changelogs(channel_url, since_ts, token)
+                .map_err(CoreError::from),
+        )
     }
 
     fn react<'a>(
@@ -302,12 +328,13 @@ impl ChatLink for SendbirdLink {
     ) -> ChatCall<'a, ()> {
         Box::pin(async move {
             if added {
-                self.rest.add_reaction(channel_url, message_id, key).await
+                self.rest.add_reaction(channel_url, message_id, key).await?;
             } else {
                 self.rest
                     .remove_reaction(channel_url, message_id, key)
-                    .await
+                    .await?;
             }
+            Ok(())
         })
     }
 
@@ -327,7 +354,7 @@ impl ChatLink for SendbirdLink {
             {
                 return Ok(());
             }
-            self.rest.delete_message(channel_url, message_id).await
+            Ok(self.rest.delete_message(channel_url, message_id).await?)
         })
     }
 

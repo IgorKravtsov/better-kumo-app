@@ -39,14 +39,20 @@ cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app -p kumo-mcp --re
 # kumo-mcp sits next to kumo: the built-in Relay sets AI agents up with the one beside it.
 for bin in kumo kumo-mcp; do install -m 755 "$ROOT/core/target/${TARGET:+$TARGET/}release/$bin" "$APP/Contents/MacOS/$bin"; done
 cp "$ROOT/packaging/kumo/Kumo.icns" "$APP/Contents/Resources/AppIcon.icns"
+# The name people see; kumo-app's APP_NAME (core/crates/kumo-app/src/main.rs) is the same.
+NAME="Better Kumo Desktop - beta"
+mkdir -p "$APP/Contents/Resources/en.lproj"
+printf '"CFBundleName" = "%s";\n"CFBundleDisplayName" = "%s";\n' "$NAME" "$NAME" > "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Kumo</string>
-    <key>CFBundleDisplayName</key><string>Kumo</string>
+    <key>CFBundleName</key><string>$NAME</string>
+    <key>CFBundleDisplayName</key><string>$NAME</string>
+    <!-- The bundle stays Kumo.app (older Kumos update it by that name); Finder and the Dock show $NAME. -->
+    <key>LSHasLocalizedDisplayName</key><true/>
     <key>CFBundleIdentifier</key><string>com.igorkravtsov.kumo</string>
     <key>CFBundleExecutable</key><string>kumo</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -63,7 +69,9 @@ $URL_TYPES</dict>
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP"
+# Ad hoc by default. KUMO_CODESIGN_IDENTITY (e.g. an "Apple Development" identity) keeps one
+# signature across builds, so macOS remembers the microphone and camera permissions.
+codesign --force --deep --sign "${KUMO_CODESIGN_IDENTITY:--}" "$APP"
 ZIP="$DIST/Kumo-macOS-${ARCH:-$(uname -m | sed 's/x86_64/x64/')}-$VERSION-$BUILD.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"

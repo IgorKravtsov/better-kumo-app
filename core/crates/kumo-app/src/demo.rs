@@ -39,7 +39,53 @@ fn read(dir: &Path, name: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// The built-in Floor: four rooms around an open area, and a few colleagues.
+/// The built-in Floor's picture: an animated GIF made by Kumo itself ([`picture`]), so the
+/// demo shows a moving picture on the Floor without fetching one.
+pub const PICTURE_GIF: &str = "https://pictures.demo.invalid/wave.gif";
+
+/// The bytes of a picture the demo makes itself instead of fetching it.
+pub fn picture(url: &str) -> Option<Vec<u8>> {
+    (url == PICTURE_GIF && dir().is_some()).then(wave_gif)
+}
+
+/// A ball crossing a framed card and back, 16 frames of 80 ms.
+fn wave_gif() -> Vec<u8> {
+    use crate::theme;
+    const W: u32 = 160;
+    const H: u32 = 120;
+    const FRAMES: u32 = 16;
+    let rgba = |c: iced::Color| image::Rgba(c.into_rgba8());
+    let mut out = Vec::new();
+    {
+        let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+        let _ = enc.set_repeat(image::codecs::gif::Repeat::Infinite);
+        for i in 0..FRAMES {
+            let phase = i as f32 / FRAMES as f32 * std::f32::consts::TAU;
+            let (cx, cy) = (
+                W as f32 / 2.0 + phase.sin() * 48.0,
+                H as f32 / 2.0 - phase.cos().abs() * 24.0 + 12.0,
+            );
+            let img = image::RgbaImage::from_fn(W, H, |x, y| {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                if x < 6 || y < 6 || x >= W - 6 || y >= H - 6 {
+                    rgba(theme::INK)
+                } else if (fx - cx).hypot(fy - cy) <= 18.0 {
+                    rgba(theme::DARK.primary)
+                } else if y >= H - 22 && x < 6 + (W - 12) * (i + 1) / FRAMES {
+                    rgba(theme::DARK.mention)
+                } else {
+                    rgba(theme::ZONE_FILL)
+                }
+            });
+            let delay = image::Delay::from_numer_denom_ms(80, 1);
+            let _ = enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay));
+        }
+    }
+    out
+}
+
+/// The built-in Floor: four rooms around an open area, a few colleagues, and a GIF hung as a
+/// picture beside you.
 fn builtin(name: &str) -> Value {
     let room = |id: &str, name: &str, x: i32, y: i32, w: i32, h: i32, open: bool| {
         json!({"id": id, "x": x, "y": y, "width": w, "height": h, "displayName": name,
@@ -60,7 +106,7 @@ fn builtin(name: &str) -> Value {
     match name {
         "spaceConfig.json" => json!({"uid": "demo", "rooms": [{
             "id": "demo-floor", "displayName": "Demo floor", "width": 2400, "height": 1600,
-            "audioRange": 400
+            "audioRange": 400, "features": {"fog": true}
         }]}),
         "zones.json" => {
             let rooms = [
@@ -79,14 +125,18 @@ fn builtin(name: &str) -> Value {
         "usersMap.json" => {
             let mut me = person(SELF_ID, "You", 1200, 800, None, "available");
             me["self"] = json!(true);
+            let mut eve = person("eve", "Eve Moss", 1150, 1250, Some("lounge"), "available");
+            eve["drink"] = json!({"type": "pepperoniPizza", "remaining": 0.6});
+            let mut finn = person("finn", "Finn Hale", 1700, 850, None, "available");
+            finn["drink"] = json!({"type": "coffee", "remaining": 1});
             let people = [
                 me,
                 person("amy", "Amy Lee", 400, 350, Some("rose"), "available"),
                 person("bob", "Bob Stone", 520, 380, Some("rose"), "available"),
                 person("cleo", "Cleo Park", 1150, 350, Some("oak"), "focusing"),
                 person("dan", "Dan Ruiz", 1800, 400, Some("pine"), "away"),
-                person("eve", "Eve Moss", 1150, 1250, Some("lounge"), "available"),
-                person("finn", "Finn Hale", 1700, 850, None, "available"),
+                eve,
+                finn,
             ];
             Value::Object(
                 people
@@ -95,8 +145,178 @@ fn builtin(name: &str) -> Value {
                     .collect(),
             )
         }
+        // Things to click and hear, with the official app's pictures and sounds (fetched from
+        // Kumospace's public asset host like any Floor's).
+        "furniture.json" => {
+            let item = |id: &str,
+                        title: &str,
+                        x: i32,
+                        y: i32,
+                        size: (i32, i32, i32),
+                        image: &str,
+                        behavior: Value| {
+                json!({"id": id, "title": title, "x": x, "y": y, "width": size.0,
+                    "height": size.1, "imgWidth": size.2, "imgHeight": size.2, "elevation": 7,
+                    "imageUrl": format!("https://assets.kumospace.com/furniture/{image}/0.png"),
+                    "behavior": behavior})
+            };
+            let picture = json!({"id": "gif-picture", "title": "Picture", "x": 1380, "y": 700,
+                "width": 240, "height": 30, "imgWidth": 240, "imgHeight": 180, "elevation": 0,
+                "imageUrl": PICTURE_GIF,
+                "behavior": {"type": "customImage", "data": {"imageUrl": PICTURE_GIF}}});
+            let items = [
+                picture,
+                item(
+                    "coffee",
+                    "Coffee Tray",
+                    1380,
+                    720,
+                    (200, 160, 360),
+                    "fun/coffee-tray",
+                    json!({"type": "drink", "data": {"allowedDrinks": ["coffee"]}}),
+                ),
+                item(
+                    "bar",
+                    "Drink Tray",
+                    1020,
+                    720,
+                    (160, 200, 240),
+                    "decor/drink-tray-01",
+                    json!({"type": "drink", "data":
+                        {"allowedDrinks": ["beer", "margarita", "redWine", "whiskey"]}}),
+                ),
+                item(
+                    "snacks",
+                    "Snacks",
+                    1250,
+                    1150,
+                    (160, 200, 240),
+                    "decor/drink-tray-01",
+                    json!({"type": "drink", "data":
+                        {"allowedDrinks": ["pepperoniPizza", "cookieStar", "donutGlazed"]}}),
+                ),
+                item(
+                    "cat",
+                    "Cat",
+                    1200,
+                    560,
+                    (240, 160, 360),
+                    "decor/halloween-2021-cat",
+                    json!({"type": "soundEffect", "data": {"action": "playSound",
+                        "audioRange": "nearby", "url": "https://assets.kumospace.com/audio/cat.mp3"}}),
+                ),
+                item(
+                    "birds",
+                    "Bird Song",
+                    1560,
+                    900,
+                    (80, 120, 160),
+                    "decor/desk-plant-01",
+                    json!({"type": "staticMusic", "data": {"audioRange": "nearby",
+                        "randomizeStart": true,
+                        "url": "https://assets.kumospace.com/audio/ambient_05_birds.mp3"}}),
+                ),
+            ];
+            Value::Object(
+                items
+                    .into_iter()
+                    .map(|f| (f["id"].as_str().unwrap_or_default().to_string(), f))
+                    .collect(),
+            )
+        }
         _ => Value::Null,
     }
+}
+
+/// `KUMO_DEMO_TOUR=1`: the demo moves by itself, for timing the drawing (`KUMO_FRAME_TRACE`):
+/// you walk round the Floor in the server's steps, two others pace, and the zoom, Settings and
+/// the panels open and close in turn (see [`tour_steps`]).
+pub fn tour() -> bool {
+    crate::os::env("KUMO_DEMO_TOUR").is_some_and(|v| v != "0")
+}
+
+/// The server moves a walker 75 px every 100 ms (see `glide`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub const TOUR_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const TOUR_STRIDE: f32 = 75.0;
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+type Spot = (f32, f32);
+
+/// The point `distance` along the closed path through `corners`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn along(corners: &[Spot], distance: f32) -> Spot {
+    let legs: Vec<(Spot, Spot, f32)> = corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .map(|(a, b)| (*a, *b, ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()))
+        .collect();
+    let total: f32 = legs.iter().map(|l| l.2).sum();
+    if total <= 0.0 {
+        return corners.first().copied().unwrap_or_default();
+    }
+    let mut d = distance.rem_euclid(total);
+    for (a, b, len) in &legs {
+        if d <= *len {
+            let t = d / len;
+            return (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        }
+        d -= len;
+    }
+    corners[0]
+}
+
+/// Moves the walkers to where they are after `step` server steps: you round the middle of the
+/// Floor (any Floor, a dumped one too), and on the built-in one Amy and Finn to and fro.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn tour_step(state: &mut SpaceState, step: u64) {
+    let d = step as f32 * TOUR_STRIDE;
+    let (w, h) = state
+        .map
+        .current_floor()
+        .map_or((2400.0, 1600.0), |f| (f.width as f32, f.height as f32));
+    let me = state.map.self_id.clone().unwrap_or_else(|| SELF_ID.into());
+    let round = [
+        (w * 0.3, h * 0.45),
+        (w * 0.7, h * 0.45),
+        (w * 0.7, h * 0.55),
+        (w * 0.3, h * 0.55),
+    ];
+    let walks: [(&str, &[Spot], f32); 3] = [
+        (&me, &round, d),
+        ("amy", &[(300.0, 350.0), (700.0, 350.0)], d * 0.5),
+        ("finn", &[(1700.0, 850.0), (2100.0, 1300.0)], d * 0.7),
+    ];
+    for (id, corners, distance) in walks {
+        let (x, y) = along(corners, distance);
+        if let Some(a) = state.map.avatars.get_mut(id) {
+            a.x = f64::from(x.round());
+            a.y = f64::from(y.round());
+        }
+    }
+}
+
+/// What the tour does besides walking, and when (from the start): zooms that ease, Settings,
+/// the chat and the people panel opening and closing.
+pub fn tour_steps() -> Vec<(std::time::Duration, crate::app::Message)> {
+    use crate::app::Message;
+    let s = std::time::Duration::from_millis;
+    vec![
+        (s(4000), Message::ZoomBy(1.25)),
+        (s(5000), Message::ZoomBy(1.0 / 1.25)),
+        (s(6000), Message::OpenSettings),
+        (s(7000), Message::CloseSettings),
+        (s(8000), Message::ToggleChat),
+        (s(9000), Message::ToggleChat),
+        (s(10000), Message::TogglePeople),
+        (s(11000), Message::TogglePeople),
+        (s(12000), Message::ZoomBy(1.0 / 1.25)),
+        (s(13000), Message::ZoomBy(1.25)),
+        // Again: what only the first opening costs.
+        (s(14000), Message::OpenSettings),
+        (s(15000), Message::CloseSettings),
+    ]
 }
 
 fn op(name: &str, data: Value) -> Option<ServerOp> {
@@ -238,6 +458,7 @@ fn account_extras(state: &mut SpaceState) {
             name: "Jordan Visitor".into(),
             avatar_url: String::new(),
             availability: "available".into(),
+            availability_since: None,
             idle: false,
             zone_id: None,
             floor_id: None,
@@ -269,6 +490,32 @@ pub fn calendar_events() -> Vec<Value> {
     ]
 }
 
+/// What one sip or bite takes: the web client draws food in six stages (`round((1 −
+/// remaining) · 5)`), so presumably the server takes a fifth.
+const SIP_SIZE: f32 = 0.2;
+
+/// What the server sends back to the demo's user besides the office: a clicked sound effect
+/// plays (`playSound` with its link).
+pub fn reply(state: &SpaceState, op: &ClientOp) -> Vec<kumo_core::space::SpaceUpdate> {
+    let ClientOp::InteractFurniture(r) = op else {
+        return Vec::new();
+    };
+    let Some(f) = state
+        .map
+        .furniture_by_id(&r.furniture_id)
+        .filter(|f| f.behavior == "soundEffect")
+    else {
+        return Vec::new();
+    };
+    match f.data["url"].as_str() {
+        Some(url) => vec![kumo_core::space::SpaceUpdate::Sound {
+            data: json!({"notificationType": "other", "url": url}),
+            sender_name: None,
+        }],
+        None => Vec::new(),
+    }
+}
+
 /// Plays the server's part for what the user does on the demo Floor: Doors open and close,
 /// hands go up, follows start and stop, and walking jumps to the spot. Returns whether the
 /// office changed.
@@ -290,11 +537,52 @@ pub fn echo(state: &mut SpaceState, op: &ClientOp) -> bool {
             }
             true
         }
+        ClientOp::SetUserStatus(change) => {
+            let availability = change.availability.as_str().to_string();
+            if let Some(a) = state.map.avatars.get_mut(&me) {
+                a.availability = availability.clone();
+            }
+            match state.people.values_mut().find(|p| p.is_self) {
+                Some(p) => {
+                    if p.availability != availability {
+                        p.availability_since = Some(kumo_core::platform::now_ms() as i64);
+                    }
+                    p.availability = availability;
+                    p.status_message = change.message.clone();
+                    true
+                }
+                None => false,
+            }
+        }
         ClientOp::SetHandRaised { is_hand_raised } => state
             .map
             .avatars
             .get_mut(&me)
             .map(|a| a.hand_raised = *is_hand_raised)
+            .is_some(),
+        ClientOp::FillDrink { drink_type } => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| {
+                a.drink = Some(kumo_core::space::Drink {
+                    kind: drink_type.clone(),
+                    remaining: 1.0,
+                })
+            })
+            .is_some(),
+        ClientOp::ConsumeItem => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .and_then(|a| {
+                let left = a.drink.as_ref()?.remaining - SIP_SIZE;
+                match &mut a.drink {
+                    Some(d) if left > 0.01 => d.remaining = left,
+                    _ => a.drink = None,
+                }
+                Some(())
+            })
             .is_some(),
         ClientOp::DeafenSelf { is_deafened } => state
             .map
@@ -444,7 +732,7 @@ pub fn channels() -> Vec<ChannelRow> {
         last_sender_name: String::new(),
         members,
     };
-    let now = kumo_core::http::now_ms() as i64;
+    let now = kumo_core::platform::now_ms() as i64;
     vec![
         ch(
             "demo-general",
@@ -511,13 +799,54 @@ pub fn channels() -> Vec<ChannelRow> {
             0,
             0,
             now - 90_000_000,
-            vec![me, member("c", "Sam Okafor")],
+            vec![me.clone(), member("c", "Sam Okafor")],
+        ),
+        // With people on the Floor, so the sidebar's direct messages have someone online.
+        ch(
+            "demo-cleo",
+            "user",
+            "Cleo Park",
+            2,
+            0,
+            now - 600_000,
+            vec![me.clone(), member("cleo", "Cleo Park")],
+        ),
+        ch(
+            "demo-dan",
+            "user",
+            "Dan Ruiz",
+            0,
+            0,
+            now - 5_400_000,
+            vec![me.clone(), member("dan", "Dan Ruiz")],
+        ),
+        ch(
+            "demo-amy-sam",
+            "group_dms",
+            "Amy Lee, Sam Okafor",
+            0,
+            0,
+            now - 10_800_000,
+            vec![
+                me.clone(),
+                member("amy", "Amy Lee"),
+                member("c", "Sam Okafor"),
+            ],
+        ),
+        ch(
+            "demo-self",
+            "user",
+            "You (you)",
+            0,
+            0,
+            now - 172_800_000,
+            vec![me],
         ),
     ]
 }
 
 pub fn messages(url: &str) -> Vec<MessageRow> {
-    let now = kumo_core::http::now_ms() as i64;
+    let now = kumo_core::platform::now_ms() as i64;
     let msg = |id: i64,
                ago_min: i64,
                sender: &str,
@@ -601,6 +930,21 @@ pub fn messages(url: &str) -> Vec<MessageRow> {
             vec![],
             0,
         ),
+        // Files: a photo Kumo cannot load (shown as the file), and a file of another kind.
+        MessageRow {
+            file_url: "https://example.invalid/IMG_2041.heic".into(),
+            file_name: "IMG_2041.heic".into(),
+            file_type: "image/heic".into(),
+            kind: "file".into(),
+            ..msg(7, 2, "a", "Avery Quinn", "", vec![], 0)
+        },
+        MessageRow {
+            file_url: "https://example.invalid/floor-plan.zip".into(),
+            file_name: "floor-plan.zip".into(),
+            file_type: "application/zip".into(),
+            kind: "file".into(),
+            ..msg(8, 1, SELF_ID, "You", "", vec![], 0)
+        },
     ]
 }
 
@@ -620,7 +964,7 @@ pub fn incoming() -> Vec<crate::backend::Event> {
             category: channel.map_or(kumo_core::chat::ChannelCategory::Direct, |c| c.category()),
             message_id: id,
             parent_id: None,
-            created_at: kumo_core::http::now_ms() as i64,
+            created_at: kumo_core::platform::now_ms() as i64,
             sender_id: sender.into(),
             sender_name: name.into(),
             text: text.into(),
@@ -721,6 +1065,25 @@ pub fn recordings() -> Vec<kumo_core::recording::Recording> {
 /// stamp on it (`KUMO_DEMO_SHOW=gallery,present`).
 pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::CallView) {
     use kumo_core::space::pointer::{CursorPosition, CursorUpdate, Stamp};
+    // Nobody in earshot: the first other person on the Floor joins the made-up call.
+    if !call.tiles.iter().any(|t| !t.is_local)
+        && let Some(a) = main.office.map.avatars_here().find(|a| !a.is_self)
+    {
+        call.phase = kumo_core::call::CallPhase::Joined;
+        call.tiles.push(kumo_core::call::CallTile {
+            key: a.id.clone(),
+            participant_id: Some(a.id.clone()),
+            name: a.name.clone(),
+            avatar: a.avatar_url.clone(),
+            presence: kumo_core::desktop::Presence::Offline,
+            is_local: false,
+            in_call: true,
+            mic_on: true,
+            has_camera: false,
+            has_screen: false,
+            speaking: false,
+        });
+    }
     let Some(tile) = call.tiles.iter_mut().find(|t| !t.is_local) else {
         return;
     };
@@ -742,12 +1105,19 @@ pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::Cal
         }
     }
     let now = web_time::Instant::now();
-    let others: Vec<(String, String)> = call
+    let mut others: Vec<(String, String)> = call
         .tiles
         .iter()
         .filter(|t| !t.is_local && t.key != presenter)
         .map(|t| (t.key.clone(), t.name.clone()))
         .collect();
+    // Nobody else watching: two made-up viewers, one drawing and one stamping.
+    if others.is_empty() {
+        others = vec![
+            ("demo-viewer-1".into(), "Dana Viewer".into()),
+            ("demo-viewer-2".into(), "Lee Viewer".into()),
+        ];
+    }
     let mut updates = Vec::new();
     for (i, (key, name)) in others.iter().take(2).enumerate() {
         let at = |x: f64, y: f64, drawing: bool, emoji: Option<&str>| CursorPosition {
@@ -793,7 +1163,7 @@ pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::Cal
     );
     main.present.viewing = Some(crate::present::Viewing {
         presenter,
-        frame: Some((iced::widget::image::Handle::from_rgba(w, h, px), w, h)),
+        frame: Some(crate::ui::screen_texture::ScreenFrame::new(w, h, px)),
         pointer_on: true,
         drawing: false,
         hover: Some((0.42, 0.5)),
@@ -806,12 +1176,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_tour_walks_round_its_path() {
+        let path = [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)];
+        assert_eq!(along(&path, 0.0), (0.0, 0.0));
+        assert_eq!(along(&path, 50.0), (50.0, 0.0));
+        assert_eq!(along(&path, 125.0), (100.0, 25.0));
+        assert_eq!(along(&path, 300.0), (0.0, 0.0));
+        let mut state = load(Path::new(BUILTIN));
+        tour_step(&mut state, 1);
+        let me = state.map.avatars.get(SELF_ID).expect("you");
+        assert_eq!((me.x, me.y), (795.0, 720.0));
+    }
+
+    #[test]
     fn the_builtin_floor_needs_no_files() {
         let state = load(Path::new(BUILTIN));
         assert_eq!(state.map.floors.len(), 1);
         assert_eq!(state.map.zones.len(), 4);
         assert_eq!(state.map.avatars.len(), 7);
         assert!(state.map.avatars.contains_key(SELF_ID));
+        assert_eq!(state.map.furniture.len(), 6);
+        assert!(state.map.avatars["finn"].drink.is_some());
+
+        let picture = state.map.furniture_by_id("gif-picture").unwrap();
+        assert_eq!(
+            crate::ui::map::gif_sources(picture).collect::<Vec<_>>(),
+            [PICTURE_GIF]
+        );
+    }
+
+    #[test]
+    fn the_builtin_picture_is_an_animated_gif() {
+        let shape = crate::images::Shape::Picture { w: 120, h: 90 };
+        let l = crate::images::prepare(&wave_gif(), shape).unwrap();
+        assert!(l.is_animated());
+        assert_eq!(l.size(), (120, 90));
+    }
+
+    #[test]
+    fn trays_fill_sips_empty_and_the_cat_meows() {
+        let mut s = load(Path::new(BUILTIN));
+        let drink = |s: &SpaceState| s.map.me().unwrap().drink.clone();
+        assert!(echo(
+            &mut s,
+            &ClientOp::FillDrink {
+                drink_type: "coffee".into()
+            }
+        ));
+        assert_eq!(drink(&s).unwrap().remaining, 1.0);
+        for _ in 0..4 {
+            assert!(echo(&mut s, &ClientOp::ConsumeItem));
+        }
+        assert!((drink(&s).unwrap().remaining - 0.2).abs() < 1e-4);
+        assert!(echo(&mut s, &ClientOp::ConsumeItem));
+        assert_eq!(drink(&s), None, "the last sip empties it");
+        assert!(!echo(&mut s, &ClientOp::ConsumeItem), "nothing in hand");
+
+        let click = |id: &str| {
+            ClientOp::InteractFurniture(kumo_core::ws::FurnitureRef {
+                furniture_id: id.into(),
+                room_id: "demo-floor".into(),
+            })
+        };
+        let meow = reply(&s, &click("cat"));
+        let [kumo_core::space::SpaceUpdate::Sound { data, .. }] = meow.as_slice() else {
+            panic!("{meow:?}")
+        };
+        assert!(matches!(
+            crate::sound::server_sound(data),
+            crate::sound::ServerSound::Effect { url, .. } if url.ends_with("/cat.mp3")
+        ));
+        assert!(reply(&s, &click("coffee")).is_empty());
     }
 
     #[test]

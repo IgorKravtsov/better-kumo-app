@@ -191,6 +191,13 @@ sent. Kumo implements each rule below; the ops' JSON is pinned by `kumo-core`'s 
   are subscribed to plays at full volume.
 - **Sound off** (`deafenSelf`): no call audio and no notification sounds (`playSound` and the alert sounds check
   `soundEnabled`). The avatar's first status badge is sound-off.
+- **Avatar badges** (`SharedSettingsModal-BefivC9k.js` and its CSS, read 2026-12-02): one 56 px circle (2 px white
+  border, `0 2px 4px` shadow at 30 %, `top: -20px; right: -20px` on the 160 px avatar) with a 32 px icon, the first
+  that applies: disconnected (grey `#adaba5`, `Warning`, behind a feature gate), sound off (`#c37fed` purple,
+  `Deafen` = headphones), away (`#dc8250`, `Coffee`), presenting a Broadcast (white, blue icon), sharing a screen in
+  view, hand raised (`#e1e51b`, black `HandUp`). Focusing has no badge of its own; it turns the sound off, so focusing
+  people wear the purple headphones (the status menu's Focusing icon is `Deafen` too). A muted microphone is no badge:
+  it is a 24 px `#e25e58` circle with a white `MicOffFilled` after the name on the plate, while in the call.
 - **Mute on entering a Room**: a Zone's `muteOnEnter` ("Mute users automatically when entering Room", Zone settings;
   on by default in the form). The web client has no code that acts on it, so the server mutes whoever enters,
   presumably with `hostMute` **(inferred)**.
@@ -303,15 +310,15 @@ Broadcast type (`camera`, `screen`), for the first Broadcast of that type (`f_`)
   ends it. Broadcasting from Present starts the camera Broadcast with the microphone and camera (360×360) and, when
   you share your screen, a `screen` Broadcast on the other client whose tracks are `createCustomVideoTrack` /
   `createCustomAudioTrack` over Daily's screen-share tracks (a video file uses its `captureStream()`): to viewers it
-  is just another channel. Kumo does not present (the seam: `kumo_agora` would need `set_client_role` and
+  is just another channel. Kumo does not present (the seam: `agora-audience` would need `set_client_role` and
   `publish`, the SDK's `publish {state: "offer", ortc, mode, extend, twcc, rtx}`).
 
-Kumo watches them natively with its own client (`kumo-agora`, ADR 0003), whose protocol follows.
+Kumo watches them natively with its own client (`core/libs/agora-audience`, ADR 0003, 0005), whose protocol follows.
 
 ### Agora audience protocol (read 2026-12-02 from AgoraRTC 4.19.2; nothing sent)
 
 Derived from the SDK (`agora-rtc-sdk-ng@4.19.2`, `AgoraRTC_N-production.js` and its ESM build, the same code as in
-`SpacePage`). **Verified** below means read in the SDK's code and reproduced by `kumo-agora`'s offline tests (a fake
+`SpacePage`). **Verified** below means read in the SDK's code and reproduced by `agora-audience`'s offline tests (a fake
 access point and gateway, and libwebrtc accepting every description); **nothing has been checked against Agora's
 servers**: no request went to Agora. **Inferred** marks what the code leaves open.
 
@@ -430,23 +437,110 @@ the Floor fresh `furniture` / `zones` frames. `{floor}` is the Floor id (`roomCo
 | Delete a room | `DELETE …/zones/{id}`, with `?deleteFurniture=true` to take its furniture too |
 | Wall or Door | `PUT …/zones/{zone}/walls/{segment} {stockWallId}` puts a catalog wall or Door on one wall segment |
 
-Who may edit: the web client's `df(space, floor, zone, censusSelf)` allows owners, admins and Floor managers anywhere,
-and members in rooms that list them in `editorIds`. **Kumo offers build mode to owners, admins and Floor managers.**
+Who may edit (`hooks-f_NwUCxq.js`, read 2026-12-05): the map's chair button "Customize Floor layout" (key E) is
+enabled for members and above (guests see it disabled: "This feature is only available to Members of this Space").
+For one area (`Lr`): Floor managers and above anywhere; a member in a room whose `editorIds` (only those still in the
+space's `userRoles` and not banned) list them; in a room with no such editors, or the common area, unless the Floor's
+`disableMemberEditing` ("Restrict Floor editing") is on. For a piece of furniture's footprint (`Rr`/`zr`, `width ×
+height` around `x, y`): a room counts when the footprint lies across nearly its width (more than `width − 100`) with
+its top inside the room and its bottom less than 240 below it; the footprint is allowed when it reaches the common
+area and that is editable, or when one of its rooms is. **Kumo follows these rules; rooms, walls and sound settings
+stay with Floor managers and above.**
 
-**Furniture apps.** A click on furniture runs its `behavior.type`'s handler. For every type but `none`,
-`customImage` and `pictureFrame` the client sends `interactFurniture {furnitureId, roomId: <Floor>}`; the server does
-`soundEffect` and `drink` itself (sound for the people near it, a drink in your hand) and answers `error
-NOT_IN_FURNITURE_RANGE` when you are too far away. `link` opens `behavior.data.url`; `customImage` / `pictureFrame` open
-`data.href` when there is one; `customText` and `stickyNote` hold `data.text`; `kiosk` (`data.tutorial`) is shown to
-hosts only; games and players (chess, Tetris, whiteboards, YouTube, …) are embedded pages. A window's "Share Nearby"
-sends `pushApp {furnitureId, roomId}`; the people near you get `openApp {furnitureId}` and their client opens that
-furniture's window. **Kumo:** links open in the browser, pictures, texts, notes and kiosks in a card, sound effects
-and drinks go to the server, embedded games are not built in (their link opens when they have one).
+**Furniture apps.** A click on furniture runs its `behavior.type`'s handler (corrected 2026-12-02 from the same
+bundle: the Phaser furniture class sends `interactFurniture {furnitureId, roomId: <Floor>}` on a click only for the
+types the activity line names, `eh`: `chess`, `crossword`, `horsepaste` (Codenames), `jstris`; a `soundEffect`'s own
+handler sends it as its whole action. The `Jm` set (`none`, `customImage`, `pictureFrame`) only decides which catalog
+items get the "Action" icon). The server plays a sound effect to the people near it (see below) and answers `error
+NOT_IN_FURNITURE_RANGE` when you are too far away. Trays (`drink`) send `fillDrink` instead (below). `link` opens
+`behavior.data.url`; `customImage` / `pictureFrame` open `data.href` when there is one; `customText` and `stickyNote`
+hold `data.text`; `kiosk` (`data.tutorial`) is shown to hosts only; `staticMusic` plays by itself (below) and takes no
+clicks; games and players (chess, Tetris, whiteboards, YouTube, …) are embedded pages. A window's "Share Nearby" sends
+`pushApp {furnitureId, roomId}`; the people near you get `openApp {furnitureId}` and their client opens that
+furniture's window. **Kumo:** links open in the browser, pictures, texts, notes and kiosks in a card, sound effects go
+to the server, trays fill your hand, music plays near it, embedded games are not built in (their link opens when they
+have one).
+
+### Furniture sounds, drinks and music (web client, read 2026-12-02)
+
+Read from `SpacePage-BqaQev5S.js`, `WebSocketProvider-BEBMJbmZ.js` and `SharedSettingsModal-BefivC9k.js` (dumped
+read-only from the desktop app over DevTools), plus the CSS rules and the current Floor's furniture read from the
+page; nothing was clicked or sent.
+
+- **Sound effects** (`soundEffect`, e.g. Cat `{url: …/audio/cat.mp3, audioRange: "nearby", action: "playSound"}`,
+  Applause, Turkey; `action` may also be `showConfetti` or `none`). The click sends `interactFurniture`; the server
+  sends `playSound` to the people in range **(inferred: the web client has no other code that plays `data.url`; Kumo's
+  demo sends `{notificationType: "other", url}`)**.
+- **`playSound`** (`{notificationType, url?, id?, overrideMute?}`): played if that kind is wanted (`playSoundWhen…`
+  settings: `doorKnock`, `nudge`, `doorOpen`/`doorClose`, `emoji`; any other kind always). A nudge, knock or Door
+  plays the client's own file; every other kind plays `url`. The player (`aF`): nothing while your `soundEnabled` is
+  false unless `overrideMute`; nothing while a sound with the same `id` still plays; else Howler at volume **0.2**,
+  once. No range or fall-off in the client: who hears it is the server's choice.
+- **Trays** (`drink`, `data.allowedDrinks`, e.g. `["coffee"]`, `["beer","margarita","redWine","whiskey"]`, `["boba"]`).
+  A click picks at random one of `allowedDrinks` other than the one in your hand and sends `fillDrink {drinkType}`
+  (no `interactFurniture`). The client itself plays `…/audio/drink-pour-02.mp3` (`champagne.mp3` for champagne;
+  nothing for food) through the same player, with the furniture's id. Known types: drinks `beer, boba, champagne,
+  coffee, cola, juice, margarita, redWine, water, whiskey`; food `cookieMitten, cookieStar, cookieTree, cupcakeBlue,
+  cupcakeGreen, cupcakePink, cupcakeRed, donutBlue, donutChocolate, donutGlazed, donutStrawberry, hawaiianPizza,
+  pepperoniPizza, plainPizza, supremePizza, veggiePizza`.
+- **The drink in hand**: the entity's `drink` is `{type, remaining}` (`remaining` 1 → 0) or `null`. The avatar draws it
+  at its bottom left (`position: absolute; left: -5px; bottom: 18px; transform: translate(-25%)` on the 160 px
+  avatar): drinks as inline SVG glasses whose liquid is clipped to `remaining` of their height; food as one of six
+  PNG stages (`/assets/01-….png` … `06-….png`, stage `round((1 − remaining) · 5)`). There is no other animation.
+  Your own drink is clickable (`cursor: pointer`): each click sends `consumeItem` (no data). The server lowers
+  `remaining` and clears `drink` at the end **(inferred: the step is presumably 0.2, from the six food stages)**.
+- **Music** (`staticMusic`, `data: {url, audioRange: "nearby"|"room", randomizeStart?, genre?}`): every such item on
+  the Floor is mounted and plays by itself. The volume (`zZ`) is 1 for `"room"`, and for `"nearby"` 1 while you are
+  near it (`kh`: in the same room as it; or both in the common area and within **560 px** of its footprint,
+  `max(|dx| − w/2, 0)`, `max(|dy| − h/2, 0)`); otherwise 0, and 0 while `soundEnabled` is false. Without an
+  `audioRange` it stays silent. At volume > 0 a Howl starts (`loop: true`, at a random point when `randomizeStart`)
+  at `volumeModifier · 1`: 0.2, or the track's own in the `genre` lists (`piano`, `dance`, `stereo`, e.g.
+  `moonlight1.mp3` 0.5, `music_01_sanctuary.mp3` 0.4); at 0 it is stopped and unloaded. So it cuts in and out at the
+  edge of the range, with no fall-off. The `stereo` list has ambient tracks (`ambient_01_thunder.mp3` …
+  `ambient_05_birds.mp3`, `wind_wheat_field.mp3`). No campfire file is in the bundle: a campfire is presumably
+  `staticMusic` furniture whose `url` comes from its catalog item **(inferred; none was on the Floor read)**. The web
+  client has no setting for these sounds besides sound off.
+
+**Kumo** plays them the same way: `playSound` links at Kumo's sound volume (20 % = the web client's 0.2), with the
+same id and sound-off rules; the pour on a tray click; music near you looped at the web client's volume scaled by
+Kumo's (so the default matches), fading over 0.8 s instead of cutting. Links are fetched only over https from public
+hosts (the picture rules) and kept by link. Settings → Sounds has "Sound effects" and "Ambient sounds" (both on) under
+"Play sounds". Food is drawn with the web client's pictures (fetched from those `/assets/` links), drinks as Kumo's
+own glasses in the same manner (the web client's are drawings inside its code), at the same spot and size, the liquid
+at `remaining`; a new one fades in over 0.18 s, a sip has no animation, and a click on your own sends `consumeItem`.
 
 **Fog.** When the Floor's `features.fog` is on (and the "show range" setting), the scene's fog manager covers what
 you cannot hear with black at 30 %: in a room, everything outside it (the room cut at the Floor's edge); in the
 common area with a numeric `audioRange`, everything outside the circle of that radius around you, and every room; with
 `audioRange: "room"`, every room. In build mode the fog instead dims the rooms you may not edit (none for admins).
+A change of mode, room or range crossfades: the old fog tweens its alpha to 0 and the new one from 0 to 1, both over
+250 ms `Sine.InOut`; within one mode (the circle following you) it is redrawn at once. The circle's edge is hard.
+
+### Hover, Doors, cursors, GIFs and sound effect settings (web client, read 2026-12-02)
+
+Read from `SpacePage-BqaQev5S.js` and the live page's CSS and DOM; nothing was clicked or sent.
+
+- **Hover on furniture.** Phaser furniture with input (`chess, instrument, drink, jstris, horsepaste, soundEffect`)
+  shows a Graphics over its footprint: white fill at 0.4, 4 px white stroke, 12 px corners, above furniture and
+  under avatars, shown and hidden at once (hidden in build mode). DOM furniture (links, texts, pictures with a
+  link, …) gets the same look from CSS, its background fading in over `0.1s ease-in-out`. No glow, FX or tint.
+  When furniture comes into range the same overlay pulses once (alpha 0 → 1 → 0, 500 ms `Sine.Out`, yoyo).
+- **Doors** draw only their wall segment's `textureUrl`: no icon, open or closed. On hover a white-tinted copy of
+  the Door sprite flashes (alpha 0 → 0.5 → 0, 500 ms `Sine.Out`, yoyo), not again while it runs; the same flash
+  when you come near a Door of your room. Doors have `cursor: pointer`.
+- **Cursors:** the arrow over the floor; `grabbing` while panning; `pointer` over furniture with input, Doors,
+  avatars and your own drink; in build mode `pointer` with a catalog item in hand and `move` over furniture. No
+  crosshair on the map.
+- **GIFs** (`giphy`, and `customImage` except `.jpg/.jpeg/.png` on `assets.kumospace.com`) are DOM `<img>`
+  elements the browser animates; the client has no frame or delay handling.
+- **Sound effect settings.** A right-click on `soundEffect` furniture (outside build mode) opens a modal titled
+  with the furniture's title: "What should happen when this Furniture is clicked?" — "Play sound" (`playSound`),
+  "Show confetti" (`showConfetti`), "Do nothing" (`none`), default `data.action ?? "playSound"`; and, for
+  `playSound` only, "Who should hear this sound effect when played?" — " Only those nearby" (`nearby`) and
+  "Everyone on the current Floor" (`room`). Cancel / Save; Save sends `PUT …/furniture/{id}
+  {behavior: {...behavior, data: {audioRange, action}}}` (so without `url`). The client checks no permission
+  (**inferred:** the server does). **Kumo** offers it to those who may use build mode and keeps the rest of `data`
+  in the body.
 
 ### Ops the client HANDLES (`useHandleWebSocketMessages`, L1725475–1725640)
 | op | Handling |
@@ -499,7 +593,7 @@ handler *uses*; the server may send more.
 | `broadcastStarted` / `broadcastEnded` | Broadcast object / `{broadcastId}` | see above |
 | `openApp` | `{furnitureId}` | someone near you shared a furniture app (`pushApp`); opens its window |
 | `hostMute` | none | local "host muted you" event |
-| `playSound` | `{notificationType, url?, …}` | plays it if that sound type is enabled |
+| `playSound` | `{notificationType, url?, id?, overrideMute?}` | plays it if that sound type is enabled; furniture sound effects come this way (see "Furniture sounds, drinks and music") |
 | `cursorPositionV2` | cursor positions | shared cursors (frequent) |
 | `stampEmoji` | stamp | emoji stamp on the map |
 | `leaveSpace` | none | navigates to `/profile` (you were removed from the space) |
@@ -595,7 +689,7 @@ Kumospace uses daily-js **0.92.2** in call-object mode, topology **sfu**; one Da
 had 12–13 participants). The call machine is public:
 `https://c.daily.co/call-machine/versioned/0.92.2/static/call-machine-object-bundle.js`. Inside it is
 **mediasoup-client 3.21.0** (`t.version="3.21.0"`; remote SDP origin `mediasoup-client-v3.21.0`); Daily wraps
-mediasoup's requests in its own signalling. Implemented by `core/crates/kumo-daily` (all facts below re-read from the
+mediasoup's requests in its own signalling. Implemented by `core/libs/daily-sfu` on `core/libs/mediasoup-client-port` (all facts below re-read from the
 bundle on 2026-12-01 while writing it; module names are the call machine's).
 
 1. **Room lookup** (`roomsCheck`). `POST https://gs.daily.co/rooms/check/{domain}/{room}` (`domain` = `kumospace`,
@@ -617,6 +711,27 @@ bundle on 2026-12-01 while writing it; module names are the call machine's).
    `fullParticipantsCount`, `passiveCount`, `serverTS`, `clientSupportState`). **Keep-alive**: every 2 s, if nothing
    arrived for 1.9 s, the client sends `sig-ack {lTs: <ms>}` (the server echoes `lTs`); after 10 s of silence with an
    ack outstanding it drops the socket and rejoins after 500 ms; after 5 min with no traffic either way it leaves.
+   **Presence heartbeat (required; verified live 2026-12-02).** On the first `sig-ack` daily-js sets the local
+   `joinedAt` to the ack's `serverTS` (`setJoinedAt(getServerTS)` in `sigChannelConnect`), then
+   `sigChannelConnected` runs `_heartbeat` at once and every **5 s** (`mtgsEvtsHeartbeatInterval`): each beat sends
+   `sig-presence` with the full minimal presence (`maybeSendPresence({forceSend: true})`, so `joinedAt` included),
+   plus telemetry (`sig-logs`, and every ~15 s `sig-ks-row {table: "mtgs_evts", …}`; the telemetry is not needed). The
+   server forgets a participant whose last presence is older than ~30 s: about **35 s** after the last `sig-presence`
+   it closes the socket (a bare WebSocket Close, no code, no message before it) and from then on closes every rejoin
+   with that session id right after acking its `join-for-sig` (the socket lives ~0.2 s). A new session id is accepted
+   again (for another 35 s without heartbeats). Observed with a client that sent no presence after `join-for-sig`:
+   the close came 35–37 s after the join on every run, with or without `join-as-new-peer` and transports, alone on the
+   Floor and not. Remote daily-js also ignores a participant without `joinedAt` (no `participant-joined`). The official
+   app (captured 2026-12-02 over CDP, mic and camera off) sends per 2 s `sig-ack {lTs}`, per 5 s `sig-presence`
+   (`{id, rtcType, name (encodeURI'd, "Ihor%20Kravtsov"), user_id, joinedAt, browser, networkQualityState,
+   networkThreshold}`), per ~15 s `sig-ks-row`.
+   **`sigAuthz` renewal.** About every 30 s the server answers a keep-alive with a `sig-ack` that also carries a new
+   `sigAuthz` (JWT claims `s` session id, `m` meeting string, `o`, `ud`, `p` permissions, `iat`, `exp` = `iat` + 300 s);
+   daily-js stores every `sigAuthz` it gets (`updateSigAuthz`) and uses the latest for rejoins and `join-as-new-peer`.
+   **Reconnect** (`retryFailedConnection`): unless a `moveMeeting` named the worker, daily-js looks the room up again
+   first (same `sessionId` and token; the answer gives the worker and a fresh `sigAuthz`), then sends `join-for-sig`
+   with the last sent presence, the latest `sigAuthz`, the acked `mtgSession.id` and `topology`. After 10 min alone
+   in the meeting it sends `sig-reset-session {mtgSession: {id: <new uuid>}}`.
    (The earlier note about `PING{json}` / `PONG{json}` here was Sendbird's socket on the same page: Daily's bundles
    contain no PING/PONG.) Other server frames: `sig-batch {msgs: [...]}`, `sig-presence` (`from` = the peer,
    msgData = their presence, `"sig-disconnect"` or null when they left, `leftReason`), `sig-msg` (app messages),

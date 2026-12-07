@@ -1,6 +1,6 @@
 //! Calls, as the official app has them: on a Floor you are in its Daily call, and you hear the
 //! people in earshot (your room, or near you outside rooms). `kumo-core`'s call machine (the one
-//! the phones use) runs it; `kumo-daily` is the media, with no browser engine.
+//! the phones use) runs it; `daily-sfu` on `webrtc-engine-libwebrtc` is the media, with no browser engine.
 //!
 //! The office hands out the Floor's Daily credentials in its `room` frame. Being in the call is
 //! visible to colleagues, so it waits for the "Join calls" setting.
@@ -19,6 +19,11 @@ use kumo_core::space::SpaceState;
 
 use crate::backend::{Backend, Event};
 
+#[cfg(feature = "calls")]
+mod daily;
+#[cfg(feature = "calls")]
+mod heard;
+
 /// Is Kumo built with calls (the `calls` feature)?
 pub const AVAILABLE: bool = cfg!(feature = "calls");
 
@@ -33,10 +38,15 @@ pub const UNAVAILABLE: &str = if cfg!(target_arch = "wasm32") {
 #[derive(Default)]
 pub struct Calls {
     session: Mutex<Option<CallSession>>,
+    /// Counts sessions started, so a late answer can tell whether its call is still the one on.
+    sessions: std::sync::atomic::AtomicU64,
     #[cfg(feature = "calls")]
     media: Mutex<Option<Arc<Media>>>,
     #[cfg(feature = "calls")]
-    engine: Mutex<Option<Arc<kumo_daily::media::WebRtcEngine>>>,
+    engine: Mutex<Option<Arc<webrtc_engine_libwebrtc::WebRtcEngine>>>,
+    /// The call's audio for meetings, tapped from the engine.
+    #[cfg(feature = "calls")]
+    heard: Arc<heard::Listener>,
     #[cfg(feature = "calls")]
     camera: Mutex<Option<crate::camera::Capture>>,
     /// The last remote frame shown per tile (and `screen:<peer>`), to skip ones already shown.
@@ -45,14 +55,14 @@ pub struct Calls {
     /// Broadcasts watched as Agora audience, by `crate::broadcast::Wanted::key`, with their
     /// client's generation; dropping one leaves its channel.
     #[cfg(feature = "calls")]
-    broadcasts: Mutex<std::collections::HashMap<String, (u64, kumo_agora::Audience)>>,
+    broadcasts: Mutex<std::collections::HashMap<String, (u64, agora_audience::Audience)>>,
     screen: std::sync::atomic::AtomicBool,
     /// A phone took the call over (the Relay's handoff); Kumo stays out until it gives it back.
     handed_off: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(feature = "calls")]
-type Media = kumo_daily::port::DailyMedia<kumo_daily::media::WebRtcEngine>;
+type Media = daily::DailyMedia<webrtc_engine_libwebrtc::WebRtcEngine>;
 
 impl Calls {
     pub fn view(&self) -> CallView {
@@ -65,6 +75,12 @@ impl Calls {
 
     pub fn active(&self) -> bool {
         self.session.lock().is_ok_and(|s| s.is_some())
+    }
+
+    /// The call on now, by number (none while out of calls).
+    pub fn session_number(&self) -> Option<u64> {
+        self.active()
+            .then(|| self.sessions.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     pub fn handed_off(&self) -> bool {
@@ -87,10 +103,17 @@ impl Calls {
 
     /// New video frames since the last call, by census key: the people whose camera is on in
     /// `view`, and `me` with your own camera.
-    pub fn video_frames(&self, view: &CallView, me: Option<&str>) -> Vec<(String, u32, Vec<u8>)> {
+    /// Others' pictures are squares of `side` pixels (or their frame's height, if smaller).
+    pub fn video_frames(
+        &self,
+        view: &CallView,
+        me: Option<&str>,
+        side: u32,
+        mirrored: bool,
+    ) -> Vec<(String, u32, Vec<u8>)> {
         #[cfg(not(feature = "calls"))]
         {
-            let _ = (view, me);
+            let _ = (view, me, side, mirrored);
             Vec::new()
         }
         #[cfg(feature = "calls")]
@@ -100,34 +123,52 @@ impl Calls {
                 return out;
             };
             seen.retain(|key, _| match key.strip_prefix("screen:") {
-                Some(peer) => view
-                    .tiles
-                    .iter()
-                    .any(|t| t.participant_id.as_deref() == Some(peer)),
-                None => view.tiles.iter().any(|t| t.key == *key),
+                Some(peer) => {
+                    view.tiles
+                        .iter()
+                        .any(|t| t.participant_id.as_deref() == Some(peer))
+                        || view.beyond.iter().any(|b| b.participant_id == peer)
+                }
+                None => {
+                    view.tiles.iter().any(|t| t.key == *key)
+                        || view.beyond.iter().any(|b| b.key == *key)
+                }
             });
             let engine = self.engine.lock().ok().and_then(|e| e.clone());
             if let Some(engine) = engine {
-                for tile in view.tiles.iter().filter(|t| t.has_camera && !t.is_local) {
-                    let Some(peer) = &tile.participant_id else {
-                        continue;
-                    };
+                let near = view
+                    .tiles
+                    .iter()
+                    .filter(|t| t.has_camera && !t.is_local)
+                    .filter_map(|t| Some((&t.key, t.participant_id.as_ref()?)));
+                let far = view
+                    .beyond
+                    .iter()
+                    .filter(|b| b.has_camera)
+                    .map(|b| (&b.key, &b.participant_id));
+                for (key, peer) in near.chain(far) {
                     let Some(frame) = engine.latest_frame(peer, "cam-video") else {
                         continue;
                     };
-                    if seen.insert(tile.key.clone(), frame.seq) == Some(frame.seq) {
+                    if seen.insert(key.clone(), frame.seq) == Some(frame.seq) {
                         continue;
                     }
-                    if let Some((side, px)) =
-                        square_thumb(frame.width, frame.height, &frame.data, THUMB)
+                    if let Some((side, mut px)) =
+                        square_thumb(frame.width, frame.height, &frame.data, side)
                     {
-                        out.push((tile.key.clone(), side, px));
+                        if mirrored {
+                            mirror(side, &mut px);
+                        }
+                        out.push((key.clone(), side, px));
                     }
                 }
             }
             if let (Some(me), Ok(capture)) = (me, self.camera.lock())
-                && let Some((side, px)) = capture.as_ref().and_then(|c| c.take_thumb())
+                && let Some((side, mut px)) = capture.as_ref().and_then(|c| c.take_thumb())
             {
+                if mirrored {
+                    mirror(side, &mut px);
+                }
                 out.push((me.to_string(), side, px));
             }
             out
@@ -142,9 +183,14 @@ impl Calls {
             let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) else {
                 return Vec::new();
             };
-            engine.listen(capture);
-            engine
-                .take_heard()
+            self.heard.listen(capture);
+            if capture {
+                engine.tap_remote_audio();
+            } else {
+                engine.stop_audio_taps();
+            }
+            self.heard
+                .take()
                 .into_iter()
                 .map(|c| crate::meetings::Heard {
                     peer_id: c.peer_id,
@@ -168,7 +214,7 @@ impl Calls {
             .lock()
             .ok()
             .and_then(|e| e.clone())
-            .and_then(|e| e.take_heard_error());
+            .and_then(|_| self.heard.take_error());
         #[cfg(not(feature = "calls"))]
         None
     }
@@ -181,7 +227,7 @@ impl Calls {
             .lock()
             .ok()
             .and_then(|e| e.clone())
-            .map_or(0, |e| e.capturing());
+            .map_or(0, |e| self.heard.capturing(e.audio_taps_running()));
         #[cfg(not(feature = "calls"))]
         0
     }
@@ -198,7 +244,7 @@ impl Calls {
     #[cfg(feature = "calls")]
     pub fn devices(&self, backend: &Arc<Backend>) -> (Vec<String>, Vec<String>) {
         let engine = self.engine(backend);
-        let names = |list: Vec<kumo_daily::media::AudioDevice>| {
+        let names = |list: Vec<webrtc_engine_libwebrtc::AudioDevice>| {
             list.into_iter().map(|d| d.name).collect::<Vec<_>>()
         };
         (
@@ -210,6 +256,26 @@ impl Calls {
     #[cfg(not(feature = "calls"))]
     pub fn devices(&self, _: &Arc<Backend>) -> (Vec<String>, Vec<String>) {
         (Vec::new(), Vec::new())
+    }
+
+    /// Capture may have opened before macOS allowed the microphone.
+    pub fn restart_recording(&self) {
+        #[cfg(feature = "calls")]
+        if let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) {
+            engine.restart_recording();
+        }
+    }
+
+    pub fn recording_state(&self) -> Option<String> {
+        #[cfg(feature = "calls")]
+        return self
+            .engine
+            .lock()
+            .ok()
+            .and_then(|e| e.clone())
+            .map(|e| e.recording_state());
+        #[cfg(not(feature = "calls"))]
+        None
     }
 
     /// Uses these devices by name; `None` or a name no longer there keeps the current one.
@@ -234,10 +300,14 @@ impl Calls {
 
     /// libwebrtc's engine, made on first use (it costs memory, so not before calls are on).
     #[cfg(feature = "calls")]
-    fn engine(&self, backend: &Arc<Backend>) -> Arc<kumo_daily::media::WebRtcEngine> {
+    fn engine(&self, backend: &Arc<Backend>) -> Arc<webrtc_engine_libwebrtc::WebRtcEngine> {
         let mut slot = self.engine.lock().expect("engine");
-        slot.get_or_insert_with(|| kumo_daily::media::WebRtcEngine::new(backend.handle()))
-            .clone()
+        slot.get_or_insert_with(|| {
+            let engine = webrtc_engine_libwebrtc::WebRtcEngine::new(backend.handle());
+            engine.set_audio_tap(Some(self.heard.clone()), kumo_meetings::pcm::RATE, 1);
+            engine
+        })
+        .clone()
     }
 
     /// Joins the Floor's call once the office has given its credentials.
@@ -252,9 +322,11 @@ impl Calls {
         let Ok(mut media) = self.media.lock() else {
             return;
         };
+        // A port of its own for each session: their call machines count attempts from 1 each,
+        // so a shared port mixed up the leaving session's attempt with the new one's.
         let media = media
-            .get_or_insert_with(|| {
-                let media = kumo_daily::port::DailyMedia::new(
+            .insert({
+                let media = daily::DailyMedia::new(
                     backend.handle(),
                     backend.http.clone(),
                     Some(self.engine(backend)),
@@ -262,7 +334,7 @@ impl Calls {
                 let weak = Arc::downgrade(backend);
                 media.set_recording_listener(Some(Arc::new(move |news| {
                     use crate::present::RecordingNews;
-                    use kumo_daily::recording::RecordingEvent as E;
+                    use daily_sfu::recording::RecordingEvent as E;
                     let news = match news {
                         E::Started {
                             recording_id,
@@ -299,6 +371,8 @@ impl Calls {
             changes: Arc::new(Changes(weak)),
         };
         let _rt = backend.handle().enter();
+        self.sessions
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *slot = Some(CallSession::start(
             CallSource::Office,
             ports,
@@ -379,20 +453,50 @@ impl Calls {
         }
     }
 
+    /// The shared screen gives pictures: chosen in the system's picker, if it asked.
+    pub fn screen_live(&self) -> bool {
+        #[cfg(feature = "calls")]
+        {
+            self.sharing_screen()
+                && self
+                    .engine
+                    .lock()
+                    .ok()
+                    .and_then(|e| e.clone())
+                    .is_some_and(|e| e.screen_live())
+        }
+        #[cfg(not(feature = "calls"))]
+        self.sharing_screen()
+    }
+
     /// Shares a screen or window (`None`: the system's own picker, or the main screen).
-    pub fn share(&self, backend: &Arc<Backend>, source: Option<ShareSource>) {
+    pub fn share(&self, backend: &Arc<Backend>, source: Option<ShareSource>, max_height: u32) {
+        #[cfg(feature = "calls")]
+        self.engine(backend).set_screen_max_height(max_height);
         #[cfg(feature = "calls")]
         self.engine(backend).set_screen_choice(match source {
-            Some(s) => kumo_daily::media::ScreenChoice::Source(kumo_daily::media::ScreenSource {
-                window: s.window,
-                id: s.id,
-                title: s.title,
-            }),
-            None => kumo_daily::media::ScreenChoice::System,
+            Some(s) => webrtc_engine_libwebrtc::ScreenChoice::Source(
+                webrtc_engine_libwebrtc::ScreenSource {
+                    window: s.window,
+                    id: s.id,
+                    title: s.title,
+                },
+            ),
+            None => webrtc_engine_libwebrtc::ScreenChoice::System,
         });
         #[cfg(not(feature = "calls"))]
-        let _ = (backend, source);
+        let _ = (backend, source, max_height);
         self.set_screen_share(true);
+    }
+
+    /// The shared screen's resolution, changed while it is shared too (see `ScreenQuality`).
+    pub fn set_screen_max_height(&self, max_height: u32) {
+        #[cfg(feature = "calls")]
+        if let Some(engine) = self.engine.lock().ok().and_then(|e| e.clone()) {
+            engine.set_screen_max_height(max_height);
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = max_height;
     }
 
     /// Whom you hear among the people in earshot, as the web client sets each one's volume:
@@ -420,6 +524,40 @@ impl Calls {
             && let Some(m) = m.as_ref()
         {
             m.set_screen_share(on);
+        }
+    }
+
+    /// Kumo decodes no video it does not show.
+    pub fn camera_video(
+        &self,
+        from: Option<std::collections::BTreeSet<String>>,
+        layer: u8,
+        screens: std::collections::BTreeSet<String>,
+    ) {
+        #[cfg(feature = "calls")]
+        if let Ok(m) = self.media.lock()
+            && let Some(m) = m.as_ref()
+        {
+            m.camera_video(daily_sfu::call::CameraVideo {
+                from,
+                screens,
+                spatial_layer: Some(layer),
+            });
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (from, layer, screens);
+    }
+
+    /// The latest frame of your own screen share, as [`Self::screen_frame`].
+    pub fn own_screen_frame(&self, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+        #[cfg(feature = "calls")]
+        {
+            self.screen_frame(webrtc_engine_libwebrtc::LOCAL_PEER, max_width)
+        }
+        #[cfg(not(feature = "calls"))]
+        {
+            let _ = max_width;
+            None
         }
     }
 
@@ -493,7 +631,7 @@ impl Calls {
                 if open.contains_key(&w.key) {
                     continue;
                 }
-                let mut options = kumo_agora::AudienceOptions::new(
+                let mut options = agora_audience::AudienceOptions::new(
                     &w.channel.app_id,
                     &w.channel.channel,
                     &w.channel.token,
@@ -501,9 +639,10 @@ impl Calls {
                     &crate::broadcast::peer_prefix(w.kind, generation),
                 );
                 options.access_points.http = backend.http.clone();
+                options.browser = agora_user_agent();
                 let engine = self.engine(backend);
                 let _rt = backend.handle().enter();
-                let (audience, mut events) = kumo_agora::Audience::join(engine, options);
+                let (audience, mut events) = agora_audience::Audience::join(engine, options);
                 let weak = Arc::downgrade(backend);
                 let key = w.key.clone();
                 backend.handle().spawn(async move {
@@ -575,7 +714,7 @@ impl Calls {
         #[cfg(feature = "calls")]
         {
             let engine = self.engine.lock().ok().and_then(|e| e.clone())?;
-            let frame = engine.latest_frame(peer, kumo_agora::client::VIDEO_TAG)?;
+            let frame = engine.latest_frame(peer, agora_audience::client::VIDEO_TAG)?;
             if let Ok(mut seen) = self.seen.lock()
                 && seen.insert(format!("broadcast:{peer}"), frame.seq) == Some(frame.seq)
             {
@@ -600,11 +739,22 @@ impl Calls {
     }
 }
 
-/// kumo-agora's news as the Broadcast window takes it.
+/// What Kumo tells Agora's gateway it is (`browser`): an honest user agent, Kumo on which system.
 #[cfg(feature = "calls")]
-fn viewer_event(e: kumo_agora::AudienceEvent) -> Option<crate::broadcast::ViewerEvent> {
+fn agora_user_agent() -> String {
+    format!(
+        "Kumo/{} ({}; libwebrtc) AgoraWebSDK-compatible/{}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        agora_audience::ap::SDK_VERSION
+    )
+}
+
+/// The Agora audience client's news as the Broadcast window takes it.
+#[cfg(feature = "calls")]
+fn viewer_event(e: agora_audience::AudienceEvent) -> Option<crate::broadcast::ViewerEvent> {
     use crate::broadcast::{TrackView, ViewerEvent};
-    use kumo_agora::AudienceEvent as A;
+    use agora_audience::AudienceEvent as A;
     Some(match e {
         A::Connecting => ViewerEvent::Connecting,
         A::Connected => ViewerEvent::Connected,
@@ -614,7 +764,7 @@ fn viewer_event(e: kumo_agora::AudienceEvent) -> Option<crate::broadcast::Viewer
                 .into_iter()
                 .map(|t| TrackView {
                     user: t.user,
-                    video: t.kind == kumo_agora::Kind::Video,
+                    video: t.kind == agora_audience::Kind::Video,
                     peer_id: t.peer_id,
                     muted: t.muted,
                 })
@@ -641,22 +791,18 @@ pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u
     if side == 0 || rgba.len() < (width * height * 4) as usize {
         return None;
     }
-    let out = side.min(max);
     let (x0, y0) = ((width - side) / 2, (height - side) / 2);
-    let mut pixels = Vec::with_capacity((out * out * 4) as usize);
-    for y in 0..out {
-        let sy = y0 + y * side / out;
-        for x in 0..out {
-            let sx = x0 + x * side / out;
-            let i = ((sy * width + sx) * 4) as usize;
-            pixels.extend_from_slice(&rgba[i..i + 4]);
-        }
+    let mut square = Vec::with_capacity((side * side * 4) as usize);
+    for y in y0..y0 + side {
+        let row = ((y * width + x0) * 4) as usize;
+        square.extend_from_slice(&rgba[row..row + (side * 4) as usize]);
     }
+    let (out, _, pixels) = scaled(side, side, &square, max)?;
     Some((out, pixels))
 }
 
-/// A frame shrunk to at most `max_width` pixels wide (nearest neighbour; a presentation is
-/// shown at about that size).
+/// A frame shrunk to at most `max_width` pixels wide. Each pixel is the average of the ones it
+/// stands for: picking one of them instead tore up the small text of a shared screen.
 pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
     if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
         return None;
@@ -672,13 +818,28 @@ pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u
         max_width,
         (height as u64 * max_width as u64 / width as u64).max(1) as u32,
     );
+    let span = |i: u32, out: u32, of: u32| {
+        let a = (u64::from(i) * u64::from(of) / u64::from(out)) as u32;
+        let b = ((u64::from(i) + 1) * u64::from(of) / u64::from(out)) as u32;
+        (a, b.max(a + 1).min(of))
+    };
     let mut pixels = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
-        let sy = y * height / h;
+        let (y0, y1) = span(y, h, height);
         for x in 0..w {
-            let sx = x * width / w;
-            let i = ((sy * width + sx) * 4) as usize;
-            pixels.extend_from_slice(&rgba[i..i + 4]);
+            let (x0, x1) = span(x, w, width);
+            let mut sum = [0u32; 4];
+            for sy in y0..y1 {
+                let row = (sy * width) as usize * 4;
+                for sx in x0..x1 {
+                    let i = row + sx as usize * 4;
+                    for c in 0..4 {
+                        sum[c] += u32::from(rgba[i + c]);
+                    }
+                }
+            }
+            let n = (y1 - y0) * (x1 - x0);
+            pixels.extend(sum.iter().map(|v| ((v + n / 2) / n) as u8));
         }
     }
     Some((w, h, pixels))
@@ -794,6 +955,21 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_shrinks_by_averaging_and_a_small_one_stays_as_it_is() {
+        // 4×2: black and white columns; halved, each pixel is their grey.
+        let px: Vec<u8> = (0..8)
+            .flat_map(|i| {
+                let v = if i % 2 == 0 { 0 } else { 255 };
+                [v, v, v, 255]
+            })
+            .collect();
+        let (w, h, out) = scaled(4, 2, &px, 2).unwrap();
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&out[..4], &[128, 128, 128, 255]);
+        assert_eq!(scaled(4, 2, &px, 4).unwrap().2, px);
+    }
+
+    #[test]
     fn video_thumbs_are_the_middle_square_scaled_down() {
         // 4×2: left column red, middle two green, right column blue.
         let px = |r, g, b| [r, g, b, 255u8];
@@ -845,5 +1021,31 @@ mod tests {
             .map(|m| m.key.clone())
             .collect();
         assert_eq!(keys, ["in-room"]);
+    }
+}
+
+/// Flips a square RGBA picture left to right: everyone's camera shows as in a mirror, as the
+/// official app's "Mirror videos" (on by default) shows them; the video sent to others stays as
+/// the camera takes it.
+#[cfg_attr(not(feature = "calls"), allow(dead_code))]
+fn mirror(side: u32, px: &mut [u8]) {
+    for row in px.chunks_exact_mut(side as usize * 4) {
+        let pixels = side as usize;
+        for i in 0..pixels / 2 {
+            let (a, b) = (i * 4, (pixels - 1 - i) * 4);
+            for c in 0..4 {
+                row.swap(a + c, b + c);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod mirror_tests {
+    #[test]
+    fn your_own_camera_is_shown_as_in_a_mirror() {
+        let mut px = vec![1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4];
+        super::mirror(2, &mut px);
+        assert_eq!(px, [2, 2, 2, 2, 1, 1, 1, 1, 4, 4, 4, 4, 3, 3, 3, 3]);
     }
 }

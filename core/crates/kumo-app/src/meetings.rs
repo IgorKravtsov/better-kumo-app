@@ -1,8 +1,8 @@
 //! Meetings (recording and transcription), through Kumo: Better Kumo's meetings service reads a
 //! call from the official app's page with a small script (`window.__kumoMeet.tick(capture)`,
 //! `kumo-meetings`' `page.js`): who is in the call, who you hear, the Zone, and every voice as
-//! 16 kHz mono PCM. Kumo answers the same calls from its own call, with the audio kumo-daily
-//! taps from libwebrtc, as `bridge.rs` answers the Desktop bridge's.
+//! 16 kHz mono PCM. Kumo answers the same calls from its own call, with the audio
+//! `calls/heard.rs` taps from the WebRTC engine, as `bridge.rs` answers the Desktop bridge's.
 //!
 //! The taps run only while the service asks for capture (recording, or listening for a meeting
 //! to start); otherwise nothing is captured or kept.
@@ -112,7 +112,8 @@ fn tick(r: Reading, known: &mut HashMap<String, (String, String)>) -> Value {
     let people: Vec<_> = view
         .tiles
         .iter()
-        .filter(|t| !t.is_local && t.in_call)
+        // You in another app (the official one beside Kumo) are not someone you meet.
+        .filter(|t| !t.is_local && t.in_call && me.is_none_or(|m| m.key != t.key))
         .collect();
     for t in &people {
         if let Some(peer) = &t.participant_id {
@@ -298,8 +299,9 @@ impl MeetingPage for KumoMeetings {
     }
 }
 
-/// Better Kumo's meetings end to end against a fake call (`meetings_e2e.rs`).
-#[cfg(all(test, feature = "calls", not(target_arch = "wasm32")))]
+/// Better Kumo's meetings end to end against a fake call (`meetings_e2e.rs`). Unix only: its
+/// fake transcriber is a shell script, which Windows cannot start.
+#[cfg(all(test, feature = "calls", unix))]
 #[path = "meetings_e2e.rs"]
 mod e2e;
 
@@ -347,6 +349,26 @@ mod tests {
             ],
             ..CallView::idle()
         }
+    }
+
+    #[test]
+    fn you_in_the_official_app_beside_kumo_are_not_someone_you_meet() {
+        let view = CallView {
+            phase: CallPhase::Joined,
+            mic_on: true,
+            tiles: vec![
+                tile("me", "p-me", true, true),
+                tile("me", "p-me-official", false, true),
+            ],
+            ..CallView::idle()
+        };
+        let t = parse_tick(tick(
+            reading(view, "Office", 0, vec![]),
+            &mut HashMap::new(),
+        ))
+        .unwrap();
+        assert!(t.people.is_empty());
+        assert!(t.earshot().is_empty());
     }
 
     #[test]

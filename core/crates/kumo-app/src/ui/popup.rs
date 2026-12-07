@@ -1,0 +1,334 @@
+//! A dropdown: a control with a panel that floats under it, over everything else, as a pick
+//! list's menu does, so opening it moves nothing. A click outside both, or Escape, asks to
+//! close it.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::{Clipboard, Shell, Widget, overlay, renderer};
+use iced::keyboard::{self, key::Named};
+use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector, mouse};
+
+/// Room kept between the panel and the window's edge.
+const MARGIN: f32 = 8.0;
+
+pub struct Popup<'a, Message> {
+    anchor: Element<'a, Message>,
+    panel: Option<Element<'a, Message>>,
+    on_dismiss: Message,
+    width: Option<f32>,
+    max_height: f32,
+    gap: f32,
+}
+
+/// `anchor` with `panel` (when open) floating under it; `on_dismiss` is published for a click
+/// outside both or Escape.
+pub fn popup<'a, Message>(
+    anchor: impl Into<Element<'a, Message>>,
+    panel: Option<Element<'a, Message>>,
+    on_dismiss: Message,
+) -> Popup<'a, Message> {
+    Popup {
+        anchor: anchor.into(),
+        panel,
+        on_dismiss,
+        width: None,
+        max_height: 320.0,
+        gap: 4.0,
+    }
+}
+
+impl<Message> Popup<'_, Message> {
+    /// The panel's width (by default the anchor's).
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// The tallest the panel gets where there is room.
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.max_height = height;
+        self
+    }
+}
+
+impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
+    fn children(&self) -> Vec<Tree> {
+        std::iter::once(&self.anchor)
+            .chain(&self.panel)
+            .map(Tree::new)
+            .collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        let children: Vec<&Element<'_, Message>> =
+            std::iter::once(&self.anchor).chain(&self.panel).collect();
+        tree.diff_children(&children);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.anchor.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.anchor.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.anchor
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.anchor
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.anchor.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.anchor.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.anchor.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let anchor = layout.bounds() + translation;
+        let (first, rest) = tree.children.split_first_mut()?;
+        match (&mut self.panel, rest.first_mut()) {
+            (Some(panel), Some(panel_tree)) => Some(overlay::Element::new(Box::new(Panel {
+                anchor,
+                panel,
+                tree: panel_tree,
+                on_dismiss: self.on_dismiss.clone(),
+                width: self.width.unwrap_or(anchor.width),
+                max_height: self.max_height,
+                gap: self.gap,
+            }))),
+            _ => {
+                self.anchor
+                    .as_widget_mut()
+                    .overlay(first, layout, renderer, viewport, translation)
+            }
+        }
+    }
+}
+
+struct Panel<'a, 'b, Message> {
+    anchor: Rectangle,
+    panel: &'b mut Element<'a, Message>,
+    tree: &'b mut Tree,
+    on_dismiss: Message,
+    width: f32,
+    max_height: f32,
+    gap: f32,
+}
+
+/// Where the panel goes: under the anchor, or over it when there is more room there; inside
+/// the window. Returns its top left corner and the tallest it may be.
+fn place(anchor: Rectangle, window: Size, width: f32, max_height: f32, gap: f32) -> (Point, f32) {
+    let below = window.height - (anchor.y + anchor.height + gap) - MARGIN;
+    let above = anchor.y - gap - MARGIN;
+    let x = anchor
+        .x
+        .min(window.width - width - MARGIN)
+        .max(MARGIN.min(anchor.x));
+    if below >= max_height.min(200.0) || below >= above {
+        (
+            Point::new(x, anchor.y + anchor.height + gap),
+            below.clamp(0.0, max_height),
+        )
+    } else {
+        let height = above.clamp(0.0, max_height);
+        (Point::new(x, anchor.y - gap - height), height)
+    }
+}
+
+impl<Message: Clone> overlay::Overlay<Message, Theme, Renderer> for Panel<'_, '_, Message> {
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
+        let (at, height) = place(self.anchor, bounds, self.width, self.max_height, self.gap);
+        let limits =
+            layout::Limits::new(Size::ZERO, Size::new(self.width, height)).width(self.width);
+        let node = self
+            .panel
+            .as_widget_mut()
+            .layout(self.tree, renderer, &limits);
+        // Opening upwards, it sits on the anchor however tall it turned out.
+        let y = if at.y < self.anchor.y {
+            self.anchor.y - self.gap - node.size().height
+        } else {
+            at.y
+        };
+        node.move_to(Point::new(at.x, y))
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        let bounds = layout.bounds();
+        self.panel
+            .as_widget()
+            .draw(self.tree, renderer, theme, style, layout, cursor, &bounds);
+    }
+
+    fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        self.panel
+            .as_widget_mut()
+            .operate(self.tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let bounds = layout.bounds();
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+                if !cursor.is_over(bounds) && !cursor.is_over(self.anchor) =>
+            {
+                shell.publish(self.on_dismiss.clone());
+                return;
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(Named::Escape),
+                ..
+            }) => {
+                shell.publish(self.on_dismiss.clone());
+                shell.capture_event();
+                return;
+            }
+            _ => {}
+        }
+        self.panel.as_widget_mut().update(
+            self.tree, event, layout, cursor, renderer, clipboard, shell, &bounds,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        if !cursor.is_over(bounds) {
+            return mouse::Interaction::None;
+        }
+        self.panel
+            .as_widget()
+            .mouse_interaction(self.tree, layout, cursor, &bounds, renderer)
+            .max(mouse::Interaction::Idle)
+    }
+}
+
+impl<'a, Message: Clone + 'a> From<Popup<'a, Message>> for Element<'a, Message> {
+    fn from(p: Popup<'a, Message>) -> Self {
+        Element::new(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_opens_where_there_is_room() {
+        let window = Size::new(800.0, 600.0);
+        let anchor = Rectangle::new(Point::new(100.0, 100.0), Size::new(200.0, 30.0));
+        let (at, h) = place(anchor, window, 220.0, 300.0, 4.0);
+        assert_eq!(at, Point::new(100.0, 134.0));
+        assert_eq!(h, 300.0);
+        // Near the bottom: over the anchor.
+        let low = Rectangle::new(Point::new(100.0, 520.0), Size::new(200.0, 30.0));
+        let (at, h) = place(low, window, 220.0, 300.0, 4.0);
+        assert_eq!(h, 300.0);
+        assert_eq!(at.y, 520.0 - 4.0 - 300.0);
+        // Near the right edge: moved left to stay inside.
+        let right = Rectangle::new(Point::new(700.0, 100.0), Size::new(80.0, 30.0));
+        let (at, _) = place(right, window, 220.0, 300.0, 4.0);
+        assert_eq!(at.x, 800.0 - 220.0 - 8.0);
+    }
+}
