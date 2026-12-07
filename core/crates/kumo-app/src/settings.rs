@@ -143,6 +143,9 @@ pub struct Settings {
     pub sidebar_width: f32,
     /// How the sidebar orders direct messages.
     pub sidebar_sort: SidebarSort,
+    /// Where the settings dialog was moved and how big it was made; none: the default size in
+    /// the middle of the window.
+    pub settings_frame: Option<crate::settings_page::Frame>,
 }
 
 impl Default for Settings {
@@ -195,6 +198,7 @@ impl Default for Settings {
             sidebar_collapsed: SidebarCollapsed::default(),
             sidebar_sort: SidebarSort::default(),
             sidebar_width: crate::theme::SIDEBAR_WIDTH,
+            settings_frame: None,
             screen_quality: ScreenQuality::default(),
             avatar: crate::look::AvatarLook::official(),
         }

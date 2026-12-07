@@ -75,6 +75,24 @@ fn resize_end_events(event: iced::Event, _: iced::event::Status, _: window::Id) 
     }
 }
 
+/// While the settings dialog is dragged: the pointer's moves and the drag's end. A subscription
+/// rather than a drag layer's `on_move`, which stops while the pointer is over a toast.
+fn settings_drag_events(
+    event: iced::Event,
+    _: iced::event::Status,
+    _: window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::SettingsDrag(position))
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
+        | iced::Event::Mouse(iced::mouse::Event::CursorLeft)
+        | iced::Event::Window(window::Event::Unfocused) => Some(Message::SettingsRelease),
+        _ => None,
+    }
+}
+
 /// GIFs' usual 25 fps.
 const GIF_TICK: Duration = Duration::from_millis(40);
 
@@ -143,8 +161,8 @@ pub struct App {
     pub pip: Option<window::Id>,
     /// The main window's width, for panel widths that leave the map some room.
     pub window_width: Option<f32>,
-    /// The main window's size, to open it again as it was after it went to the tray.
-    window_size: Option<iced::Size>,
+    /// The main window's size, to reopen it as it was and to keep the settings dialog inside it.
+    pub window_size: Option<iced::Size>,
     /// A window is being opened again from the tray.
     window_opening: bool,
     /// The main window's content view (macOS), to see when it is out of sight.
@@ -642,6 +660,10 @@ impl App {
             | Message::OpenSettings
             | Message::CloseSettings
             | Message::SettingsPage(..)
+            | Message::SettingsGrab(..)
+            | Message::SettingsDrag(..)
+            | Message::SettingsRelease
+            | Message::SettingsResetFrame
             | Message::SettingsQuery(..)
             | Message::FocusSettingsSearch
             | Message::ToggleMapMenu(..)
@@ -828,6 +850,9 @@ impl App {
             }
             if m.resizing.is_some() {
                 subs.push(iced::event::listen_with(resize_end_events));
+            }
+            if m.settings_grab.is_some() {
+                subs.push(iced::event::listen_with(settings_drag_events));
             }
             // The local recorder (the bundled Relay's meetings): closely while Record's menu
             // is open or it records, else now and then for the dock's Record. The browser has
