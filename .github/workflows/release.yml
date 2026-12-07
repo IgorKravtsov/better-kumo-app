@@ -299,6 +299,10 @@ jobs:
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=kumowatch\nkeyPassword=%s\n' \
             "$conf/android-release.jks" "$KEY_PASSWORD" "$KEY_PASSWORD" > "$conf/android-signing.properties"
           chmod 600 "$conf"/*
+      # Gradle gives up on the first network error while it downloads plugins and libraries; try that part again.
+      - name: Download Gradle dependencies
+        working-directory: apps/android
+        run: for i in 1 2 3; do ./gradlew -q :app:dependencies > /dev/null && exit 0; sleep $((i * 20)); done; exit 1
       - name: Build
         run: |
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.1.12297006" KUMO_VERSION="${VERSION#v}"
