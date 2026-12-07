@@ -584,6 +584,8 @@ pub struct FloorView<'a> {
     pub mic_off: &'a [String],
     /// Census keys.
     pub presenting: &'a [String],
+    /// Census key of the presenter whose screen is open.
+    pub viewing: Option<&'a str>,
     pub camera: Camera,
     pub floor_cache: &'a Cache,
     pub overhead_cache: &'a Cache,
@@ -664,17 +666,22 @@ impl<'a> FloorView<'a> {
             .map(|(a, _)| a)
     }
 
+    fn is_viewing(&self, a: &Avatar) -> bool {
+        self.viewing == Some(a.id.as_str())
+    }
+
     fn view_button_under(&self, size: Size, screen: Point) -> Option<String> {
         if self.layer != Layer::Labels {
             return None;
         }
         let d = avatar_side(self.camera.zoom);
+        let far_names = crate::look::get().far_names;
         self.map
             .avatars_here()
             .filter(|a| self.presenting.contains(&a.id))
             .find(|a| {
                 let center = self.camera.to_screen(size, self.position(a));
-                view_button(center, d).contains(screen)
+                view_button(center, d, self.is_viewing(a), far_names).contains(screen)
             })
             .map(|a| a.id.clone())
     }
@@ -1590,7 +1597,18 @@ impl<'a> FloorView<'a> {
             })
             .map(|(_, p)| *p)
             .collect();
-        let boxes: Vec<Rectangle> = people.iter().map(|(_, c)| marks_box(*c, d)).collect();
+        let far_names = crate::look::get().far_names;
+        let boxes: Vec<Rectangle> = people
+            .iter()
+            .map(|(a, c)| {
+                let b = marks_box(*c, d);
+                if self.presenting.contains(&a.id) {
+                    b.union(&view_button(*c, d, self.is_viewing(a), far_names))
+                } else {
+                    b
+                }
+            })
+            .collect();
         let groups = depth_groups(&boxes);
         let mut layers = Vec::new();
         let mut i = 0;
@@ -1635,7 +1653,7 @@ impl<'a> FloorView<'a> {
             badge(frame, top_left, e);
         }
         if self.presenting.contains(&a.id) {
-            draw_view_button(frame, center, d);
+            draw_view_button(frame, center, d, self.is_viewing(a), look.far_names);
         }
         if let Some(drink) = &a.drink
             && d >= DRINK_MIN_AVATAR
@@ -2056,44 +2074,74 @@ fn network_note(
     });
 }
 
-fn view_button(center: Point, d: f32) -> Rectangle {
-    let h = (0.34 * d).max(24.0);
-    let w = h * 1.75;
+/// Shared by drawing and hit-testing; keeps a size to read and click only with "Readable names
+/// far out", as the names do.
+fn view_button(center: Point, d: f32, viewing: bool, far_names: bool) -> Rectangle {
+    let h = 0.34 * d;
+    let h = if far_names { h.max(24.0) } else { h };
+    let w = h * if viewing { 2.45 } else { 1.75 };
     Rectangle::new(
         Point::new(center.x + 0.08 * d, center.y - 0.5 * d - 0.4 * h),
         Size::new(w, h),
     )
 }
 
-fn draw_view_button(frame: &mut Frame, center: Point, d: f32) {
-    let r = view_button(center, d);
+fn draw_view_button(frame: &mut Frame, center: Point, d: f32, viewing: bool, far_names: bool) {
+    let r = view_button(center, d, viewing, far_names);
+    let (fill, outline, ink) = if viewing {
+        let accent = theme::t().primary;
+        let fill = theme::mix(Color::WHITE, accent, 0.16);
+        let ink = readable_on(fill, accent);
+        (fill, ink, ink)
+    } else {
+        (Color::WHITE, color!(0x1f1f1f), color!(0x3f3f3f))
+    };
     let pill = Path::rounded_rectangle(r.position(), r.size(), (r.height / 2.0).into());
-    frame.fill(&pill, Color::WHITE);
+    frame.fill(&pill, fill);
     frame.stroke(
         &pill,
         Stroke::default()
-            .with_width((r.height * 0.04).max(1.0))
-            .with_color(color!(0x1f1f1f)),
+            .with_width(if r.height >= 24.0 {
+                (r.height * 0.04).max(1.0)
+            } else {
+                r.height / 24.0
+            })
+            .with_color(outline),
     );
     let icon = r.height * 0.42;
     let pad = r.height * 0.3;
+    let glyph = if viewing { Icon::Eye } else { Icon::Airplay };
     frame.draw_svg(
         Rectangle::new(
             Point::new(r.x + pad, r.center_y() - icon / 2.0),
             Size::new(icon, icon),
         ),
-        iced::advanced::svg::Svg::new(Icon::Airplay.handle()).color(color!(0x3f3f3f)),
+        iced::advanced::svg::Svg::new(glyph.handle()).color(ink),
     );
     frame.fill_text(Text {
-        content: "View".into(),
+        content: if viewing { "Viewing" } else { "View" }.into(),
         position: Point::new(r.x + pad + icon + r.height * 0.15, r.center_y()),
-        color: color!(0x3f3f3f),
+        color: ink,
         size: text_size(r.height * 0.32),
         font: theme::MEDIUM,
         align_x: alignment::Horizontal::Left.into(),
         align_y: alignment::Vertical::Center,
         ..Text::default()
     });
+}
+
+/// `accent`, darkened until it reads on `fill` (WCAG 4.5:1): a dark theme's accent is a pastel
+/// that would fade into the pill's light tint.
+fn readable_on(fill: Color, accent: Color) -> Color {
+    let contrast = |a: Color| (theme::luminance(fill) + 0.05) / (theme::luminance(a) + 0.05);
+    let mut ink = accent;
+    for _ in 0..12 {
+        if contrast(ink) >= 4.5 {
+            break;
+        }
+        ink = theme::mix(ink, Color::BLACK, 0.2);
+    }
+    ink
 }
 
 /// The official app's status badge: a 56 circle, its outer 2 px a white ring, on the avatar's
@@ -2514,6 +2562,14 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
         }
         match cursor.position_in(bounds) {
             Some(p) if self.my_drink_under(bounds.size(), p) => mouse::Interaction::Pointer,
+            // In the order a click goes, so the cursor tells what it does.
+            Some(p) if let Some(key) = self.view_button_under(bounds.size(), p) => {
+                if self.viewing == Some(key.as_str()) {
+                    mouse::Interaction::default()
+                } else {
+                    mouse::Interaction::Pointer
+                }
+            }
             Some(p) if self.avatar_under(bounds.size(), p).is_some() => mouse::Interaction::Pointer,
             Some(_) if state.hovered_door.is_some() => mouse::Interaction::Pointer,
             Some(_) if state.hovered_furniture.is_some() => mouse::Interaction::Pointer,
@@ -2527,6 +2583,22 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_viewing_pill_reads_on_every_accent() {
+        for accent in [
+            color!(0x346bf1),
+            color!(0x7fd18f),
+            color!(0x88c0d0),
+            color!(0xeb6f92),
+            Color::WHITE,
+        ] {
+            let fill = theme::mix(Color::WHITE, accent, 0.16);
+            let ink = readable_on(fill, accent);
+            let contrast = (theme::luminance(fill) + 0.05) / (theme::luminance(ink) + 0.05);
+            assert!(contrast >= 4.5, "{accent:?}: {contrast}");
+        }
+    }
 
     fn item(behavior: &str, url: &str, data: serde_json::Value) -> Furniture {
         Furniture {

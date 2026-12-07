@@ -2,6 +2,7 @@
 //! settings by their titles and the words in them.
 
 use crate::icons::Icon;
+use crate::ui::grab::Edges;
 use serde::{Deserialize, Serialize};
 
 /// The margin of resize grips around the dialog, part of its `Frame`.
@@ -27,12 +28,7 @@ pub struct Frame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grip {
     Move,
-    Resize {
-        left: bool,
-        right: bool,
-        top: bool,
-        bottom: bool,
-    },
+    Resize(Edges),
 }
 
 /// A press on the dialog being dragged.
@@ -107,12 +103,12 @@ impl Frame {
                 ..self
             }
             .fit(window),
-            Grip::Resize {
+            Grip::Resize(Edges {
                 left,
                 right,
                 top,
                 bottom,
-            } => {
+            }) => {
                 let (mut x0, mut y0) = (self.x, self.y);
                 let (mut x1, mut y1) = (self.x + self.width, self.y + self.height);
                 if left {
@@ -301,12 +297,12 @@ mod tests {
     #[test]
     fn resizes_by_an_edge_or_a_corner_down_to_its_smallest() {
         let f = Frame::centered(WINDOW);
-        let corner = Grip::Resize {
+        let corner = Grip::Resize(Edges {
             left: false,
             right: true,
             top: false,
             bottom: true,
-        };
+        });
         let big = f.dragged(corner, 200.0, 50.0, WINDOW);
         assert_eq!(
             (big.x, big.y, big.width, big.height),
@@ -314,12 +310,12 @@ mod tests {
         );
         let small = f.dragged(corner, -2000.0, -2000.0, WINDOW);
         assert_eq!((small.width, small.height), MIN_SIZE);
-        let left = Grip::Resize {
+        let left = Grip::Resize(Edges {
             left: true,
             right: false,
             top: false,
             bottom: false,
-        };
+        });
         let wider = f.dragged(left, -300.0, 0.0, WINDOW);
         assert_eq!((wider.x, wider.width), (0.0, 1156.0));
         let narrow = f.dragged(left, 900.0, 0.0, WINDOW);
@@ -333,12 +329,12 @@ mod tests {
     fn a_window_smaller_than_the_smallest_dialog_is_filled() {
         let f = Frame::centered((400.0, 300.0));
         assert_eq!((f.x, f.y, f.width, f.height), (0.0, 0.0, 400.0, 300.0));
-        let top = Grip::Resize {
+        let top = Grip::Resize(Edges {
             left: false,
             right: false,
             top: true,
             bottom: false,
-        };
+        });
         let g = f.dragged(top, 50.0, 50.0, (400.0, 300.0));
         assert_eq!((g.x, g.y, g.width, g.height), (0.0, 0.0, 400.0, 300.0));
         // A minimized window on Windows reports 0×0.
@@ -349,12 +345,12 @@ mod tests {
     #[test]
     fn the_top_edge_resizes_down_to_the_smallest_and_up_to_the_window() {
         let f = Frame::centered(WINDOW);
-        let top = Grip::Resize {
+        let top = Grip::Resize(Edges {
             left: false,
             right: false,
             top: true,
             bottom: false,
-        };
+        });
         let taller = f.dragged(top, 0.0, -500.0, WINDOW);
         assert_eq!((taller.y, taller.height), (0.0, 806.0));
         let shorter = f.dragged(top, 0.0, 500.0, WINDOW);

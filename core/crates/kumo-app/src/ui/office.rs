@@ -620,6 +620,7 @@ fn map_view<'a>(
             people: &m.office.people,
             mic_off: &app.mic_off,
             presenting: &app.presenting,
+            viewing: m.present.viewing.as_ref().map(|v| v.presenter.as_str()),
             camera: m.camera,
             floor_cache: &m.floor_cache,
             overhead_cache: &m.overhead_cache,
