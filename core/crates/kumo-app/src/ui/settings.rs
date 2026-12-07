@@ -1,19 +1,21 @@
 //! Settings, in a dialog over the office, after T3 Code's settings page: sections, each a card
 //! of rows separated by hairlines, with a label, a hint and a control on the right.
 
+use iced::mouse::Interaction;
 use iced::widget::{
-    Canvas, Space, button, canvas, column, container, pick_list, row, scrollable, slider, text,
-    text_input, tooltip,
+    Canvas, Space, button, canvas, column, container, pick_list, row, scrollable, slider, stack,
+    text, text_input, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Length, color};
 
 use crate::app::{App, Main, Message, SettingKey, ThemeDraft};
 use crate::icons::{Icon, icon};
 use crate::look::{Edit, NameFont, NameWeight, Preset};
-use crate::settings_page::Page;
+use crate::settings_page::{Grip, Page};
 use crate::sound::{Sound, SoundChoice};
 use crate::theme::{self, DARK, LIGHT, Tokens, t};
 use crate::themes;
+use crate::ui::grab::grab;
 use crate::ui::motion::{self, reveal};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ui::popup::popup;
@@ -23,8 +25,8 @@ pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
 /// The sidebar's search (`/` puts the cursor in it).
 pub const SETTINGS_SEARCH: iced::widget::Id = iced::widget::Id::new("settings-search");
 const SIDEBAR_WIDTH: f32 = 220.0;
-const DIALOG_WIDTH: f32 = 900.0;
-const DIALOG_HEIGHT: f32 = 700.0;
+const EDGE: f32 = crate::settings_page::GRIP;
+const CORNER: f32 = 14.0;
 #[cfg(not(target_arch = "wasm32"))]
 const RELAY_SCROLL: iced::widget::Id = iced::widget::Id::new("settings-relay");
 
@@ -949,25 +951,106 @@ fn appearance_section(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// The settings dialog (faded in and out as a whole by the shell): a sidebar of pages with a
-/// search, and the page.
-pub fn dialog<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    container(column![
-        container(
-            row![
-                heading("Settings", 18.0),
-                Space::new().width(Length::Fill),
-                icon_button(Icon::X, Some(Message::CloseSettings), "Close"),
-            ]
-            .align_y(Alignment::Center)
+/// The settings dialog: a sidebar of pages with a search, and the page. With a `size` (its
+/// outer edge) its title moves it and a margin of grips around it resizes it.
+pub fn dialog<'a>(app: &'a App, m: &'a Main, size: Option<(f32, f32)>) -> Element<'a, Message> {
+    let title = container(
+        row![
+            heading("Settings", 18.0),
+            Space::new().width(Length::Fill),
+            icon_button(Icon::X, Some(Message::CloseSettings), "Close"),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding([12, 16]);
+    let body = |title: Element<'a, Message>, (w, h): (f32, f32)| {
+        container(column![title, hline(), view(app, m)])
+            .width(Length::Fixed(w))
+            .height(Length::Fixed(h))
+            .style(theme::popover(1.0))
+    };
+    let Some((w, h)) = size else {
+        let (w, h) = crate::settings_page::DEFAULT_SIZE;
+        return body(title.into(), (w - 2.0 * EDGE, h - 2.0 * EDGE)).into();
+    };
+    let title = grab(
+        title,
+        |p| Message::SettingsGrab(Grip::Move, p),
+        Message::SettingsRelease,
+        Interaction::Grab,
+    )
+    .on_double_click(Message::SettingsResetFrame);
+    let inner = ((w - 2.0 * EDGE).max(0.0), (h - 2.0 * EDGE).max(0.0));
+    stack![container(body(title.into(), inner)).padding(EDGE), grips()].into()
+}
+
+/// The cursor over a grip of the dialog, and while it is dragged.
+pub fn grip_cursor(grip: Grip) -> Interaction {
+    match grip {
+        Grip::Move => Interaction::Grabbing,
+        Grip::Resize {
+            left,
+            right,
+            top,
+            bottom,
+        } => match (left || right, top || bottom) {
+            (true, false) => Interaction::ResizingHorizontally,
+            (false, _) => Interaction::ResizingVertically,
+            (true, true) if (left && top) || (right && bottom) => {
+                Interaction::ResizingDiagonallyDown
+            }
+            (true, true) => Interaction::ResizingDiagonallyUp,
+        },
+    }
+}
+
+/// The margin around the dialog, outside its border so it never covers the page's scrollbar;
+/// the part of an edge near a corner resizes both ways, as a window's does.
+fn grips<'a>() -> Element<'a, Message> {
+    let grip = |left, right, top, bottom, width, height| -> Element<'a, Message> {
+        let grip = Grip::Resize {
+            left,
+            right,
+            top,
+            bottom,
+        };
+        grab(
+            Space::new().width(width).height(height),
+            move |p| Message::SettingsGrab(grip, p),
+            Message::SettingsRelease,
+            grip_cursor(grip),
         )
-        .padding([12, 16]),
-        hline(),
-        view(app, m),
-    ])
-    .width(Length::Fixed(DIALOG_WIDTH))
-    .height(Length::Fixed(DIALOG_HEIGHT))
-    .style(theme::popover(1.0))
+        .into()
+    };
+    let (fill, edge, corner) = (Length::Fill, Length::Fixed(EDGE), Length::Fixed(CORNER));
+    let side = |left, right| {
+        column![
+            grip(left, right, true, false, edge, corner),
+            grip(left, right, false, false, edge, fill),
+            grip(left, right, false, true, edge, corner),
+        ]
+        .height(fill)
+    };
+    column![
+        row![
+            grip(true, false, true, false, corner, edge),
+            grip(false, false, true, false, fill, edge),
+            grip(false, true, true, false, corner, edge),
+        ],
+        row![
+            side(true, false),
+            Space::new().width(fill).height(fill),
+            side(false, true)
+        ]
+        .height(fill),
+        row![
+            grip(true, false, false, true, corner, edge),
+            grip(false, false, false, true, fill, edge),
+            grip(false, true, false, true, corner, edge),
+        ],
+    ]
+    .width(fill)
+    .height(fill)
     .into()
 }
 

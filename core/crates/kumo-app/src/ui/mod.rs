@@ -6,6 +6,7 @@ pub mod cards;
 pub mod chat;
 pub mod drinks;
 pub mod floor_map;
+pub mod grab;
 pub mod layered;
 pub mod map;
 pub mod motion;
@@ -190,17 +191,35 @@ fn shell_layers<'a>(
     // The dialog and its backdrop fade and scale in and out as one piece.
     let settings_t = anim::gentle(&m.settings_dialog, now);
     if settings_t > 0.001 {
-        let dialog = theme::with_fade(settings_t, || settings::dialog(app, m));
+        let frame = settings_area(app.window_size)
+            .map(|area| crate::settings_page::Frame::resolve(app.settings.settings_frame, area));
+        let size = frame.map(|f| (f.width, f.height));
+        let dialog = theme::with_fade(settings_t, || settings::dialog(app, m, size));
         let dialog = float(motion::fade(settings_t, opaque(dialog)))
             .scale(0.97 + 0.03 * settings_t)
             .translate(move |_, _| Vector::new(0.0, (1.0 - settings_t) * 6.0));
+        let placed = match frame {
+            Some(f) => container(dialog)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    left: f.x,
+                    top: f.y,
+                    ..Padding::ZERO
+                }),
+            None => container(dialog).center(Length::Fill).padding(40),
+        };
         layers.push(modal(
-            stack![
-                scrim(settings_t, Some(Message::CloseSettings)),
-                container(dialog).center(Length::Fill).padding(40)
-            ]
-            .into(),
+            stack![scrim(settings_t, Some(Message::CloseSettings)), placed].into(),
         ));
+        // Keeps the drag's cursor wherever the pointer goes.
+        if let Some(drag) = m.settings_grab {
+            layers.push(
+                mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                    .interaction(settings::grip_cursor(drag.grip))
+                    .into(),
+            );
+        }
     }
     if let Some(crop) = &m.account.crop {
         layers.push(modal(
@@ -360,6 +379,11 @@ fn scrim<'a>(a: f32, close: Option<Message>) -> Element<'a, Message> {
         Some(close) => area.on_press(close).into(),
         None => area.into(),
     }
+}
+
+/// Where the settings dialog can be: the window less the row `modal` leaves at the bottom.
+pub fn settings_area(window: Option<iced::Size>) -> Option<(f32, f32)> {
+    window.map(|w| (w.width, (w.height - 1.0).max(0.0)))
 }
 
 /// A full-window overlay drawn above everything. iced merges consecutive layers with the same

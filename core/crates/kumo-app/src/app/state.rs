@@ -220,6 +220,7 @@ pub struct Main {
     pub settings_dialog: Animation<bool>,
     /// Settings' page, picked in its sidebar.
     pub settings_page: crate::settings_page::Page,
+    pub settings_grab: Option<crate::settings_page::Drag>,
     /// Settings' search.
     pub settings_query: String,
     pub status_anchor: Anchor,
@@ -352,6 +353,7 @@ impl Main {
             conversation: anim::toggle(false, anim::PANEL),
             settings_dialog: anim::toggle(false, anim::QUICK),
             settings_page: crate::settings_page::Page::default(),
+            settings_grab: None,
             settings_query: String::new(),
             status_anchor: Anchor::Sidebar,
             map_menu: None,

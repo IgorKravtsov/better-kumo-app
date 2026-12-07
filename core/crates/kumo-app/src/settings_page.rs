@@ -2,6 +2,142 @@
 //! settings by their titles and the words in them.
 
 use crate::icons::Icon;
+use serde::{Deserialize, Serialize};
+
+/// The margin of resize grips around the dialog, part of its `Frame`.
+pub const GRIP: f32 = 6.0;
+/// The dialog's size when it first opens (and after a double-click on its title).
+pub const DEFAULT_SIZE: (f32, f32) = (900.0 + 2.0 * GRIP, 700.0 + 2.0 * GRIP);
+pub const MIN_SIZE: (f32, f32) = (560.0 + 2.0 * GRIP, 380.0 + 2.0 * GRIP);
+/// How far the pointer goes before a press on the dialog moves it: a click is not a drag.
+const DRAG_START: f32 = 3.0;
+/// The room left around a dialog that opens in the middle of the window.
+const MARGIN: f32 = 40.0;
+
+/// The settings dialog's outer edge, its resize grips included, in window coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// What a press on the dialog holds: its title (to move it) or its edges (to resize it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grip {
+    Move,
+    Resize {
+        left: bool,
+        right: bool,
+        top: bool,
+        bottom: bool,
+    },
+}
+
+/// A press on the dialog being dragged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drag {
+    pub grip: Grip,
+    pub start: Frame,
+    pub anchor: (f32, f32),
+    pub moved: bool,
+}
+
+impl Drag {
+    pub fn new(grip: Grip, start: Frame, anchor: (f32, f32)) -> Self {
+        Self {
+            grip,
+            start,
+            anchor,
+            moved: false,
+        }
+    }
+
+    /// The frame with the pointer at `to`, once it has gone further than a click's jitter.
+    pub fn to(&mut self, to: (f32, f32), window: (f32, f32)) -> Option<Frame> {
+        let (dx, dy) = (to.0 - self.anchor.0, to.1 - self.anchor.1);
+        self.moved |= dx.abs() >= DRAG_START || dy.abs() >= DRAG_START;
+        self.moved
+            .then(|| self.start.dragged(self.grip, dx, dy, window))
+    }
+}
+
+impl Frame {
+    /// The default size, smaller if the window is, in the middle of the window.
+    pub fn centered(window: (f32, f32)) -> Self {
+        let width = DEFAULT_SIZE
+            .0
+            .min(window.0 - 2.0 * MARGIN)
+            .max(MIN_SIZE.0.min(window.0));
+        let height = DEFAULT_SIZE
+            .1
+            .min(window.1 - 2.0 * MARGIN)
+            .max(MIN_SIZE.1.min(window.1));
+        Self {
+            x: ((window.0 - width) / 2.0).max(0.0),
+            y: ((window.1 - height) / 2.0).max(0.0),
+            width,
+            height,
+        }
+    }
+
+    pub fn resolve(saved: Option<Frame>, window: (f32, f32)) -> Self {
+        saved.map_or_else(|| Self::centered(window), |f| f.fit(window))
+    }
+
+    /// No larger than the window and inside it, as much as its smallest size allows.
+    pub fn fit(self, window: (f32, f32)) -> Self {
+        let width = self.width.min(window.0).max(MIN_SIZE.0.min(window.0));
+        let height = self.height.min(window.1).max(MIN_SIZE.1.min(window.1));
+        Self {
+            x: self.x.min(window.0 - width).max(0.0),
+            y: self.y.min(window.1 - height).max(0.0),
+            width,
+            height,
+        }
+    }
+
+    /// `self` with the `grip` dragged by `(dx, dy)`; the edges not held stay put.
+    pub fn dragged(self, grip: Grip, dx: f32, dy: f32, window: (f32, f32)) -> Self {
+        match grip {
+            Grip::Move => Self {
+                x: self.x + dx,
+                y: self.y + dy,
+                ..self
+            }
+            .fit(window),
+            Grip::Resize {
+                left,
+                right,
+                top,
+                bottom,
+            } => {
+                let (mut x0, mut y0) = (self.x, self.y);
+                let (mut x1, mut y1) = (self.x + self.width, self.y + self.height);
+                if left {
+                    x0 = (x0 + dx).clamp(0.0, (x1 - MIN_SIZE.0).max(0.0));
+                }
+                if right {
+                    x1 = (x1 + dx).clamp(x0 + MIN_SIZE.0, window.0.max(x0 + MIN_SIZE.0));
+                }
+                if top {
+                    y0 = (y0 + dy).clamp(0.0, (y1 - MIN_SIZE.1).max(0.0));
+                }
+                if bottom {
+                    y1 = (y1 + dy).clamp(y0 + MIN_SIZE.1, window.1.max(y0 + MIN_SIZE.1));
+                }
+                Self {
+                    x: x0,
+                    y: y0,
+                    width: x1 - x0,
+                    height: y1 - y0,
+                }
+                .fit(window)
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
@@ -141,6 +277,118 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const WINDOW: (f32, f32) = (1400.0, 900.0);
+
+    #[test]
+    fn opens_in_the_middle_and_smaller_in_a_small_window() {
+        let f = Frame::centered(WINDOW);
+        assert_eq!((f.width, f.height), DEFAULT_SIZE);
+        assert_eq!((f.x, f.y), (244.0, 94.0));
+        let f = Frame::centered((800.0, 600.0));
+        assert_eq!((f.x, f.y, f.width, f.height), (40.0, 40.0, 720.0, 520.0));
+    }
+
+    #[test]
+    fn moves_but_stays_in_the_window() {
+        let f = Frame::centered(WINDOW);
+        let moved = f.dragged(Grip::Move, -100.0, 30.0, WINDOW);
+        assert_eq!((moved.x, moved.y, moved.width), (144.0, 124.0, 912.0));
+        let far = f.dragged(Grip::Move, 5000.0, -5000.0, WINDOW);
+        assert_eq!((far.x, far.y), (488.0, 0.0));
+    }
+
+    #[test]
+    fn resizes_by_an_edge_or_a_corner_down_to_its_smallest() {
+        let f = Frame::centered(WINDOW);
+        let corner = Grip::Resize {
+            left: false,
+            right: true,
+            top: false,
+            bottom: true,
+        };
+        let big = f.dragged(corner, 200.0, 50.0, WINDOW);
+        assert_eq!(
+            (big.x, big.y, big.width, big.height),
+            (244.0, 94.0, 1112.0, 762.0)
+        );
+        let small = f.dragged(corner, -2000.0, -2000.0, WINDOW);
+        assert_eq!((small.width, small.height), MIN_SIZE);
+        let left = Grip::Resize {
+            left: true,
+            right: false,
+            top: false,
+            bottom: false,
+        };
+        let wider = f.dragged(left, -300.0, 0.0, WINDOW);
+        assert_eq!((wider.x, wider.width), (0.0, 1156.0));
+        let narrow = f.dragged(left, 900.0, 0.0, WINDOW);
+        assert_eq!(
+            (narrow.x + narrow.width, narrow.width),
+            (1156.0, MIN_SIZE.0)
+        );
+    }
+
+    #[test]
+    fn a_window_smaller_than_the_smallest_dialog_is_filled() {
+        let f = Frame::centered((400.0, 300.0));
+        assert_eq!((f.x, f.y, f.width, f.height), (0.0, 0.0, 400.0, 300.0));
+        let top = Grip::Resize {
+            left: false,
+            right: false,
+            top: true,
+            bottom: false,
+        };
+        let g = f.dragged(top, 50.0, 50.0, (400.0, 300.0));
+        assert_eq!((g.x, g.y, g.width, g.height), (0.0, 0.0, 400.0, 300.0));
+        // A minimized window on Windows reports 0×0.
+        let z = Frame::centered(WINDOW).dragged(Grip::Move, 10.0, 10.0, (0.0, 0.0));
+        assert_eq!((z.x, z.y, z.width, z.height), (0.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn the_top_edge_resizes_down_to_the_smallest_and_up_to_the_window() {
+        let f = Frame::centered(WINDOW);
+        let top = Grip::Resize {
+            left: false,
+            right: false,
+            top: true,
+            bottom: false,
+        };
+        let taller = f.dragged(top, 0.0, -500.0, WINDOW);
+        assert_eq!((taller.y, taller.height), (0.0, 806.0));
+        let shorter = f.dragged(top, 0.0, 500.0, WINDOW);
+        assert_eq!(
+            (shorter.y + shorter.height, shorter.height),
+            (806.0, MIN_SIZE.1)
+        );
+    }
+
+    #[test]
+    fn a_click_with_a_little_jitter_does_not_move_it() {
+        let f = Frame::centered(WINDOW);
+        let mut drag = Drag::new(Grip::Move, f, (500.0, 120.0));
+        assert_eq!(drag.to((501.0, 122.0), WINDOW), None);
+        let moved = drag.to((510.0, 120.0), WINDOW).unwrap();
+        assert_eq!((moved.x, moved.y), (254.0, 94.0));
+        assert_eq!(
+            drag.to((500.0, 120.0), WINDOW),
+            Some(f),
+            "then it follows exactly"
+        );
+    }
+
+    #[test]
+    fn a_kept_frame_fits_a_smaller_window() {
+        let kept = Frame {
+            x: 900.0,
+            y: 600.0,
+            width: 1300.0,
+            height: 850.0,
+        };
+        let f = Frame::resolve(Some(kept), (1000.0, 700.0));
+        assert_eq!((f.x, f.y, f.width, f.height), (0.0, 0.0, 1000.0, 700.0));
+    }
 
     #[test]
     fn finds_pages_by_title_and_by_the_settings_on_them() {

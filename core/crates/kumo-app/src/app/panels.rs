@@ -105,12 +105,51 @@ impl App {
                 }
                 return top;
             }
+            // Closing, the dialog is still drawn as it fades; opening, it is scaled, so the press
+            // is not where the pointer is in the window.
+            Message::SettingsGrab(..)
+                if !m.settings_dialog.value()
+                    || (m.settings_dialog.is_animating(Instant::now())
+                        && !crate::anim::reduced()) => {}
+            Message::SettingsGrab(grip, p) => {
+                if let Some(area) = crate::ui::settings_area(self.window_size) {
+                    let start =
+                        crate::settings_page::Frame::resolve(self.settings.settings_frame, area);
+                    m.settings_grab =
+                        Some(crate::settings_page::Drag::new(grip, start, (p.x, p.y)));
+                }
+            }
+            Message::SettingsDrag(p) => {
+                let area = crate::ui::settings_area(self.window_size);
+                match (&mut m.settings_grab, area) {
+                    (Some(drag), Some(area)) => match drag.to((p.x, p.y), area) {
+                        Some(frame) => self.settings.settings_frame = Some(frame),
+                        None => crate::quiet(),
+                    },
+                    _ => crate::quiet(),
+                }
+            }
+            Message::SettingsRelease => {
+                let moved = m.settings_grab.take().is_some_and(|drag| drag.moved);
+                if moved {
+                    self.settings.save(&backend.data_dir);
+                } else {
+                    crate::quiet();
+                }
+            }
+            Message::SettingsResetFrame => {
+                m.settings_grab = None;
+                if self.settings.settings_frame.take().is_some() {
+                    self.settings.save(&backend.data_dir);
+                }
+            }
             Message::SettingsQuery(query) => m.settings_query = query,
             Message::FocusSettingsSearch if !m.settings_dialog.value() => {}
             Message::FocusSettingsSearch => {
                 return iced::widget::operation::focus(crate::ui::settings::SETTINGS_SEARCH);
             }
             Message::CloseSettings => {
+                m.settings_grab = None;
                 m.settings_query.clear();
                 m.settings_dialog.go_mut(false, Instant::now());
                 #[cfg(not(target_arch = "wasm32"))]

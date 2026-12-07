@@ -128,6 +128,14 @@ pub enum Message {
     CloseSettings,
     /// A page picked in Settings' sidebar.
     SettingsPage(crate::settings_page::Page),
+    /// The settings dialog's title (to move it) or an edge (to resize it) pressed, and where.
+    SettingsGrab(crate::settings_page::Grip, iced::Point),
+    /// The pointer while the dialog is dragged, in window coordinates.
+    SettingsDrag(iced::Point),
+    /// The drag's end: the button released, the pointer out of the window or the window unfocused.
+    SettingsRelease,
+    /// A double-click on the title: back to the default size in the middle.
+    SettingsResetFrame,
     /// Settings' search changed.
     SettingsQuery(String),
     /// `/` in Settings: the cursor goes to its search.
