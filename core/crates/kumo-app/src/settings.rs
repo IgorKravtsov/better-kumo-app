@@ -129,6 +129,8 @@ pub struct Settings {
     pub speaker_device: Option<String>,
     /// Closing the window keeps Kumo running in the tray (menu bar); off, it quits.
     pub close_to_tray: bool,
+    /// macOS: the menu bar icon is a black-and-white template like its neighbours.
+    pub monochrome_tray_icon: bool,
     /// Away after this many minutes without input on the computer (`idle`); 0 is off.
     pub away_when_idle_minutes: u32,
     /// The conversation's and the thread panel's widths (dragged on their right edge).
@@ -194,6 +196,7 @@ impl Default for Settings {
             mic_device: None,
             speaker_device: None,
             close_to_tray: true,
+            monochrome_tray_icon: true,
             away_when_idle_minutes: 10,
             chat_width: crate::chat_state::DEFAULT_WIDTH,
             thread_width: crate::chat_state::DEFAULT_WIDTH,
@@ -464,6 +467,7 @@ mod tests {
             "music furniture is quiet until turned on"
         );
         assert!(loaded.close_to_tray);
+        assert!(loaded.monochrome_tray_icon);
         assert_eq!(loaded.away_when_idle_minutes, 10);
         assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);
         assert!(loaded.recent_reactions.is_empty());

@@ -1,6 +1,7 @@
-//! The tray icon: Kumo's icon with a red dot while something is unread, the count and the
-//! status in its tooltip (and next to the icon in the macOS menu bar), and a menu with Open,
-//! Available / Away / Focusing and Quit. Picks reach the app as `desktop::DesktopEvent`s.
+//! The tray icon: Kumo's icon with a red dot while something is unread (on macOS by default a
+//! black-and-white template with a plain dot), the count and the status in its tooltip (and
+//! next to the icon in the macOS menu bar), and a menu with Open, Available / Away / Focusing
+//! and Quit. Picks reach the app as `desktop::DesktopEvent`s.
 //!
 //! - **macOS and Windows:** the `tray-icon` crate (as Better Kumo uses), created on the main
 //!   thread once the event loop runs; winit pumps the messages it needs. On Windows a left
@@ -20,6 +21,8 @@ pub struct TrayState {
     pub unread: u64,
     /// Your status in the office; `None` before entering one (sign-in, space picker).
     pub availability: Option<Availability>,
+    /// Settings → This computer; only macOS draws it (as a template the system tints).
+    pub monochrome: bool,
 }
 
 impl TrayState {
@@ -80,6 +83,51 @@ fn icon_rgba(unread: bool) -> (Vec<u8>, u32, u32) {
     (img.into_raw(), w, h)
 }
 
+/// tray-icon draws the menu bar icon 22 points high: twice that in pixels.
+const GLYPH_SIZE: u32 = 44;
+/// The square of icon.svg drawn (left, top, side), centred on the glyph (x 303..734,
+/// y 271..740) so it fills about 16 of the 22 points, like the menu bar's other icons.
+const GLYPH_FRAME: (f32, f32, f32) = (196.0, 183.0, 645.0);
+
+/// Kumo's person from `packaging/kumo/icon.svg` without its square, black on clear for a macOS
+/// template image (the system tints it).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn glyph_rgba(unread: bool) -> (Vec<u8>, u32, u32) {
+    const SAMPLES: u32 = 4;
+    let (left, top, span) = GLYPH_FRAME;
+    let inside = |x: f32, y: f32| {
+        if unread {
+            let d = (x - 664.0).hypot(y - 341.0);
+            if d <= 70.0 {
+                return true;
+            }
+            if d <= 100.0 {
+                return false;
+            }
+        }
+        let head = (x - 512.0).hypot(y - 398.0) <= 114.0;
+        let body =
+            y <= 740.0 && ((x - 512.0) / 209.0).powi(2) + ((y - 740.0) / 187.0).powi(2) <= 1.0;
+        head || body
+    };
+    let mut rgba = Vec::with_capacity((GLYPH_SIZE * GLYPH_SIZE * 4) as usize);
+    for py in 0..GLYPH_SIZE {
+        for px in 0..GLYPH_SIZE {
+            let mut hits = 0;
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let at = |p: u32, s: u32| p as f32 + (s as f32 + 0.5) / SAMPLES as f32;
+                    let x = left + at(px, sx) * span / GLYPH_SIZE as f32;
+                    let y = top + at(py, sy) * span / GLYPH_SIZE as f32;
+                    hits += u32::from(inside(x, y));
+                }
+            }
+            rgba.extend_from_slice(&[0, 0, 0, (hits * 255 / (SAMPLES * SAMPLES)) as u8]);
+        }
+    }
+    (rgba, GLYPH_SIZE, GLYPH_SIZE)
+}
+
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const STATUSES: [(&str, Availability); 3] = [
     ("available", Availability::Available),
@@ -102,7 +150,7 @@ mod platform {
     pub struct Tray;
 
     impl Tray {
-        pub fn new() -> Option<Self> {
+        pub fn new(_monochrome: bool) -> Option<Self> {
             Some(Self)
         }
 
@@ -119,7 +167,7 @@ mod platform {
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
 
-    use super::{AVAILABLE, Ordering, STATUSES, TrayState, icon_rgba, label};
+    use super::{AVAILABLE, Ordering, STATUSES, TrayState, glyph_rgba, icon_rgba, label};
     use crate::desktop::{DesktopEvent, send};
 
     pub struct Tray {
@@ -128,14 +176,18 @@ mod platform {
         shown: TrayState,
     }
 
-    fn icon(unread: bool) -> Option<Icon> {
-        let (rgba, w, h) = icon_rgba(unread);
+    fn icon(unread: bool, monochrome: bool) -> Option<Icon> {
+        let (rgba, w, h) = if cfg!(target_os = "macos") && monochrome {
+            glyph_rgba(unread)
+        } else {
+            icon_rgba(unread)
+        };
         Icon::from_rgba(rgba, w, h).ok()
     }
 
     impl Tray {
         /// On the main thread, once the event loop runs.
-        pub fn new() -> Option<Self> {
+        pub fn new(monochrome: bool) -> Option<Self> {
             let open = MenuItem::with_id("open", format!("Open {}", crate::APP_SHORT), true, None);
             let quit = MenuItem::with_id("quit", format!("Quit {}", crate::APP_SHORT), true, None);
             let statuses: Vec<CheckMenuItem> = STATUSES
@@ -170,11 +222,23 @@ mod platform {
                     send(DesktopEvent::Show);
                 }
             }));
-            let shown = TrayState::default();
-            let icon = TrayIconBuilder::new()
+            let shown = TrayState {
+                monochrome,
+                ..Default::default()
+            };
+            let builder = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip(shown.tooltip())
-                .with_icon(icon(false)?)
+                .with_tooltip(shown.tooltip());
+            let first = icon(false, shown.monochrome)?;
+            #[cfg(target_os = "macos")]
+            let builder = if shown.monochrome {
+                builder.with_icon_templated(first)
+            } else {
+                builder.with_icon(first)
+            };
+            #[cfg(windows)]
+            let builder = builder.with_icon(first);
+            let icon = builder
                 // Windows: left click opens Kumo, right click shows the menu.
                 .with_menu_on_left_click(!cfg!(windows))
                 .build()
@@ -192,8 +256,18 @@ mod platform {
             if *state == self.shown {
                 return;
             }
-            if (state.unread > 0) != (self.shown.unread > 0) {
-                let _ = self.icon.set_icon(icon(state.unread > 0));
+            if (state.unread > 0) != (self.shown.unread > 0)
+                || (cfg!(target_os = "macos") && state.monochrome != self.shown.monochrome)
+            {
+                let icon = icon(state.unread > 0, state.monochrome);
+                #[cfg(target_os = "macos")]
+                let _ = if state.monochrome {
+                    self.icon.set_icon_templated(icon)
+                } else {
+                    self.icon.set_icon(icon)
+                };
+                #[cfg(windows)]
+                let _ = self.icon.set_icon(icon);
             }
             let _ = self.icon.set_tooltip(Some(state.tooltip()));
             #[cfg(target_os = "macos")]
@@ -301,8 +375,12 @@ mod platform {
     }
 
     impl Tray {
-        pub fn new() -> Option<Self> {
-            let (tx, mut rx) = watch::channel(TrayState::default());
+        pub fn new(monochrome: bool) -> Option<Self> {
+            let first = TrayState {
+                monochrome,
+                ..Default::default()
+            };
+            let (tx, mut rx) = watch::channel(first.clone());
             std::thread::Builder::new()
                 .name("kumo-tray".into())
                 .spawn(move || {
@@ -314,7 +392,7 @@ mod platform {
                     };
                     rt.block_on(async move {
                         let item = Item {
-                            state: TrayState::default(),
+                            state: first,
                             icons: [pixmap(false), pixmap(true)],
                         };
                         let handle = match item.spawn().await {
@@ -357,11 +435,48 @@ mod tests {
         let s = TrayState {
             unread: 3,
             availability: Some(Availability::Away),
+            ..Default::default()
         };
         assert_eq!(
             s.tooltip(),
             format!("{} · Away · 3 unread", crate::APP_NAME)
         );
+    }
+
+    #[test]
+    fn the_black_and_white_icon_is_black_with_a_dot_while_unread() {
+        let (plain, w, h) = glyph_rgba(false);
+        let (dotted, ..) = glyph_rgba(true);
+        for rgba in [&plain, &dotted] {
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+            assert!(rgba.chunks(4).all(|px| px[..3] == [0, 0, 0]));
+        }
+        let alpha = |rgba: &[u8], x: u32, y: u32| rgba[((y * w + x) * 4 + 3) as usize];
+        let svg_to_px = |sx: f32, sy: f32| {
+            let (left, top, span) = GLYPH_FRAME;
+            (
+                ((sx - left) / span * w as f32) as u32,
+                ((sy - top) / span * h as f32) as u32,
+            )
+        };
+        let (hx, hy) = svg_to_px(512.0, 398.0);
+        assert_eq!(alpha(&plain, hx, hy), 255);
+        assert_eq!(alpha(&dotted, hx, hy), 255);
+        let (dx, dy) = svg_to_px(664.0, 341.0);
+        assert_eq!(alpha(&plain, dx, dy), 0);
+        assert_eq!(alpha(&dotted, dx, dy), 255);
+        // Between the dot and the head, mid-way through the gap.
+        let (gx, gy) = svg_to_px(584.0, 371.0);
+        assert_eq!(alpha(&plain, gx, gy), 255);
+        assert_eq!(alpha(&dotted, gx, gy), 0);
+        let (bx, by) = svg_to_px(512.0, 660.0);
+        let (below_x, below_y) = svg_to_px(512.0, 762.0);
+        for rgba in [&plain, &dotted] {
+            assert_eq!(alpha(rgba, bx, by), 255);
+            assert_eq!(alpha(rgba, below_x, below_y), 0);
+        }
+        assert_eq!(alpha(&plain, 0, 0), 0);
+        assert_eq!(alpha(&dotted, w - 1, h - 1), 0);
     }
 
     #[test]

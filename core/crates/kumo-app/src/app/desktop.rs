@@ -259,7 +259,7 @@ impl App {
                 self.window = Some(id);
                 self.window_opening = false;
                 if self.tray.is_none() {
-                    self.tray = crate::tray::Tray::new();
+                    self.tray = crate::tray::Tray::new(self.settings.monochrome_tray_icon);
                 }
                 #[cfg(target_os = "macos")]
                 crate::macos::after_launch();
