@@ -378,11 +378,15 @@ fn emoji_picker<'a>(m: &'a Main) -> Element<'a, Message> {
     .spacing(2);
     let grid = column(list.chunks(EMOJI_COLUMNS).map(|chunk| {
         row(chunk.iter().map(|e| {
-            button(container(text(*e).size(20)).center_x(30).center_y(30))
-                .padding(0)
-                .style(theme::ghost)
-                .on_press(Message::InsertEmoji((*e).to_string()))
-                .into()
+            button(
+                container(text(*e).size(20).font(theme::EMOJI))
+                    .center_x(30)
+                    .center_y(30),
+            )
+            .padding(0)
+            .style(theme::ghost)
+            .on_press(Message::InsertEmoji((*e).to_string()))
+            .into()
         }))
         .spacing(2)
         .into()
@@ -820,7 +824,7 @@ fn reaction_picker<'a>(app: &'a App, p: &'a ReactionPicker) -> Element<'a, Messa
     let tabs = ReactionPicker::tabs(recent, &EMOJI_GROUPS);
     let tabs = row(tabs.into_iter().enumerate().map(|(i, (name, glyph))| {
         tip(
-            button(text(glyph).size(15))
+            button(text(glyph).size(15).font(theme::EMOJI))
                 .padding([3, 6])
                 .style(theme::row(i == p.group && p.query.is_empty()))
                 .on_press(Message::ReactionGroup(i)),
@@ -833,7 +837,7 @@ fn reaction_picker<'a>(app: &'a App, p: &'a ReactionPicker) -> Element<'a, Messa
     let grid = column(list.chunks(EMOJI_COLUMNS).map(|chunk| {
         row(chunk.iter().map(|e| {
             button(
-                container(text(e.clone()).size(20))
+                container(text(e.clone()).size(20).font(theme::EMOJI))
                     .center_x(30)
                     .center_y(30),
             )
@@ -1227,7 +1231,7 @@ fn message<'a>(
             let me = r.user_ids.iter().any(|u| u == &m.self_id);
             button(
                 row![
-                    text(&r.key).size(13),
+                    text(&r.key).size(13).font(theme::EMOJI),
                     text(r.user_ids.len().to_string())
                         .size(theme::TEXT_XS)
                         .font(theme::MEDIUM)
@@ -1315,7 +1319,8 @@ fn message<'a>(
         content
     };
     let content = mouse_area(content).on_enter(Message::Hover(Some(msg.id)));
-    if !hovered {
+    // The toolbar floats above every layer, so it would cover a popover open over the list.
+    if !hovered || popover_open(m) {
         return content.into();
     }
     // The actions float over the row's top right corner, lifted onto its top edge (kept inside
@@ -1335,6 +1340,14 @@ fn message<'a>(
     .into()
 }
 
+/// A popover (the reaction or emoji picker, GIFs, mention suggestions) floats over a message list.
+fn popover_open(m: &Main) -> bool {
+    m.reaction_picker.is_some()
+        || m.composer.emoji_open
+        || m.composer.gifs.open
+        || m.composer.mention_query().is_some()
+}
+
 /// How far the hover toolbar rises above its row.
 const TOOLBAR_LIFT: f32 = 14.0;
 
@@ -1348,7 +1361,7 @@ fn toolbar<'a>(
 ) -> Element<'a, Message> {
     let mut tools = row(QUICK_REACTIONS.iter().map(|e| {
         tip(
-            button(text(*e).size(14))
+            button(text(*e).size(14).font(theme::EMOJI))
                 .padding([3, 6])
                 .style(theme::ghost)
                 .on_press(Message::React(msg.id, (*e).to_string())),

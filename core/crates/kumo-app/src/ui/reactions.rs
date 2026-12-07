@@ -33,7 +33,7 @@ pub fn choices(query: &str, group: usize) -> Vec<&'static str> {
 
 fn emoji_button<'a>(e: &str, side: f32, size: f32) -> Element<'a, Message> {
     button(
-        container(text(e.to_string()).size(size))
+        container(text(e.to_string()).size(size).font(theme::EMOJI))
             .center_x(side)
             .center_y(side),
     )

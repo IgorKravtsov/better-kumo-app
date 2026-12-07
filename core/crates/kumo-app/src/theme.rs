@@ -20,6 +20,15 @@ pub const SEMIBOLD: iced::Font = iced::Font {
     ..FONT
 };
 
+/// The system's colour emoji font. Inter has plain glyphs of its own for a few emoji (❤, ☺),
+/// which win over the colour ones even with U+FE0F, so a lone emoji is drawn in this font.
+#[cfg(target_os = "macos")]
+pub const EMOJI: iced::Font = iced::Font::with_name("Apple Color Emoji");
+#[cfg(target_os = "windows")]
+pub const EMOJI: iced::Font = iced::Font::with_name("Segoe UI Emoji");
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const EMOJI: iced::Font = iced::Font::with_name("Noto Color Emoji");
+
 pub const FONTS: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../assets/fonts/Inter-Italic.ttf"),

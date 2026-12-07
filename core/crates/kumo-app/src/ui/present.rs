@@ -211,7 +211,7 @@ fn header<'a>(
         for e in EMOJI {
             let selected = m.present.style == PointerStyle::Emoji(e.to_string());
             header = header.push(
-                button(text(e).size(15))
+                button(text(e).size(15).font(theme::EMOJI))
                     .padding([2, 5])
                     .style(theme::segment(selected))
                     .on_press(Msg::Style(PointerStyle::Emoji(e.to_string())).into()),
