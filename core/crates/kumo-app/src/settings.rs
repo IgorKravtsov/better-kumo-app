@@ -101,6 +101,8 @@ pub struct Settings {
     pub custom_themes: Vec<crate::themes::CustomTheme>,
     /// Statuses saved in the status menu, to set again with one click.
     pub saved_statuses: Vec<crate::status_note::SavedStatus>,
+    /// The status menu's Saved section is folded.
+    pub saved_statuses_collapsed: bool,
     /// How avatars and name plates look (Settings → Avatars).
     pub avatar: crate::look::AvatarLook,
     /// Be in the Floor's call (hear people in earshot, talk with the mic on), as the official
@@ -176,6 +178,7 @@ impl Default for Settings {
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
             saved_statuses: Vec::new(),
+            saved_statuses_collapsed: false,
             join_calls: true,
             calls_on_by_default: true,
             watch_broadcasts: true,

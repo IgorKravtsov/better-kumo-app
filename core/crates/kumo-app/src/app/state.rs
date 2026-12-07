@@ -293,6 +293,10 @@ pub struct Main {
     pub status_messages: crate::status_note::PerStatus,
     /// The status menu's "Save as" choices are showing.
     pub status_saving: bool,
+    /// The saved status being dragged by its handle (its index now).
+    pub saved_drag: Option<usize>,
+    /// The saved status being renamed in its place.
+    pub saved_edit: Option<crate::status_note::SavedEdit>,
     /// Your status banner: shown while `banner_open`, and kept as it was while it slides
     /// away after you return.
     pub status_banner: Option<StatusBanner>,
@@ -405,6 +409,8 @@ impl Main {
             status_edits: 0,
             status_messages: Default::default(),
             status_saving: false,
+            saved_drag: None,
+            saved_edit: None,
             people_panel: anim::toggle(false, anim::PANEL),
             thread_panel: anim::toggle(false, anim::PANEL),
             camera_goal: None,
@@ -587,6 +593,8 @@ impl Main {
             self.status_menu.go_mut(false, now);
         }
         self.status_saving = false;
+        self.saved_drag = None;
+        self.saved_edit = None;
         self.map_menu = None;
         self.sort_menu = false;
         self.delete_confirm = None;

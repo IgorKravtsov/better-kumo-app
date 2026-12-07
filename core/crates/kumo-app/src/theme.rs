@@ -666,13 +666,17 @@ pub fn row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
 }
 
 /// A small rounded choice (the status menu's "Save as").
-pub fn chip(_: &Theme, status: button::Status) -> button::Style {
-    let tk = t();
-    let bg = match status {
-        button::Status::Hovered | button::Status::Pressed => tk.hover,
-        _ => tint(0.04),
-    };
-    base(Some(bg), tk.foreground, Some(tk.input), 999.0)
+pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let tk = t();
+        let bg = match (selected, status) {
+            (true, _) => tk.selected,
+            (false, button::Status::Hovered | button::Status::Pressed) => tk.hover,
+            _ => tint(0.04),
+        };
+        let line = if selected { tk.subtle } else { tk.input };
+        base(Some(bg), tk.foreground, Some(line), 999.0)
+    }
 }
 
 /// Segmented-control items.

@@ -194,6 +194,20 @@ pub enum Message {
     /// Sets the saved status at this index.
     ApplySavedStatus(usize),
     RemoveSavedStatus(usize),
+    /// Folds or unfolds the status menu's Saved section.
+    ToggleSavedStatuses,
+    /// A saved status's handle pressed: dragging starts.
+    SavedDragStart(usize),
+    /// The drag is over the saved status at this index: the dragged one moves there.
+    SavedDragOver(usize),
+    SavedDragEnd,
+    /// Starts renaming the saved status at this index.
+    EditSavedStatus(usize),
+    SavedEditInput(String),
+    /// The edited saved status's availability (none: text only).
+    SavedEditAvailability(Option<Availability>),
+    SavedEditSave,
+    SavedEditCancel,
     Emote(String),
     EmoteQuery(String),
     EmoteGroup(usize),

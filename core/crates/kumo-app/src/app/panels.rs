@@ -42,6 +42,8 @@ impl App {
                 }
                 m.status_anchor = anchor;
                 m.status_saving = false;
+                m.saved_drag = None;
+                m.saved_edit = None;
                 m.map_menu = None;
                 m.status_menu.go_mut(open, Instant::now());
                 if open {
@@ -192,8 +194,55 @@ impl App {
             }
             Message::RemoveSavedStatus(i) if i < self.settings.saved_statuses.len() => {
                 self.settings.saved_statuses.remove(i);
+                m.saved_edit = None;
                 self.settings.save(&backend.data_dir);
             }
+            Message::ToggleSavedStatuses => {
+                self.settings.saved_statuses_collapsed = !self.settings.saved_statuses_collapsed;
+                self.settings.save(&backend.data_dir);
+            }
+            Message::SavedDragStart(i) => {
+                m.saved_edit = None;
+                m.saved_drag = Some(i);
+            }
+            Message::SavedDragOver(to) => {
+                if let Some(from) = m.saved_drag
+                    && crate::status_note::move_item(&mut self.settings.saved_statuses, from, to)
+                {
+                    m.saved_drag = Some(to);
+                }
+            }
+            Message::SavedDragEnd => {
+                if m.saved_drag.take().is_some() {
+                    self.settings.save(&backend.data_dir);
+                }
+            }
+            Message::EditSavedStatus(i) => {
+                if let Some(saved) = self.settings.saved_statuses.get(i) {
+                    m.saved_edit = Some(crate::status_note::SavedEdit::new(i, saved));
+                    let id = crate::ui::sidebar::SAVED_EDIT_INPUT;
+                    use iced::widget::operation;
+                    return operation::focus(id).chain(operation::move_cursor_to_end(id));
+                }
+            }
+            Message::SavedEditInput(s) => {
+                if let Some(e) = m.saved_edit.as_mut() {
+                    e.message = s;
+                }
+            }
+            Message::SavedEditAvailability(a) => {
+                if let Some(e) = m.saved_edit.as_mut() {
+                    e.availability = a;
+                }
+            }
+            Message::SavedEditSave => {
+                if let Some(e) = m.saved_edit.take()
+                    && e.apply(&mut self.settings.saved_statuses)
+                {
+                    self.settings.save(&backend.data_dir);
+                }
+            }
+            Message::SavedEditCancel => m.saved_edit = None,
             Message::StatusMenuSave => {
                 let current = m.office.me().map(|p| p.availability.clone());
                 let availability =

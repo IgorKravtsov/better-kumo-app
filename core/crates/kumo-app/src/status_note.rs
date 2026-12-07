@@ -104,6 +104,49 @@ pub fn save(
     true
 }
 
+/// Moves the item at `from` to `to` (a saved status dragged); false when either is out of range
+/// or they are the same.
+pub fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) -> bool {
+    if from == to || from >= items.len() || to >= items.len() {
+        return false;
+    }
+    let item = items.remove(from);
+    items.insert(to, item);
+    true
+}
+
+/// The saved status being edited in its place: its new message and availability.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedEdit {
+    pub index: usize,
+    pub message: String,
+    pub availability: Option<Availability>,
+}
+
+impl SavedEdit {
+    pub fn new(index: usize, saved: &SavedStatus) -> Self {
+        Self {
+            index,
+            message: saved.message.clone(),
+            availability: saved.availability,
+        }
+    }
+
+    /// Writes the edit into `saved`; false (nothing changed) when the message is empty or the
+    /// entry is gone.
+    pub fn apply(&self, saved: &mut [SavedStatus]) -> bool {
+        let message = self.message.trim();
+        match saved.get_mut(self.index) {
+            Some(s) if !message.is_empty() => {
+                s.message = message.to_string();
+                s.availability = self.availability;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The availability in the census (`"away"`), Available when unknown.
 pub fn availability(census: &str) -> Availability {
     Availability::try_from(census.to_string()).unwrap_or(Availability::Available)
@@ -200,6 +243,32 @@ mod tests {
         assert!(saved[0].is_current(Away, "Lunch"));
         assert!(!saved[0].is_current(Available, "Lunch"));
         assert!(saved[1].is_current(Available, "Lunch "));
+    }
+
+    #[test]
+    fn saved_statuses_move_and_edit() {
+        let mut v = vec!['a', 'b', 'c', 'd'];
+        assert!(move_item(&mut v, 0, 2));
+        assert_eq!(v, ['b', 'c', 'a', 'd']);
+        assert!(move_item(&mut v, 3, 0));
+        assert_eq!(v, ['d', 'b', 'c', 'a']);
+        assert!(!move_item(&mut v, 1, 1));
+        assert!(!move_item(&mut v, 1, 9));
+
+        let mut saved = Vec::new();
+        save(&mut saved, "Lunch", Some(Availability::Away));
+        let mut edit = SavedEdit::new(0, &saved[0]);
+        edit.message = "  Lunch, back at 2 ".into();
+        edit.availability = None;
+        assert!(edit.apply(&mut saved));
+        assert_eq!(saved[0].message, "Lunch, back at 2");
+        assert_eq!(saved[0].availability, None);
+        edit.message = "   ".into();
+        assert!(
+            !edit.apply(&mut saved),
+            "an empty message keeps the old one"
+        );
+        assert_eq!(saved[0].message, "Lunch, back at 2");
     }
 
     #[test]

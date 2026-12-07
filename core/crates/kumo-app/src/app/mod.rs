@@ -639,6 +639,15 @@ impl App {
             | Message::SaveStatus(..)
             | Message::ApplySavedStatus(..)
             | Message::RemoveSavedStatus(..)
+            | Message::ToggleSavedStatuses
+            | Message::SavedDragStart(..)
+            | Message::SavedDragOver(..)
+            | Message::SavedDragEnd
+            | Message::EditSavedStatus(..)
+            | Message::SavedEditInput(..)
+            | Message::SavedEditAvailability(..)
+            | Message::SavedEditSave
+            | Message::SavedEditCancel
             | Message::Emote(..)
             | Message::EmoteQuery(..)
             | Message::EmoteGroup(..)
@@ -817,6 +826,27 @@ impl App {
                     }))
                     .map(|_| Message::Present(crate::present::Msg::LocalTick)),
                 );
+            }
+            // A saved status's drag also ends outside the window.
+            if m.saved_drag.is_some() {
+                subs.push(iced::event::listen_with(|event, _, _| match event {
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left,
+                    ))
+                    | iced::Event::Mouse(iced::mouse::Event::CursorLeft)
+                    | iced::Event::Window(window::Event::Unfocused) => Some(Message::SavedDragEnd),
+                    _ => None,
+                }));
+            }
+            // Escape stops renaming a saved status, the keyboard in its field.
+            if m.saved_edit.is_some() {
+                subs.push(iced::event::listen_with(|event, _, _| match event {
+                    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: Key::Named(Named::Escape),
+                        ..
+                    }) => Some(Message::SavedEditCancel),
+                    _ => None,
+                }));
             }
             // Escape closes the status message input even while it has the keyboard.
             if m.status_note.is_some() {
