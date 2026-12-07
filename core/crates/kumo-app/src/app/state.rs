@@ -575,7 +575,7 @@ impl Main {
             || self.status_note.is_some()
     }
 
-    /// Closes every popover (a click outside, or Escape).
+    /// Closes the menus and map popovers (a click outside, or Escape); not the chat's pickers.
     pub fn close_menus(&mut self, now: Instant) {
         if self.status_open() {
             self.status_menu.go_mut(false, now);

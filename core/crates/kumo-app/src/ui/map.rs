@@ -2195,6 +2195,7 @@ fn badge(frame: &mut Frame, at: Point, emoji: &str) {
         content: emoji.to_string(),
         position: at,
         size: 16.0.into(),
+        font: theme::EMOJI,
         align_x: alignment::Horizontal::Center.into(),
         align_y: alignment::Vertical::Center,
         ..Text::default()

@@ -211,7 +211,7 @@ fn header<'a>(
         for e in EMOJI {
             let selected = m.present.style == PointerStyle::Emoji(e.to_string());
             header = header.push(
-                button(text(e).size(15))
+                button(text(e).size(15).font(theme::EMOJI))
                     .padding([2, 5])
                     .style(theme::segment(selected))
                     .on_press(Msg::Style(PointerStyle::Emoji(e.to_string())).into()),
@@ -474,6 +474,7 @@ impl canvas::Program<Message> for Overlay<'_> {
                 content: emoji,
                 position: to(x, y),
                 size: 40.0.into(),
+                font: theme::EMOJI,
                 ..canvas::Text::default()
             });
         }
@@ -501,6 +502,7 @@ fn pointer(frame: &mut Frame, at: Point, name: &str, emoji: Option<&str>, color:
             content: e.to_string(),
             position: Point::new(at.x - 10.0, at.y - 10.0),
             size: 20.0.into(),
+            font: theme::EMOJI,
             ..canvas::Text::default()
         }),
         None => {
