@@ -354,6 +354,7 @@ pub enum SettingKey {
     RoomNames,
     Calls,
     CloseToTray,
+    MonochromeTrayIcon,
     DoubleClickWalk,
     Shortcuts,
     MiniMap,

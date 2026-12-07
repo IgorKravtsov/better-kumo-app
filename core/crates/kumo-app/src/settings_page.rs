@@ -248,8 +248,8 @@ impl Page {
             }
             Page::Recordings => "recordings record video transcript",
             Page::Computer => {
-                "start at login keep running menu bar tray close away when idle updates update \
-                 launch"
+                "start at login keep running menu bar tray icon black-and-white monochrome \
+                 coloured colored colour color close away when idle updates update launch"
             }
             Page::Advanced => {
                 "relay phones pair iphone android meetings meeting recording transcripts ai \
@@ -397,6 +397,8 @@ mod tests {
         assert!(Page::Sounds.matches("  campfire "));
         assert!(!Page::Calls.matches("campfire"));
         assert!(Page::Computer.matches("tray"));
+        assert!(Page::Computer.matches("black-and-white icon"));
+        assert!(Page::Computer.matches("coloured"));
         assert!(Page::Office.matches("double-click"));
         assert!(
             Page::Calls.matches("mic speakers"),

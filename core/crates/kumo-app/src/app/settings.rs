@@ -185,6 +185,7 @@ impl App {
                     SettingKey::RoomNames => &mut s.show_rooms,
                     SettingKey::Calls => &mut s.join_calls,
                     SettingKey::CloseToTray => &mut s.close_to_tray,
+                    SettingKey::MonochromeTrayIcon => &mut s.monochrome_tray_icon,
                     SettingKey::DoubleClickWalk => &mut s.double_click_to_walk,
                     SettingKey::Shortcuts => &mut s.keyboard_shortcuts,
                     SettingKey::MiniMap => &mut s.show_minimap,

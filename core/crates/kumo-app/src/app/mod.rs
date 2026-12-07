@@ -418,10 +418,10 @@ impl App {
         }
     }
 
-    /// The tray follows the unread count and your status.
+    /// The tray follows the unread count, your status and the icon setting.
     fn sync_tray(&mut self) {
         let Some(tray) = &mut self.tray else { return };
-        let state = match &self.screen {
+        let mut state = match &self.screen {
             Screen::Main(m) => crate::tray::TrayState {
                 unread: m.unread_total(),
                 availability: m.office.me().and_then(|p| {
@@ -429,9 +429,11 @@ impl App {
                         .into_iter()
                         .find(|a| a.as_str() == p.availability)
                 }),
+                ..Default::default()
             },
             _ => Default::default(),
         };
+        state.monochrome = self.settings.monochrome_tray_icon;
         tray.set(&state);
     }
 

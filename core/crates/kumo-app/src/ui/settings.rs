@@ -552,7 +552,7 @@ fn desktop_section(app: &App) -> Element<'_, Message> {
             motion::switch(on).on_toggle(move |_| msg.clone()),
         )
     };
-    let rows = vec![
+    let mut rows = vec![
         switch(
             "Start at login",
             "Open Kumo when you sign in to this computer.",
@@ -569,6 +569,17 @@ fn desktop_section(app: &App) -> Element<'_, Message> {
             s.close_to_tray,
             Message::ToggleSetting(SettingKey::CloseToTray),
         ),
+    ];
+    if cfg!(target_os = "macos") {
+        rows.push(switch(
+            "Black-and-white menu bar icon",
+            "Kumo's icon in the menu bar looks like the icons next to it; a dot shows something \
+             unread. Off: the coloured app icon.",
+            s.monochrome_tray_icon,
+            Message::ToggleSetting(SettingKey::MonochromeTrayIcon),
+        ));
+    }
+    rows.extend([
         setting_row(
             "Away when idle",
             "After this many minutes without keyboard or mouse input, your status turns Away; \
@@ -592,7 +603,7 @@ fn desktop_section(app: &App) -> Element<'_, Message> {
             .style(theme::track),
         ),
         update_row(app),
-    ];
+    ]);
     section("This computer", "", rows)
 }
 
