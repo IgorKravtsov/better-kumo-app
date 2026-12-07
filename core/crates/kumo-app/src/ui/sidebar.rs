@@ -565,7 +565,7 @@ pub fn status_menu<'a>(app: &'a App, m: &'a Main, t: f32) -> Element<'a, Message
             )
             .padding(0)
             .style(theme::row(m.status_saving && typed))
-            .on_press_maybe(typed.then_some(Message::ToggleStatusSaving)),
+            .on_press_maybe(typed.then_some(Message::ToggleSaveAs)),
             "Save this status",
             iced::widget::tooltip::Position::Bottom,
         ),
@@ -636,9 +636,10 @@ pub fn status_menu<'a>(app: &'a App, m: &'a Main, t: f32) -> Element<'a, Message
             .padding([2, 10]),
         );
     }
+    let mut rows = column![].spacing(2);
     for (i, s) in saved.iter().enumerate().filter(|_| !folded) {
         if let Some(e) = m.saved_edit.as_ref().filter(|e| e.index == i) {
-            col = col.push(saved_edit_row(e, t));
+            rows = rows.push(saved_edit_row(e, t));
             continue;
         }
         let mark: Element<'_, Message> = match s.availability {
@@ -696,11 +697,16 @@ pub fn status_menu<'a>(app: &'a App, m: &'a Main, t: f32) -> Element<'a, Message
                 .is_none()
                 .then_some(Message::ApplySavedStatus(i)),
         );
-        col = col.push(
-            mouse_area(row![handle, entry].spacing(2).align_y(Alignment::Center))
-                .on_enter(Message::SavedDragOver(i)),
-        );
+        let line = mouse_area(row![handle, entry].spacing(2).align_y(Alignment::Center));
+        rows = rows.push(if m.saved_drag.is_some() {
+            line.interaction(mouse::Interaction::Grabbing)
+                .on_enter(Message::SavedDragOver(i))
+        } else {
+            line
+        });
     }
+    // A long list scrolls instead of pushing the menu's top off the window.
+    col = col.push(container(scrollable(rows).spacing(4)).max_height(SAVED_MAX_HEIGHT));
     col = col
         .push(hline())
         .push(
@@ -731,10 +737,12 @@ pub fn status_menu<'a>(app: &'a App, m: &'a Main, t: f32) -> Element<'a, Message
         .into()
 }
 
-/// The status menu's field renaming a saved status: Enter saves, Escape or ✕ stops.
+/// About seven saved statuses; more scroll.
+const SAVED_MAX_HEIGHT: f32 = 220.0;
+
+/// The rename field's id, focused when renaming starts.
 pub const SAVED_EDIT_INPUT: &str = "saved-status-edit";
 
-/// A saved status being edited in its place: its message and availability.
 fn saved_edit_row(e: &crate::status_note::SavedEdit, t: f32) -> Element<'_, Message> {
     let choices = std::iter::once(None)
         .chain(Availability::ALL.map(Some))

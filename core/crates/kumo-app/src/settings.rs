@@ -100,6 +100,7 @@ pub struct Settings {
     pub theme: String,
     pub custom_themes: Vec<crate::themes::CustomTheme>,
     /// Statuses saved in the status menu, to set again with one click.
+    #[serde(deserialize_with = "crate::status_note::lenient_saved")]
     pub saved_statuses: Vec<crate::status_note::SavedStatus>,
     /// The status menu's Saved section is folded.
     pub saved_statuses_collapsed: bool,

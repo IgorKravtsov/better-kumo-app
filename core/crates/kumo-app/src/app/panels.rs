@@ -139,31 +139,26 @@ impl App {
                 }
             }
             Message::StatusNote(s) => {
+                if s.trim().is_empty() {
+                    m.status_saving = false;
+                }
                 m.status_message = s;
                 return typed(m, &backend);
             }
             Message::SetStatus(availability) => {
                 // A pause timer still running must not save over this.
                 m.status_edits += 1;
-                // The message typed stays with the status being left; the new one brings back
-                // its own.
-                let from = crate::status_note::availability(
-                    m.office.me().map_or("", |p| p.availability.as_str()),
-                );
-                if from == availability {
-                    m.status_messages.set(availability, &m.status_message);
-                } else {
-                    m.status_message =
-                        m.status_messages
-                            .switch(from, &m.status_message, availability);
-                }
+                // The typed text belongs to the status being left, as in the official app.
+                m.status_message = m
+                    .status_messages
+                    .go(owner(m), &m.status_message, availability);
                 backend.send(ClientOp::SetUserStatus(crate::status_note::user_change(
                     availability,
                     &m.status_message,
                 )));
                 m.status_menu.go_mut(false, Instant::now());
             }
-            Message::ToggleStatusSaving => m.status_saving = !m.status_saving,
+            Message::ToggleSaveAs => m.status_saving = !m.status_saving,
             Message::SaveStatus(availability) => {
                 m.status_saving = false;
                 if crate::status_note::save(
@@ -179,9 +174,8 @@ impl App {
                     return Task::none();
                 };
                 m.status_edits += 1;
-                let from = crate::status_note::availability(
-                    m.office.me().map_or("", |p| p.availability.as_str()),
-                );
+                // Text only during an idle Away counts as being back (Available).
+                let from = owner(m);
                 let change = saved.change(from);
                 if change.availability != from {
                     m.status_messages.set(from, &m.status_message);
@@ -205,18 +199,16 @@ impl App {
                 m.saved_edit = None;
                 m.saved_drag = Some(i);
             }
+            // Saved on each move: a drag can also end by the menu closing, with no release seen.
             Message::SavedDragOver(to) => {
                 if let Some(from) = m.saved_drag
                     && crate::status_note::move_item(&mut self.settings.saved_statuses, from, to)
                 {
                     m.saved_drag = Some(to);
-                }
-            }
-            Message::SavedDragEnd => {
-                if m.saved_drag.take().is_some() {
                     self.settings.save(&backend.data_dir);
                 }
             }
+            Message::SavedDragEnd => m.saved_drag = None,
             Message::EditSavedStatus(i) => {
                 if let Some(saved) = self.settings.saved_statuses.get(i) {
                     m.saved_edit = Some(crate::status_note::SavedEdit::new(i, saved));
@@ -233,12 +225,16 @@ impl App {
             Message::SavedEditAvailability(a) => {
                 if let Some(e) = m.saved_edit.as_mut() {
                     e.availability = a;
+                    // Keeps Enter and Escape working after a click on a chip.
+                    return iced::widget::operation::focus(crate::ui::sidebar::SAVED_EDIT_INPUT);
                 }
             }
+            // An empty or duplicate message keeps the field open, as its ✓ is disabled for it.
             Message::SavedEditSave => {
-                if let Some(e) = m.saved_edit.take()
+                if let Some(e) = &m.saved_edit
                     && e.apply(&mut self.settings.saved_statuses)
                 {
+                    m.saved_edit = None;
                     self.settings.save(&backend.data_dir);
                 }
             }
@@ -250,13 +246,12 @@ impl App {
                 return self.update_main(Message::SetStatus(availability));
             }
             Message::QuickStatus { availability, note } => {
-                let me = m.office.me();
-                let from =
-                    crate::status_note::availability(me.map_or("", |p| p.availability.as_str()));
-                let mut current = me.map(|p| p.status_message.clone()).unwrap_or_default();
-                if from != availability {
-                    current = m.status_messages.switch(from, &current, availability);
-                }
+                let set_now = m
+                    .office
+                    .me()
+                    .map(|p| p.status_message.clone())
+                    .unwrap_or_default();
+                let current = m.status_messages.go(owner(m), &set_now, availability);
                 let (change, open) = crate::status_note::shortcut(availability, &current);
                 backend.send(ClientOp::SetUserStatus(change));
                 if note {
@@ -385,5 +380,14 @@ fn typed(m: &mut super::Main, backend: &crate::backend::Backend) -> Task<Message
             Ok(())
         }),
         move |_: Result<(), String>| Message::StatusTyped(n),
+    )
+}
+
+/// Whose message is set now: see [`crate::status_note::owner`].
+fn owner(m: &super::Main) -> kumo_core::ws::Availability {
+    let me = m.office.me();
+    crate::status_note::owner(
+        me.map_or("", |p| p.availability.as_str()),
+        me.is_some_and(|p| p.idle),
     )
 }

@@ -188,20 +188,17 @@ pub enum Message {
     StatusNoteSave,
     StatusNoteClose,
     /// Shows or hides the status menu's "Save as" choices.
-    ToggleStatusSaving,
+    ToggleSaveAs,
     /// Saves the status menu's message, with this availability or text only.
     SaveStatus(Option<Availability>),
-    /// Sets the saved status at this index.
     ApplySavedStatus(usize),
     RemoveSavedStatus(usize),
-    /// Folds or unfolds the status menu's Saved section.
     ToggleSavedStatuses,
     /// A saved status's handle pressed: dragging starts.
     SavedDragStart(usize),
     /// The drag is over the saved status at this index: the dragged one moves there.
     SavedDragOver(usize),
     SavedDragEnd,
-    /// Starts renaming the saved status at this index.
     EditSavedStatus(usize),
     SavedEditInput(String),
     /// The edited saved status's availability (none: text only).

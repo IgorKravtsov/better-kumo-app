@@ -1,6 +1,5 @@
-//! Status messages: the one typed right after a status shortcut (`3`, `4`, `5`), the status
-//! itself changed already with its own message; each status's own message ([`PerStatus`]); and
-//! statuses saved to set again with one click ([`SavedStatus`]).
+//! Status messages: the shortcut's message input, each status's own message ([`PerStatus`]) and
+//! saved statuses ([`SavedStatus`]).
 
 use std::collections::HashMap;
 
@@ -49,10 +48,10 @@ pub fn shortcut(availability: Availability, current: &str) -> (UserStatusChange,
 pub struct PerStatus(HashMap<Availability, String>);
 
 impl PerStatus {
-    /// Leaving `from` with `message`: remembered for `from`; returns the message `to` comes back
-    /// with (none the first time).
-    pub fn switch(&mut self, from: Availability, message: &str, to: Availability) -> String {
-        self.set(from, message);
+    /// Going to `to` while `message` belongs to `owner` (see [`owner`]): the message `to` gets,
+    /// `message` itself when the status stays.
+    pub fn go(&mut self, owner: Availability, message: &str, to: Availability) -> String {
+        self.set(owner, message);
         self.get(to).to_string()
     }
 
@@ -62,6 +61,16 @@ impl PerStatus {
 
     pub fn get(&self, availability: Availability) -> &str {
         self.0.get(&availability).map_or("", String::as_str)
+    }
+}
+
+/// Whose message is set now: an idle Away (Kumo's, `idle`) kept the message of the Available it
+/// replaced, so coming back must not hand that message to Away.
+pub fn owner(census: &str, idle: bool) -> Availability {
+    if idle {
+        Availability::Available
+    } else {
+        availability(census)
     }
 }
 
@@ -80,7 +89,7 @@ impl SavedStatus {
         user_change(self.availability.unwrap_or(current), &self.message)
     }
 
-    /// It is what is set now.
+    /// Matches what is set now; a text-only entry matches any availability.
     pub fn is_current(&self, current: Availability, message: &str) -> bool {
         self.message == message.trim() && self.availability.is_none_or(|a| a == current)
     }
@@ -104,8 +113,7 @@ pub fn save(
     true
 }
 
-/// Moves the item at `from` to `to` (a saved status dragged); false when either is out of range
-/// or they are the same.
+/// False when nothing moved.
 pub fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) -> bool {
     if from == to || from >= items.len() || to >= items.len() {
         return false;
@@ -132,19 +140,34 @@ impl SavedEdit {
         }
     }
 
-    /// Writes the edit into `saved`; false (nothing changed) when the message is empty or the
-    /// entry is gone.
+    /// Writes the edit into `saved`; false (nothing changed) when the message is empty, the
+    /// entry is gone or another entry is the same already.
     pub fn apply(&self, saved: &mut [SavedStatus]) -> bool {
-        let message = self.message.trim();
-        match saved.get_mut(self.index) {
-            Some(s) if !message.is_empty() => {
-                s.message = message.to_string();
-                s.availability = self.availability;
-                true
-            }
-            _ => false,
+        let edited = SavedStatus {
+            message: self.message.trim().to_string(),
+            availability: self.availability,
+        };
+        let taken = saved
+            .iter()
+            .enumerate()
+            .any(|(i, s)| i != self.index && *s == edited);
+        if edited.message.is_empty() || taken || self.index >= saved.len() {
+            return false;
         }
+        saved[self.index] = edited;
+        true
     }
+}
+
+/// `saved_statuses` read leniently: an entry that does not parse (a hand edit, `"Away"`) is
+/// dropped instead of failing the whole settings file, which would reset every setting.
+pub fn lenient_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<SavedStatus>, D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(d).unwrap_or_default();
+    Ok(values
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<SavedStatus>(v).ok())
+        .filter(|s| !s.message.trim().is_empty())
+        .collect())
 }
 
 /// The availability in the census (`"away"`), Available when unknown.
@@ -216,14 +239,27 @@ mod tests {
         use Availability::*;
         let mut per = PerStatus::default();
         assert_eq!(
-            per.switch(Away, " AAAA ", Focusing),
+            per.go(Away, " AAAA ", Focusing),
             "",
             "Focusing has none yet"
         );
-        assert_eq!(per.switch(Focusing, "deep work", Away), "AAAA");
-        assert_eq!(per.switch(Away, "AAAA", Focusing), "deep work");
-        assert_eq!(per.switch(Focusing, "", Available), "");
+        assert_eq!(per.go(Focusing, "deep work", Away), "AAAA");
+        assert_eq!(per.go(Away, "AAAA", Focusing), "deep work");
+        assert_eq!(per.go(Focusing, "", Available), "");
         assert_eq!(per.get(Focusing), "", "a cleared message stays cleared");
+        assert_eq!(per.go(Available, "same", Available), "same");
+    }
+
+    #[test]
+    fn coming_back_from_an_idle_away_keeps_the_message() {
+        use Availability::*;
+        let mut per = PerStatus::default();
+        // Available "coding" went idle: Away with Available's message.
+        let from = owner("away", true);
+        assert_eq!(from, Available);
+        assert_eq!(per.go(from, "coding", Available), "coding");
+        assert_eq!(per.get(Away), "", "Away did not get the idle message");
+        assert_eq!(owner("away", false), Away);
     }
 
     #[test]
@@ -269,6 +305,31 @@ mod tests {
             "an empty message keeps the old one"
         );
         assert_eq!(saved[0].message, "Lunch, back at 2");
+
+        save(&mut saved, "Meeting", None);
+        let mut dup = SavedEdit::new(1, &saved[1]);
+        dup.message = "Lunch, back at 2".into();
+        assert!(!dup.apply(&mut saved), "no second identical entry");
+        assert_eq!(saved[1].message, "Meeting");
+    }
+
+    #[test]
+    fn a_bad_saved_entry_is_dropped_not_the_settings() {
+        let json = r#"{"sound_volume": 55, "saved_statuses": [
+            {"message": "Lunch", "availability": "away"},
+            {"message": "Bad", "availability": "Away"},
+            {"availability": "away"},
+            {"message": "  "},
+            {"message": "Text"}
+        ]}"#;
+        let s: crate::settings::Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(s.sound_volume, 55);
+        let messages: Vec<_> = s
+            .saved_statuses
+            .iter()
+            .map(|s| s.message.as_str())
+            .collect();
+        assert_eq!(messages, ["Lunch", "Text"]);
     }
 
     #[test]

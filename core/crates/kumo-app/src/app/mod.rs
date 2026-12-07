@@ -50,6 +50,21 @@ fn walk_log() -> bool {
     *ON
 }
 
+/// A saved status's drag ends wherever the button comes up: its rows see no release outside
+/// them.
+fn saved_drag_end_events(
+    event: iced::Event,
+    _: iced::event::Status,
+    _: window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
+        | iced::Event::Mouse(iced::mouse::Event::CursorLeft)
+        | iced::Event::Window(window::Event::Unfocused) => Some(Message::SavedDragEnd),
+        _ => None,
+    }
+}
+
 /// A panel drag also ends outside the window, where the drag layer's release never fires.
 fn resize_end_events(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
     match event {
@@ -635,7 +650,7 @@ impl App {
             | Message::StatusTyped(..)
             | Message::StatusNoteSave
             | Message::StatusNoteClose
-            | Message::ToggleStatusSaving
+            | Message::ToggleSaveAs
             | Message::SaveStatus(..)
             | Message::ApplySavedStatus(..)
             | Message::RemoveSavedStatus(..)
@@ -827,18 +842,10 @@ impl App {
                     .map(|_| Message::Present(crate::present::Msg::LocalTick)),
                 );
             }
-            // A saved status's drag also ends outside the window.
             if m.saved_drag.is_some() {
-                subs.push(iced::event::listen_with(|event, _, _| match event {
-                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                        iced::mouse::Button::Left,
-                    ))
-                    | iced::Event::Mouse(iced::mouse::Event::CursorLeft)
-                    | iced::Event::Window(window::Event::Unfocused) => Some(Message::SavedDragEnd),
-                    _ => None,
-                }));
+                subs.push(iced::event::listen_with(saved_drag_end_events));
             }
-            // Escape stops renaming a saved status, the keyboard in its field.
+            // The focused rename field captures Escape, so `keys` never sees it.
             if m.saved_edit.is_some() {
                 subs.push(iced::event::listen_with(|event, _, _| match event {
                     iced::Event::Keyboard(keyboard::Event::KeyPressed {
