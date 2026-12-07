@@ -731,7 +731,7 @@ impl App {
         match target {
             MeetingTarget::Zone { floor, zone } => {
                 let walk = ClientOp::Command(Command::NavigateToZone { zone_id: zone });
-                m.follow_me = true;
+                m.follow();
                 match floor {
                     Some(f) => m.join_floor(&backend, f, None, Some(walk)),
                     None => backend.send(walk),

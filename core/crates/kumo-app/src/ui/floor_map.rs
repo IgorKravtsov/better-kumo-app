@@ -32,7 +32,12 @@ const BADGE_FONT: f32 = 11.0;
 const BADGE_HEIGHT: f32 = 20.0;
 const NAME_FONT: f32 = 10.0;
 
-/// The farthest the map zooms out in a `view`: the whole Floor with [`MARGIN`] around it.
+/// At the farthest zoom the Floor fills this fraction of the view, so it can be dragged clear
+/// of the call dock and the panels over the map.
+const PAST_FIT: f32 = 0.6;
+
+/// The farthest the map zooms out in a `view`: [`PAST_FIT`] × the zoom that fits the Floor
+/// with [`MARGIN`] around it (no more than 1).
 pub fn min_zoom(view: Size, floor: Size) -> f32 {
     if floor.width <= 0.0 || floor.height <= 0.0 || view.width <= 0.0 || view.height <= 0.0 {
         return MIN_ZOOM;
@@ -40,13 +45,14 @@ pub fn min_zoom(view: Size, floor: Size) -> f32 {
     let fit = ((view.width - 2.0 * MARGIN).max(1.0) / floor.width)
         .min((view.height - 2.0 * MARGIN).max(1.0) / floor.height);
     // A small Floor need not be blown up to fill the window.
-    fit.clamp(MIN_ZOOM, 1.0)
+    (fit.min(1.0) * PAST_FIT).max(MIN_ZOOM)
 }
 
-/// `cam` within the limits: zoomed in no closer than [`MAX_ZOOM`], out no farther than
-/// [`min_zoom`], and centred so the Floor stays in view — in the middle when it is narrower
-/// than the view, else with at most [`MARGIN`] beyond its edges.
-pub fn clamp(cam: Camera, view: Size, floor: Size) -> Camera {
+/// `cam` within the limits: zoom in [[`min_zoom`], [`MAX_ZOOM`]], and on each axis the Floor's
+/// edges no more than [`MARGIN`] inside the view where it is larger than the view less the
+/// margins. Where it is smaller, `centred` keeps it in the middle (the camera following you);
+/// otherwise it may sit anywhere at least [`MARGIN`] inside the view (the user moved it).
+pub fn clamp(cam: Camera, view: Size, floor: Size, centred: bool) -> Camera {
     if floor.width <= 0.0 || floor.height <= 0.0 || view.width <= 0.0 || view.height <= 0.0 {
         return cam;
     }
@@ -54,10 +60,11 @@ pub fn clamp(cam: Camera, view: Size, floor: Size) -> Camera {
     let axis = |center: f32, view: f32, floor: f32| {
         let half = view / 2.0 / zoom;
         let margin = MARGIN / zoom;
-        if floor + 2.0 * margin <= 2.0 * half {
+        let (a, b) = (half - margin, floor - half + margin);
+        if a >= b && centred {
             floor / 2.0
         } else {
-            center.clamp(half - margin, floor - half + margin)
+            center.clamp(a.min(b), a.max(b))
         }
     };
     Camera {
@@ -67,6 +74,26 @@ pub fn clamp(cam: Camera, view: Size, floor: Size) -> Camera {
             axis(cam.center.y, view.height, floor.height),
         ),
     }
+}
+
+/// Whether the Floor at `zoom` fits in `view` with [`MARGIN`] around it.
+pub fn fits(zoom: f32, view: Size, floor: Size) -> bool {
+    floor.width * zoom + 2.0 * MARGIN <= view.width
+        && floor.height * zoom + 2.0 * MARGIN <= view.height
+}
+
+/// `cam` zoomed by `factor` around `anchor` (on screen), within the limits. The zoom is limited
+/// before anchoring: past the limit the centre would still shift, sliding the Floor toward the
+/// cursor at every step of a pinch.
+pub fn zoom_at(cam: Camera, view: Size, floor: Size, anchor: Point, factor: f32) -> Camera {
+    let mut out = cam;
+    let factor = if cam.zoom > 0.0 && floor.width > 0.0 && floor.height > 0.0 {
+        (cam.zoom * factor).clamp(min_zoom(view, floor), MAX_ZOOM) / cam.zoom
+    } else {
+        factor
+    };
+    out.zoom_at(view, anchor, factor);
+    clamp(out, view, floor, false)
 }
 
 /// The picture's scale: as wide as the window allows (at most [`MAX_WIDTH`]), and no taller
@@ -418,7 +445,7 @@ mod tests {
     #[test]
     fn zooms_out_until_the_floor_fits_with_a_margin() {
         let z = min_zoom(VIEW, FLOOR);
-        assert!((z - (800.0 - 2.0 * MARGIN) / 3200.0).abs() < 1e-6);
+        assert!((z - PAST_FIT * (800.0 - 2.0 * MARGIN) / 3200.0).abs() < 1e-6);
         let far = clamp(
             Camera {
                 center: Point::new(9000.0, -500.0),
@@ -426,16 +453,27 @@ mod tests {
             },
             VIEW,
             FLOOR,
+            false,
         );
         assert_eq!(far.zoom, z);
-        // Narrower than the view: in the middle.
-        assert_eq!(far.center.x, 1600.0);
-        // Exactly as tall as the view less the margins: the middle too.
-        assert!((far.center.y - 1600.0).abs() < 0.5);
+        // Smaller than the view: free to move, but a MARGIN inside it (here bottom-left).
+        let top_left = far.to_screen(VIEW, Point::ORIGIN);
+        assert!((top_left.x - MARGIN).abs() < 0.01, "{top_left:?}");
+        assert!((top_left.y + FLOOR.height * z - (VIEW.height - MARGIN)).abs() < 0.01);
+        let middle = Camera {
+            center: Point::new(1600.0, 1600.0),
+            zoom: z,
+        };
+        assert_eq!(clamp(middle, VIEW, FLOOR, false), middle);
+        // Following you, it stays in the middle.
+        assert_eq!(
+            clamp(Camera { zoom: 0.01, ..far }, VIEW, FLOOR, true),
+            middle
+        );
         // A tiny Floor is not blown up, and a degenerate one changes nothing.
-        assert_eq!(min_zoom(VIEW, Size::new(100.0, 100.0)), 1.0);
+        assert_eq!(min_zoom(VIEW, Size::new(100.0, 100.0)), PAST_FIT);
         let cam = Camera::default();
-        assert_eq!(clamp(cam, Size::ZERO, FLOOR), cam);
+        assert_eq!(clamp(cam, Size::ZERO, FLOOR, false), cam);
     }
 
     #[test]
@@ -448,6 +486,7 @@ mod tests {
             },
             VIEW,
             FLOOR,
+            true,
         );
         assert_eq!(cam.center.x, 500.0 - MARGIN);
         assert_eq!(cam.center.y, 3200.0 - 400.0 + MARGIN);
@@ -455,7 +494,7 @@ mod tests {
             center: Point::new(1200.0, 900.0),
             zoom,
         };
-        assert_eq!(clamp(inside, VIEW, FLOOR), inside);
+        assert_eq!(clamp(inside, VIEW, FLOOR, true), inside);
         assert_eq!(
             clamp(
                 Camera {
@@ -463,11 +502,45 @@ mod tests {
                     ..inside
                 },
                 VIEW,
-                FLOOR
+                FLOOR,
+                false
             )
             .zoom,
             MAX_ZOOM
         );
+    }
+
+    #[test]
+    fn a_zoom_keeps_the_point_under_the_cursor() {
+        let anchor = Point::new(100.0, 100.0);
+        let cam = Camera {
+            center: Point::new(1600.0, 1600.0),
+            zoom: 0.5,
+        };
+        let world = cam.to_world(VIEW, anchor);
+        let near = zoom_at(cam, VIEW, FLOOR, anchor, 2.0);
+        assert_eq!(near.zoom, 1.0);
+        assert!(near.to_world(VIEW, anchor).distance(world) < 0.01);
+    }
+
+    #[test]
+    fn a_zoom_out_at_the_limit_does_not_slide_the_floor() {
+        let far = Camera {
+            center: Point::new(1600.0, 1600.0),
+            zoom: min_zoom(VIEW, FLOOR),
+        };
+        assert_eq!(zoom_at(far, VIEW, FLOOR, Point::new(10.0, 10.0), 0.9), far);
+        assert!(fits(far.zoom, VIEW, FLOOR) && !fits(1.0, VIEW, FLOOR));
+        // Below the limit (the window grew): out to the limit, the cursor's point kept.
+        let below = Camera {
+            zoom: far.zoom / 2.0,
+            ..far
+        };
+        let anchor = Point::new(400.0, 300.0);
+        let world = below.to_world(VIEW, anchor);
+        let up = zoom_at(below, VIEW, FLOOR, anchor, 0.9);
+        assert_eq!(up.zoom, far.zoom);
+        assert!(up.to_world(VIEW, anchor).distance(world) < 0.01);
     }
 
     #[test]

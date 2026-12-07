@@ -105,7 +105,17 @@ impl App {
             {
                 m.walk_target = None;
             }
+            if let Some(me) = m.office.map.me()
+                && m.parked
+                    .is_some_and(|p| p.distance(Point::new(me.x as f32, me.y as f32)) >= 1.0)
+            {
+                m.parked = None;
+            }
+            // With the whole Floor in view you are always in view: recentring would only undo
+            // where the user put the Floor.
             if !m.follow_me
+                && m.parked.is_none()
+                && !m.floor_fits()
                 && let Some(me) = m.office.map.me()
             {
                 let at = Point::new(me.x as f32, me.y as f32);

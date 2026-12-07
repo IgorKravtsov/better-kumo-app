@@ -161,7 +161,11 @@ impl App {
                     && let Some(me) = m.office.map.me()
                     && floor_changed
                 {
-                    m.camera.center = Point::new(me.x as f32, me.y as f32);
+                    m.camera = m.clamped(crate::ui::map::Camera {
+                        center: Point::new(me.x as f32, me.y as f32),
+                        ..m.camera
+                    });
+                    m.camera_goal = None;
                 }
                 if layout_changed {
                     m.redraw_floor();

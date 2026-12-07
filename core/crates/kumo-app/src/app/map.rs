@@ -25,22 +25,16 @@ impl App {
                 } => {
                     m.card_hover.moved();
                     m.map_view.set(size);
-                    let me = m
-                        .follow_me
-                        .then(|| m.office.map.me())
-                        .flatten()
-                        .and_then(|me| m.positions.get(&me.id).copied());
-                    let (camera, goal) = zoomed(m.camera, m.camera_goal, me, size, anchor, factor);
-                    m.camera = m.clamped(camera);
-                    m.camera_goal = goal.map(|g| m.clamped(g));
-                    m.still = None;
-                    self.settings.zoom = m.camera_goal.unwrap_or(m.camera).zoom;
+                    // Following you would centre you again on the next frame, undoing the zoom.
+                    m.free_camera();
+                    m.camera = m.zoomed_at(size, anchor, factor);
+                    m.camera_goal = None;
+                    self.settings.zoom = m.camera.zoom;
                     m.redraw_map();
                 }
                 MapEvent::Pan(delta) => {
                     m.card_hover.moved();
-                    m.follow_me = false;
-                    m.still = None;
+                    m.free_camera();
                     let (camera, goal) = panned(m.camera, m.camera_goal, delta);
                     m.camera = m.clamped(camera);
                     m.camera_goal = goal.map(|g| m.clamped(g));
@@ -180,7 +174,7 @@ impl App {
                 }
                 let my_floor = m.office.map.current_floor_id().map(str::to_owned);
                 if let Some(mut ops) = m.office.join_person_op(&id, my_floor.as_deref()) {
-                    m.follow_me = true;
+                    m.follow();
                     let walk = ops.pop();
                     match ops.pop() {
                         // Another Floor: enter it, then walk once there.
@@ -195,7 +189,7 @@ impl App {
             Message::Follow(id) => {
                 trace_follow("followUser", &id);
                 backend.send(ClientOp::Command(Command::FollowUser { user_id: id }));
-                m.follow_me = true;
+                m.follow();
             }
             Message::RequestFollow(id) => {
                 let name = m.office.person(&id).map(|p| p.name.clone());
@@ -250,7 +244,7 @@ impl App {
                         backend.send(ClientOp::Command(Command::FollowUser {
                             user_id: prompt.person,
                         }));
-                        m.follow_me = true;
+                        m.follow();
                     }
                     (PromptChoice::Accept, PromptKind::Knock { zone, wall }) => {
                         if let Some((op, _)) = knocked_door(m, zone.as_deref(), wall.as_deref())
@@ -302,7 +296,7 @@ impl App {
                 match home {
                     Some(h) => {
                         let spot = Position::new(h.x, h.y).ok();
-                        m.follow_me = true;
+                        m.follow();
                         if m.office.map.current_floor_id() == Some(h.floor_id.as_str()) {
                             if let Some(p) = spot {
                                 backend.send(ClientOp::Command(Command::Destination(p)));
@@ -365,43 +359,6 @@ fn trace_follow(what: &str, whom: &str) {
     }
 }
 
-/// The camera after a wheel or pinch zoom by `factor`, and the glide it was on. Around the
-/// cursor; while it follows you (`me`, where you are drawn), around you instead: each frame
-/// centres you again, so a zoom around the cursor would jump back at the next one. A glide
-/// keeps going (to the new zoom) while it follows you; else the user has taken over and it
-/// stops, or it would pull the view back to where it was headed.
-fn zoomed(
-    camera: Camera,
-    goal: Option<Camera>,
-    me: Option<Point>,
-    size: Size,
-    anchor: Point,
-    factor: f32,
-) -> (Camera, Option<Camera>) {
-    let mut camera = camera;
-    match me {
-        Some(me) => {
-            camera.zoom_at(
-                size,
-                Point::new(size.width / 2.0, size.height / 2.0),
-                factor,
-            );
-            if goal.is_none() {
-                camera.center = me;
-            }
-            let goal = goal.map(|g| Camera {
-                zoom: camera.zoom,
-                ..g
-            });
-            (camera, goal)
-        }
-        None => {
-            camera.zoom_at(size, anchor, factor);
-            (camera, None)
-        }
-    }
-}
-
 /// The camera after a drag or a scroll of `delta` screen pixels, and the glide it was on: that
 /// keeps its zoom but no longer moves the view, which would pull it back under the user's hand.
 fn panned(camera: Camera, goal: Option<Camera>, delta: Vector) -> (Camera, Option<Camera>) {
@@ -417,8 +374,6 @@ fn panned(camera: Camera, goal: Option<Camera>, delta: Vector) -> (Camera, Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const VIEW: Size = Size::new(800.0, 600.0);
 
     fn cam(x: f32, y: f32, zoom: f32) -> Camera {
         Camera {
@@ -440,50 +395,5 @@ mod tests {
         assert_eq!(goal.center, camera.center);
         assert_eq!(goal.zoom, 1.0);
         assert_eq!(panned(camera, None, Vector::new(0.0, 10.0)).1, None);
-    }
-
-    #[test]
-    fn a_zoom_while_following_keeps_you_in_the_middle() {
-        let me = Point::new(700.0, 300.0);
-        let (camera, goal) = zoomed(
-            cam(700.0, 300.0, 0.5),
-            None,
-            Some(me),
-            VIEW,
-            Point::new(10.0, 10.0),
-            2.0,
-        );
-        assert_eq!(camera, cam(700.0, 300.0, 1.0));
-        assert_eq!(goal, None);
-        // During a glide to you: it goes on, at the new zoom.
-        let (camera, goal) = zoomed(
-            cam(600.0, 300.0, 0.5),
-            Some(cam(700.0, 300.0, 0.5)),
-            Some(me),
-            VIEW,
-            Point::new(10.0, 10.0),
-            2.0,
-        );
-        assert_eq!(camera, cam(600.0, 300.0, 1.0));
-        assert_eq!(goal, Some(cam(700.0, 300.0, 1.0)));
-    }
-
-    #[test]
-    fn a_zoom_elsewhere_is_around_the_cursor_and_ends_a_glide() {
-        let anchor = Point::new(100.0, 100.0);
-        let before = cam(500.0, 500.0, 0.5);
-        let world = before.to_world(VIEW, anchor);
-        let (camera, goal) = zoomed(
-            before,
-            Some(cam(900.0, 900.0, 0.25)),
-            None,
-            VIEW,
-            anchor,
-            2.0,
-        );
-        assert_eq!(goal, None);
-        assert_eq!(camera.zoom, 1.0);
-        let after = camera.to_world(VIEW, anchor);
-        assert!(after.distance(world) < 0.01, "{after:?} {world:?}");
     }
 }

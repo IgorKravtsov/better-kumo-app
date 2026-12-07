@@ -234,6 +234,9 @@ pub struct Main {
     pub follow_me: bool,
     /// Where you have stood still, and since when, while the camera looks elsewhere.
     pub(super) still: Option<(Point, Instant)>,
+    /// Your position when the user last panned or zoomed; no recentring (see `App::tick`) until
+    /// you leave it.
+    pub(super) parked: Option<Point>,
     pub floor_cache: Cache,
     pub overhead_cache: Cache,
     /// The Map window's Floor, drawn again only when the Floor or its pictures change (see
@@ -374,6 +377,7 @@ impl Main {
             },
             follow_me: true,
             still: None,
+            parked: None,
             floor_cache: Cache::new(),
             overhead_cache: Cache::new(),
             overview_floor: Cache::new(),
@@ -526,16 +530,61 @@ impl Main {
         self.overview_overhead.clear();
     }
 
-    /// `cam` within the map's limits (see [`crate::ui::floor_map::clamp`]).
+    /// A pan or zoom by the user: stop following you and park the camera (see `parked`).
+    pub fn free_camera(&mut self) {
+        self.follow_me = false;
+        self.still = None;
+        self.parked = self
+            .office
+            .map
+            .me()
+            .map(|me| Point::new(me.x as f32, me.y as f32));
+    }
+
+    fn floor_size(&self) -> Option<iced::Size> {
+        let floor = self.office.map.current_floor()?;
+        Some(iced::Size::new(floor.width as f32, floor.height as f32))
+    }
+
+    /// Follow you again; from a camera the user moved, glide back rather than jump.
+    pub fn follow(&mut self) {
+        if self.follow_me {
+            return;
+        }
+        self.follow_me = true;
+        if let Some(me) = self.office.map.me() {
+            let goal = self.camera_goal.unwrap_or(self.camera);
+            let center = Point::new(me.x as f32, me.y as f32);
+            self.camera_goal = Some(self.clamped(Camera { center, ..goal }));
+        }
+    }
+
+    /// `cam` within the map's limits (see [`crate::ui::floor_map::clamp`]): a Floor smaller
+    /// than the view stays in the middle while the camera follows you.
     pub fn clamped(&self, cam: Camera) -> Camera {
-        let Some(floor) = self.office.map.current_floor() else {
-            return cam;
-        };
-        crate::ui::floor_map::clamp(
-            cam,
-            self.map_view.get(),
-            iced::Size::new(floor.width as f32, floor.height as f32),
-        )
+        match self.floor_size() {
+            Some(floor) => {
+                crate::ui::floor_map::clamp(cam, self.map_view.get(), floor, self.follow_me)
+            }
+            None => cam,
+        }
+    }
+
+    /// Whether the whole Floor is in view, a margin inside it.
+    pub fn floor_fits(&self) -> bool {
+        self.floor_size()
+            .is_some_and(|f| crate::ui::floor_map::fits(self.camera.zoom, self.map_view.get(), f))
+    }
+
+    pub fn zoomed_at(&self, size: iced::Size, anchor: Point, factor: f32) -> Camera {
+        match self.floor_size() {
+            Some(floor) => crate::ui::floor_map::zoom_at(self.camera, size, floor, anchor, factor),
+            None => {
+                let mut camera = self.camera;
+                camera.zoom_at(size, anchor, factor);
+                camera
+            }
+        }
     }
 
     fn avatars_moving(&self) -> bool {

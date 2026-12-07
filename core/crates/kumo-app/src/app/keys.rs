@@ -92,7 +92,7 @@ impl App {
                 if let Some(d) = direction(&key)
                     && m.keys_down.insert(d)
                 {
-                    m.follow_me = true;
+                    m.follow();
                     m.walk_target = None;
                     m.close_card();
                     self.backend.send(ClientOp::Command(Command::walk(d, true)));
