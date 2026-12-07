@@ -1,23 +1,23 @@
 Architectures: amd64
 Codename: stable
 Components: main
-Date: Mon, 07 Dec 2026 13:09:24 +0000
+Date: Mon, 07 Dec 2026 22:39:11 +0000
 Label: Better Kumo
 Origin: Better Kumo
 Suite: stable
 MD5Sum:
- 435c9e96c0121cfdb6f7ab81dfa88c68             1456 Release
- 4118d1a720ea1e7a92da68e63fc228bf            29345 main/binary-amd64/Packages
- ac2f03f2db102b6a4d7add1133553c84             6742 main/binary-amd64/Packages.gz
+ 20b990c91cf39a59bffc506b814752e3             1456 Release
+ c81e604f98f4d6d4d9ed156ed9df26e3            31298 main/binary-amd64/Packages
+ fc7f4ffd7ccac51d983002ae117df7a7             7117 main/binary-amd64/Packages.gz
 SHA1:
- 925997eac3f692fa4feda93ae9517683f4be7c81             1456 Release
- efe4d6c7922fc79f605fa4879e771b150deda8bc            29345 main/binary-amd64/Packages
- c2ce93a7cc2de7518460bbc3230c7e8a09af113e             6742 main/binary-amd64/Packages.gz
+ 3faf5396ccc8fb2b462691b72a54426950d7068c             1456 Release
+ 10e29eb9dbcaf1f56d5bf4633a26e5b0fcf92c20            31298 main/binary-amd64/Packages
+ 4fde1df5f7484cb137cc638531b0db8d3da2c5fc             7117 main/binary-amd64/Packages.gz
 SHA256:
- 848b3f7130d6434f7f82de72c4376b628b504d40f60d9cff590d054327b02107             1456 Release
- a91518085b8e2dc05b7db27e8aad9eaff46d6afda9c762e19141bf9374b73d6d            29345 main/binary-amd64/Packages
- 00183ee1de33278a6e94d7fe52f25051cb27fec253c53c794623e83e21e50d51             6742 main/binary-amd64/Packages.gz
+ 4693fabb9850785910eb645ec56da4fb90f0834c71b6dd1fb1a3a2d49febe07b             1456 Release
+ 7405dc70e3177a511e5ef4044998e8d8ef312f267f1d56f377bdbf234ae6a3a3            31298 main/binary-amd64/Packages
+ c62fff743ea8bfa5231d911c48d7692f562ad025f5aba4b1a3547de97e0f9b19             7117 main/binary-amd64/Packages.gz
 SHA512:
- 96379f43b5b02ffe7610fb6414d57ec0d60f3515b814863447aa4ef82f11ca4bb1c2f2835ff9762ca6cbaf05b6fa514efb3c58818bd5338d94d92f52b3fc4168             1456 Release
- 0db7f0678eb5c4106935253df2621fe60880d6e24bd6d4d218d46db9dc1ba63b9cdedcf1e9a9ca837f659a84586c3a335eeb255d772cada3e71a41436eb41d00            29345 main/binary-amd64/Packages
- a5ee6a97d86a9394b2b1f1a2e2b7ca399909fcb37a04b0d720b75c9637eca43d69217eea382103436b6c04fcf1387a6553d623c95310142bd56cc5e0157c0558             6742 main/binary-amd64/Packages.gz
+ da97e198b030b4a9ec3945bfbf8aaa7391f1e1531a5bdef8151c0aaf377c810804d449b180c111957763628be687046e6f593445c94b9f04ca97a8443ab69eab             1456 Release
+ 09ea55a400ab419d625366deaa1443387777d9c3f33f62ab992c997ccd42332a655bf6166b8a4f44761a714b4e5e60b0894c775f369eb3807e18889dde60c50c            31298 main/binary-amd64/Packages
+ 285e88ed2a038753a2be6d9db5b4ac62fd4079ca814a71e3ef625cfb1b5100b078f134a0ad081b462049ef4876414fbca01a6dd30948ab1a602d6b05eb97008f             7117 main/binary-amd64/Packages.gz

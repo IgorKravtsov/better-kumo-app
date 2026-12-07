@@ -36,6 +36,25 @@ Description: Native Kumospace desktop client
  Kumo shows your Kumospace office, chats and people in a native window,
  without a browser engine.
 
+Package: better-kumo-desktop
+Architecture: amd64
+Version: 0.3.2
+Priority: optional
+Section: net
+Maintainer: Igor Kravtsov <86327720+IgorKravtsov@users.noreply.github.com>
+Depends: libc6, libgcc-s1, libglib2.0-0t64 | libglib2.0-0 (>= 2.56), libasound2t64 | libasound2 (>= 1.1), libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6
+Recommends: libvulkan1, libegl1, libwayland-egl1, mesa-vulkan-drivers, libegl-mesa0
+Filename: pool/main/b/better-kumo-desktop/better-kumo-desktop_0.3.2_amd64.deb
+Size: 27427936
+MD5sum: 18acc6fd8d42550c56b3ef48e31b8fcd
+SHA1: 192d5214798ac449578df26905a928e64197670d
+SHA256: f5ee235ad75f6145a1b4ba341eeb21e97f308faccd6dae39739d1ff6de6fd2d2
+SHA512: b06c5d9ff8d63cd2155cd4d0aa96b4c0390c74495d517d52746531211c3a396be4edd789b2655a215a7ec21da40da6e1d5a8b5500699fe945992b481ffa57897
+Homepage: https://github.com/IgorKravtsov/better-kumo-app
+Description: Native Kumospace desktop client
+ Kumo shows your Kumospace office, chats and people in a native window,
+ without a browser engine.
+
 Package: better-kumo
 Architecture: amd64
 Version: 0.1.1
@@ -589,6 +608,24 @@ MD5sum: 8afd656301c8e806dcc8eed1d4912542
 SHA1: 41695a07e4eb900af2dea1feefdeffdfb921905f
 SHA256: b64260d22f3010f52cdbf4bb938600d5a11eabd031eb570e2516d8d667e1c592
 SHA512: 3e9f6bd9b3af930d916c4c5764ff22e9d232e399e8fb77365d6fa5aa93a35254efe764b682689d5fc6f305ab8d59ab8a32adf09ba857664d1e77ea123fe37471
+Homepage: https://github.com/IgorKravtsov/better-kumo-app
+Description: Control your Kumospace desktop from your phone
+ Better Kumo is a tray app that starts Kumospace desktop with phone control,
+ runs the relay the Better Kumo phone app pairs with, and sends notifications.
+
+Package: better-kumo
+Architecture: amd64
+Version: 0.3.2
+Priority: optional
+Section: net
+Maintainer: Igor Kravtsov <86327720+IgorKravtsov@users.noreply.github.com>
+Depends: libgtk-3-0, libayatana-appindicator3-1, libxdo3, libwebkit2gtk-4.1-0
+Filename: pool/main/b/better-kumo/better-kumo_0.3.2_amd64.deb
+Size: 10578020
+MD5sum: 9c3d1e2d3e4418c73cadcb0c1e526e8a
+SHA1: bf032c46b22d47577d145d8848e01a0514728812
+SHA256: 3d5b1e058c99d7cd9c884c37ec7856219695de688dd5bffe277a47a21ab63dfe
+SHA512: 9ef70b93d595d72f87fa339f2040f78cac6991f477d9c31ecee9c98bbf822c5272f59a3ac9bccf38c6c596fe5d264d4e5f1d6fe718a066ce9d591f6d41275c2e
 Homepage: https://github.com/IgorKravtsov/better-kumo-app
 Description: Control your Kumospace desktop from your phone
  Better Kumo is a tray app that starts Kumospace desktop with phone control,
