@@ -46,8 +46,9 @@ const ROOMS_GONE: f32 = 0.04;
 /// Text on furniture (desk names, signs) fades between these screen sizes.
 const FURNITURE_TEXT_FULL: f32 = 6.0;
 const FURNITURE_TEXT_GONE: f32 = 3.0;
-/// Behaviours whose sprite is a picture someone put up, which may be an animated GIF.
-const PICTURES: [&str; 4] = ["customImage", "pictureFrame", "gif", "giphy"];
+/// Behaviours whose sprite is a picture someone put up, which may be an animated GIF. A Picture
+/// Frame's sprite is the empty frame; its picture is [`Furniture::framed_picture`].
+const PICTURES: [&str; 3] = ["customImage", "gif", "giphy"];
 /// A GIF drawn smaller than this many screen pixels across stands still: its motion would not
 /// be seen, and each frame redraws the window.
 const GIF_MIN_SIDE: f32 = 16.0;
@@ -384,6 +385,9 @@ pub fn wanted_images(map: &FloorMap, images: &Images) -> Vec<Key> {
     }
     for f in map.furniture.iter() {
         keys.push(sprite(&f.image_url, f.img_width, f.img_height));
+        if let Some((url, w, h)) = f.framed_picture() {
+            keys.push(sprite(url, w, h));
+        }
     }
     for a in map.avatars_here() {
         keys.push(avatar_key(images, &a.avatar_url));
@@ -395,13 +399,22 @@ pub fn wanted_images(map: &FloorMap, images: &Images) -> Vec<Key> {
 /// Links of a furniture's picture that may be an animated GIF, the sprite's own first; none for
 /// furniture from the catalogue. A picture's `behavior.data.imageUrl` (the file that was put up)
 /// is tried too, in case the sprite is a still made from it (inferred: not seen on the wire).
+/// A Picture Frame: only its picture, inside the frame.
 pub fn gif_sources(f: &Furniture) -> impl Iterator<Item = &str> {
+    let frame = f.behavior == "pictureFrame";
+    let framed = f.framed_picture().map(|(url, _, _)| url);
     let picture = PICTURES.contains(&f.behavior.as_str());
-    let own = (picture || is_gif_link(&f.image_url)).then_some(f.image_url.as_str());
+    let own = (!frame && (picture || is_gif_link(&f.image_url))).then_some(f.image_url.as_str());
     let put_up = f.data["imageUrl"]
         .as_str()
         .filter(|u| picture && u.starts_with("https://") && *u != f.image_url);
-    own.into_iter().chain(put_up)
+    framed.into_iter().chain(own).chain(put_up)
+}
+
+/// The size, in world pixels, a moving picture is drawn at.
+fn moving_size(f: &Furniture) -> (f64, f64) {
+    f.framed_picture()
+        .map_or((f.img_width, f.img_height), |(_, w, h)| (w, h))
 }
 
 fn is_gif_link(url: &str) -> bool {
@@ -439,9 +452,10 @@ pub fn wanted_gifs(map: &FloorMap, zoom: f32) -> Vec<Key> {
     map.furniture
         .iter()
         .flat_map(|f| {
+            let (w, h) = moving_size(f);
             gif_sources(f).map(move |url| Key {
                 url: url.to_string(),
-                shape: gif_shape(f.img_width, f.img_height, d),
+                shape: gif_shape(w, h, d),
             })
         })
         .collect()
@@ -451,8 +465,9 @@ pub fn wanted_gifs(map: &FloorMap, zoom: f32) -> Vec<Key> {
 /// to find out they are not GIFs) are `None`.
 fn gif_image<'a>(images: &'a Images, f: &Furniture, zoom: f32) -> Option<&'a Loaded> {
     let now = gif_divisor(zoom);
+    let (w, h) = moving_size(f);
     for url in gif_sources(f) {
-        let at = |d| images.get(url, gif_shape(f.img_width, f.img_height, d));
+        let at = |d| images.get(url, gif_shape(w, h, d));
         match at(now) {
             Some(l) if l.was_animated() => return Some(l),
             Some(_) => continue,
@@ -909,6 +924,7 @@ impl<'a> FloorView<'a> {
                         frame
                             .draw_image(r, canvas::Image::new(img.handle.clone()).opacity(0.7_f32));
                     }
+                    self.draw_framed_picture(frame, size, f, d, 0.7);
                     let r = self.footprint(size, f, d.x, d.y);
                     frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
                 }
@@ -1245,6 +1261,9 @@ impl<'a> FloorView<'a> {
                     canvas::Image::new(img.handle.clone()).filter_method(FilterMethod::Linear),
                 );
             }
+            if !moving && let Sprite::Item(f) = s {
+                self.draw_framed_picture(frame, size, f, Vector::ZERO, 1.0);
+            }
             if let Sprite::Item(f) = s
                 && let Some(text) = f.text.as_deref().filter(|t| !t.is_empty())
             {
@@ -1316,7 +1335,8 @@ impl<'a> FloorView<'a> {
     /// left out of the cached layers and drawn by [`FloorView::moving_layer`] on every frame.
     fn moving_gif(&self, size: Size, f: &Furniture) -> Option<&'a Loaded> {
         let images: &'a Images = self.images;
-        let r = self.camera.rect(size, f.x, f.y, f.img_width, f.img_height);
+        let (w, h) = moving_size(f);
+        let r = self.camera.rect(size, f.x, f.y, w, h);
         if r.width.max(r.height) < GIF_MIN_SIDE
             || r.intersection(&Rectangle::new(Point::ORIGIN, size))
                 .is_none()
@@ -1402,17 +1422,26 @@ impl<'a> FloorView<'a> {
         let mut frame = Frame::new(renderer, size);
         for i in over_moving(&order) {
             let (s, r, gif) = &sprites[i];
-            let handle = match gif {
-                Some(l) => self.images.moving_on_floor(l),
-                None => {
-                    let (url, _, _, w, h) = s.place();
-                    match sprite_image(self.images, url, w, h) {
-                        Some(img) => &img.handle,
-                        None => continue,
-                    }
+            let (url, _, _, w, h) = s.place();
+            let framed = matches!(s, Sprite::Item(f) if f.framed_picture().is_some());
+            // A frame stays still; only its picture moves.
+            if (gif.is_none() || framed)
+                && let Some(img) = sprite_image(self.images, url, w, h)
+            {
+                frame.draw_image(*r, canvas::Image::new(img.handle.clone()));
+            }
+            match (s, gif) {
+                (Sprite::Item(f), Some(l)) => {
+                    let (pw, ph) = moving_size(f);
+                    let at = self.camera.rect(size, f.x, f.y, pw, ph);
+                    let handle = self.images.moving_on_floor(l);
+                    frame.draw_image(at, canvas::Image::new(handle.clone()));
                 }
-            };
-            frame.draw_image(*r, canvas::Image::new(handle.clone()));
+                (Sprite::Item(f), None) => {
+                    self.draw_framed_picture(&mut frame, size, f, Vector::ZERO, 1.0);
+                }
+                (Sprite::Wall(_), _) => {}
+            }
         }
         Some(frame.into_geometry())
     }
@@ -1461,6 +1490,32 @@ impl<'a> FloorView<'a> {
             if let Some(img) = sprite_image(self.images, &f.image_url, f.img_width, f.img_height) {
                 frame.draw_image(r, canvas::Image::new(img.handle.clone()));
             }
+            self.draw_framed_picture(frame, size, f, Vector::ZERO, 1.0);
+        }
+    }
+
+    /// Drawn right after its frame's sprite, as the web client adds it over the frame.
+    fn draw_framed_picture(
+        &self,
+        frame: &mut Frame,
+        size: Size,
+        f: &Furniture,
+        by: Vector,
+        opacity: f32,
+    ) {
+        let Some((url, w, h)) = f.framed_picture() else {
+            return;
+        };
+        if let Some(img) = sprite_image(self.images, url, w, h) {
+            let r = self
+                .camera
+                .rect(size, f.x + f64::from(by.x), f.y + f64::from(by.y), w, h);
+            frame.draw_image(
+                r,
+                canvas::Image::new(img.handle.clone())
+                    .filter_method(FilterMethod::Linear)
+                    .opacity(opacity),
+            );
         }
     }
 
@@ -2559,10 +2614,25 @@ mod tests {
         }
         let put_up = serde_json::json!({"imageUrl": "https://a/up.gif"});
         assert_eq!(
-            sources(&item("pictureFrame", "https://a/still.png", put_up.clone())),
+            sources(&item("customImage", "https://a/still.png", put_up.clone())),
             ["https://a/still.png", "https://a/up.gif"],
             "the sprite first, then the file put up"
         );
+        let mut frame = item("pictureFrame", "https://a/frame.png", put_up.clone());
+        (frame.width, frame.height) = (200.0, 120.0);
+        assert_eq!(
+            sources(&frame),
+            ["https://a/up.gif"],
+            "a frame's sprite is the empty frame: only its picture may move"
+        );
+        assert_eq!(moving_size(&frame), (200.0, 120.0));
+        let gif_frame = item("pictureFrame", "https://a/frame.gif", put_up.clone());
+        assert!(
+            sources(&gif_frame).is_empty(),
+            "no room inside the frame: no picture, and the frame itself never moves"
+        );
+        frame.data = serde_json::json!({"imageUrl": "https://a/frame.png"});
+        assert!(sources(&frame).is_empty(), "an empty frame");
         assert_eq!(
             sources(&item("customImage", "https://a/up.gif", put_up.clone())),
             ["https://a/up.gif"],
