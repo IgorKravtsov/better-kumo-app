@@ -196,6 +196,7 @@ impl App {
             },
             Message::PasteText(Some(text)) => m.composer.paste(&text),
             Message::PasteText(None) => {}
+            Message::FileHovered | Message::FileDropped(_) if m.photo_open.is_some() => {}
             Message::FileHovered => m.drop_hover = true,
             Message::FilesHoveredLeft => m.drop_hover = false,
             Message::FileDropped(path) if m.settings_dialog.value() => {

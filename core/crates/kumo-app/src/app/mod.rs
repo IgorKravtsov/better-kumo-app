@@ -480,11 +480,14 @@ impl App {
             | Message::IdleMinutes(..)
             | Message::CopyText(..)
             | Message::OpenUrl(..)
+            | Message::PlayVideo { .. }
             | Message::QuitBetterKumo
             | Message::BetterKumoGone
             | Message::KeepBetterKumo
             | Message::BetterKumoSeen(..)
             | Message::ToggleStartAtLogin) => self.on_desktop_msg(msg),
+            #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+            msg @ Message::VideoFile(..) => self.on_desktop_msg(msg),
             Message::OpenRelaySettings => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -723,7 +726,9 @@ impl App {
             | Message::CancelEdit
             | Message::Delete(..)
             | Message::AskDelete(..)
-            | Message::CancelDelete) => self.update_chat(msg),
+            | Message::CancelDelete
+            | Message::OpenPhoto(..)
+            | Message::ClosePhoto) => self.update_chat(msg),
             msg @ (Message::Compose(..)
             | Message::MentionPick(..)
             | Message::MentionMove(..)

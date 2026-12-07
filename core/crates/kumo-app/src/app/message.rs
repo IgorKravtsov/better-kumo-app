@@ -161,6 +161,15 @@ pub enum Message {
     DismissToast(u64),
     Card(crate::cards::Msg),
     OpenUrl(String),
+    /// A chat video, full screen in the system's player (`url` authorized).
+    PlayVideo {
+        url: String,
+        name: String,
+        ext: &'static str,
+    },
+    /// A video downloaded for the system's player, or why not (then it opens in the browser).
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    VideoFile(Result<std::path::PathBuf, String>, String),
     ToggleSetting(SettingKey),
     // Office
     Map(MapEvent),
@@ -325,6 +334,9 @@ pub enum Message {
     /// Asks before deleting a message (it cannot be undone); `Delete` once confirmed.
     AskDelete(i64),
     CancelDelete,
+    /// A picture link (authorized when it is a chat file).
+    OpenPhoto(String),
+    ClosePhoto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

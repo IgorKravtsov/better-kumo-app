@@ -9,8 +9,8 @@ use iced::widget::text::Span;
 use iced::widget::text_editor::{self, Binding, KeyPress};
 use iced::widget::tooltip::Position;
 use iced::widget::{
-    Id, Space, button, column, container, float, image, mouse_area, row, scrollable, stack, text,
-    text_editor as editor, text_input,
+    Id, Space, button, column, container, float, image, mouse_area, opaque, row, scrollable, stack,
+    text, text_editor as editor, text_input,
 };
 use iced::{Alignment, Element, Font, Length, Vector, font};
 use kumo_core::chat::emoji::{self, EmojiGroup};
@@ -21,7 +21,7 @@ use crate::app::{App, Main, Message, Thread};
 use crate::chat_state::{ReactionPicker, ThreadMode};
 use crate::composer::{self, Candidate};
 use crate::icons::{Icon, icon};
-use crate::images::{Images, Shape};
+use crate::images::{Images, Loaded, Shape};
 use crate::theme;
 use crate::ui::topbar;
 use crate::ui::widgets::{
@@ -41,9 +41,15 @@ pub fn to_newest<T>() -> iced::Task<T> {
     iced::widget::operation::snap_to(MESSAGES, iced::widget::scrollable::RelativeOffset::START)
 }
 /// Chat pictures; GIFs move.
-pub const PHOTO: Shape = Shape::Animated { w: 480, h: 360 };
+pub const PHOTO: Shape = Shape::Animated {
+    w: PHOTO_BOX.0,
+    h: PHOTO_BOX.1,
+};
+const PHOTO_BOX: (u32, u32) = (480, 360);
 /// The GIF picker's previews (two columns, drawn 150 wide): Giphy's are 200 wide.
 pub const GIF_PREVIEW: Shape = Shape::Animated { w: 200, h: 200 };
+/// Bounds the viewer's copy, and with it memory and the GPU texture.
+pub const PHOTO_FULL: Shape = Shape::Animated { w: 3840, h: 2400 };
 const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 /// Messages from the same person within this many ms share one header.
 const GROUP_MS: i64 = 5 * 60 * 1000;
@@ -1106,11 +1112,87 @@ fn photo<'a>(images: &'a Images, url: &str, moving: bool) -> Option<Element<'a, 
     let w = (w as f32)
         .min(360.0)
         .min(w as f32 * 280.0 / h.max(1) as f32);
-    Some(
-        container(image(handle.clone()).width(w))
-            .padding([4, 0])
+    let picture = mouse_area(image(handle.clone()).width(w))
+        .on_press(Message::OpenPhoto(url.to_string()))
+        .interaction(iced::mouse::Interaction::Pointer);
+    Some(container(picture).padding([4, 0]).into())
+}
+
+fn is_original(img: &Loaded) -> bool {
+    let (w, h) = img.size();
+    w < PHOTO_BOX.0 && h < PHOTO_BOX.1
+}
+
+/// Animations skip [`PHOTO_FULL`]: frames that large keep only one or two within the frame
+/// budget, so the chat copy plays scaled up instead.
+pub(crate) fn wants_full(images: &Images, url: &str) -> bool {
+    !images.failed(url, PHOTO)
+        && images
+            .get(url, PHOTO)
+            .is_none_or(|i| !i.was_animated() && !is_original(i))
+}
+
+pub fn photo_viewer<'a>(app: &'a App, url: &'a str) -> Element<'a, Message> {
+    use iced::ContentFit::{Contain, ScaleDown};
+    let full = app.images.get(url, PHOTO_FULL);
+    let img = full.or_else(|| app.images.get(url, PHOTO));
+    // Never blown up past its own size, except a smaller stand-in for a larger picture.
+    let fit = if full.is_some() || img.is_some_and(is_original) {
+        ScaleDown
+    } else {
+        Contain
+    };
+    let picture: Element<'a, Message> = match img {
+        Some(img) => image(app.images.moving(img).clone())
+            .content_fit(fit)
+            .width(Length::Fill)
+            .height(Length::Fill)
             .into(),
-    )
+        None if app.images.failed(url, PHOTO) => text("Could not load the picture")
+            .color(theme::t().muted)
+            .into(),
+        None => text("Loading…").color(theme::t().muted).into(),
+    };
+    stack![
+        mouse_area(
+            container(picture)
+                .center(Length::Fill)
+                .padding(48)
+                .style(theme::scrim(1.0)),
+        )
+        // Not `None`: the map and chat under it would still get the wheel and hover.
+        .interaction(iced::mouse::Interaction::Idle)
+        .on_press(Message::ClosePhoto),
+        container(opaque(
+            container(
+                row![
+                    tip(
+                        button(icon(Icon::Download, 16.0, theme::t().foreground))
+                            .padding(8)
+                            .style(theme::floating_button(false))
+                            .on_press(Message::OpenUrl(url.to_string())),
+                        "Open in browser",
+                        Position::Bottom,
+                    ),
+                    tip(
+                        button(icon(Icon::X, 16.0, theme::t().foreground))
+                            .padding(8)
+                            .style(theme::floating_button(false))
+                            .on_press(Message::ClosePhoto),
+                        "Close (Esc)",
+                        Position::Bottom,
+                    ),
+                ]
+                .spacing(2)
+            )
+            .padding(3)
+            .style(theme::floating)
+        ))
+        .width(Length::Fill)
+        .align_x(Alignment::End)
+        .padding(12),
+    ]
+    .into()
 }
 
 /// GIFs play in the newest messages of the conversation and of the open thread, and only while
@@ -1222,7 +1304,7 @@ fn message<'a>(
             .as_ref()
             .map_or(url.clone(), |e| e.authorized_file_url(&url));
         // The preview alone, as the official app shows a video: no file name.
-        body = body.push(crate::video_preview::view(&app.images, &url, ""));
+        body = body.push(crate::video_preview::view(&app.images, &url, msg));
     } else if !msg.file_url.is_empty() {
         let url = engine.as_ref().map_or(msg.file_url.clone(), |e| {
             e.authorized_file_url(&msg.file_url)

@@ -312,6 +312,9 @@ impl App {
             Message::CloseRequested(id) if Some(id) == self.pip => return self.toggle_pip(),
             Message::CloseRequested(id) => {
                 if self.settings.close_to_tray && crate::tray::available() {
+                    if let Screen::Main(m) = &mut self.screen {
+                        super::chat::close_photo(m, &mut self.images);
+                    }
                     self.slept = false;
                     return self.close_window(id);
                 }
@@ -383,8 +386,42 @@ impl App {
             Message::OpenUrl(url) => {
                 crate::web_link::open(&url);
             }
+            Message::PlayVideo { url, name, ext } => return self.play_video(url, &name, ext),
+            #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+            Message::VideoFile(Ok(path), url) => {
+                if open::that_detached(&path).is_err() {
+                    crate::web_link::open(&url);
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+            Message::VideoFile(Err(_), url) => {
+                crate::web_link::open(&url);
+            }
             _ => {}
         }
+        Task::none()
+    }
+
+    /// A chat video in the system's player: AVKit's, full screen, on macOS; elsewhere the
+    /// downloaded file in the default player. The browser when neither works.
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    fn play_video(&mut self, url: String, name: &str, ext: &'static str) -> Task<Message> {
+        #[cfg(target_os = "macos")]
+        if crate::images::fetchable(&url) && crate::macos::play_video(&url, name) {
+            return Task::none();
+        }
+        self.play_video_file(url, ext)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    fn play_video_file(&mut self, url: String, ext: &'static str) -> Task<Message> {
+        let file = self.images.loader().video_file(url.clone(), ext);
+        Task::perform(file, move |r| Message::VideoFile(r, url.clone()))
+    }
+
+    #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+    fn play_video_file(&mut self, url: String, _: &'static str) -> Task<Message> {
+        crate::web_link::open(&url);
         Task::none()
     }
 }

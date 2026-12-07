@@ -64,20 +64,23 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let now = crate::frame_clock::now();
     // A presentation over the whole window: the chat's panels open over it.
     if let Some(screen) = crate::ui::present::fill(app, m) {
-        if !m.present.place.chat {
-            return screen;
-        }
-        let panels = row(chat_panels(app, m, 1.0)).height(Length::Fill);
-        return stack![
-            screen,
-            row![opaque(panels), crate::ui::present::chat_toggle(true)]
-        ]
-        .into();
+        let screen: Element<_> = if m.present.place.chat {
+            let panels = row(chat_panels(app, m, 1.0)).height(Length::Fill);
+            stack![
+                screen,
+                row![opaque(panels), crate::ui::present::chat_toggle(true)]
+            ]
+            .into()
+        } else {
+            screen
+        };
+        // The dialogs too (Settings by Cmd+,): only the status bar stays off the presentation.
+        return shell_layers(app, m, screen, false, now);
     }
     let chat_t = anim::progress(&m.chat_panel, now);
     let mut screen = row(chat_panels(app, m, chat_t)).height(Length::Fill);
     screen = screen.push(office::view(app, m));
-    shell_layers(app, m, screen, now)
+    shell_layers(app, m, screen.into(), true, now)
 }
 
 /// The sidebar and the open conversation and thread beside it, `chat_t` of the way open.
@@ -150,21 +153,26 @@ fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Me
 fn shell_layers<'a>(
     app: &'a App,
     m: &'a Main,
-    screen: iced::widget::Row<'a, Message>,
+    screen: Element<'a, Message>,
+    banner: bool,
     now: web_time::Instant,
 ) -> Element<'a, Message> {
     // A map popover also closes on a click in the chat column (the map has its own scrim).
     let screen: Element<_> = if m.map_popover_open() {
         mouse_area(screen).on_press(Message::CloseMenus).into()
     } else {
-        screen.into()
+        screen
     };
     // Away or focusing: the status bar across the top pushes everything down.
-    let screen: Element<_> = column![
-        motion::reveal(m.banner_open, office::status_banner(m)),
+    let screen: Element<_> = if banner {
+        column![
+            motion::reveal(m.banner_open, office::status_banner(m)),
+            screen
+        ]
+        .into()
+    } else {
         screen
-    ]
-    .into();
+    };
     let mut layers = vec![screen];
     let status_t = anim::progress(&m.status_menu, now);
     if status_t > 0.001 && m.status_anchor == Anchor::Sidebar {
@@ -261,6 +269,9 @@ fn shell_layers<'a>(
             ]
             .into(),
         ));
+    }
+    if let Some(url) = &m.photo_open {
+        layers.push(modal(chat::photo_viewer(app, url)));
     }
     if app.better_kumo_conflict {
         layers.push(modal(

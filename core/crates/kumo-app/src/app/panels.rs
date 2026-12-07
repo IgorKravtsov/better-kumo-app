@@ -61,6 +61,7 @@ impl App {
             // Cmd+, while it is open: already there (opening again would drop unsaved edits).
             Message::OpenSettings if m.settings_dialog.value() => {}
             Message::OpenSettings => {
+                super::chat::close_photo(m, &mut self.images);
                 // Nothing under the dialog stays hovered.
                 m.hovered_message = None;
                 m.card_hover.on = None;

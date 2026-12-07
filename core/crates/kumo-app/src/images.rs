@@ -535,6 +535,10 @@ impl Images {
     }
 
     pub fn finish(&mut self, key: Key, result: Result<Loaded, String>) {
+        // Dropped while it loaded (`drop_shape`).
+        if !self.entries.contains_key(&key) {
+            return;
+        }
         if !self.keep_avatar(&key, result.is_ok()) {
             return;
         }
@@ -747,6 +751,38 @@ impl Loader {
         }
         let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
         self.bytes(&url).await?;
+        if tokio::fs::metadata(&path).await.is_ok() {
+            Ok(path)
+        } else {
+            Err("could not keep the file".into())
+        }
+    }
+
+    /// A chat video kept as a file named `.ext` for the system's player (`ext` is one of
+    /// [`crate::video_preview::player_extension`]'s, never the sender's).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub async fn video_file(self, url: String, ext: &'static str) -> Result<PathBuf, String> {
+        if !fetchable(&url) {
+            return Err("not an https link to a public host".into());
+        }
+        prune_once(&self.dir);
+        let path = self.raw_path(&url).with_extension(ext);
+        if tokio::fs::metadata(&path).await.is_ok_and(|m| m.len() > 0) {
+            return Ok(path);
+        }
+        let _download = self.permits.acquire().await.map_err(|e| e.to_string())?;
+        let http = self.client_for(&url).ok_or(NO_MEDIA_CLIENT)?;
+        let response = http.get(&url).send().await.map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("HTTP {}", response.status()));
+        }
+        let limit = kumo_core::chat::VIDEO_MAX_BYTES as usize * 2;
+        let bytes = kumo_core::http::body_up_to(response, limit)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("too big")?;
+        cache_write(&self.dir, &path, &bytes).await;
         if tokio::fs::metadata(&path).await.is_ok() {
             Ok(path)
         } else {
@@ -1903,7 +1939,7 @@ mod tests {
             images.get(&key(1).url, key(1).shape).is_some(),
             "a failed reload keeps it"
         );
-        let Entry::Ready(_, used) = images.entries.remove(&key(1)).unwrap() else {
+        let Some(Entry::Ready(_, used)) = images.entries.get(&key(1)) else {
             unreachable!()
         };
         let Entry::Ready(l, _) = animated(2, used.get()) else {
@@ -1911,6 +1947,15 @@ mod tests {
         };
         images.finish(key(1), Ok(l));
         assert!(is_moving(&images, 1));
+    }
+
+    #[test]
+    fn a_load_dropped_while_in_flight_is_not_kept() {
+        let mut images = images();
+        assert_eq!(images.missing_at([key(1)], Instant::now()), [key(1)]);
+        images.drop_shape(key(1).shape);
+        images.finish(key(1), Ok(tiny()));
+        assert!(images.entries.is_empty());
     }
 
     #[test]

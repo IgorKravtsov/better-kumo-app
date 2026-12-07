@@ -11,7 +11,7 @@ use super::{App, MapMenu, Message, Screen};
 
 impl App {
     pub(super) fn on_key(&mut self, event: keyboard::Event) -> Task<Message> {
-        let free = matches!(&self.screen, Screen::Main(m) if !m.settings_dialog.value() && m.password.is_none());
+        let free = matches!(&self.screen, Screen::Main(m) if !m.settings_dialog.value() && m.password.is_none() && m.photo_open.is_none());
         if free
             && self.settings.keyboard_shortcuts
             && let keyboard::Event::KeyPressed {
@@ -51,6 +51,13 @@ impl App {
         match event {
             keyboard::Event::KeyPressed { key, modifiers, .. } if !m.settings_dialog.value() => {
                 if modifiers.command() || modifiers.alt() {
+                    return Task::none();
+                }
+                // Nothing under the picture reacts: a walk would happen unseen.
+                if m.photo_open.is_some() {
+                    if key == Key::Named(Named::Escape) {
+                        return self.update(Message::ClosePhoto);
+                    }
                     return Task::none();
                 }
                 // Over the window or the screen: the arrows go from one presentation to another;

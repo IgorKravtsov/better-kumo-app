@@ -289,6 +289,8 @@ pub struct Main {
     pub sort_menu: bool,
     /// The message whose deletion waits for a yes.
     pub delete_confirm: Option<i64>,
+    /// The picture link open in the viewer (authorized when it is a chat file).
+    pub photo_open: Option<String>,
     /// The status message input a status shortcut opens (`status_note`).
     pub status_note: Option<crate::status_note::StatusNote>,
     /// Edits to a status message so far; the last one is saved once typing pauses.
@@ -411,6 +413,7 @@ impl Main {
             status_menu: anim::toggle(false, anim::QUICK),
             sort_menu: false,
             delete_confirm: None,
+            photo_open: None,
             status_note: None,
             status_edits: 0,
             status_messages: Default::default(),
@@ -622,6 +625,7 @@ impl Main {
             || self.password.is_some()
             || self.shortcuts_open
             || self.account.crop.is_some()
+            || self.photo_open.is_some()
     }
 
     pub fn status_open(&self) -> bool {

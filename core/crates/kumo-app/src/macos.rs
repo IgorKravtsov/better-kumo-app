@@ -398,3 +398,106 @@ pub fn ask_microphone() -> bool {
     rx.recv_timeout(std::time::Duration::from_secs(300))
         .unwrap_or(false)
 }
+
+#[link(name = "AVKit", kind = "framework")]
+unsafe extern "C" {}
+#[link(name = "AVFoundation", kind = "framework")]
+unsafe extern "C" {}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "KumoVideoWindow"]
+    struct VideoWindow;
+
+    impl VideoWindow {
+        // Leaving full screen (Escape, the green button) closes it, as Escape closes a photo.
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn did_exit_full_screen(&self, note: &AnyObject) {
+            // SAFETY: an NSWindow notification's object is the window; on the main thread.
+            unsafe {
+                let window: *mut AnyObject = msg_send![note, object];
+                let _: () = msg_send![window, close];
+            }
+        }
+
+        // A closed window would go on playing the sound.
+        #[unsafe(method(windowWillClose:))]
+        fn will_close(&self, note: &AnyObject) {
+            // SAFETY: the window's content view is the AVPlayerView `play_video` set.
+            unsafe {
+                let window: *mut AnyObject = msg_send![note, object];
+                let view: *mut AnyObject = msg_send![window, contentView];
+                if !view.is_null() {
+                    let player: *mut AnyObject = msg_send![view, player];
+                    if !player.is_null() {
+                        let _: () = msg_send![player, pause];
+                    }
+                    let _: () = msg_send![view, setPlayer: std::ptr::null_mut::<AnyObject>()];
+                }
+            }
+        }
+    }
+);
+
+thread_local! {
+    /// Open video windows with their delegates (an NSWindow holds its delegate weakly); closed
+    /// ones go at the next `play_video`, not while AppKit is still closing them.
+    static VIDEO_WINDOWS: std::cell::RefCell<Vec<(Retained<AnyObject>, Retained<VideoWindow>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Plays `url` in AVKit's player, full screen at once: it streams the file and plays what
+/// macOS plays (HEVC from an iPhone too), with its own controls. False when it could not start.
+pub fn play_video(url: &str, title: &str) -> bool {
+    use objc2::AnyThread;
+    use objc2::rc::Allocated;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    // Titled, closable, miniaturizable, resizable.
+    const STYLE: usize = 1 | 2 | 4 | 8;
+    const BUFFERED: usize = 2;
+    const FULL_SCREEN_PRIMARY: usize = 1 << 7;
+    let Some(nsurl) = NSURL::URLWithString(&NSString::from_str(url)) else {
+        return false;
+    };
+    // SAFETY: AppKit's and AVKit's documented API, on the main thread (`update`). The window is
+    // not released on close: `VIDEO_WINDOWS` owns it.
+    unsafe {
+        let player: Option<Retained<AnyObject>> =
+            msg_send![class!(AVPlayer), playerWithURL: &*nsurl];
+        let Some(player) = player else {
+            return false;
+        };
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(960.0, 540.0));
+        let view: Allocated<AnyObject> = msg_send![class!(AVPlayerView), alloc];
+        let view: Option<Retained<AnyObject>> = msg_send![view, initWithFrame: frame];
+        let window: Allocated<AnyObject> = msg_send![class!(NSWindow), alloc];
+        let window: Option<Retained<AnyObject>> = msg_send![
+            window,
+            initWithContentRect: frame,
+            styleMask: STYLE,
+            backing: BUFFERED,
+            defer: Bool::NO
+        ];
+        let (Some(view), Some(window)) = (view, window) else {
+            return false;
+        };
+        let delegate: Retained<VideoWindow> = msg_send![VideoWindow::alloc(), init];
+        let _: () = msg_send![&*view, setPlayer: &*player];
+        let _: () = msg_send![&*window, setReleasedWhenClosed: Bool::NO];
+        let _: () = msg_send![&*window, setTitle: &*NSString::from_str(title)];
+        let _: () = msg_send![&*window, setCollectionBehavior: FULL_SCREEN_PRIMARY];
+        let _: () = msg_send![&*window, setContentView: &*view];
+        let _: () = msg_send![&*window, setDelegate: &*delegate];
+        let _: () = msg_send![&*window, center];
+        activate();
+        let _: () = msg_send![&*window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+        let _: () = msg_send![&*window, toggleFullScreen: std::ptr::null_mut::<AnyObject>()];
+        let _: () = msg_send![&*player, play];
+        VIDEO_WINDOWS.with(|w| {
+            let mut w = w.borrow_mut();
+            w.retain(|(win, _)| msg_send![&**win, isVisible]);
+            w.push((window, delegate));
+        });
+    }
+    true
+}
