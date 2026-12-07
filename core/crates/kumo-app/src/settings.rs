@@ -99,6 +99,8 @@ pub struct Settings {
     /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
     pub theme: String,
     pub custom_themes: Vec<crate::themes::CustomTheme>,
+    /// Statuses saved in the status menu, to set again with one click.
+    pub saved_statuses: Vec<crate::status_note::SavedStatus>,
     /// How avatars and name plates look (Settings → Avatars).
     pub avatar: crate::look::AvatarLook,
     /// Be in the Floor's call (hear people in earshot, talk with the mic on), as the official
@@ -173,6 +175,7 @@ impl Default for Settings {
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
+            saved_statuses: Vec::new(),
             join_calls: true,
             calls_on_by_default: true,
             watch_broadcasts: true,

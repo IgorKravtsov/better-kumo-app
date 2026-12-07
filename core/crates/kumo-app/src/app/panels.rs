@@ -41,6 +41,7 @@ impl App {
                         .unwrap_or_default();
                 }
                 m.status_anchor = anchor;
+                m.status_saving = false;
                 m.map_menu = None;
                 m.status_menu.go_mut(open, Instant::now());
                 if open {
@@ -142,11 +143,56 @@ impl App {
             Message::SetStatus(availability) => {
                 // A pause timer still running must not save over this.
                 m.status_edits += 1;
+                // The message typed stays with the status being left; the new one brings back
+                // its own.
+                let from = crate::status_note::availability(
+                    m.office.me().map_or("", |p| p.availability.as_str()),
+                );
+                if from == availability {
+                    m.status_messages.set(availability, &m.status_message);
+                } else {
+                    m.status_message =
+                        m.status_messages
+                            .switch(from, &m.status_message, availability);
+                }
                 backend.send(ClientOp::SetUserStatus(crate::status_note::user_change(
                     availability,
                     &m.status_message,
                 )));
                 m.status_menu.go_mut(false, Instant::now());
+            }
+            Message::ToggleStatusSaving => m.status_saving = !m.status_saving,
+            Message::SaveStatus(availability) => {
+                m.status_saving = false;
+                if crate::status_note::save(
+                    &mut self.settings.saved_statuses,
+                    &m.status_message,
+                    availability,
+                ) {
+                    self.settings.save(&backend.data_dir);
+                }
+            }
+            Message::ApplySavedStatus(i) => {
+                let Some(saved) = self.settings.saved_statuses.get(i) else {
+                    return Task::none();
+                };
+                m.status_edits += 1;
+                let from = crate::status_note::availability(
+                    m.office.me().map_or("", |p| p.availability.as_str()),
+                );
+                let change = saved.change(from);
+                if change.availability != from {
+                    m.status_messages.set(from, &m.status_message);
+                }
+                m.status_messages.set(change.availability, &change.message);
+                m.status_message = change.message.clone();
+                backend.send(ClientOp::SetUserStatus(change));
+                m.status_saving = false;
+                m.status_menu.go_mut(false, Instant::now());
+            }
+            Message::RemoveSavedStatus(i) if i < self.settings.saved_statuses.len() => {
+                self.settings.saved_statuses.remove(i);
+                self.settings.save(&backend.data_dir);
             }
             Message::StatusMenuSave => {
                 let current = m.office.me().map(|p| p.availability.clone());
@@ -155,11 +201,13 @@ impl App {
                 return self.update_main(Message::SetStatus(availability));
             }
             Message::QuickStatus { availability, note } => {
-                let current = m
-                    .office
-                    .me()
-                    .map(|p| p.status_message.clone())
-                    .unwrap_or_default();
+                let me = m.office.me();
+                let from =
+                    crate::status_note::availability(me.map_or("", |p| p.availability.as_str()));
+                let mut current = me.map(|p| p.status_message.clone()).unwrap_or_default();
+                if from != availability {
+                    current = m.status_messages.switch(from, &current, availability);
+                }
                 let (change, open) = crate::status_note::shortcut(availability, &current);
                 backend.send(ClientOp::SetUserStatus(change));
                 if note {
@@ -177,6 +225,7 @@ impl App {
             Message::StatusNoteSave => {
                 m.status_edits += 1;
                 if let Some(n) = m.status_note.take() {
+                    m.status_messages.set(n.availability, &n.draft);
                     backend.send(ClientOp::SetUserStatus(n.change()));
                 }
             }

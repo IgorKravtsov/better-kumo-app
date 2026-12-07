@@ -419,7 +419,8 @@ impl App {
         if let Message::SetStatus(_)
         | Message::QuickStatus { .. }
         | Message::StatusNoteSave
-        | Message::StatusMenuSave = message
+        | Message::StatusMenuSave
+        | Message::ApplySavedStatus(_) = message
         {
             // The user's own choice; idle detection no longer owns the status.
             self.idle.away = false;
@@ -634,6 +635,10 @@ impl App {
             | Message::StatusTyped(..)
             | Message::StatusNoteSave
             | Message::StatusNoteClose
+            | Message::ToggleStatusSaving
+            | Message::SaveStatus(..)
+            | Message::ApplySavedStatus(..)
+            | Message::RemoveSavedStatus(..)
             | Message::Emote(..)
             | Message::EmoteQuery(..)
             | Message::EmoteGroup(..)

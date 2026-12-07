@@ -1102,7 +1102,7 @@ fn map_view<'a>(
     }
     let status_t = anim::progress(&m.status_menu, crate::frame_clock::now());
     if status_t > 0.001 && m.status_anchor == Anchor::Dock {
-        let menu = float(opaque(status_menu(m, status_t)))
+        let menu = float(opaque(status_menu(app, m, status_t)))
             .translate(move |_, _| Vector::new(0.0, (1.0 - status_t) * 6.0));
         layers.push(above_dock(menu.into()));
     }

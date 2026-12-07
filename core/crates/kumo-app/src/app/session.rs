@@ -59,6 +59,14 @@ impl App {
             }
             if show.contains("status") {
                 main.status_menu.go_mut(true, now);
+                // The demo's own status message, as opening the menu fills it in;
+                // `statussave`: the "Save as" choices open.
+                main.status_message = "Reviewing the new floor plan".into();
+                main.status_saving = show.contains("statussave");
+                // `dockstatus`: opened from the dock's status button.
+                if show.contains("dockstatus") {
+                    main.status_anchor = crate::app::Anchor::Dock;
+                }
             }
             if show.contains("quickstatus") {
                 main.status_note = Some(crate::status_note::StatusNote {

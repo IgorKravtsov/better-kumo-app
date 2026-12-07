@@ -172,7 +172,7 @@ fn shell_layers<'a>(
                 .on_press(Message::CloseMenus)
                 .into(),
         );
-        let menu = float(opaque(sidebar::status_menu(m, status_t)))
+        let menu = float(opaque(sidebar::status_menu(app, m, status_t)))
             .translate(move |_, _| Vector::new(0.0, (1.0 - status_t) * 6.0));
         layers.push(
             container(menu)

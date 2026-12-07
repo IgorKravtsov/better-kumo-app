@@ -1,7 +1,11 @@
-//! The status message typed right after a status shortcut (`3`, `4`, `5`); the status itself
-//! has changed already, keeping its message.
+//! Status messages: the one typed right after a status shortcut (`3`, `4`, `5`), the status
+//! itself changed already with its own message; each status's own message ([`PerStatus`]); and
+//! statuses saved to set again with one click ([`SavedStatus`]).
+
+use std::collections::HashMap;
 
 use kumo_core::ws::{Availability, UserStatusChange};
+use serde::{Deserialize, Serialize};
 
 pub const INPUT: &str = "status-note";
 
@@ -27,8 +31,8 @@ pub fn user_change(availability: Availability, message: &str) -> UserStatusChang
     }
 }
 
-/// A status shortcut: the change sent now (the current message kept) and the input opened with
-/// that message to edit.
+/// A status shortcut: the change sent now (with `current`, the message that status comes back
+/// with, see [`PerStatus`]) and the input opened with that message to edit.
 pub fn shortcut(availability: Availability, current: &str) -> (UserStatusChange, StatusNote) {
     (
         user_change(availability, current),
@@ -37,6 +41,67 @@ pub fn shortcut(availability: Availability, current: &str) -> (UserStatusChange,
             draft: current.to_string(),
         },
     )
+}
+
+/// Each availability keeps its own status message, as in the official app: Away "lunch" →
+/// Focusing (Focusing's own message, or none) → Away brings "lunch" back. Kept while Kumo runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PerStatus(HashMap<Availability, String>);
+
+impl PerStatus {
+    /// Leaving `from` with `message`: remembered for `from`; returns the message `to` comes back
+    /// with (none the first time).
+    pub fn switch(&mut self, from: Availability, message: &str, to: Availability) -> String {
+        self.set(from, message);
+        self.get(to).to_string()
+    }
+
+    pub fn set(&mut self, availability: Availability, message: &str) {
+        self.0.insert(availability, message.trim().to_string());
+    }
+
+    pub fn get(&self, availability: Availability) -> &str {
+        self.0.get(&availability).map_or("", String::as_str)
+    }
+}
+
+/// A status saved to come back to with one click (Settings: `saved_statuses`): a message, and
+/// the availability it sets, or none to keep the current one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedStatus {
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability: Option<Availability>,
+}
+
+impl SavedStatus {
+    /// The change it makes while `current` is the availability.
+    pub fn change(&self, current: Availability) -> UserStatusChange {
+        user_change(self.availability.unwrap_or(current), &self.message)
+    }
+
+    /// It is what is set now.
+    pub fn is_current(&self, current: Availability, message: &str) -> bool {
+        self.message == message.trim() && self.availability.is_none_or(|a| a == current)
+    }
+}
+
+/// Saves `message` (with `availability`, or text only) at the end of `saved`; false when it is
+/// empty or saved already.
+pub fn save(
+    saved: &mut Vec<SavedStatus>,
+    message: &str,
+    availability: Option<Availability>,
+) -> bool {
+    let entry = SavedStatus {
+        message: message.trim().to_string(),
+        availability,
+    };
+    if entry.message.is_empty() || saved.contains(&entry) {
+        return false;
+    }
+    saved.push(entry);
+    true
 }
 
 /// The availability in the census (`"away"`), Available when unknown.
@@ -101,6 +166,63 @@ mod tests {
         .change();
         assert_eq!(saved.message, "");
         assert_eq!(saved.availability, Availability::Focusing);
+    }
+
+    #[test]
+    fn each_status_brings_back_its_own_message() {
+        use Availability::*;
+        let mut per = PerStatus::default();
+        assert_eq!(
+            per.switch(Away, " AAAA ", Focusing),
+            "",
+            "Focusing has none yet"
+        );
+        assert_eq!(per.switch(Focusing, "deep work", Away), "AAAA");
+        assert_eq!(per.switch(Away, "AAAA", Focusing), "deep work");
+        assert_eq!(per.switch(Focusing, "", Available), "");
+        assert_eq!(per.get(Focusing), "", "a cleared message stays cleared");
+    }
+
+    #[test]
+    fn saved_statuses_set_their_availability_or_keep_the_current_one() {
+        use Availability::*;
+        let mut saved = Vec::new();
+        assert!(save(&mut saved, " Lunch ", Some(Away)));
+        assert!(
+            save(&mut saved, "Lunch", None),
+            "text only is another entry"
+        );
+        assert!(!save(&mut saved, "Lunch", Some(Away)), "saved already");
+        assert!(!save(&mut saved, "  ", None));
+        assert_eq!(saved[0].change(Focusing).availability, Away);
+        assert_eq!(saved[0].change(Focusing).message, "Lunch");
+        assert_eq!(saved[1].change(Focusing).availability, Focusing);
+        assert!(saved[0].is_current(Away, "Lunch"));
+        assert!(!saved[0].is_current(Available, "Lunch"));
+        assert!(saved[1].is_current(Available, "Lunch "));
+    }
+
+    #[test]
+    fn saved_statuses_read_and_write_as_json() {
+        let saved = vec![
+            SavedStatus {
+                message: "Lunch".into(),
+                availability: Some(Availability::Away),
+            },
+            SavedStatus {
+                message: "Reviewing PRs".into(),
+                availability: None,
+            },
+        ];
+        let json = serde_json::to_string(&saved).unwrap();
+        assert_eq!(
+            json,
+            r#"[{"message":"Lunch","availability":"away"},{"message":"Reviewing PRs"}]"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Vec<SavedStatus>>(&json).unwrap(),
+            saved
+        );
     }
 
     #[test]
