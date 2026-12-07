@@ -121,6 +121,8 @@ pub struct Settings {
     pub watch_broadcasts: bool,
     /// Closing the window that shows your own shared screen stops sharing it.
     pub stop_share_with_view: bool,
+    /// Shared screens are drawn sharpened (`screen_texture::SHARPNESS`).
+    pub sharpen_screens: bool,
     /// "Keep both" when the Better Kumo tray app runs: no more asking. While it runs, it keeps
     /// the phones and agents and Kumo's own Relay waits.
     pub keep_better_kumo: bool,
@@ -192,6 +194,7 @@ impl Default for Settings {
             calls_on_by_default: true,
             watch_broadcasts: true,
             stop_share_with_view: true,
+            sharpen_screens: true,
             keep_better_kumo: false,
             mic_device: None,
             speaker_device: None,
