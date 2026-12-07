@@ -920,7 +920,6 @@ impl App {
                 || !self.floor_notices.is_empty()
                 || !self.cards.is_empty()
                 || m.walk_target.is_some()
-                || !m.follow_me
                 || m.present.recording.is_some()
             {
                 subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));

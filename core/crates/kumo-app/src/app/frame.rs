@@ -11,7 +11,6 @@ use crate::chat_state::ThreadMode;
 use crate::ui::map::Camera;
 
 const TOAST_TTL: Duration = Duration::from_secs(6);
-const RECENTRE_AFTER: Duration = Duration::from_secs(4);
 /// How fast the camera glides to a goal (per second).
 const CAMERA_EASE: f32 = 12.0;
 
@@ -99,84 +98,11 @@ impl App {
         self.sweep_toasts(now);
         self.cards.tick(now);
         self.cards.sweep(now);
-        if let Screen::Main(m) = &mut self.screen {
-            if m.walk_target
+        if let Screen::Main(m) = &mut self.screen
+            && m.walk_target
                 .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(15))
-            {
-                m.walk_target = None;
-            }
-            if let Some(me) = m.office.map.me()
-                && m.parked
-                    .is_some_and(|p| p.distance(Point::new(me.x as f32, me.y as f32)) >= 1.0)
-            {
-                m.parked = None;
-            }
-            // With the whole Floor in view you are always in view: recentring would only undo
-            // where the user put the Floor.
-            if !m.follow_me
-                && m.parked.is_none()
-                && !m.floor_fits()
-                && let Some(me) = m.office.map.me()
-            {
-                let at = Point::new(me.x as f32, me.y as f32);
-                let view = m.map_view.get();
-                let screen = m.camera.to_screen(view, at);
-                let in_view =
-                    (0.0..view.width).contains(&screen.x) && (0.0..view.height).contains(&screen.y);
-                let (still, back) = recentre(m.still, at, in_view, now);
-                m.still = still;
-                if back {
-                    m.follow_me = true;
-                    let goal = m.camera_goal.unwrap_or(m.camera);
-                    m.camera_goal = Some(m.clamped(Camera { center: at, ..goal }));
-                }
-            }
+        {
+            m.walk_target = None;
         }
-    }
-}
-
-fn recentre(
-    still: Option<(Point, Instant)>,
-    at: Point,
-    in_view: bool,
-    now: Instant,
-) -> (Option<(Point, Instant)>, bool) {
-    match still {
-        Some((p, since)) if p.distance(at) < 1.0 => {
-            let back = in_view && now - since >= RECENTRE_AFTER;
-            (if back { None } else { still }, back)
-        }
-        _ => (Some((at, now)), false),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_camera_comes_back_only_after_you_stand_in_view() {
-        let t0 = Instant::now();
-        let here = Point::new(100.0, 100.0);
-        let later = t0 + RECENTRE_AFTER;
-        let (still, back) = recentre(None, here, true, t0);
-        assert!(!back);
-        let (still, back) = recentre(still, Point::new(150.0, 100.0), true, later);
-        assert!(!back);
-        assert!(!recentre(still, Point::new(150.0, 100.0), true, later).1);
-        let (_, back) = recentre(
-            still,
-            Point::new(150.0, 100.0),
-            true,
-            later + RECENTRE_AFTER,
-        );
-        assert!(back);
-        let (_, back) = recentre(
-            still,
-            Point::new(150.0, 100.0),
-            false,
-            later + RECENTRE_AFTER,
-        );
-        assert!(!back);
     }
 }
