@@ -10,6 +10,19 @@ fn office_image_keys(m: &Main, images: &crate::images::Images) -> Vec<ImageKey> 
     let mut keys = ui::map::wanted_images(&m.office.map, images);
     keys.extend(ui::map::wanted_gifs(&m.office.map, m.camera.zoom));
     keys.extend(m.build.wanted_images());
+    // Here, not with the chat's: a request for the office's alone could evict them while shown.
+    if let Some(url) = &m.photo_open {
+        keys.push(ImageKey {
+            url: url.clone(),
+            shape: ui::chat::PHOTO,
+        });
+        if ui::chat::wants_full(images, url) {
+            keys.push(ImageKey {
+                url: url.clone(),
+                shape: ui::chat::PHOTO_FULL,
+            });
+        }
+    }
     keys.extend(
         m.office
             .people
@@ -73,6 +86,10 @@ impl App {
         }
         if !m.composer.gifs.open {
             self.images.drop_shape(ui::chat::GIF_PREVIEW);
+        }
+        // The viewer closed by the screen going (another space, signed out).
+        if m.photo_open.is_none() {
+            self.images.drop_shape(ui::chat::PHOTO_FULL);
         }
         if m.composer.gifs.open {
             keys.extend(m.composer.gifs.found.iter().map(|g| ImageKey {

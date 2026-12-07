@@ -20,6 +20,20 @@ use crate::theme;
 pub const FRAME: Shape = Shape::Video { w: 480, h: 360 };
 pub const SUPPORTED: bool = cfg!(not(target_arch = "wasm32"));
 
+/// The extension a downloaded video is opened with: only a video's, whatever the file is
+/// called, since the system opens the file with whatever handles its extension.
+pub fn player_extension(file_name: &str, file_type: &str) -> &'static str {
+    let ext = file_name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase());
+    match (ext.as_deref(), file_type) {
+        (Some("mov"), _) | (_, "video/quicktime") => "mov",
+        (Some("m4v"), _) => "m4v",
+        (Some("webm"), _) | (_, "video/webm") => "webm",
+        _ => "mp4",
+    }
+}
+
 pub fn video_url(m: &MessageRow) -> Option<String> {
     (!m.file_url.is_empty() && m.file_type.starts_with("video/")).then(|| m.file_url.clone())
 }
@@ -54,8 +68,9 @@ fn clock(ms: u64) -> String {
 }
 
 /// The preview: the frame once it is loaded, the tile before that and when there is none.
-/// `url` is the authorized file URL; pressing it opens the video.
-pub fn view<'a>(images: &'a Images, url: &str, name: &'a str) -> Element<'a, Message> {
+/// `url` is the authorized file URL; pressing it plays the video (`app::desktop`).
+pub fn view<'a>(images: &'a Images, url: &str, m: &'a MessageRow) -> Element<'a, Message> {
+    let name = "";
     let play = container(icon(Icon::Play, 18.0, Color::WHITE))
         .padding(12)
         .style(theme::pill(
@@ -117,7 +132,11 @@ pub fn view<'a>(images: &'a Images, url: &str, name: &'a str) -> Element<'a, Mes
         button(row![content])
             .padding(0)
             .style(theme::plain)
-            .on_press(Message::OpenUrl(url.to_string())),
+            .on_press(Message::PlayVideo {
+                url: url.to_string(),
+                name: m.file_name.clone(),
+                ext: player_extension(&m.file_name, &m.file_type),
+            }),
     )
     .padding([4, 0])
     .into()
@@ -623,6 +642,17 @@ mod mp4 {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_opens_with_a_video_extension_only() {
+        assert_eq!(player_extension("clip.MOV", "video/quicktime"), "mov");
+        assert_eq!(player_extension("clip", "video/quicktime"), "mov");
+        assert_eq!(player_extension("a.webm", "video/webm"), "webm");
+        assert_eq!(player_extension("a.m4v", "video/mp4"), "m4v");
+        for bad in ["run.exe", "x.app", "s.command", "p.sh", "noext"] {
+            assert_eq!(player_extension(bad, "video/mp4"), "mp4", "{bad}");
+        }
+    }
 
     #[test]
     fn the_first_frame_of_an_h264_mp4() {

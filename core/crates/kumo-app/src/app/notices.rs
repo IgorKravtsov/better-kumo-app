@@ -155,6 +155,7 @@ impl App {
                     }
                     Target::Floor { chat, .. } => {
                         if let Screen::Main(m) = &mut self.screen {
+                            super::chat::close_photo(m, &mut self.images);
                             m.side = SideTab::Talk;
                             if !m.people_panel.value() {
                                 m.people_panel.go_mut(true, now);

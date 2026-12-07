@@ -52,6 +52,7 @@ impl App {
             Message::DirectOpened(Err(e)) => self.toast("Could not open the conversation", e),
             Message::ChatQuery(q) => m.chat_query = q,
             Message::OpenChannel(url) => {
+                close_photo(m, &mut self.images);
                 self.cards.seen(
                     &crate::cards::Target::Chat {
                         channel_url: url.clone(),
@@ -341,6 +342,16 @@ impl App {
             Message::CancelEdit => m.edit = None,
             Message::AskDelete(id) => m.delete_confirm = Some(id),
             Message::CancelDelete => m.delete_confirm = None,
+            Message::OpenPhoto(url) => {
+                m.photo_open = Some(url);
+                // Nothing under it stays hovered or open: a row's toolbar floats above every
+                // layer, and an open popover would take Escape too.
+                m.hovered_message = None;
+                m.card_hover.on = None;
+                m.close_menus(Instant::now());
+                return self.want_chat_images();
+            }
+            Message::ClosePhoto => close_photo(m, &mut self.images),
             Message::Delete(id) => {
                 m.delete_confirm = None;
                 let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
@@ -359,5 +370,11 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+pub(super) fn close_photo(m: &mut super::Main, images: &mut crate::images::Images) {
+    if m.photo_open.take().is_some() {
+        images.drop_shape(crate::ui::chat::PHOTO_FULL);
     }
 }
