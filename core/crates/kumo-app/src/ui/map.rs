@@ -1659,7 +1659,6 @@ impl<'a> FloorView<'a> {
         } else {
             0.0
         };
-        let mut below = center.y + d / 2.0 + 30.0 * (d / AVATAR_SIZE);
         if alpha > 0.0 {
             // Kumo knows a microphone is off only from its own call, so only people in it get
             // the dot: none means "on" or "unknown", never a guess.
@@ -1680,10 +1679,12 @@ impl<'a> FloorView<'a> {
                 alpha,
                 muted,
             );
-            below = below.max(plate.y + plate.height + 2.0 * (d / AVATAR_SIZE));
-        }
-        if let Some(words) = a.network.and_then(|q| q.label()) {
-            network_note(frame, words, center, d, below);
+            if let Some(words) = a.network.and_then(|q| q.label()) {
+                let gap = 2.0 * (d / AVATAR_SIZE);
+                let gap = if look.far_names { gap.max(2.0) } else { gap };
+                let top = plate.y + plate.height + gap;
+                network_note(frame, words, center, d, top, look.far_names, alpha);
+            }
         }
     }
 }
@@ -2017,23 +2018,36 @@ fn mic_off_dot(frame: &mut Frame, at: Point, side: f32, alpha: f32) {
 
 /// "Slow connection" / "Poor connection" under the name plate (and the status message, from
 /// `top`), as the official app writes a weak `networkThreshold` on the plate.
-fn network_note(frame: &mut Frame, words: &str, center: Point, d: f32, top: f32) {
+fn network_note(
+    frame: &mut Frame,
+    words: &str,
+    center: Point,
+    d: f32,
+    top: f32,
+    far: bool,
+    alpha: f32,
+) {
     let s = d / AVATAR_SIZE;
-    let font = (12.0 * s).max(8.0);
-    let h = font + 8.0 * s;
-    let w = words.chars().count() as f32 * font * 0.56 + 16.0 * s;
+    let (min_font, min_pad_y, min_pad_x) = if far {
+        (MIN_PLATE_FONT, 8.0, 16.0)
+    } else {
+        (1.0, 0.0, 0.0)
+    };
+    let font = (12.0 * s).max(min_font);
+    let h = font + (8.0 * s).max(min_pad_y);
+    let w = words.chars().count() as f32 * font * 0.56 + (16.0 * s).max(min_pad_x);
     frame.fill(
         &Path::rounded_rectangle(
             Point::new(center.x - w / 2.0, top),
             Size::new(w, h),
             (h / 2.0).into(),
         ),
-        color!(0xb45309),
+        color!(0xb45309).scale_alpha(alpha),
     );
     frame.fill_text(Text {
         content: words.to_string(),
         position: Point::new(center.x, top + h / 2.0),
-        color: Color::WHITE,
+        color: Color::WHITE.scale_alpha(alpha),
         size: text_size(font),
         font: theme::MEDIUM,
         align_x: alignment::Horizontal::Center.into(),
