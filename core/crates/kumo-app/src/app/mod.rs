@@ -50,6 +50,21 @@ fn walk_log() -> bool {
     *ON
 }
 
+/// A saved status's drag ends wherever the button comes up: its rows see no release outside
+/// them.
+fn saved_drag_end_events(
+    event: iced::Event,
+    _: iced::event::Status,
+    _: window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
+        | iced::Event::Mouse(iced::mouse::Event::CursorLeft)
+        | iced::Event::Window(window::Event::Unfocused) => Some(Message::SavedDragEnd),
+        _ => None,
+    }
+}
+
 /// A panel drag also ends outside the window, where the drag layer's release never fires.
 fn resize_end_events(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
     match event {
@@ -422,7 +437,8 @@ impl App {
         if let Message::SetStatus(_)
         | Message::QuickStatus { .. }
         | Message::StatusNoteSave
-        | Message::StatusMenuSave = message
+        | Message::StatusMenuSave
+        | Message::ApplySavedStatus(_) = message
         {
             // The user's own choice; idle detection no longer owns the status.
             self.idle.away = false;
@@ -637,6 +653,19 @@ impl App {
             | Message::StatusTyped(..)
             | Message::StatusNoteSave
             | Message::StatusNoteClose
+            | Message::ToggleSaveAs
+            | Message::SaveStatus(..)
+            | Message::ApplySavedStatus(..)
+            | Message::RemoveSavedStatus(..)
+            | Message::ToggleSavedStatuses
+            | Message::SavedDragStart(..)
+            | Message::SavedDragOver(..)
+            | Message::SavedDragEnd
+            | Message::EditSavedStatus(..)
+            | Message::SavedEditInput(..)
+            | Message::SavedEditAvailability(..)
+            | Message::SavedEditSave
+            | Message::SavedEditCancel
             | Message::Emote(..)
             | Message::EmoteQuery(..)
             | Message::EmoteGroup(..)
@@ -815,6 +844,25 @@ impl App {
                     }))
                     .map(|_| Message::Present(crate::present::Msg::LocalTick)),
                 );
+            }
+            if m.saved_drag.is_some() {
+                subs.push(iced::event::listen_with(saved_drag_end_events));
+            }
+            // The focused rename field captures Escape, so `keys` never sees it; an uncaptured
+            // one is left to `keys` alone, as two handlers would race.
+            if m.saved_edit.is_some() {
+                subs.push(iced::event::listen_with(|event, status, _| {
+                    match (event, status) {
+                        (
+                            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                                key: Key::Named(Named::Escape),
+                                ..
+                            }),
+                            iced::event::Status::Captured,
+                        ) => Some(Message::SavedEditCancel),
+                        _ => None,
+                    }
+                }));
             }
             // Escape closes the status message input even while it has the keyboard.
             if m.status_note.is_some() {

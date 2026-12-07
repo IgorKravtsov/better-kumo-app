@@ -177,7 +177,7 @@ pub enum Message {
     /// Enter in the status menu's message: saves it with the current status.
     StatusMenuSave,
     /// A status set from a shortcut (`note`: then the message input opens) or the tray and
-    /// phones: the status message is kept.
+    /// phones: it comes back with its own status message.
     QuickStatus {
         availability: Availability,
         note: bool,
@@ -187,6 +187,24 @@ pub enum Message {
     StatusTyped(u64),
     StatusNoteSave,
     StatusNoteClose,
+    /// Shows or hides the status menu's "Save as" choices.
+    ToggleSaveAs,
+    /// Saves the status menu's message, with this availability or text only.
+    SaveStatus(Option<Availability>),
+    ApplySavedStatus(usize),
+    RemoveSavedStatus(usize),
+    ToggleSavedStatuses,
+    /// A saved status's handle pressed: dragging starts.
+    SavedDragStart(usize),
+    /// The drag is over the saved status at this index: the dragged one moves there.
+    SavedDragOver(usize),
+    SavedDragEnd,
+    EditSavedStatus(usize),
+    SavedEditInput(String),
+    /// The edited saved status's availability (none: text only).
+    SavedEditAvailability(Option<Availability>),
+    SavedEditSave,
+    SavedEditCancel,
     Emote(String),
     EmoteQuery(String),
     EmoteGroup(usize),

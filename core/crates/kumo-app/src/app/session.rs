@@ -59,6 +59,21 @@ impl App {
             }
             if show.contains("status") {
                 main.status_menu.go_mut(true, now);
+                // The field as opening the menu fills it: the demo person's message
+                // (`demo::load`). `statussave`: the "Save as" choices open.
+                main.status_message = "Reviewing the new floor plan".into();
+                main.status_saving = show.contains("statussave");
+                // `savededit`: the first saved status is being renamed (none without
+                // `saved_statuses` in the data dir's settings.json).
+                if show.contains("savededit")
+                    && let Some(first) = self.settings.saved_statuses.first()
+                {
+                    main.saved_edit = Some(crate::status_note::SavedEdit::new(0, first));
+                }
+                // `dockstatus`: opened from the dock's status button.
+                if show.contains("dockstatus") {
+                    main.status_anchor = crate::app::Anchor::Dock;
+                }
             }
             if show.contains("quickstatus") {
                 main.status_note = Some(crate::status_note::StatusNote {

@@ -73,6 +73,10 @@ impl App {
                         _ => Task::none(),
                     };
                 }
+                if key == Key::Named(Named::Escape) && m.saved_edit.is_some() {
+                    m.saved_edit = None;
+                    return Task::none();
+                }
                 if key == Key::Named(Named::Escape) {
                     m.selected_person = None;
                     m.shown = None;

@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 
-use iced::widget::{Space, button, column, container, row, scrollable, svg, text, text_input};
+use iced::mouse;
+use iced::widget::{
+    Space, button, column, container, mouse_area, row, scrollable, svg, text, text_input,
+};
 use iced::{Alignment, Color, Element, Length, Radians};
 use kumo_core::chat::{ChannelCategory, ChannelRow};
 use kumo_core::space::Person;
@@ -489,10 +492,30 @@ fn footer<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
 /// The status menu's message field: focused when the menu opens, so typing sets it at once.
 pub const STATUS_INPUT: &str = "status-menu-message";
 
-pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
+pub fn status_menu<'a>(app: &'a App, m: &'a Main, t: f32) -> Element<'a, Message> {
     let fade = |c: Color| theme::alpha(c, t);
+    let me = m.office.me();
+    let now = crate::status_note::availability(me.map_or("", |p| p.availability.as_str()));
+    let set_message = me.map_or("", |p| p.status_message.as_str());
+    let line = |s: &str, n: usize| crate::status_note::short(s, n).unwrap_or_default();
     let option = |a: Availability| {
-        let current = m.office.me().is_some_and(|p| p.availability == a.as_str());
+        let current = a == now && me.is_some();
+        // The message this status comes back with: the one typed for the current status.
+        let message = if current {
+            m.status_message.as_str()
+        } else {
+            m.status_messages.get(a)
+        };
+        let label = column![
+            text(a.label())
+                .size(theme::TEXT)
+                .color(fade(theme::t().foreground))
+        ]
+        .push(
+            crate::status_note::short(message, 34)
+                .map(|s| text(s).size(theme::TEXT_XS).color(fade(theme::t().subtle))),
+        )
+        .width(Length::Fill);
         button(
             row![
                 dot(
@@ -500,10 +523,7 @@ pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
                     8.0,
                     Color::TRANSPARENT
                 ),
-                text(a.label())
-                    .size(theme::TEXT)
-                    .color(fade(theme::t().foreground))
-                    .width(Length::Fill),
+                label,
                 if current {
                     Element::from(icon(Icon::ChevronRight, 14.0, fade(theme::t().subtle)))
                 } else {
@@ -518,49 +538,276 @@ pub fn status_menu(m: &Main, t: f32) -> Element<'_, Message> {
         .style(theme::row(current))
         .on_press(Message::SetStatus(a))
     };
-    container(
-        column![
-            container(muted("Set a status").color(fade(theme::t().muted))).padding([4, 10]),
-            container(
-                text_input("What are you working on?", &m.status_message)
-                    .id(STATUS_INPUT)
-                    .on_input(Message::StatusNote)
-                    .on_submit(Message::StatusMenuSave)
-                    .size(theme::TEXT)
-                    .padding([7, 10])
-                    .style(theme::input)
+    let typed = !m.status_message.trim().is_empty();
+    let input = row![
+        text_input("What are you working on?", &m.status_message)
+            .id(STATUS_INPUT)
+            .on_input(Message::StatusNote)
+            .on_submit(Message::StatusMenuSave)
+            .size(theme::TEXT)
+            .padding([7, 10])
+            .style(theme::input),
+        tip(
+            button(
+                container(icon(
+                    Icon::Pin,
+                    16.0,
+                    if !typed {
+                        theme::t().subtle
+                    } else if m.status_saving {
+                        theme::t().foreground
+                    } else {
+                        theme::t().muted
+                    }
+                ))
+                .center_x(28)
+                .center_y(28)
             )
-            .padding([0, 4]),
-            Space::new().height(4),
-            option(Availability::Available),
-            option(Availability::Away),
-            option(Availability::Focusing),
-            hline(),
+            .padding(0)
+            .style(theme::row(m.status_saving && typed))
+            .on_press_maybe(typed.then_some(Message::ToggleSaveAs)),
+            "Save this status",
+            iced::widget::tooltip::Position::Bottom,
+        ),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    let mut col = column![
+        container(muted("Set a status").color(fade(theme::t().muted))).padding([4, 10]),
+        container(input).padding([0, 4]),
+    ]
+    .spacing(2);
+    if m.status_saving && typed {
+        let choices = std::iter::once(None)
+            .chain(Availability::ALL.map(Some))
+            .fold(row![].spacing(6), |r, a| {
+                r.push(availability_chip(a, false, t, Message::SaveStatus(a)))
+            })
+            .wrap()
+            .vertical_spacing(6);
+        col = col.push(
+            container(
+                column![subtle("Save as").color(fade(theme::t().subtle)), choices].spacing(6),
+            )
+            .padding([6, 8]),
+        );
+    }
+    col = col.push(Space::new().height(4));
+    for a in Availability::ALL {
+        col = col.push(option(a));
+    }
+    let saved = &app.settings.saved_statuses;
+    let folded = app.settings.saved_statuses_collapsed;
+    col = col.push(hline()).push(
+        button(
+            row![
+                text(if saved.is_empty() {
+                    "Saved".to_string()
+                } else {
+                    format!("Saved · {}", saved.len())
+                })
+                .size(theme::TEXT_XS)
+                .color(fade(theme::t().subtle))
+                .width(Length::Fill),
+                icon(
+                    if folded {
+                        Icon::ChevronRight
+                    } else {
+                        Icon::ChevronDown
+                    },
+                    12.0,
+                    fade(theme::t().subtle)
+                ),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([4, 10])
+        .style(theme::row(false))
+        .on_press(Message::ToggleSavedStatuses),
+    );
+    if !folded && saved.is_empty() {
+        col = col.push(
+            container(
+                text("Type a message, then the pin to save it.")
+                    .size(theme::TEXT_XS)
+                    .color(fade(theme::t().subtle)),
+            )
+            .padding([2, 10]),
+        );
+    }
+    let mut rows = column![].spacing(2);
+    for (i, s) in saved.iter().enumerate().filter(|_| !folded) {
+        if let Some(e) = m.saved_edit.as_ref().filter(|e| e.index == i) {
+            rows = rows.push(saved_edit_row(e, e.is_valid(saved), t));
+            continue;
+        }
+        let mark: Element<'_, Message> = match s.availability {
+            Some(a) => dot(
+                fade(theme::availability(a.as_str())),
+                7.0,
+                Color::TRANSPARENT,
+            ),
+            None => icon(Icon::MessageSquareText, 12.0, fade(theme::t().subtle)).into(),
+        };
+        let dragged = m.saved_drag == Some(i);
+        let current = dragged || (me.is_some() && s.is_current(now, set_message));
+        let small = |glyph, hint, message| {
+            tip(
+                button(icon(glyph, 12.0, fade(theme::t().subtle)))
+                    .padding(2)
+                    .style(theme::ghost)
+                    .on_press_maybe(m.saved_drag.is_none().then_some(message)),
+                hint,
+                iced::widget::tooltip::Position::Top,
+            )
+        };
+        let handle = mouse_area(
+            container(icon(Icon::GripVertical, 12.0, fade(theme::t().subtle)))
+                .center_x(14)
+                .center_y(24),
+        )
+        .interaction(if m.saved_drag.is_some() {
+            mouse::Interaction::Grabbing
+        } else {
+            mouse::Interaction::Grab
+        })
+        .on_press(Message::SavedDragStart(i));
+        let entry = button(
+            row![
+                container(mark).center_x(12),
+                text(line(&s.message, 26))
+                    .size(theme::TEXT_SM)
+                    .color(fade(theme::t().foreground))
+                    .width(Length::Fill),
+                text(s.availability.map_or("", Availability::label))
+                    .size(theme::TEXT_XS)
+                    .color(fade(theme::t().subtle)),
+                small(Icon::Pencil, "Rename", Message::EditSavedStatus(i)),
+                small(Icon::X, "Remove", Message::RemoveSavedStatus(i)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(iced::Padding::from([4, 6]).left(4))
+        .style(theme::row(current))
+        .on_press_maybe(
+            m.saved_drag
+                .is_none()
+                .then_some(Message::ApplySavedStatus(i)),
+        );
+        let line = mouse_area(row![handle, entry].spacing(2).align_y(Alignment::Center));
+        rows = rows.push(if m.saved_drag.is_some() {
+            line.interaction(mouse::Interaction::Grabbing)
+                .on_enter(Message::SavedDragOver(i))
+        } else {
+            line
+        });
+    }
+    // A long list scrolls instead of pushing the menu's top off the window.
+    col = col.push(container(scrollable(rows).spacing(4)).max_height(SAVED_MAX_HEIGHT));
+    col = col
+        .push(hline())
+        .push(
             button(crate::ui::widgets::icon_label(
                 Icon::Repeat,
                 "Switch space",
-                fade(theme::t().muted)
+                fade(theme::t().muted),
             ))
             .width(Length::Fill)
             .padding([7, 10])
             .style(theme::row(false))
             .on_press(Message::SwitchSpace),
+        )
+        .push(
             button(crate::ui::widgets::icon_label(
                 Icon::LogOut,
                 "Sign out",
-                fade(theme::t().muted)
+                fade(theme::t().muted),
             ))
             .width(Length::Fill)
             .padding([7, 10])
             .style(theme::row(false))
             .on_press(Message::SignOut),
+        );
+    container(col.width(theme::SIDEBAR_WIDTH + 40.0))
+        .padding(6)
+        .style(theme::popover(t))
+        .into()
+}
+
+/// About seven saved statuses; more scroll.
+const SAVED_MAX_HEIGHT: f32 = 220.0;
+
+/// The rename field's id, focused when renaming starts.
+pub const SAVED_EDIT_INPUT: &str = "saved-status-edit";
+
+fn saved_edit_row(e: &crate::status_note::SavedEdit, valid: bool, t: f32) -> Element<'_, Message> {
+    let choices = std::iter::once(None)
+        .chain(Availability::ALL.map(Some))
+        .fold(row![].spacing(6), |r, a| {
+            r.push(availability_chip(
+                a,
+                e.availability == a,
+                t,
+                Message::SavedEditAvailability(a),
+            ))
+        })
+        .wrap()
+        .vertical_spacing(6);
+    container(
+        column![
+            row![
+                text_input("Status message", &e.message)
+                    .id(SAVED_EDIT_INPUT)
+                    .on_input(Message::SavedEditInput)
+                    .on_submit(Message::SavedEditSave)
+                    .size(theme::TEXT_SM)
+                    .padding([5, 8])
+                    .style(theme::input),
+                crate::ui::widgets::icon_button(
+                    Icon::Check,
+                    valid.then_some(Message::SavedEditSave),
+                    "Save"
+                ),
+                crate::ui::widgets::icon_button(Icon::X, Some(Message::SavedEditCancel), "Cancel"),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center),
+            choices,
         ]
-        .spacing(2)
-        .width(theme::SIDEBAR_WIDTH - 16.0),
+        .spacing(6),
     )
-    .padding(6)
-    .style(theme::popover(t))
+    .padding([4, 4])
     .into()
+}
+
+/// "Text only" or a status with its dot, as a small rounded choice.
+fn availability_chip<'a>(
+    a: Option<Availability>,
+    selected: bool,
+    t: f32,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let mut r = row![].spacing(6).align_y(Alignment::Center);
+    if let Some(a) = a {
+        r = r.push(dot(
+            theme::alpha(theme::availability(a.as_str()), t),
+            7.0,
+            Color::TRANSPARENT,
+        ));
+    }
+    r = r.push(
+        text(a.map_or("Text only", Availability::label))
+            .size(theme::TEXT_SM)
+            .color(theme::alpha(theme::t().foreground, t)),
+    );
+    button(r)
+        .padding([4, 9])
+        .style(theme::chip(selected))
+        .on_press(on_press)
+        .into()
 }
 
 /// The status message input a status shortcut opens, with the keyboard in it.

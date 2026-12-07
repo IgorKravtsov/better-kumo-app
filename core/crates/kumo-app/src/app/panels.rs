@@ -42,8 +42,9 @@ impl App {
                 }
                 m.status_anchor = anchor;
                 m.map_menu = None;
-                m.status_menu.go_mut(open, Instant::now());
+                m.close_status_menu(Instant::now());
                 if open {
+                    m.status_menu.go_mut(true, Instant::now());
                     use iced::widget::operation;
                     let id = crate::ui::sidebar::STATUS_INPUT;
                     return operation::focus(id).chain(operation::move_cursor_to_end(id));
@@ -63,7 +64,7 @@ impl App {
                 // Nothing under the dialog stays hovered.
                 m.hovered_message = None;
                 m.card_hover.on = None;
-                m.status_menu.go_mut(false, Instant::now());
+                m.close_status_menu(Instant::now());
                 m.settings_dialog.go_mut(true, Instant::now());
                 let name = backend.session().and_then(|s| s.display_name);
                 m.account.open(&m.office, name.as_deref());
@@ -136,34 +137,122 @@ impl App {
                 }
             }
             Message::StatusNote(s) => {
+                if s.trim().is_empty() {
+                    m.status_saving = false;
+                }
                 m.status_message = s;
                 return typed(m, &backend);
             }
             Message::SetStatus(availability) => {
                 // A pause timer still running must not save over this.
                 m.status_edits += 1;
+                // The typed text belongs to the status being left, as in the official app.
+                m.status_message = m
+                    .status_messages
+                    .go(owner(m), &m.status_message, availability);
                 backend.send(ClientOp::SetUserStatus(crate::status_note::user_change(
                     availability,
                     &m.status_message,
                 )));
-                m.status_menu.go_mut(false, Instant::now());
+                m.close_status_menu(Instant::now());
             }
+            Message::ToggleSaveAs => m.status_saving = !m.status_saving,
+            Message::SaveStatus(availability) => {
+                m.status_saving = false;
+                if crate::status_note::save(
+                    &mut self.settings.saved_statuses,
+                    &m.status_message,
+                    availability,
+                ) {
+                    self.settings.save(&backend.data_dir);
+                }
+            }
+            Message::ApplySavedStatus(i) => {
+                let Some(saved) = self.settings.saved_statuses.get(i) else {
+                    return Task::none();
+                };
+                m.status_edits += 1;
+                // Text only during an idle Away counts as being back (Available).
+                let from = owner(m);
+                let change = saved.change(from);
+                if change.availability != from {
+                    m.status_messages.set(from, &m.status_message);
+                }
+                m.status_messages.set(change.availability, &change.message);
+                m.status_message = change.message.clone();
+                backend.send(ClientOp::SetUserStatus(change));
+                m.close_status_menu(Instant::now());
+            }
+            Message::RemoveSavedStatus(i) if i < self.settings.saved_statuses.len() => {
+                self.settings.saved_statuses.remove(i);
+                m.saved_edit = None;
+                self.settings.save(&backend.data_dir);
+            }
+            Message::ToggleSavedStatuses => {
+                m.saved_edit = None;
+                self.settings.saved_statuses_collapsed = !self.settings.saved_statuses_collapsed;
+                self.settings.save(&backend.data_dir);
+            }
+            Message::SavedDragStart(i) => {
+                m.saved_edit = None;
+                m.saved_drag = Some(i);
+            }
+            // Saved on each move: a drag can also end by the menu closing, with no release seen.
+            Message::SavedDragOver(to) => {
+                if let Some(from) = m.saved_drag
+                    && crate::status_note::move_item(&mut self.settings.saved_statuses, from, to)
+                {
+                    m.saved_drag = Some(to);
+                    self.settings.save(&backend.data_dir);
+                }
+            }
+            Message::SavedDragEnd => m.saved_drag = None,
+            Message::EditSavedStatus(i) => {
+                if let Some(saved) = self.settings.saved_statuses.get(i) {
+                    m.saved_edit = Some(crate::status_note::SavedEdit::new(i, saved));
+                    let id = crate::ui::sidebar::SAVED_EDIT_INPUT;
+                    use iced::widget::operation;
+                    return operation::focus(id).chain(operation::move_cursor_to_end(id));
+                }
+            }
+            Message::SavedEditInput(s) => {
+                if let Some(e) = m.saved_edit.as_mut() {
+                    e.message = s;
+                }
+            }
+            Message::SavedEditAvailability(a) => {
+                if let Some(e) = m.saved_edit.as_mut() {
+                    e.availability = a;
+                    // Keeps Enter and Escape working after a click on a chip.
+                    return iced::widget::operation::focus(crate::ui::sidebar::SAVED_EDIT_INPUT);
+                }
+            }
+            // Keeps the field open when the edit is refused.
+            Message::SavedEditSave => {
+                if let Some(e) = &m.saved_edit
+                    && e.apply(&mut self.settings.saved_statuses)
+                {
+                    m.saved_edit = None;
+                    self.settings.save(&backend.data_dir);
+                }
+            }
+            Message::SavedEditCancel => m.saved_edit = None,
             Message::StatusMenuSave => {
-                let current = m.office.me().map(|p| p.availability.clone());
-                let availability =
-                    crate::status_note::availability(current.as_deref().unwrap_or(""));
+                // During an idle Away, owner is Available: acting on the status means being back.
+                let availability = owner(m);
                 return self.update_main(Message::SetStatus(availability));
             }
             Message::QuickStatus { availability, note } => {
-                let current = m
+                let set_now = m
                     .office
                     .me()
                     .map(|p| p.status_message.clone())
                     .unwrap_or_default();
+                let current = m.status_messages.go(owner(m), &set_now, availability);
                 let (change, open) = crate::status_note::shortcut(availability, &current);
                 backend.send(ClientOp::SetUserStatus(change));
                 if note {
-                    m.status_menu.go_mut(false, Instant::now());
+                    m.close_status_menu(Instant::now());
                     m.status_note = Some(open);
                     return iced::widget::operation::focus(crate::status_note::INPUT);
                 }
@@ -177,6 +266,7 @@ impl App {
             Message::StatusNoteSave => {
                 m.status_edits += 1;
                 if let Some(n) = m.status_note.take() {
+                    m.status_messages.set(n.availability, &n.draft);
                     backend.send(ClientOp::SetUserStatus(n.change()));
                 }
             }
@@ -188,12 +278,7 @@ impl App {
                 let me = m.office.me();
                 let change = match &m.status_note {
                     Some(note) => note.change(),
-                    None => crate::status_note::user_change(
-                        crate::status_note::availability(
-                            me.map_or("", |p| p.availability.as_str()),
-                        ),
-                        &m.status_message,
-                    ),
+                    None => crate::status_note::user_change(owner(m), &m.status_message),
                 };
                 if me.is_some_and(|p| p.status_message.trim() != change.message) {
                     backend.send(ClientOp::SetUserStatus(change));
@@ -287,5 +372,13 @@ fn typed(m: &mut super::Main, backend: &crate::backend::Backend) -> Task<Message
             Ok(())
         }),
         move |_: Result<(), String>| Message::StatusTyped(n),
+    )
+}
+
+fn owner(m: &super::Main) -> kumo_core::ws::Availability {
+    let me = m.office.me();
+    crate::status_note::owner(
+        me.map_or("", |p| p.availability.as_str()),
+        me.is_some_and(|p| p.idle),
     )
 }

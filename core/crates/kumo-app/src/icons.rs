@@ -82,6 +82,7 @@ pub enum Icon {
     X,
     Pin,
     PinOff,
+    GripVertical,
     MousePointer,
     Maximize,
     Minimize,
@@ -99,7 +100,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 86] = [
+    const ALL: [Icon; 87] = [
         Icon::Airplay,
         Icon::Armchair,
         Icon::Hammer,
@@ -172,6 +173,7 @@ impl Icon {
         Icon::X,
         Icon::Pin,
         Icon::PinOff,
+        Icon::GripVertical,
         Icon::MousePointer,
         Icon::Maximize,
         Icon::Minimize,
@@ -262,6 +264,7 @@ impl Icon {
             Icon::X => include_bytes!("../assets/icons/x.svg"),
             Icon::Pin => include_bytes!("../assets/icons/pin.svg"),
             Icon::PinOff => include_bytes!("../assets/icons/pin-off.svg"),
+            Icon::GripVertical => include_bytes!("../assets/icons/grip-vertical.svg"),
             Icon::MousePointer => include_bytes!("../assets/icons/mouse-pointer-2.svg"),
             Icon::Maximize => include_bytes!("../assets/icons/maximize-2.svg"),
             Icon::Minimize => include_bytes!("../assets/icons/minimize-2.svg"),

@@ -289,6 +289,14 @@ pub struct Main {
     pub status_note: Option<crate::status_note::StatusNote>,
     /// Edits to a status message so far; the last one is saved once typing pauses.
     pub status_edits: u64,
+    /// The message each availability had when you last left it.
+    pub status_messages: crate::status_note::PerStatus,
+    /// The status menu's "Save as" choices are showing.
+    pub status_saving: bool,
+    /// The saved status being dragged by its handle (its index now).
+    pub saved_drag: Option<usize>,
+    /// The saved status being renamed in its place.
+    pub saved_edit: Option<crate::status_note::SavedEdit>,
     /// Your status banner: shown while `banner_open`, and kept as it was while it slides
     /// away after you return.
     pub status_banner: Option<StatusBanner>,
@@ -399,6 +407,10 @@ impl Main {
             delete_confirm: None,
             status_note: None,
             status_edits: 0,
+            status_messages: Default::default(),
+            status_saving: false,
+            saved_drag: None,
+            saved_edit: None,
             people_panel: anim::toggle(false, anim::PANEL),
             thread_panel: anim::toggle(false, anim::PANEL),
             camera_goal: None,
@@ -575,11 +587,20 @@ impl Main {
             || self.status_note.is_some()
     }
 
-    /// Closes the menus and map popovers (a click outside, or Escape); not the chat's pickers.
-    pub fn close_menus(&mut self, now: Instant) {
+    /// Closes the status menu with its Save as choices, rename and drag, which would otherwise
+    /// outlive it (a later Escape only ending an unseen rename).
+    pub fn close_status_menu(&mut self, now: Instant) {
         if self.status_open() {
             self.status_menu.go_mut(false, now);
         }
+        self.status_saving = false;
+        self.saved_drag = None;
+        self.saved_edit = None;
+    }
+
+    /// Closes the menus and map popovers (a click outside, or Escape); not the chat's pickers.
+    pub fn close_menus(&mut self, now: Instant) {
+        self.close_status_menu(now);
         self.map_menu = None;
         self.sort_menu = false;
         self.delete_confirm = None;
