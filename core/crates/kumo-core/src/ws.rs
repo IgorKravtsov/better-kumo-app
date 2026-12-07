@@ -30,6 +30,7 @@ pub struct ConnectParams {
     pub id_token: String,
     pub time_zone: String,
     pub platform: Platform,
+    /// Restores your status across a reconnect; see `SpaceConnection::self_entity`.
     pub reconnect_as: Option<String>,
     /// An invitation's id when joining through an invite link (`inviteToken`).
     pub invite_token: Option<String>,
@@ -56,7 +57,8 @@ impl ConnectParams {
                 query.append_pair("inviteToken", token);
             }
             if let Some(entity) = &self.reconnect_as {
-                query.append_pair("reconnectAs", entity);
+                // The server decodes it twice, as the web client sends it.
+                query.append_pair("reconnectAs", &encode_uri_component(entity));
             }
             if let Some(name) = &self.name {
                 query.append_pair("name", name);
@@ -64,6 +66,19 @@ impl ConnectParams {
         }
         Ok(url)
     }
+}
+
+/// JavaScript's `encodeURIComponent`.
+fn encode_uri_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 pub const CLOSE_CODE_BANNED: u16 = 4000;
@@ -729,6 +744,25 @@ mod tests {
             guest.url().unwrap().as_str(),
             "wss://ws.kumospace.com/acme-office?timeZone=Europe%2FKyiv&idToken=tok&inviteToken=inv1&name=Amy+Lee"
         );
+        let back = ConnectParams {
+            platform: Platform::Web,
+            reconnect_as: Some(r#"{"id":"e 1"}"#.into()),
+            ..guest.clone()
+        };
+        let url = back.url().unwrap();
+        assert!(
+            url.as_str().ends_with(
+                "&reconnectAs=%257B%2522id%2522%253A%2522e%25201%2522%257D&name=Amy+Lee"
+            ),
+            "{url}"
+        );
+        let once = url
+            .query_pairs()
+            .find(|(k, _)| k == "reconnectAs")
+            .unwrap()
+            .1
+            .into_owned();
+        assert_eq!(once, "%7B%22id%22%3A%22e%201%22%7D");
     }
 
     #[test]

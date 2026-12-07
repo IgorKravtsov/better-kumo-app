@@ -120,6 +120,8 @@ return encodeURI(url.href)
 - `spaceName` = AsyncStorage `selected-space` (L1703545).
 - The token comes from `getFirebaseUserIdToken(user)` (L499961). There is a `true` literal there, so it probably calls `getIdToken(true)` / force refresh **(inferred)**. It is fetched only when the Firebase user status is `registered` (L1703863–1703880).
 - `cachedUser` = `selfUserEntitySelector(state)`, i.e. the last self entity. It is captured on exit from `awaitingMessages` (`cacheUser`, L1704078) and used on reconnect.
+- The web client does the same (`WebSocketProvider-pEukktbP.js`, 2026-12-07): `cacheUser` keeps `users.userSelf` (the self entity from `entities`), and the next connect sets `reconnectAs` to `encodeURIComponent(JSON.stringify(userSelf))`, so the value is URL-encoded twice, as in the mobile client (`encodeURI` of the whole href).
+- **Verified live (2026-12-07, `kumo-cli status-probe`):** a connection dropped without a close and opened again comes back as `available` with no message; with `reconnectAs` it keeps its `userStatus` (availability and message) and is on its Floor before any `join`.
 - Auth happens entirely in the query string. **No first message is sent by the client.** The server pushes `config`, `census`, and so on.
 
 ### Connection state machine `websocketConnection` (xstate, L1725211–1725260)

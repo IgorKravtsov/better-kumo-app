@@ -430,6 +430,7 @@ async fn run(
     tap: FrameTap,
 ) {
     let mut attempt: u32 = 0;
+    let mut reconnect_as: Option<String> = None;
     loop {
         if let Ok(id_token) = params.auth.id_token().await {
             let self_uid = params.auth.uid().await.ok();
@@ -443,7 +444,7 @@ async fn run(
                     params.time_zone.clone()
                 },
                 platform: params.platform,
-                reconnect_as: None,
+                reconnect_as: reconnect_as.clone(),
                 invite_token: params.invite_token.clone(),
                 name: params.guest_name.clone(),
             };
@@ -458,12 +459,16 @@ async fn run(
                     }
                 });
                 params.listener.on_space(SpaceUpdate::Changed);
+                let mut heard = false;
                 loop {
                     tokio::select! {
                         event = conn.next_event() => {
                             let Some(event) = event else { break };
                             match event {
-                                SpaceEvent::Op(op) => apply(&state, op, &params.listener),
+                                SpaceEvent::Op(op) => {
+                                    heard = true;
+                                    apply(&state, op, &params.listener);
+                                }
                                 SpaceEvent::Malformed(_) => {}
                                 SpaceEvent::Closed { banned, .. } => {
                                     if banned {
@@ -494,6 +499,11 @@ async fn run(
                         }
                     }
                 }
+                reconnect_as = after_connection(
+                    reconnect_as,
+                    heard,
+                    conn.saw_entities().then(|| conn.self_entity()),
+                );
             }
         }
         update(&state, |s| {
@@ -505,6 +515,19 @@ async fn run(
         attempt += 1;
         crate::platform::time::sleep(Duration::from_secs((1u64 << attempt.min(5)).min(30))).await;
     }
+}
+
+/// `seen` is `None` when no `entities` frame came, and `Some(None)` after leaving the Floor.
+fn after_connection(
+    before: Option<String>,
+    heard: bool,
+    seen: Option<Option<String>>,
+) -> Option<String> {
+    if !heard {
+        // Closed without a frame: a refused `reconnectAs` must not block reconnecting.
+        return None;
+    }
+    seen.unwrap_or(before)
 }
 
 fn zone_join(floor_id: &str, zone_id: &str, password: Option<&str>) -> ClientOp {
@@ -1205,6 +1228,18 @@ mod tests {
             }
             .to_frame(),
             r#"{"op":"uploadSelfCalendar","data":{"events":[{"id":"e"}]}}"#
+        );
+    }
+
+    #[test]
+    fn reconnect_as_follows_the_last_entity_heard() {
+        let before = Some("old".to_string());
+        assert_eq!(after_connection(before.clone(), false, None), None);
+        assert_eq!(after_connection(before.clone(), true, None), before);
+        assert_eq!(after_connection(before.clone(), true, Some(None)), None);
+        assert_eq!(
+            after_connection(before, true, Some(Some("new".into()))),
+            Some("new".into())
         );
     }
 
