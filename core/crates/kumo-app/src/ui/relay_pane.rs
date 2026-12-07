@@ -490,6 +490,7 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             MeetingState::Transcribing => ("Transcribing", t().primary),
             MeetingState::Queued => ("Waiting in line", t().muted),
             MeetingState::Failed { .. } => ("Failed", t().destructive),
+            MeetingState::Stopped => ("Stopped", t().muted),
             MeetingState::NotTranscribed => ("Not transcribed", t().muted),
             MeetingState::Done => ("Transcribed", t().muted),
         };
