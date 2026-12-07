@@ -136,6 +136,95 @@ jobs:
             dist/Better-Kumo-Linux-*.tar.gz
             dist/better-kumo_*.deb
 
+  kumo-macos:
+    name: Kumo for macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: kumo
+      - name: Build
+        shell: bash # pipefail: a failed build stops the loop instead of reaching mv with no zip
+        run: |
+          export KUMO_VERSION="${VERSION#v}"
+          mkdir -p out
+          for arch in arm64 x64; do
+            zip="$(KUMO_ARCH=$arch scripts/build-kumo-macos.sh | sed -n 's/^Zip: //p')"
+            mv "$zip" "out/Better-Kumo-Desktop-macOS-${arch}-${KUMO_VERSION}.zip"
+          done
+          mv out/* dist/
+          ls -la dist/*.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kumo-macos
+          path: dist/Better-Kumo-Desktop-macOS-*.zip
+
+  kumo-windows:
+    name: Kumo for Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: kumo
+      - name: Inno Setup
+        shell: bash
+        run: |
+          # Ukrainian.isl ships with Inno Setup 6.5+.
+          [ -f "/c/Program Files (x86)/Inno Setup 6/Languages/Ukrainian.isl" ] || choco upgrade innosetup -y --no-progress
+      - name: Build
+        shell: bash
+        run: KUMO_VERSION="${VERSION#v}" scripts/build-kumo-windows.sh
+      - name: Install, start and uninstall
+        shell: pwsh
+        run: packaging/windows/kumo-smoke-test.ps1 -Setup (Get-Item dist/Better-Kumo-Desktop-Windows-x64-*-Setup.exe).FullName
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kumo-windows
+          path: |
+            dist/Better-Kumo-Desktop-Windows-*-Setup.exe
+            dist/Better-Kumo-Desktop-Windows-*.zip
+
+  kumo-linux:
+    name: Kumo for Linux
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: kumo
+      - name: Build dependencies
+        run: scripts/install-kumo-linux-build-deps.sh
+      - name: Build
+        run: scripts/build-kumo-linux.sh "${VERSION#v}"
+      - name: The package installs and its program loads on a clean system
+        run: |
+          # The package path goes in as data, never as part of the script.
+          # Without recommends: Depends alone must start it (it draws in software without a GPU).
+          docker run --rm -e "DEB=/dist/better-kumo-desktop_${VERSION#v}_amd64.deb" -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" ubuntu:22.04 bash -c '
+            set -e
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$DEB" > /dev/null
+            /scripts/check-kumo-linux.sh /usr/bin/kumo
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb xauth > /dev/null
+            KUMO_DATA_DIR=/tmp/kumo xvfb-run -a -s "-screen 0 1600x1000x24" bash -c "kumo & sleep 8; kill -0 \$!" \
+              || { echo "Kumo did not keep running"; exit 1; }'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kumo-linux
+          path: |
+            dist/Better-Kumo-Desktop-Linux-x64-*.tar.gz
+            dist/better-kumo-desktop_*.deb
+
   transcriber:
     name: Meetings module (${{ matrix.platform }})
     strategy:
@@ -256,7 +345,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [macos, windows, linux, transcriber, android, ios]
+    needs: [macos, windows, linux, kumo-macos, kumo-windows, kumo-linux, transcriber, android, ios]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
@@ -278,11 +367,12 @@ jobs:
           mv dist/* install/
           key="$(mktemp)"
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
-          # Only the files the in-app updater installs (updater.rs, Install::asset).
-          for name in "Better-Kumo-macOS-arm64-${v}.zip" "Better-Kumo-macOS-x64-${v}.zip" "Better-Kumo-macOS-${v}.zip" "Better-Kumo-Windows-x64-${v}.zip" "Better-Kumo-Linux-x64-${v}-webkit.tar.gz" "better-kumo_${v}_amd64.deb"; do
+          # Only the files the in-app updaters install (Install::asset in kumo-desktop's and kumo-app's updater.rs).
+          for name in "Better-Kumo-macOS-arm64-${v}.zip" "Better-Kumo-macOS-x64-${v}.zip" "Better-Kumo-macOS-${v}.zip" "Better-Kumo-Windows-x64-${v}.zip" "Better-Kumo-Linux-x64-${v}-webkit.tar.gz" "better-kumo_${v}_amd64.deb" \
+            "Better-Kumo-Desktop-macOS-arm64-${v}.zip" "Better-Kumo-Desktop-macOS-x64-${v}.zip" "Better-Kumo-Desktop-Windows-x64-${v}-Setup.exe"; do
             minisign -S -s "$key" -m "install/$name" -x "service/$name.minisig" > /dev/null
             minisign -V -q -p packaging/release-minisign.pub -m "install/$name" -x "service/$name.minisig"
-            # Better Kumo also requires the signed file name, which minisign writes into the trusted comment.
+            # The apps also require the signed file name, which minisign writes into the trusted comment.
             grep -qF "$(printf '\tfile:%s\t' "$name")" "service/$name.minisig" || { echo "$name.minisig does not name $name"; exit 1; }
           done
           rm -f "$key"
@@ -310,6 +400,13 @@ jobs:
           - **Updating**: if your Better Kumo menu has **Update to … and restart**, use it; Better Kumo checks the update's signature before installing it.
           - **Meetings module**: optional, Better Kumo downloads it from Settings → Meetings.
 
+          **Better Kumo Desktop**, the native Kumospace client (no browser engine; it does not need Better Kumo):
+
+          - **macOS** (13+): \`Better-Kumo-Desktop-macOS-arm64-${tag#v}.zip\` (Apple Silicon) or \`Better-Kumo-Desktop-macOS-x64-${tag#v}.zip\` (Intel), or \`brew install --cask better-kumo-desktop\` from the tap above. Not notarized: right-click → Open the first time.
+          - **Windows** (10/11, x64): \`Better-Kumo-Desktop-Windows-x64-${tag#v}-Setup.exe\`, no administrator rights needed; or the portable \`Better-Kumo-Desktop-Windows-x64-${tag#v}.zip\`.
+          - **Linux** (x64): \`sudo apt install better-kumo-desktop\` from the APT repository, or \`better-kumo-desktop_${tag#v}_amd64.deb\`, or \`Better-Kumo-Desktop-Linux-x64-${tag#v}.tar.gz\`.
+          - **Updating**: Kumo checks for updates by itself (Settings → This computer → Updates); on macOS and with the Windows Setup it installs them after checking their signature.
+
           Setup guide: https://github.com/${{ github.repository }}/blob/main/docs/install.md"
           gh release create "$tag" install/* --repo "${{ github.repository }}" --title "Better Kumo ${tag#v}" --notes "$notes" \
             || gh release upload "$tag" install/* --repo "${{ github.repository }}" --clobber
@@ -322,6 +419,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: linux
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: kumo-linux
           path: dist
       # For the kumo-mcp.sh that settings and docs link to; the job has no checkout otherwise.
       - uses: actions/checkout@v7
@@ -342,8 +443,9 @@ jobs:
           git clone --quiet --branch gh-pages --depth 1 "$repo" site || { mkdir site && git -C site init -q -b gh-pages; }
           git -C site config user.name "github-actions[bot]"
           git -C site config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          mkdir -p site/apt/pool/main/b/better-kumo site/apt/dists/stable/main/binary-amd64
+          mkdir -p site/apt/pool/main/b/better-kumo site/apt/pool/main/b/better-kumo-desktop site/apt/dists/stable/main/binary-amd64
           cp dist/better-kumo_*.deb site/apt/pool/main/b/better-kumo/
+          cp dist/better-kumo-desktop_*.deb site/apt/pool/main/b/better-kumo-desktop/
           install -m 644 src/scripts/kumo-mcp.sh site/kumo-mcp.sh
           touch site/.nojekyll
           cd site/apt
@@ -460,7 +562,8 @@ jobs:
           apt-get update -qq && apt-get install -y -qq curl ca-certificates gpg > /dev/null
           base="https://igorkravtsov.github.io/better-kumo-app/apt"
           for i in $(seq 1 40); do
-            curl -fsSL "$base/dists/stable/main/binary-amd64/Packages" | grep -q "^Version: ${v}$" && break
+            # Both packages of this version: Better Kumo's and Kumo's.
+            [ "$(curl -fsSL "$base/dists/stable/main/binary-amd64/Packages" | grep -c "^Version: ${v}$")" -ge 2 ] && break
             sleep 15
           done
           curl -fsSL "$base/better-kumo.gpg" -o /usr/share/keyrings/better-kumo.gpg
@@ -471,6 +574,14 @@ jobs:
           test -x /usr/bin/better-kumo
           # The package's Depends must bring every library the program links (WebKitGTK since the Setup guide).
           if ldd -r /usr/bin/better-kumo 2>&1 | grep -E "not found|undefined symbol"; then exit 1; fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Kumo as the docs describe
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "kumo=${VERSION#v}" > /dev/null
+          dpkg -s kumo | grep -E "^(Status|Version)"
+          scripts/check-kumo-linux.sh /usr/bin/kumo
 
   homebrew:
     name: Homebrew cask
@@ -481,6 +592,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: macos
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: kumo-macos
           path: dist
       - name: Update the tap
         env:
@@ -495,11 +610,76 @@ jobs:
           git clone --quiet git@github.com:IgorKravtsov/homebrew-tap.git tap
           mkdir -p tap/Casks
           sed -e "s/@VERSION@/${v}/" -e "s/@SHA256_ARM64@/${arm64}/" -e "s/@SHA256_X64@/${x64}/" packaging/homebrew/better-kumo.rb > tap/Casks/better-kumo.rb
+          arm64="$(sha256sum "dist/Better-Kumo-Desktop-macOS-arm64-${v}.zip" | cut -d' ' -f1)"
+          x64="$(sha256sum "dist/Better-Kumo-Desktop-macOS-x64-${v}.zip" | cut -d' ' -f1)"
+          sed -e "s/@VERSION@/${v}/" -e "s/@SHA256_ARM64@/${arm64}/" -e "s/@SHA256_X64@/${x64}/" packaging/homebrew/better-kumo-desktop.rb > tap/Casks/better-kumo-desktop.rb
           cd tap
           git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "better-kumo ${v}" || exit 0
+            commit -q -m "better-kumo ${v}, kumo ${v}" || exit 0
           git push -q origin HEAD
       - name: Remove deploy key
         if: always()
         run: rm -f ~/.ssh/tap
+
+  kumo-web:
+    # Kumo in the browser under /kumo/ of the gh-pages branch, next to apt/, sidestore/ and
+    # kumo-mcp.sh (changing the Pages source would take those down). Off until the repository
+    # variable KUMO_WEB_PAGES is "true"; a release never waits for it. docs/install.md §6.9.
+    name: Kumo for the browser (GitHub Pages)
+    if: startsWith(github.ref, 'refs/tags/v') && vars.KUMO_WEB_PAGES == 'true'
+    needs: release
+    runs-on: ubuntu-24.04
+    # One publish at a time; a second release waits rather than racing this one for kumo/.
+    concurrency:
+      group: kumo-web-pages
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: wasm32
+      - name: wasm-bindgen as locked
+        run: |
+          version="$(grep -A1 '^name = "wasm-bindgen"$' core/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
+          echo "WASM_BINDGEN=$version" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-ar" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
+      - run: scripts/build-kumo-web.sh
+      - name: Publish to GitHub Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          # A clone that fails must not start an empty branch that would replace the site.
+          if git ls-remote --exit-code --heads "$repo" gh-pages > /dev/null; then
+            git clone --quiet --branch gh-pages --depth 1 "$repo" site
+          else
+            mkdir site && git -C site init -q -b gh-pages
+          fi
+          git -C site config user.name "github-actions[bot]"
+          git -C site config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -rf site/kumo
+          cp -R dist/kumo-web site/kumo
+          touch site/.nojekyll
+          cd site
+          git add -A
+          git commit -q -m "Kumo for the browser: ${GITHUB_REF_NAME}" || exit 0
+          # The apt and sidestore jobs push to gh-pages too.
+          for attempt in 1 2 3 4 5; do
+            git push -q "$repo" HEAD:gh-pages && exit 0
+            sleep $((attempt * 5))
+            git pull -q --rebase "$repo" gh-pages
+          done
+          exit 1

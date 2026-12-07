@@ -297,10 +297,59 @@ async fn settings_page(
     axum::response::Html<&'static str>,
 )> {
     local_page(&peer, &headers, "/settings")?;
-    Ok((
-        NO_FRAMES,
-        axum::response::Html(include_str!("settings.html")),
-    ))
+    Ok((NO_FRAMES, axum::response::Html(settings_html())))
+}
+
+/// The Settings page as the app this Relay runs in names itself: Kumo runs it inside itself and
+/// has its own settings, Better Kumo's tray menu has the rest. The iPhone app stays Better Kumo.
+fn settings_html() -> &'static str {
+    static PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        page_for(
+            include_str!("settings.html"),
+            crate::mcp_setup::runs_in_kumo(),
+        )
+    });
+    &PAGE
+}
+
+/// Where Kumo's page says more than its name in place of Better Kumo's.
+const IN_KUMO: [(&str, &str); 5] = [
+    (
+        "<h2>Meetings need the Kumospace desktop app</h2>",
+        "<h2>Meetings need Kumo in the office</h2>",
+    ),
+    (
+        "Recordings need the Kumospace desktop app on this computer.",
+        "Recordings need Kumo in the office.",
+    ),
+    (
+        "The Kumospace status and the setup guide are in Better Kumo's Settings window: its menu → <b>Settings…</b>",
+        "Start at login and updates are in Kumo itself: <b>Settings</b> → <b>This computer</b>.",
+    ),
+    (
+        "Needs Better Kumo installed there; the command uses the kumo-mcp inside the app (installed with Homebrew, plain <code>kumo-mcp</code> works too).",
+        "Needs Kumo installed there; the command uses the kumo-mcp inside the app.",
+    ),
+    (
+        "the APT package puts kumo-mcp on the PATH; from the tarball, use the kumo-mcp next to better-kumo.",
+        "the APT package puts kumo-mcp in <code>/usr/lib/kumo</code>; from the tarball, use the kumo-mcp next to kumo.",
+    ),
+];
+
+/// The iPhone app is Better Kumo whichever desktop app runs the Relay.
+const PHONE_APP: &str = "on iPhone in Better Kumo";
+
+fn page_for(html: &str, kumo: bool) -> String {
+    if !kumo {
+        return html.to_owned();
+    }
+    let page = IN_KUMO.iter().fold(html.to_owned(), |page, (from, to)| {
+        page.replacen(from, to, 1)
+    });
+    page.split(PHONE_APP)
+        .map(|part| part.replace("Better Kumo", "Kumo"))
+        .collect::<Vec<_>>()
+        .join(PHONE_APP)
 }
 
 #[derive(serde::Serialize)]
@@ -322,7 +371,7 @@ fn meetings_body(relay: &Relay) -> MeetingsSettings {
         recording: relay.meeting_recording(),
         summary: status
             .as_ref()
-            .map(|s| s.summary(kumo_core::http::now_ms() as i64))
+            .map(|s| s.summary(kumo_core::platform::now_ms() as i64))
             .unwrap_or_default(),
         folder: config
             .as_ref()
@@ -604,25 +653,12 @@ async fn open_meeting(
     local_call(&peer, &headers, s.config.port())?;
     let OpenMeeting { name, folder } = serde_json::from_slice(&body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
-    let meeting = listed(&s.relay)
-        .await?
-        .into_iter()
-        .find(|m| m.name == name)
-        .ok_or((
-            StatusCode::BAD_REQUEST,
-            format!("no meeting named \"{name}\""),
-        ))?;
-    let path = meeting_target(meeting, folder);
-    open::that_detached(&path)
-        .map_err(|e| rejected(anyhow::anyhow!("cannot open {}: {e}", path.display())))?;
+    let relay = s.relay.clone();
+    tokio::task::spawn_blocking(move || relay.open_meeting(&name, folder))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(rejected)?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-fn meeting_target(meeting: kumo_meetings::MeetingEntry, folder: bool) -> std::path::PathBuf {
-    match meeting.transcript {
-        Some(transcript) if !folder => transcript,
-        _ => meeting.dir,
-    }
 }
 
 async fn open_meetings_folder(
@@ -631,22 +667,18 @@ async fn open_meetings_folder(
     headers: HeaderMap,
 ) -> LocalResult<StatusCode> {
     local_call(&peer, &headers, s.config.port())?;
-    let folder = s.relay.meetings_folder().ok_or((
-        StatusCode::CONFLICT,
-        "meetings need the Kumospace desktop app".into(),
-    ))?;
+    if s.relay.meetings_folder().is_none() {
+        return Err((
+            StatusCode::CONFLICT,
+            "meetings need the Kumospace app or Kumo".into(),
+        ));
+    }
+    let relay = s.relay.clone();
     // The folder can be on a network drive that stalls.
-    tokio::task::spawn_blocking(move || {
-        use anyhow::Context;
-        std::fs::create_dir_all(&folder)
-            .with_context(|| format!("cannot create {}", folder.display()))?;
-        // The folder setting takes any path: never open a file that sits there.
-        anyhow::ensure!(folder.is_dir(), "{} is not a folder", folder.display());
-        open::that_detached(&folder).with_context(|| format!("cannot open {}", folder.display()))
-    })
-    .await
-    .map_err(|e| rejected(anyhow::anyhow!("{e}")))?
-    .map_err(rejected)?;
+    tokio::task::spawn_blocking(move || relay.open_meetings_folder())
+        .await
+        .map_err(|e| rejected(anyhow::anyhow!("{e}")))?
+        .map_err(rejected)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1278,7 +1310,7 @@ async fn put_device(
         token,
         name: request.name,
         enabled: request.enabled,
-        registered_at: kumo_core::http::now_ms(),
+        registered_at: kumo_core::platform::now_ms(),
     });
     Ok(status_body(&s.relay).await)
 }
@@ -1413,6 +1445,7 @@ async fn desktop_status(
     let change = UserStatusChange {
         availability: request.availability,
         message,
+        set_by: None,
     };
     send_then_state(&d, ClientOp::SetUserStatus(change)).await
 }
@@ -1533,7 +1566,7 @@ mod tests {
             state: kumo_meetings::MeetingState::Done,
             transcript: transcript.map(PathBuf::from),
         };
-        let target = super::meeting_target;
+        let target = crate::meeting_target;
         assert_eq!(
             target(meeting(Some("/m/t.md")), false),
             PathBuf::from("/m/t.md")
@@ -1560,6 +1593,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn inside_kumo_the_settings_page_names_kumo() {
+        let html = include_str!("settings.html");
+        for (from, _) in super::IN_KUMO {
+            assert!(html.contains(from), "no longer on the page: {from}");
+        }
+        assert_eq!(super::page_for(html, false), html);
+        let kumo = super::page_for(html, true);
+        assert!(kumo.contains("<title>Kumo settings</title>"));
+        assert!(kumo.contains(r"%LOCALAPPDATA%\Programs\Kumo</code>"));
+        // Only the phone app is still Better Kumo.
+        assert_eq!(kumo.matches("Better Kumo").count(), 1);
+        assert!(kumo.contains(super::PHONE_APP));
+    }
 
     fn bearer(token: Option<&str>) -> HeaderMap {
         let mut headers = HeaderMap::new();

@@ -86,6 +86,25 @@ Error codes surfaced: `ApiError.detail` is shown in the UI (e.g. "This chat coul
 
 ---
 
+## 2a. Profile, calendar and space administration (web client, read 2026-12-01)
+
+From the official web client's bundles (downloaded read-only from the desktop app over DevTools, and its public
+lazy-loaded pages); nothing was sent to confirm them.
+
+| What | Endpoint / op |
+|---|---|
+| Name | `PUT /v1/users/me {displayName}`, then WS `updateUser` |
+| Profile fields | `PUT /v1/users/me/profile/{space} {phoneNumber, jobTitle, description}`; WS `userProfiles` / `updateUserProfile` |
+| Photo | Firebase Storage multipart upload to `avatars/{uid}/default.jpg` in `kumospace.appspot.com`, then Firebase `accounts:update {photoUrl}` |
+| Calendar | `GET /v1/calendar/events?startDateTime&endDateTime` (401: no calendar connected); WS `uploadSelfCalendar {events}`, `setCensusCalendarEvent {calendarEvent}`, `sharedCalendar` |
+| Reminder targets | the event's `kumoRoom` (`join` then `navigateToZone`); a Zoom/Meet/Teams/Skype link in `location` |
+| Invites | `POST /v1/userInvitations/bulk {emails, spaceName, usedCsv}`; `POST /v1/invitations {spaceName, expiringTimeSelected, roomId?, zoneId?}` → `/invite/{id}` |
+| Space settings | `PUT /v1/spaces/{space} {displayName, spaceDescription, disableGuestPresent, requireDesktopApp, privacySettings?}` |
+| Access requests | census `connectionStatus: "pendingApproval"`; WS `handlePendingAccessRequest {action: approve\|deny, userId}` |
+
+**Inferred:** `updateUser {avatarUrl}` after a photo upload; owners and admins answer access requests and edit space
+settings; "you" in a calendar event is matched by the account email (the web client also uses the calendar account).
+
 ## 3. WebSocket `wss://ws.kumospace.com`
 
 ### URL / handshake: `buildConnectionUrl({spaceName, idToken, cachedUser})` (L1703467–1703517)
@@ -142,13 +161,386 @@ The shared protocol package defines further client ops that mobile **never calls
 | `setUserStatus` | `{availability: available\|away\|focusing, message, setBy?}` | status |
 | `nudge` | `{userId: <census id>}` | nudge someone |
 | `chat` | `{message, range: "nearby", zoneId?, participantIds}`. `zoneId` is your own zone (`usersMap[censusSelf.id].zoneId`), left out outside a zone. `participantIds` are the sorted Firebase uids of everyone on the floor who shares your zone, or, when neither of you is in a zone, who stands within `roomConfig.room.audioRange` (`"room"` means the whole floor); empty without an `audioRange`. The web client does not add its own message locally; it lists every `notification` `chat`, its own included, so the server echoes it back to the sender **(inferred)** (`SpacePage-BfLB7cqw.js`, `permissions-8azH2ERc.js`, 2026-11-18) | Nearby Chat |
-| `emote`, `setHandRaised`, `requestFollow`, `muteParticipant`, `openDoor`/`closeDoor`, … | | other UI actions |
+| `openDoor` / `closeDoor` | `{roomId: <Floor id>, zoneId, wallSegmentId}`; the wall segment is the Zone's first one with `behavior.type: "door"` | a click on a Door (or the `O` key for your own room's Door) sends `openDoor` when the Zone's `status` is `closed`, else `closeDoor` (guests may not close). Sent from **outside** the room, `openDoor` knocks: the people inside get `notification` `doorKnock` and the sender sees "You knocked on the Door" **(inferred: the web client has no separate knock op)**. The knock prompt's "Open Door" sends `openDoor` only when the knock's `roomId`/`zoneId` are yours and the room is closed |
+| `setHandRaised` | `{isHandRaised: bool}` | raise or lower your hand (`!self.handRaisedTimestamp`). A lowered hand is a falsy `handRaisedTimestamp` on your entity, `null` **(inferred: the web client only tests it for truthiness)**; Kumo treats `null` and `0` as lowered and an absent field as unchanged |
+| `requestFollow` | `{userId: <census id>}` | ask someone on your Floor to follow you; they get `notification` `requestFollow {requesterId}` and answer with `command followUser {userId: requesterId}` |
+| `command` | `{action: "stopFollowing", userId: <whom you follow>}` / `{action: "removeFollower", userId: <your follower>}` | "Unfollow" / "Unfollow me" on a profile card. Follow, unfollow and request follow are offered only for people on your Floor. Who follows whom is the entity field `followingUserId` (census id) |
+| `join` | `{roomName, password, destination?}` | a password Floor (`rooms[].privacySettings.type == "password"`): "This Floor requires a password". Members and Floor managers skip the prompt; the server answers others with `error` `ROOM_PASSWORD_REQUIRED` (or `ROOM_PASSWORD_INCORRECT`) |
+| `deafenSelf` | `{isDeafened: <your current soundEnabled>}` | the dock's **Sound** ("Toggle sounds"; behind the feature gate `DeafenSelf`): the web client sends the entity's current `soundEnabled`, so `true` turns sound off and `false` back on; the server answers with your entity's new `soundEnabled` |
+| `muteParticipant` | `{mutedId: <census id>}` | **Mute** on someone's card, offered to members and up (`role >= member`) while that person is not muted; the muted person gets `hostMute` |
+| `setNetworkThreshold` | `"good"` \| `"low"` \| `"very-low"` (a bare string) | your call's network quality, sent once ready for user updates and on every change (Daily's `good`/`warning`/`bad` mapped; `unknown` → `good`); others see it as your entity's `networkThreshold` |
+| `startBroadcast` / `endBroadcast` | `{type: "camera"\|"screen", range}` / `{broadcastId}` | a Broadcast; see "Calls on the Floor" below |
+| `emote`, … | | other UI actions |
+
+Doors, follows, hands and the password Floor above were read from the live web bundle (`SpacePage-BqaQev5S.js`,
+`SharedSettingsModal-BefivC9k.js`, `WebSocketProvider-BEBMJbmZ.js`, 2026-12-01, over CDP, read-only). A Zone's Door state is
+its `status` (`open`/`closed`) in `zones` deltas; a closed room keeps video and presentations private to it.
+
+### Calls on the Floor: sound, host mute, network, Broadcasts (verified 2026-12-01)
+
+Read from the web bundle (`SpacePage-BqaQev5S.js`, `main-DFV3TZ-0.js`, `permissions-a10tkaQQ.js`,
+`SharedSettingsModal-BefivC9k.js`, `WebSocketProvider-BEBMJbmZ.js`, dumped earlier over CDP, read-only); nothing was
+sent. Kumo implements each rule below; the ops' JSON is pinned by `kumo-core`'s `call_ops_match_the_web_client` test.
+
+- **Whom you hear** (`permissions` `kn`): someone in your Zone, or, when neither of you is in a Zone, someone within
+  `audioRange` world pixels (`"room"`: the whole Floor). The web client subscribes to their Daily audio only then.
+- **Volume** (`main` `IS`, applied to each Daily `<audio>` element): there is **no fall-off with distance**. The
+  volume is 0 or 1: 0 while your `soundEnabled` is false and for the presenters of a camera Broadcast (their voice
+  comes with the Broadcast); 1 for someone in your Zone (kept 1.2 s after they leave it), for everyone on a `"room"`
+  Floor, and outside Zones within `audioRange + 320` px; else 0. As subscription stops at `audioRange`, everyone you
+  are subscribed to plays at full volume.
+- **Sound off** (`deafenSelf`): no call audio and no notification sounds (`playSound` and the alert sounds check
+  `soundEnabled`). The avatar's first status badge is sound-off.
+- **Avatar badges** (`SharedSettingsModal-BefivC9k.js` and its CSS, read 2026-12-02): one 56 px circle (2 px white
+  border, `0 2px 4px` shadow at 30 %, `top: -20px; right: -20px` on the 160 px avatar) with a 32 px icon, the first
+  that applies: disconnected (grey `#adaba5`, `Warning`, behind a feature gate), sound off (`#c37fed` purple,
+  `Deafen` = headphones), away (`#dc8250`, `Coffee`), presenting a Broadcast (white, blue icon), sharing a screen in
+  view, hand raised (`#e1e51b`, black `HandUp`). Focusing has no badge of its own; it turns the sound off, so focusing
+  people wear the purple headphones (the status menu's Focusing icon is `Deafen` too). A muted microphone is no badge:
+  it is a 24 px `#e25e58` circle with a white `MicOffFilled` after the name on the plate, while in the call.
+- **Mute on entering a Room**: a Zone's `muteOnEnter` ("Mute users automatically when entering Room", Zone settings;
+  on by default in the form). The web client has no code that acts on it, so the server mutes whoever enters,
+  presumably with `hostMute` **(inferred)**.
+- **`hostMute`** (no data): the web client dispatches `ks.hostMute` and turns the microphone off, without a toast.
+- **Network quality**: daily-js's `network-quality-change` threshold, sent as `setNetworkThreshold` (above) and shown
+  on others' avatars from `networkThreshold`. Kumo has no daily-js; it measures packet loss from libwebrtc's stats
+  every 2 s (`kumo-core::call::NetworkMeter`).
+- **Broadcasts**: `broadcastStarted {id, type, hostUserId, presenterIds, range}` / `broadcastEnded {broadcastId}`;
+  the media is **Agora's**, not Daily's (the bundle embeds AgoraRTC: `user-published`, `RemoteAudioTrack.setVolume`).
+  `broadcastStarted` also carries the Agora `appId`, `channel` and `token`. Kumo watches them with its own Agora
+  audience client ("Broadcasts' media" and "Agora audience protocol" below); it does not start them.
+- **Present** (dialog `Vj`): sources `camera`, `screen`, `window` and files, plus "Pop out participant videos", which
+  starts Picture-in-Picture.
+- **Picture-in-Picture** (`uj`): in Electron an `alwaysOnTop` window (`window.open(…, "alwaysOnTop=true")`, about
+  400×400) with the call's video grid and the camera and microphone buttons; `1`/`2`/`h`/`o` work in it. Started from
+  the controls bar or from Present.
+
+Keyboard shortcuts of the web client (same date, enum `Ip`): `+`/`-` zoom, `1` camera, `2` microphone, `3`/`4`/`5`
+available/away/focusing, `e` edit mode, `h` Home (`command destination` to `spawnHomes[uid]` on its Floor, else `join
+{roomName, destination}`), `m` map window, `c` Chat panel, `g` Gallery, `?` (or `/`) the shortcuts window, `:` emoji panel,
+`o` your room's Door, `f` find people, `z`/`y` undo/redo, `Esc` closes windows. The setting `keyboardShortcutsEnabled`
+turns them off; `doubleClickToMove` switches walking between double and single click.
+
+Walking with the keyboard (web client, `SpacePage-BqaQev5S.js`, read 2026-12-01): arrow keys and WASD send
+`command {action: "north"|"south"|"east"|"west", isActive: true}` on key down (not on repeats) and the same with
+`isActive: false` on key up; `command {action: "cancel"}` stops. The server moves the avatar and sends `entities`.
+
+### Pointers and stamps on presentations (read 2026-12-01)
+
+From `PresentationPointerOverlay-cR6FVYli.js` (downloaded read-only from `www.kumospace.com/assets/`),
+`SpacePage-BqaQev5S.js` and `WebSocketProvider-BEBMJbmZ.js`; nothing was sent. Implemented in
+`kumo_core::space::pointer`, its JSON pinned by `ops_match_the_web_client`.
+
+| op (client) | data | when |
+|---|---|---|
+| `startScreenshare` / `stopScreenshare` | `{presenterId: <your census id>}` | your Present starts / stops |
+| `joinScreenshare` / `leaveScreenshare` | `{presenterId}` | you open / close someone's presentation; `joinScreenshare` again when you turn your pointer on |
+| `cursorPosition` | `{presenterId, x, y, emoji?, drawingColor?, isDrawing?}`; `x`, `y` fractions of the picture | mouse moves with your pointer on, throttled to 100 ms (20 ms while drawing, lodash `throttle` with a trailing call); `{presenterId}` alone (x, y undefined) when the mouse leaves or the window unloads |
+| `stampEmoji` | `{presenterId, emoji, x, y, timestamp}`; `emoji` is emoji-picker-react's unified code (`1f44d`, `2764-fe0f`), the point 10 px up and left of the click | a click with an emoji pointer |
+
+A pointer is a colour (default `#AFAFAF`, saved in `localStorage` `cursor/color`) or an emoji (`cursor/emoji`).
+With a colour, pressing the mouse draws (`isDrawing: true` with `drawingColor`) until release; strokes are 3 px and
+fade 4 s after the last one. The server sends `cursorPositionV2 [{presenterId, userId, cursorPositions: [{userId,
+userName, x, y, emoji?, drawingColor?, isDrawing?}]}]` (the last sample is the pointer; the presenter's own and yours
+are not drawn) and `stampEmoji {presenterId, userId, emoji, x, y, timestamp}`: a stamp lives 2 s, others' show from
+300 ms to 1.3 s, yours at once. **Inferred:** the server sends pointers only to people who joined the presentation.
+
+### Pinned users (read 2026-12-01)
+
+Local only: the Redux `daily.pinnedUsers {[userId]: {isPinned, timestamp}}` (`toggleUserPinnedState`,
+`clearPinnedUsers`, `permissions-a10tkaQQ.js`); nothing goes to the server. The grid's exact layout of pinned tiles
+is in a chunk not read; Kumo shows them first, larger, in pin order.
+
+### Recordings (read 2026-12-01)
+
+`permissions-a10tkaQQ.js` (`daily/startRecording`, `daily/stopRecording`, `setRecordingStopped`), `SpacePage`,
+`useDownloadRecording-ubiuOpGp.js`, `RecordingDownloadPage-Cx0gLrPc.js`, and daily-js 0.92.2's call machine:
+
+- **Start** (Record in the dock; the feature `recording`, professional tier): daily-js `startRecording({width: 1920,
+  height: 1080, fps: 30, layout, instanceId: <uuid>})`; `layout` = `{preset: "custom", participants: {video, audio}:
+  <Daily session ids of the people in earshot>, composition_params: {mode: grid|single|pip, …}}`. The call machine
+  sends the soup request `start-cloud-recording {joinToken: <meeting token>, width, height, fps, layout, instanceId}`.
+- The SFU answers with soup notifications carrying `action`: `start-cloud-recording {recordingId, layout, startedBy
+  (session id), instanceId}`, `stop-cloud-recording {instanceId}`, `cloud-recording-error {errorMsg, instanceId,
+  recordingId}`. The starter then registers it: `POST /v1/recordings {id: recordingId, spaceName, roomId: <Floor>,
+  recordingGroupId?}`. Others hear a sound and see "<name> started recording" when their session is in the layout.
+- **Stop**: `stop-cloud-recording {instanceId}`; on the stop notification the owner sends `POST /v1/recordings/{id}/stop`.
+- **List**: `GET /v1/recordings/spaces/{space}` → `[{id, status, startTimestamp (s), duration (s), roomId, firebaseUid,
+  sharedWithFirebaseUids, recordingGroupId}]`; the tab shows `status == "finished"`, newest first, "Recordings are
+  saved for 30 days". `GET /v1/recordings/{id}` one; **download** `GET /v1/recordings/{id}/accessLink?valid_for_secs=5`
+  → `{accessLink}`; **share** `PUT /v1/recordings/{id}/share` (body not read; Kumo does not share). The page
+  `/recordings/{id}` downloads through the same link.
+
+### Space privacy and invites (read 2026-12-01, `SettingsAndPrivacyPage-CQ48hv-G.js`, `BulkInvite-CKSPV4Wn.js`)
+
+`privacySettings` in `PUT /v1/spaces/{space}`: `{type: public|registeredUsers|closed}`; `{type: "password", data:
+{password}}` (at least 4 characters; left out to keep the old one); `{type: "emailDomain", data: {allowedDomains:
+[<the admin's own email domain>]}}` (offered only when the admin's address is not a public mail service);
+`{type: "guestList", data: {guestList: [emails]}}` (at most 2,000); `{type: "jwt", data: {issuerId, guestList}}` and
+`{type: "saml", data: {providerId, guestList}}` only while the space already has them (Kumospace sets single
+sign-on up; the list is who may bypass it). CSV invites: `POST /v1/userInvitations/bulk {emails, spaceName,
+usedCsv: true}` from "a new line delimited list of email addresses" or a one-column spreadsheet.
+
+### Invite links and guests (read 2026-12-01, `InvitePage-C30qwnmN.js`, `hooks-CoLBdeQ2.js`, `SpacePage`, `WebSocketProvider`)
+
+`/invite/{id}`: `GET /v1/invitations/{id}` → `{id, spaceName, roomId?, zoneId?, expiresAt (ms)}`; expired: "This link
+is no longer active." Otherwise the client opens `/{spaceName}?roomId&zoneId` and keeps the invitation:
+`GET /v1/spaces/{space}` with the header `inviteToken: {id}`, the socket parameter `inviteToken`, and `inviteToken` in
+every `join`. Signed-out visitors become Firebase anonymous users (`userType: anonymous`; `accounts:signUp` with no
+credentials) and may pass `name` on the socket (`firstname`/`lastname` from the link). Guests have a time limit
+(`timeLimit.remainingMs`, banner under 10 minutes; `guestTimeLimitReached`, `GUEST_TIME_LIMIT_REACHED`).
+
+### Broadcasts' media (read 2026-12-01, again 2026-12-02)
+
+`SpacePage` embeds AgoraRTC Web SDK 4.19.2 (`createClient({mode: "live", codec: "vp8"})`; the bundle's version string
+is `v4.19.2-0-g791c0f00`). The Broadcast object from `broadcastStarted` carries `appId`, `channel` and `token`
+(`broadcasts.broadcasts[id]` in the store, cleared with the space). The hook `jk(type)` runs one Agora client per
+Broadcast type (`camera`, `screen`), for the first Broadcast of that type (`f_`):
+
+- **Join** when that Broadcast exists, your census id is known (`users.censusSelf.id`) and you are on a Floor
+  (`space.roomConfig`): `setClientRole("audience")`, then `join(appId, channel, token, censusSelf.id)`. The uid is the
+  **census id, a string**, so the SDK first maps it to a uint uid (below).
+- **Subscribe** on every `user-published` whose uid is not your census id, while it `hasAudio`/`hasVideo`;
+  `user-unpublished` only drops the track from the hook's state (no unsubscribe).
+- **Leave** when the Broadcast is gone or you are off a Floor: `leave()`, `setClientRole("audience")`.
+- **Volume** (`Nk`): every remote audio track of both clients gets `setVolume(soundEnabled ? volume : 0)`, `volume`
+  being the window's slider (0–100, default 100). A presenter's own camera audio track gets 100 or 0 the same way.
+- **Presenting**: `startBroadcast` sends `startBroadcast {type, range}` on the office socket; once its own Broadcast
+  arrives, the client switches to `setClientRole("host")` and publishes its tracks; `endBroadcast {broadcastId}`
+  ends it. Broadcasting from Present starts the camera Broadcast with the microphone and camera (360×360) and, when
+  you share your screen, a `screen` Broadcast on the other client whose tracks are `createCustomVideoTrack` /
+  `createCustomAudioTrack` over Daily's screen-share tracks (a video file uses its `captureStream()`): to viewers it
+  is just another channel. Kumo does not present (the seam: `agora-audience` would need `set_client_role` and
+  `publish`, the SDK's `publish {state: "offer", ortc, mode, extend, twcc, rtx}`).
+
+Kumo watches them natively with its own client (`core/libs/agora-audience`, ADR 0003, 0005), whose protocol follows.
+
+### Agora audience protocol (read 2026-12-02 from AgoraRTC 4.19.2; nothing sent)
+
+Derived from the SDK (`agora-rtc-sdk-ng@4.19.2`, `AgoraRTC_N-production.js` and its ESM build, the same code as in
+`SpacePage`). **Verified** below means read in the SDK's code and reproduced by `agora-audience`'s offline tests (a fake
+access point and gateway, and libwebrtc accepting every description); **nothing has been checked against Agora's
+servers**: no request went to Agora. **Inferred** marks what the code leaves open.
+
+1. **String uid → uint uid** (`xR`/`getUserAccount`): `POST https://sua-ap-web-1.agora.io/api/v1?action=stringuid`
+   (then `sua-web-2.ap.sd-rtn.com`, `sua-ap-web-3.agora.io`), headers `X-Packet-Service-Type: 0`,
+   `X-Packet-URI: 72`, JSON `{sid, opid: 10, appid, string_uid}` → `{code: 0, uid}` with `0 < uid < 2^32`. `sid` is a
+   session id: 32 random uppercase hex digits.
+2. **Choose server** (`PR` + `jR`/`AR`): `POST https://webrtc2-ap-web-1.agora.io/api/v2/transpond/webrtc?v=2` (raced
+   with `webrtc2-2.ap.sd-rtn.com`; backups `webrtc2-ap-web-3.agora.io`, `webrtc2-4.ap.sd-rtn.com` after 1 s), a
+   `multipart/form-data` body with one field `request`:
+   `{appid, client_ts, opid: <random>, sid, request_bodies: [{uri: 22, buffer: {cname: channel,
+   detail: {6: string uid, 11: "CN,GLOBAL", 22: "CN,GLOBAL"}, key: token, service_ids: [11, 26], uid}}]}`
+   (11 choose server, 26 the cloud-proxy fallback; the area is `AREAS` = `CHINA,GLOBAL` mapped). The answer's
+   `response_body[]` entry whose `buffer.flag` is 4096 holds `{code, uid, cid, cname, cert, detail, edges_services:
+   [{ip, port} | {domain_prefix, port}]}`; `detail[18]` lists IPv6 addresses (`;`-separated), `detail[8]` the vid.
+3. **Gateway**: `wss://<ip with dashes>.edge.agora.io:<port>` (edges alternate `edge.agora.io`/`edge.sd-rtn.com`;
+   each URL is also tried under the other domain). Text frames of JSON: request `{"_id": <6 hex>, "_type", "_message"}`,
+   answer `{"_id", "_result": "success" | …, "_message"}`, event `{"_type", "_message"}`. Errors carry
+   `error_code`/`code` and `error_str`.
+4. **One PeerConnection, opened first** (`P2PConnection.establish`): two recvonly transceivers (video, then audio),
+   `createOffer`; its ICE ufrag/pwd and fingerprints go into the join. RTP capabilities are the SDK's own SDP
+   objects (`{payloadType, rtpMap: {encodingName, clockRate, encodingParameters?}, rtcpFeedbacks: [{type,
+   parameter?}], fmtp?: {parameters}}`, extensions `{entry, extensionName}`) split into `send`/`recv`/`sendrecv`,
+   without RTX and video FEC, H.264 baseline (`42001f`) first.
+5. **`join_v3`** (`getJoinMessage`): `{p2p_id: 1, session_id, app_id, channel_key: token, channel_name,
+   sdk_version: "4.19.2", browser: navigator.userAgent, process_id: "process-<uuid-ish>", mode: "live",
+   codec: "vp8", role: "audience", has_changed_gateway: false, ap_response: <the choose-server buffer without
+   edges, plus ticket: cert>, extend: "", details: {6: string uid}, features: {rejoin: true},
+   attributes: {userAttributes: {enablePublishedUserList: true, maxSubscription: 50, …}}, join_ts, string_uid,
+   ortc: {iceParameters: {iceUfrag, icePwd}, dtlsParameters: {fingerprints: [{hashFunction, fingerprint}]},
+   rtpCapabilities: {send, recv, sendrecv}, version: "2"}}`. The answer has `uid`, `rejoin_token` and
+   `ortc: {iceParameters: {iceUfrag, icePwd, candidates}, dtlsParameters: {fingerprints: [{algorithm,
+   fingerprint}], role}, rtpCapabilities, cname}`. Join refusals the SDK quits on: 2003, 2012, 2027, licence
+   codes; token errors are 109/110/118–120 **(inferred: what Kumo gives up on)**.
+6. **The gateway never sends SDP**: the client writes the gateway's description itself (`RemoteSDP`):
+   `s=AgoraGateway`, `a=ice-lite`, BUNDLE, `a=setup` from the DTLS role (`server` → `passive`), one candidate
+   `udpcandidate 1 udp 2103266323 <edge ip> <edge port> typ host` (the edge's address from the access point, same
+   port as the socket; the answer's candidates only without one), and sendonly video (mid 0) and audio (mid 1) with
+   the gateway's `send` codecs (Opus forced to stereo). Our offer (Opus stereo too) is set as local, that as the
+   answer.
+7. **Publishers**: `on_user_online {uid, uint_id}`, `on_add_video_stream`/`on_add_audio_stream {uid, uint_id,
+   ssrcId, rtxSsrcId?, cname?, ortc?}`, `on_published_user_list {users: [{stream_id, string_id, stream_type (bits:
+   1 audio, 2 low video, 4 video), audio_ssrc, video_ssrc, video_rtx}]}`, `mute_audio`/`unmute_*`,
+   `enable_local_*`/`disable_local_*`, `on_remove_stream {uid}`, `on_user_offline {uid, reason}`. With string uids
+   the events' `uid` is the publisher's string uid (their census id in Kumospace) **(inferred from the SDK's
+   "StringUID is Mixed with UintUID" check)**.
+8. **Subscribe**: the client first adds the publisher's SSRC to the gateway's description (reusing an idle
+   section of that kind, else a new mid, recycling a closed section, even of the other kind) with `a=ssrc` lines
+   `label`, `mslabel` (the uint id), `msid`, `cname`; sets it as a remote **offer** and answers it; then requests
+   `subscribe {stream_id: uid, stream_type: "audio"|"video", mode: "live", codec: "vp8", p2p_id: 1, twcc: false,
+   rtx: false, extend: "", ssrcId}`. A mute changes nothing on the connection.
+9. **Unsubscribe** (on `on_remove_stream`): the sections lose their SSRCs (mid 0 stays open, others close with
+   port 0), offer/answer again, then `unsubscribe {p2p_id: 1, ortc: [{stream_type, ssrcId}], stream_id}`.
+10. **Keepalive**: once joined, `ping` (no `_message`) every 3 s and `ping_back {pingpongElapse: ms}` after each
+    answer; 10 unanswered pings with 10 s of silence mean the connection is lost. The SDK also asks
+    `traffic_stats` every 3 s (Kumo does not). Token: `on_token_privilege_will_expire` (Kumospace does not renew),
+    `on_token_privilege_did_expire` ends the session. **Leave**: `leave` (no `_message`), waited for at most 3 s,
+    then the socket closes. A lost socket is joined again from step 1 (the SDK first tries `rejoin_v3` with the
+    `rejoin_token` on the same PeerConnection; Kumo does not).
+
+Where Kumo differs: it offers its capabilities from the PeerConnection it uses (Chrome numbers header extensions
+alike in every PeerConnection, LiveKit's libwebrtc does not, and a reassigned id fails the answer), with identical
+send and receive sets; it skips the cloud-proxy/TURN fallback (service 26), the config-distribute and event-report
+requests, `traffic_stats` and `rejoin_v3`; `browser` is `Kumo/<version> (<os>; libwebrtc) AgoraWebSDK-compatible/4.19.2`
+rather than a browser's user agent. It joins again with pauses of 1, 2, 4… 30 s, at most 8 joins in a row; a session
+counts as working (the count starts over) only after 30 s, and libwebrtc refusing the gateway's description twice in a
+row ends it. A refused or unanswered `subscribe` is asked again at most three times, 5, 10 and 15 s later (the SDK
+retries once). Gateway strings that would break the description (spaces, CR/LF) are left out, and a publisher whose
+uid cannot be an `mslabel` is not subscribed to. On leave, the tracks and the PeerConnection go first, then `leave`.
+
+### The Floor over the web protocol (verified 2026-12-01, `WebSocketProvider-BEBMJbmZ.js`, `SpacePage-BqaQev5S.js`)
+
+The web client connects without a `platform` query parameter and receives the Floor's layout, which mobile does not:
+
+- `config` is the space config; `rooms` lists the Floors: `{id, displayName, width, height, audioRange (number or
+  "room"), backgroundType: "singleTile", backgroundData: {width, height, tileUrl}, features: {zoom, pan,
+  pathfinding, map, fog}, thumbnails, capacity, privacySettings}`.
+- `zones` (first frame replaces, later ones are deltas): `{created: {[id]: zone}, updated: {...}, deleted: {[id]:
+  true}}`. A zone: `{id, x, y, width, height, displayName, type: office|conferenceRoom|…, status: open|closed,
+  muteOnEnter, backgroundType, backgroundData, wallSegments: [{id, x, y, width, height, imgWidth?, imgHeight?,
+  textureUrl, orientation: 0|90|180|270|"corner", order, behavior: {type: none|door, disableCollision?}}]}`. Wall
+  coordinates are relative to the zone.
+- `furniture`: `{furniture: [{id, stockFurnitureId, title, x, y, width, height, imgWidth, imgHeight, imageUrl,
+  rotation, allowedRotations, elevation, zoneId, behavior: {type, data?}}]}`. `imageUrl` already points at the
+  rotated sprite (`…/90.png`). `behavior.type` seen: `none, customText ({text, …}), customImage ({imageUrl, …}),
+  pictureFrame, stickyNote, drink, instrument, soundEffect, chess, broadcast, kiosk` (kiosks are hidden from
+  non-hosts).
+- `entities`: users on this Floor with `x, y` (world pixels), `zoneId` (absent in the common area), `roomName` (the
+  Floor), `avatarUrl`, `userStatus`, `emoji`, `drink`, `handRaisedTimestamp`, `platform`, `networkThreshold`.
+- Drawing (Phaser): sprites are centred on `(x, y)` at `imgWidth × imgHeight`; depth is
+  `floor(floorHeight · elevation + y + height / 2)`; wall segments draw at `zone + segment` with elevation 5 (corners
+  one above).
 
 The desktop app keeps its state in a Redux store reachable from the React root
 (`__reactContainer$…` fiber → `memoizedProps.store`): `users.censusMap`, `users.usersMap` (entities on the current
 floor with `x, y`), `users.userSelf`, `space.zones` (rects on the current floor), `space.roomConfig.room`
 (`width, height`), `space.spaceConfig.rooms` (floors), `daily.mediaEnabledState`, `daily.call` (the Daily call object).
 `kumo-relay` uses this over CDP to mirror nudges and to drive the desktop avatar from the phone, and `window.__kumo.nearby()` reads `chat.session.messages` for the phone's Nearby Chat.
+
+### Build mode, furniture apps and fog (web client, read 2026-12-01)
+
+Read from `SpacePage-BqaQev5S.js` and `WebSocketProvider-BEBMJbmZ.js` (downloaded read-only from the desktop app over
+DevTools). Kumo has sent none of these to the real service; they run against the offline demo, which plays the
+server. Build-mode edits are REST calls (the client token as for every `/v1` call); the server then sends everyone on
+the Floor fresh `furniture` / `zones` frames. `{floor}` is the Floor id (`roomConfig.room.id`).
+
+| What | Request |
+|---|---|
+| Catalogs | `GET /v1/stockFurniture`, `GET /v1/zoneTemplates`, `GET /v1/stockWalls` (the web client adds `includeDraft=true` for Kumospace staff only; Kumo never does and drops `isDraft` items). Paged like other lists (`limit`, `next` from `metadata.next`) **(inferred: Kumo asks for `limit=200`)** |
+| Place furniture | `POST /v1/spaces/{space}/rooms/{floor}/furniture/ {x, y, stockFurnitureId, rotation}` (trailing slash as sent); answers the new item with its `id` |
+| Move / rotate / change furniture | `PUT …/furniture/{id}` with only the changed fields: `{x, y}`, `{rotation}`, `{stockFurnitureId}` (another variant), `{behavior}` |
+| Delete furniture | `DELETE …/furniture/{id}` |
+| Undo / redo | the web client's `editHistory` slice keeps `{action: create\|update\|delete, furnitureId, undo, redo}`; undo of a delete re-creates the item with `POST` and renames the history to the new id. Furniture only: rooms have no undo |
+| New room | `POST …/zones {x, y, stockZoneId, orientation}` from a room template (centred on the click) |
+| Move / resize / edit a room | `PUT …/zones/{id}` with `{x, y, moveFurnitureWithZone}` (the "move furniture with room" setting, on by default), `{x, y, width, height}`, or the settings form `{displayName, type, muteOnEnter, editorIds}`; `{stockBackgroundId}` sets its floor |
+| Delete a room | `DELETE …/zones/{id}`, with `?deleteFurniture=true` to take its furniture too |
+| Wall or Door | `PUT …/zones/{zone}/walls/{segment} {stockWallId}` puts a catalog wall or Door on one wall segment |
+
+Who may edit (`hooks-f_NwUCxq.js`, read 2026-12-05): the map's chair button "Customize Floor layout" (key E) is
+enabled for members and above (guests see it disabled: "This feature is only available to Members of this Space").
+For one area (`Lr`): Floor managers and above anywhere; a member in a room whose `editorIds` (only those still in the
+space's `userRoles` and not banned) list them; in a room with no such editors, or the common area, unless the Floor's
+`disableMemberEditing` ("Restrict Floor editing") is on. For a piece of furniture's footprint (`Rr`/`zr`, `width ×
+height` around `x, y`): a room counts when the footprint lies across nearly its width (more than `width − 100`) with
+its top inside the room and its bottom less than 240 below it; the footprint is allowed when it reaches the common
+area and that is editable, or when one of its rooms is. **Kumo follows these rules; rooms, walls and sound settings
+stay with Floor managers and above.**
+
+**Furniture apps.** A click on furniture runs its `behavior.type`'s handler (corrected 2026-12-02 from the same
+bundle: the Phaser furniture class sends `interactFurniture {furnitureId, roomId: <Floor>}` on a click only for the
+types the activity line names, `eh`: `chess`, `crossword`, `horsepaste` (Codenames), `jstris`; a `soundEffect`'s own
+handler sends it as its whole action. The `Jm` set (`none`, `customImage`, `pictureFrame`) only decides which catalog
+items get the "Action" icon). The server plays a sound effect to the people near it (see below) and answers `error
+NOT_IN_FURNITURE_RANGE` when you are too far away. Trays (`drink`) send `fillDrink` instead (below). `link` opens
+`behavior.data.url`; `customImage` / `pictureFrame` open `data.href` when there is one; `customText` and `stickyNote`
+hold `data.text`; `kiosk` (`data.tutorial`) is shown to hosts only; `staticMusic` plays by itself (below) and takes no
+clicks; games and players (chess, Tetris, whiteboards, YouTube, …) are embedded pages. A window's "Share Nearby" sends
+`pushApp {furnitureId, roomId}`; the people near you get `openApp {furnitureId}` and their client opens that
+furniture's window. **Kumo:** links open in the browser, pictures, texts, notes and kiosks in a card, sound effects go
+to the server, trays fill your hand, music plays near it, embedded games are not built in (their link opens when they
+have one).
+
+### Furniture sounds, drinks and music (web client, read 2026-12-02)
+
+Read from `SpacePage-BqaQev5S.js`, `WebSocketProvider-BEBMJbmZ.js` and `SharedSettingsModal-BefivC9k.js` (dumped
+read-only from the desktop app over DevTools), plus the CSS rules and the current Floor's furniture read from the
+page; nothing was clicked or sent.
+
+- **Sound effects** (`soundEffect`, e.g. Cat `{url: …/audio/cat.mp3, audioRange: "nearby", action: "playSound"}`,
+  Applause, Turkey; `action` may also be `showConfetti` or `none`). The click sends `interactFurniture`; the server
+  sends `playSound` to the people in range **(inferred: the web client has no other code that plays `data.url`; Kumo's
+  demo sends `{notificationType: "other", url}`)**.
+- **`playSound`** (`{notificationType, url?, id?, overrideMute?}`): played if that kind is wanted (`playSoundWhen…`
+  settings: `doorKnock`, `nudge`, `doorOpen`/`doorClose`, `emoji`; any other kind always). A nudge, knock or Door
+  plays the client's own file; every other kind plays `url`. The player (`aF`): nothing while your `soundEnabled` is
+  false unless `overrideMute`; nothing while a sound with the same `id` still plays; else Howler at volume **0.2**,
+  once. No range or fall-off in the client: who hears it is the server's choice.
+- **Trays** (`drink`, `data.allowedDrinks`, e.g. `["coffee"]`, `["beer","margarita","redWine","whiskey"]`, `["boba"]`).
+  A click picks at random one of `allowedDrinks` other than the one in your hand and sends `fillDrink {drinkType}`
+  (no `interactFurniture`). The client itself plays `…/audio/drink-pour-02.mp3` (`champagne.mp3` for champagne;
+  nothing for food) through the same player, with the furniture's id. Known types: drinks `beer, boba, champagne,
+  coffee, cola, juice, margarita, redWine, water, whiskey`; food `cookieMitten, cookieStar, cookieTree, cupcakeBlue,
+  cupcakeGreen, cupcakePink, cupcakeRed, donutBlue, donutChocolate, donutGlazed, donutStrawberry, hawaiianPizza,
+  pepperoniPizza, plainPizza, supremePizza, veggiePizza`.
+- **The drink in hand**: the entity's `drink` is `{type, remaining}` (`remaining` 1 → 0) or `null`. The avatar draws it
+  at its bottom left (`position: absolute; left: -5px; bottom: 18px; transform: translate(-25%)` on the 160 px
+  avatar): drinks as inline SVG glasses whose liquid is clipped to `remaining` of their height; food as one of six
+  PNG stages (`/assets/01-….png` … `06-….png`, stage `round((1 − remaining) · 5)`). There is no other animation.
+  Your own drink is clickable (`cursor: pointer`): each click sends `consumeItem` (no data). The server lowers
+  `remaining` and clears `drink` at the end **(inferred: the step is presumably 0.2, from the six food stages)**.
+- **Music** (`staticMusic`, `data: {url, audioRange: "nearby"|"room", randomizeStart?, genre?}`): every such item on
+  the Floor is mounted and plays by itself. The volume (`zZ`) is 1 for `"room"`, and for `"nearby"` 1 while you are
+  near it (`kh`: in the same room as it; or both in the common area and within **560 px** of its footprint,
+  `max(|dx| − w/2, 0)`, `max(|dy| − h/2, 0)`); otherwise 0, and 0 while `soundEnabled` is false. Without an
+  `audioRange` it stays silent. At volume > 0 a Howl starts (`loop: true`, at a random point when `randomizeStart`)
+  at `volumeModifier · 1`: 0.2, or the track's own in the `genre` lists (`piano`, `dance`, `stereo`, e.g.
+  `moonlight1.mp3` 0.5, `music_01_sanctuary.mp3` 0.4); at 0 it is stopped and unloaded. So it cuts in and out at the
+  edge of the range, with no fall-off. The `stereo` list has ambient tracks (`ambient_01_thunder.mp3` …
+  `ambient_05_birds.mp3`, `wind_wheat_field.mp3`). No campfire file is in the bundle: a campfire is presumably
+  `staticMusic` furniture whose `url` comes from its catalog item **(inferred; none was on the Floor read)**. The web
+  client has no setting for these sounds besides sound off.
+
+**Kumo** plays them the same way: `playSound` links at Kumo's sound volume (20 % = the web client's 0.2), with the
+same id and sound-off rules; the pour on a tray click; music near you looped at the web client's volume scaled by
+Kumo's (so the default matches), fading over 0.8 s instead of cutting. Links are fetched only over https from public
+hosts (the picture rules) and kept by link. Settings → Sounds has "Sound effects" and "Ambient sounds" (both on) under
+"Play sounds". Food is drawn with the web client's pictures (fetched from those `/assets/` links), drinks as Kumo's
+own glasses in the same manner (the web client's are drawings inside its code), at the same spot and size, the liquid
+at `remaining`; a new one fades in over 0.18 s, a sip has no animation, and a click on your own sends `consumeItem`.
+
+**Fog.** When the Floor's `features.fog` is on (and the "show range" setting), the scene's fog manager covers what
+you cannot hear with black at 30 %: in a room, everything outside it (the room cut at the Floor's edge); in the
+common area with a numeric `audioRange`, everything outside the circle of that radius around you, and every room; with
+`audioRange: "room"`, every room. In build mode the fog instead dims the rooms you may not edit (none for admins).
+A change of mode, room or range crossfades: the old fog tweens its alpha to 0 and the new one from 0 to 1, both over
+250 ms `Sine.InOut`; within one mode (the circle following you) it is redrawn at once. The circle's edge is hard.
+
+### Hover, Doors, cursors, GIFs and sound effect settings (web client, read 2026-12-02)
+
+Read from `SpacePage-BqaQev5S.js` and the live page's CSS and DOM; nothing was clicked or sent.
+
+- **Hover on furniture.** Phaser furniture with input (`chess, instrument, drink, jstris, horsepaste, soundEffect`)
+  shows a Graphics over its footprint: white fill at 0.4, 4 px white stroke, 12 px corners, above furniture and
+  under avatars, shown and hidden at once (hidden in build mode). DOM furniture (links, texts, pictures with a
+  link, …) gets the same look from CSS, its background fading in over `0.1s ease-in-out`. No glow, FX or tint.
+  When furniture comes into range the same overlay pulses once (alpha 0 → 1 → 0, 500 ms `Sine.Out`, yoyo).
+- **Doors** draw only their wall segment's `textureUrl`: no icon, open or closed. On hover a white-tinted copy of
+  the Door sprite flashes (alpha 0 → 0.5 → 0, 500 ms `Sine.Out`, yoyo), not again while it runs; the same flash
+  when you come near a Door of your room. Doors have `cursor: pointer`.
+- **Cursors:** the arrow over the floor; `grabbing` while panning; `pointer` over furniture with input, Doors,
+  avatars and your own drink; in build mode `pointer` with a catalog item in hand and `move` over furniture. No
+  crosshair on the map.
+- **GIFs** (`giphy`, and `customImage` except `.jpg/.jpeg/.png` on `assets.kumospace.com`) are DOM `<img>`
+  elements the browser animates; the client has no frame or delay handling.
+- **Sound effect settings.** A right-click on `soundEffect` furniture (outside build mode) opens a modal titled
+  with the furniture's title: "What should happen when this Furniture is clicked?" — "Play sound" (`playSound`),
+  "Show confetti" (`showConfetti`), "Do nothing" (`none`), default `data.action ?? "playSound"`; and, for
+  `playSound` only, "Who should hear this sound effect when played?" — " Only those nearby" (`nearby`) and
+  "Everyone on the current Floor" (`room`). Cancel / Save; Save sends `PUT …/furniture/{id}
+  {behavior: {...behavior, data: {audioRange, action}}}` (so without `url`). The client checks no permission
+  (**inferred:** the server does). **Kumo** offers it to those who may use build mode and keeps the rest of `data`
+  in the body.
 
 ### Ops the client HANDLES (`useHandleWebSocketMessages`, L1725475–1725640)
 | op | Handling |
@@ -199,9 +591,9 @@ handler *uses*; the server may send more.
 | `userProfiles` / `updateUserProfile` | profiles | stored |
 | `notification` | see the types below | |
 | `broadcastStarted` / `broadcastEnded` | Broadcast object / `{broadcastId}` | see above |
-| `openApp` | `{furnitureId}` | opens a furniture app |
+| `openApp` | `{furnitureId}` | someone near you shared a furniture app (`pushApp`); opens its window |
 | `hostMute` | none | local "host muted you" event |
-| `playSound` | `{notificationType, url?, …}` | plays it if that sound type is enabled |
+| `playSound` | `{notificationType, url?, id?, overrideMute?}` | plays it if that sound type is enabled; furniture sound effects come this way (see "Furniture sounds, drinks and music") |
 | `cursorPositionV2` | cursor positions | shared cursors (frequent) |
 | `stampEmoji` | stamp | emoji stamp on the map |
 | `leaveSpace` | none | navigates to `/profile` (you were removed from the space) |
@@ -219,8 +611,8 @@ handler *uses*; the server may send more.
 | `leave` | `{message}` | toast |
 | `config`, `social` | `{message, shouldPushNotify?}` | toast, except messages containing "nudged you" or "knocked on the door" (those come as `nudge` and `doorKnock` too); `shouldPushNotify` raises an OS notification |
 | `chat`, `private` | `{senderId, recipientId?, range?, message}` | session chat (see above) |
-| `doorKnock` | `{senderId, roomId, zoneId, wallSegmentId, userName}` | knock prompt; "You knocked on the Door" when the sender is you |
-| `requestFollow` | `{requesterId}` | follow request prompt |
+| `doorKnock` | `{senderId, roomId, zoneId, wallSegmentId, userName}` | knock prompt "<name> knocked on the Door" with Message and Open Door; "You knocked on the Door" when the sender is you. `roomId` is the Floor |
+| `requestFollow` | `{requesterId}` | "<name> requested you to follow", with Message and Follow (`command followUser {userId: requesterId}`) |
 | `nudge` | `{senderId}` | nudge prompt. A nudge can therefore arrive as `notification.nudge`, as `playSound {notificationType:"nudge"}` and as a `social` message |
 | `meetingDurationWarning` | `{endTime, zoneId}` | meeting-ends-soon prompt |
 
@@ -290,6 +682,93 @@ Nearby/room "session" chat is **not** Sendbird. It goes through the WS `chat` op
 - No REST endpoint. Credentials only arrive in the WS `room` frame: `{roomName, dailyToken, dailyUrl}` → `setDailyCredentials({token, url})` (L1725595–1725612). `useDailyCredentials` just reads `state.daily.credentials` (L798113).
 - The call is joined with `callObject.join({url, token})` **(inferred; `r8.join(r9)` at L1686560)**. On failure it captures to Sentry, sets credentials to null, waits `min(1000*attempt, 3000)` ms and sends `{op:'refreshDailyToken'}` (L1686660–1686700). The server answers with a new `room` frame **(inferred)**.
 - Leaving: `useLeaveDailyCall().mutate()` plus WS `join {}` (L792664).
+
+### Daily's SFU protocol (read 2026-12-01 from daily-js 0.92.2 and its call machine)
+
+Kumospace uses daily-js **0.92.2** in call-object mode, topology **sfu**; one Daily room per Floor (the floor call
+had 12–13 participants). The call machine is public:
+`https://c.daily.co/call-machine/versioned/0.92.2/static/call-machine-object-bundle.js`. Inside it is
+**mediasoup-client 3.21.0** (`t.version="3.21.0"`; remote SDP origin `mediasoup-client-v3.21.0`); Daily wraps
+mediasoup's requests in its own signalling. Implemented by `core/libs/daily-sfu` on `core/libs/mediasoup-client-port` (all facts below re-read from the
+bundle on 2026-12-01 while writing it; module names are the call machine's).
+
+1. **Room lookup** (`roomsCheck`). `POST https://gs.daily.co/rooms/check/{domain}/{room}` (`domain` = `kumospace`,
+   `room` = the path of `dailyUrl`), `Content-type: application/x-www-form-urlencoded`, fields in this order:
+   `aboutClient` = `{"library":"daily-js","version":"0.92.2"}`, `sessionId` = our participant id (a UUID v4 the client
+   makes), `joinToken` = the `dailyToken`. The answer is kept as `meetingPrivacy`: `roomName`, `roomId`,
+   `needToRequest` (its presence marks success; otherwise `error`: `nbf-room`, `exp-room`, …), `accessLevel`,
+   `worker {workerId, wssUri, group}`, `sigAuthz`, `geoGroup`, `permissions`, `domainProps`, `roomProps`, optional
+   `iceConfig`, and `joinProps` = the token's claims (`u` user name, `ud` user id, `o` owner, `error` such as
+   `exp-token` / `nbf-token`). An empty answer means the room does not exist. The meeting string is
+   `{domain}/{roomName}`. ICE: `iceConfig {iceServers, iceTransportPolicy, exp (s)}` from the lookup, else
+   `GET https://gs.daily.co/rooms/ice/{domain}/{room}` → `{iceConfig}`, else `stun:stun.l.google.com:19302`.
+2. **Signalling socket** (`WssSigChannel`) to `worker.wssUri`; on a failed first connect daily-js retries (3 attempts,
+   1425 ms apart) and odd attempts use the alternate host (`.wss.` → `-wss.`). Every frame is JSON
+   `{"msgStr": "<type>", "msgData": …}`; `join-for-sig` also carries `mtgStr` (the meeting string) and `from` (our
+   session id): msgData `sfuRequired: true`, `presence` (below), `sigAuthz`, `mtgSession {id}` (a new UUID; on a
+   rejoin the id the server acked, plus `topology: "sfu"`), `aboutClient`. Joined = the first `sig-ack` (`topology`,
+   `mtgSession {id}`, `sigAuthz`, `presences` (everyone already there), counts `activeCount`,
+   `fullParticipantsCount`, `passiveCount`, `serverTS`, `clientSupportState`). **Keep-alive**: every 2 s, if nothing
+   arrived for 1.9 s, the client sends `sig-ack {lTs: <ms>}` (the server echoes `lTs`); after 10 s of silence with an
+   ack outstanding it drops the socket and rejoins after 500 ms; after 5 min with no traffic either way it leaves.
+   **Presence heartbeat (required; verified live 2026-12-02).** On the first `sig-ack` daily-js sets the local
+   `joinedAt` to the ack's `serverTS` (`setJoinedAt(getServerTS)` in `sigChannelConnect`), then
+   `sigChannelConnected` runs `_heartbeat` at once and every **5 s** (`mtgsEvtsHeartbeatInterval`): each beat sends
+   `sig-presence` with the full minimal presence (`maybeSendPresence({forceSend: true})`, so `joinedAt` included),
+   plus telemetry (`sig-logs`, and every ~15 s `sig-ks-row {table: "mtgs_evts", …}`; the telemetry is not needed). The
+   server forgets a participant whose last presence is older than ~30 s: about **35 s** after the last `sig-presence`
+   it closes the socket (a bare WebSocket Close, no code, no message before it) and from then on closes every rejoin
+   with that session id right after acking its `join-for-sig` (the socket lives ~0.2 s). A new session id is accepted
+   again (for another 35 s without heartbeats). Observed with a client that sent no presence after `join-for-sig`:
+   the close came 35–37 s after the join on every run, with or without `join-as-new-peer` and transports, alone on the
+   Floor and not. Remote daily-js also ignores a participant without `joinedAt` (no `participant-joined`). The official
+   app (captured 2026-12-02 over CDP, mic and camera off) sends per 2 s `sig-ack {lTs}`, per 5 s `sig-presence`
+   (`{id, rtcType, name (encodeURI'd, "Ihor%20Kravtsov"), user_id, joinedAt, browser, networkQualityState,
+   networkThreshold}`), per ~15 s `sig-ks-row`.
+   **`sigAuthz` renewal.** About every 30 s the server answers a keep-alive with a `sig-ack` that also carries a new
+   `sigAuthz` (JWT claims `s` session id, `m` meeting string, `o`, `ud`, `p` permissions, `iat`, `exp` = `iat` + 300 s);
+   daily-js stores every `sigAuthz` it gets (`updateSigAuthz`) and uses the latest for rejoins and `join-as-new-peer`.
+   **Reconnect** (`retryFailedConnection`): unless a `moveMeeting` named the worker, daily-js looks the room up again
+   first (same `sessionId` and token; the answer gives the worker and a fresh `sigAuthz`), then sends `join-for-sig`
+   with the last sent presence, the latest `sigAuthz`, the acked `mtgSession.id` and `topology`. After 10 min alone
+   in the meeting it sends `sig-reset-session {mtgSession: {id: <new uuid>}}`.
+   (The earlier note about `PING{json}` / `PONG{json}` here was Sendbird's socket on the same page: Daily's bundles
+   contain no PING/PONG.) Other server frames: `sig-batch {msgs: [...]}`, `sig-presence` (`from` = the peer,
+   msgData = their presence, `"sig-disconnect"` or null when they left, `leftReason`), `sig-msg` (app messages),
+   `sig-session-data-updated`, `room-deleted`, `{moveMeeting: {wssUri, workerId}}`.
+3. **Presence** is the participant's public state minus defaults (`getMinimalNonDefaultPresenceData`), so absent
+   fields are defaults: `audioState`/`videoState` default `"U"` (user-muted); `""` is on; other reasons are `B`
+   blocked, `D` device in use, `R` remote-muted, `N` not present, `I`/`O` bandwidth. Fields: `id`, `name`, `user_id`,
+   `rtcType {impl: "sfu"}`, `joinedAt`, `screenVideo`/`screenAudio` (booleans) or `screenVideoState`, `userData`,
+   `participationType` (`full`; `hidden`/`audioconf` are not tiles), `networkQualityState`. Name and user id come from
+   the token (`joinProps.u`, `joinProps.ud`). Leaving sends `sig-presence` with msgData `"sig-disconnect"`.
+4. **Requests** (`SoupSFU.sendSoupMsg`): `{msgStr, msgData: {..., _sendTs: "<ms>.<seq>"}}`; the answer is a frame
+   with `tag: "soup"` whose `msgData._kTs` equals our `_sendTs`; it may hold `error` (`{name, message}`, e.g.
+   `LimitsError`, `PermissionsError`) or `canceled`. Unanswered after 15 s → canceled. daily-js matches answers by
+   strict equality (`t._kTs === e`, the `_sendTs` string), errors included, so the server must echo the string as
+   sent; `{canceled: true, error: "Message await canceled"}` is made by the client itself (on the 15 s timeout and
+   `cancelWaitingResponses` when the socket goes), not sent by the server. Flow: `join-as-new-peer`
+   `{h264Profile, sigAuthz}` → `routerRtpCapabilities` (+ recording / streaming / transcription state);
+   `device.load` (no `preferLocalCodecsOrder`); `create-transport {direction: "send"|"recv"}` →
+   `transportOptions {id, iceParameters, iceCandidates, dtlsParameters}` (the client adds its ICE servers);
+   `connect-transport {transportId, dtlsParameters}` (our role `client`); `send-track {transportId, kind,
+   rtpParameters, paused, appData {mediaTag, is_owner, user_id, user_name, paused, width/height for video}}` →
+   `producerInfo {id}`; `recv-track {mediaTag, mediaPeerId, rtpCapabilities (= device.rtpCapabilities),
+   spatialLayer}` → `consumerParameters {id, producerId, kind, rtpParameters}`; then `resume-consumer {consumerId}`.
+   No-wait messages: `close-consumer`, `close-producer`, `pause-producer`/`resume-producer {producerId}`,
+   `close-connection {}` (on leave, before the disconnect presence). Codec options: microphone
+   `{opusFec, opusPtime}`, camera `{videoGoogleStartBitrate: 1000}`, screen none; audio has no encodings, the camera
+   simulcast encodings come from the room's send settings.
+5. **SFU notifications** (`tag: "soup"` without `_kTs`): `tracks` = the full list of `[peerId, mediaTag]` pairs,
+   `ptracks {peerId: [mediaTag, …]}` = per-peer replacements (empty list = none). daily-js has no request for the
+   list: leaving the SFU (a rejoin too) clears its `tracksMap`, and it waits for the server to push `tracks` (also
+   read from a request's answer, which goes through the same handler); `consumerClosed` /
+   `consumersClosed`, `producersClosed`, `activeSpeaker` + `volume`, `sendSettings`, `layerRestart`, `action`
+   (recording / streaming states). Media tags: `cam-audio`, `cam-video`, `screen-audio`, `screen-video` (custom tracks
+   use their own names).
+6. **Media**: one send and one receive WebRTC transport (mediasoup, Unified Plan "Chrome111" handler); the client
+   consumes only the tracks it subscribes to (Kumospace subscribes by proximity, see above). Stream ids are
+   `soup-<mediaTag>`. mediasoup-client adds a `probator` receive m-section after the first video consumer.
 
 ## 6. Push notifications
 - `usePushTokenRegistration` (L1405266–1405500): token = `platformService.notificationService.getFCMToken()`. With `createExpoNotificationService` (L1689805) that is `expo-notifications.getDevicePushTokenAsync().data`, the native FCM token (L1478026). It is registered with **Sendbird** via `sdk.registerFCMPushTokenForCurrentUser(token)` and re-registered on `onTokenRefresh`. `unregisterFCMPushTokenForCurrentUser` is available too. On iOS the UIKit's `enableAutoPushTokenRegistration` uses `getAPNSToken` **(inferred)**.

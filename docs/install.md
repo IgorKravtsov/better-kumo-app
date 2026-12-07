@@ -676,7 +676,7 @@ as you. Instead of copying a message into the agent, say *"take Kirill's last me
 It runs on the computer where the agent runs. It needs a Kumospace sign-in and nothing else (Better Kumo doesn't have
 to be running).
 
-**Install.** Better Kumo from a release already includes it:
+**Install.** Better Kumo and Kumo from a release already include it:
 
 | Install | `kumo-mcp` |
 |---|---|
@@ -685,6 +685,11 @@ to be running).
 | Windows installer | `%LOCALAPPDATA%\Programs\Better Kumo\kumo-mcp.exe` |
 | Windows zip | `kumo-mcp.exe` next to `Better Kumo.exe` |
 | APT, Linux tarball | `/usr/bin/kumo-mcp`, or next to `better-kumo` |
+| Kumo, macOS (zip or Homebrew) | `/Applications/Kumo.app/Contents/MacOS/kumo-mcp` |
+| Kumo, Windows installer | `%LOCALAPPDATA%\Programs\Kumo\kumo-mcp.exe` |
+| Kumo, Windows zip | `kumo-mcp.exe` next to `Kumo.exe` |
+| Kumo, APT | `/usr/lib/kumo/kumo-mcp` (`/usr/bin/kumo-mcp` belongs to `better-kumo`, so both can be installed) |
+| Kumo, Linux tarball | next to `kumo` |
 | From source | `scripts/install-mcp.sh` (builds it into `~/.local/bin/kumo-mcp`) |
 
 On a Linux computer without Better Kumo (a server over SSH, no desktop; x86-64 with glibc), install `kumo-mcp` alone
@@ -699,7 +704,7 @@ curl -fsSL https://igorkravtsov.github.io/better-kumo-app/kumo-mcp.sh | sh -s --
 It is [`scripts/kumo-mcp.sh`](../scripts/kumo-mcp.sh); `--version X.Y.Z` and `--dir DIR` change what and where.
 
 **Sign in.** The first time it starts, it takes the sign-in from Kumospace desktop (started by Better Kumo, with the
-debugging port) or, failing that, from Better Kumo's own session. To do it by hand: `kumo-mcp login`. Check with
+debugging port) or, failing that, from the session of the Relay inside Better Kumo or Kumo. To do it by hand: `kumo-mcp login`. Check with
 `kumo-mcp check`: it prints who you are and how many conversations it sees.
 
 **Add it to your agent:**
@@ -958,6 +963,91 @@ after you change the relay's secret; remove them with `DELETE` or by deleting th
 To try it without Kumospace, `cargo run -p kumo-relay --example demo_relay` serves a made-up office on port 8788 whose
 earshot, call and connection change every 15 s, with a nudge each round; it prints the secret to use.
 
+### 6.8 Better Kumo Desktop, the native Kumospace client (optional)
+
+Better Kumo Desktop (Kumo for short) is a Kumospace desktop client of its own (Rust, no browser engine): the office map, chats and people in a native
+window. It is a separate app from Better Kumo and needs neither it nor Kumospace desktop; sign in from its first
+screen. Every release has it next to Better Kumo, under the same version.
+
+- **macOS** (13+): `brew install --cask better-kumo-desktop` (after `brew tap igorkravtsov/tap` and `brew trust igorkravtsov/tap`
+  as in §6.1), or download `Better-Kumo-Desktop-macOS-arm64-<version>.zip` (Apple Silicon) or `Better-Kumo-Desktop-macOS-x64-<version>.zip` (Intel)
+  and move `Kumo.app` (Finder shows it as Better Kumo Desktop) to `/Applications`. Not notarized: the first time, right-click it → **Open**, or System Settings
+  → Privacy & Security → **Open Anyway**.
+- **Windows** (10/11, x64): run `Better-Kumo-Desktop-Windows-x64-<version>-Setup.exe` (no administrator rights needed; a newer one
+  updates it), or unzip `Better-Kumo-Desktop-Windows-x64-<version>.zip` and run `Kumo.exe`.
+- **Linux** (x64): with the APT repository from §6.1, `sudo apt install better-kumo-desktop`; or `sudo apt install ./better-kumo-desktop_<version>_amd64.deb`
+  from the release. Other distributions: unpack `Better-Kumo-Desktop-Linux-x64-<version>.tar.gz` and run `kumo`; it needs
+  `libxkbcommon`, the X11 or Wayland client libraries and, for the GPU, Vulkan or EGL (without them it draws in
+  software).
+
+Kumo keeps its sign-in, chat cache and settings in `~/Library/Application Support/Kumo` (macOS), `%APPDATA%\Kumo`
+(Windows) or `~/.local/share/kumo` (Linux).
+
+- **Updates:** Kumo checks for a new release by itself (Settings → **This computer** → **Updates**). From
+  `/Applications` on macOS and from the Windows Setup it installs it after checking its signature and restarts; with
+  Homebrew, APT, the portable zip or the tarball it shows the command to run or the download page.
+- **Tray:** closing the window keeps Kumo in the menu bar (macOS) or tray, with the unread count, your status and
+  Open / Available / Away / Focusing / Quit; turn **Keep running in the tray** off to quit on close. On Linux the tray
+  is a StatusNotifierItem: KDE, Cinnamon, XFCE and Ubuntu show it, plain GNOME needs the AppIndicator extension
+  (without a tray, closing quits).
+- **Away when idle:** after 10 minutes without keyboard or mouse input (5, 15, 30 or off in the same section) your
+  status turns Away, and Available again when you return. Linux reads the idle time from GNOME or KDE over D-Bus.
+- **Browser sign-in:** Kumo opens `kumospace://` links, so **Sign in with the browser** on its first screen comes back
+  to it. On Windows this takes `kumospace://` over from the Kumospace app (uninstalling Kumo gives it back only after
+  the Kumospace app registers it again). Opening Kumo a second time brings the running one to the front.
+
+To build it yourself: `cargo run --release -p kumo-app`
+in `core/`, or `scripts/build-kumo-macos.sh`, `scripts/build-kumo-windows.sh`, `scripts/build-kumo-linux.sh` for the
+packages.
+
+### 6.9 Kumo in a web browser
+
+The same Kumo also runs in a browser tab: kumo-app compiled to WebAssembly, drawing with WebGL2. It is a static
+folder (`index.html`, `kumo.js`, `kumo_bg.wasm`) that talks to Kumospace, Firebase and Sendbird directly from the
+page; there is no server part.
+
+**Build and open it** (from the repository):
+
+```sh
+rustup target add wasm32-unknown-unknown
+rustup component add llvm-tools          # llvm-ar: SQLite's C is compiled to wasm
+cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' core/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" --locked
+scripts/build-kumo-web.sh                # → dist/kumo-web/ (wasm-opt from binaryen shrinks it when installed)
+python3 -m http.server -d dist/kumo-web 8080
+```
+
+Then open <http://localhost:8080/>. <http://localhost:8080/?demo> opens a made-up demo Floor and chat without
+signing in or connecting (`&KUMO_DEMO_SHOW=settings`, `&KUMO_DEMO_OPEN=demo-general` and the other `KUMO_DEMO_*`
+switches work as query parameters). It needs a browser with WebAssembly and WebGL2 (any current Chrome, Edge,
+Firefox or Safari). Any static web server works; serve `.wasm` as `application/wasm` and compressed (about 6 MB
+gzip, 4 MB brotli for 17 MB).
+
+**What works** (tried on the demo Floor; the live office and chat run the same code as the desktop but have not been
+tried from a browser with a real account yet): signing in with a password, with a `kumospace://login` link, or as a guest with an invite link; the
+Floor, walking, people, statuses, rooms, chats and threads, reactions, search, notifications (the browser asks the
+first time), sounds, the calendar, profile and space settings. The tab's title shows the unread count and your
+status. The sign-in, settings and theme stay in the browser's storage for this site; the chat cache is in memory and
+syncs again on reload.
+
+**Not in the browser (yet):**
+- **Calls** (audio, video, screen sharing): Mic and Camera say so. Use the desktop Kumo for calls.
+- Better Kumo's Relay (phones, AI agents, webhooks, meetings), start at login, idle detection, the updater (the page
+  is the update) and the tray: desktop only.
+- Choosing a photo or file from disk, and pasting files or pictures.
+- Colour emoji are drawn only where the bundled fonts have them.
+- **Sign in with the browser** (Google, Microsoft, SSO) cannot come back to a page: copy the `kumospace://login` link
+  from a signed-in device instead.
+- The Office WebSocket (`wss://ws.kumospace.com`) authenticates with the ID token in its URL, and the desktop Kumo,
+  which sends no `Origin`, is accepted; whether the server refuses a page served from another site than
+  kumospace.com has not been tried. If the Office never connects from your address, that is why.
+
+**GitHub Pages:** with the repository variable `KUMO_WEB_PAGES` = `true`, each release puts the browser build
+under `/kumo/` of the `gh-pages` branch, next to `apt/`, `sidestore/` and `kumo-mcp.sh` (keep Settings → Pages →
+Source on that branch). On `*.github.io`, which every Pages site of the same owner shares, Kumo keeps your sign-in only
+for the tab (`sessionStorage`); that does not hide it from the owner's other sites on that origin (they can frame the
+page), so serve Kumo from a domain of its own before using it with a real account. There it stays signed in
+(`localStorage`). The page allows only its own script and wasm (a Content-Security-Policy in `index.html`).
+
 ## 7. Notifications
 
 ### 7.1 Choose what reaches you
@@ -1052,6 +1142,7 @@ bell means off.
 | Better Kumo, Homebrew | **Update in Terminal** in its menu, or `brew upgrade --cask better-kumo`, then start it again |
 | Better Kumo, APT | **Update in Terminal** in its menu, or `sudo apt update && sudo apt upgrade`, then start it again |
 | Better Kumo, by hand | Quit it, replace the app with the one from the new release (or your own build), start it again |
+| Kumo (§6.8) | `brew upgrade --cask better-kumo-desktop`, `sudo apt upgrade`, or run the new `Better-Kumo-Desktop-Windows-x64-<version>-Setup.exe` |
 | Relay as a service (§6.4) | `git pull && scripts/install-relay.sh` (on the office Mac) |
 | `kumo-mcp` from source (§6.6) | `git pull && scripts/install-mcp.sh` |
 | iOS via TestFlight | `git pull && scripts/build-ios-testflight.sh`, then update in the TestFlight app |
@@ -1081,6 +1172,8 @@ Updates keep sign-in, chat cache and settings on all platforms.
 - **Better Kumo installed by hand:** turn off *Start at login*, quit it and delete the app (`/Applications/Better Kumo.app`, the
   Windows folder, or `~/.local/bin/better-kumo`). Then delete its files: `~/.local/share/kumowatch-relay`,
   `~/.config/kumowatch/relay.toml` and, on macOS, `~/Library/Logs/kumowatch` (§6.1 lists the Windows paths).
+- **Kumo (§6.8):** `brew uninstall --cask --zap kumo`, `sudo apt remove kumo`, or Settings → Apps → *Kumo* →
+  Uninstall on Windows. Its data folder (§6.8) stays, except with `--zap`.
 - **Relay service without the tray app (§6.4):**
 
   ```sh

@@ -207,3 +207,135 @@ its foreground service; iOS through `kumo-relay` (ntfy now, APNs once an Apple D
   `updateUser` can be captured from the desktop app with the watcher's `KUMO_DEBUG_LOG`.
 - Watcher rules on the phone (who approached, mention alerts) driven by the same Rust core.
 - Message search.
+
+# Native desktop client (Kumo)
+
+Goal: replace the Kumospace desktop app (Electron) on macOS, Windows and Linux with `kumo` (`core/crates/kumo-app`,
+iced), at feature parity, faster and lighter. Decisions: [ADR 0003](adr/0003-native-desktop-client.md). Each
+milestone is usable on its own.
+
+## D1. Chat and Office without the map (first version)
+
+- [x] Window, sign-in (password, `kumospace://login` link or token, the session Better Kumo / `kumo-cli` saved), space
+      picker remembered across restarts, sign out, switch space.
+- [x] Browser sign-in hand-off: register `kumospace://` (Info.plist / registry / `.desktop`) and pass the link to the
+      running instance.
+- [x] Chat on `ChatEngine`: conversation list with filters, search, unread and mention badges; messages from the
+      cache at once, day separators, grouping, Markdown, mentions, photos and GIFs, files, reactions (quick set),
+      threads, edit, delete, typing, load older, frozen channels.
+- [x] Composer: multi-line editor, `@mention` autocomplete, emoji picker, pasting and dropping images and files.
+- [x] People: everyone in the space by Floor and room, search, Message / Go to / Follow / Nudge.
+- [x] Status: Available / Away / Focusing with a message; emotes.
+- [x] Notifications: DMs, mentions, nudges, knocks, Public and Nearby Chat, Floor entries (each switchable); system
+      notifications while the window is in the background, in-app toasts otherwise.
+- [x] Tray icon with unread count and status, start at login, close to tray, single instance.
+- [x] Message sounds, per the official app's sound settings.
+
+## D2. The Floor (map)
+
+- [x] Floor, Zones, walls and furniture from the web protocol, depth-sorted like the web client; tiles; overhead
+      furniture above people.
+- [x] Avatars with photos, availability rings, names, emoji and raised hands; smooth movement; earshot circle.
+- [x] Walk: double-click, arrow keys / WASD; zoom (wheel, buttons), pan (drag), follow me; floor switcher.
+- [x] Nearby and Public Chat.
+- [x] Doors (open / close, knock prompt), closed and password rooms (`ROOM_PASSWORD_REQUIRED` prompt).
+- [x] Follow requests, being followed, stop following; Go to someone on another Floor.
+- [x] Interactive furniture (`interactFurniture`, `pushApp` / `openApp`): links open in the browser; pictures, text,
+      sticky notes and kiosks (hosts only) in a card; sound effects and drinks through the server; "Open for everyone
+      nearby". Broadcast stages and embedded games (chess, whiteboards, …) stay in the official app.
+- [x] Mini-map, room labels toggle, double-click setting, keyboard shortcuts, hand raise.
+- [x] Fog (the Floor's `features.fog`): what you cannot hear is dimmed, as in the web client.
+
+## D3. Calls (own Daily client)
+
+- [x] Own Daily client (`daily-sfu`): Daily signalling (from daily-js 0.92.2), a port of its mediasoup-client
+      (`mediasoup-client-port`) and WebRTC through LiveKit's `libwebrtc` (`webrtc-engine-libwebrtc`), behind
+      `kumo-core::call::MediaPort` (kumo-app's `DailyMedia`). Verified offline only. Standalone crates (ADR 0005).
+- [x] Wired into Kumo (`calls` feature, on by default): the phones' call machine with `DailyMedia`, credentials from
+      the office's `room` frame, behind Settings → Calls (on for new installs, as the official app is always in
+      the call; installs that saved them off are turned on once, and off afterwards sticks; with calls off, Present and Record offer to join in one click).
+      Camera capture with `nokhwa`. The phone's Desktop screen sees the call, turns the mic, takes the call over.
+- [ ] First live test in a real call (needs the user's go-ahead).
+- [x] Camera simulcast: Kumospace's three layers (90/340/680 kbit/s), as daily-js hands them to mediasoup-client;
+      checked against mediasoup-client 3.21.0 and libwebrtc offline.
+- [x] Proximity audio: subscribe to the people in earshot (your room, or near you outside rooms), as the web client.
+- [x] Volume by distance outside rooms (the web client's is all or nothing: full volume in earshot, none while
+      Sound is off or for a camera Broadcast's presenters); mute on room enter (`muteOnEnter`, done by the server
+      with `hostMute`; Kumo turns the mic off and says which room did it).
+- [x] Video in avatars (yours and others', 160 px squares), a ring on whoever speaks: everyone we hear and
+      ourselves with the mic on, at once, from libwebrtc's audio levels (`kumo_core::call::Speech`; Daily's
+      server-side active speaker only where levels are not measured).
+- [x] A call bar: the official app's Picture-in-Picture as the dock's Pop-out (an always-on-top window with the
+      call's tiles, Camera, Mic and Sound). Gallery in the dock.
+- [x] Pinned users: first in the gallery, larger, in pin order (local, as in the web client).
+- [x] Devices: microphone and speakers in Settings; noise suppression and echo cancellation (libwebrtc's defaults).
+- [x] Screen share (libwebrtc's capturer, the whole screen) from the dock's Present.
+- [x] Choosing a window or screen to share: Present's picker (libwebrtc's `DesktopCapturer`; on macOS also the
+      system picker).
+- [x] Broadcasts shown (a banner; camera presenters not heard through the call). Their media is Agora's: playing
+      or starting one needs an Agora client.
+- [x] Watching someone's screen share with pointer sharing, drawing and emoji stamps (`cursorPosition`,
+      `stampEmoji`, `joinScreenshare`); your own share announced with `startScreenshare`. Verified offline only.
+- [ ] Playing and starting Broadcasts (Agora). Researched, not built: see ADR 0003 (closed native SDK, no
+      official Rust SDK, Kumospace's Agora project and tokens).
+- [x] Host mute (being muted; Mute on a card for members and up), deafen (the dock's Sound), network quality
+      (libwebrtc's stats → `setNetworkThreshold`; others' weak connections under their names). Verified offline only.
+
+## D4. Everything else
+
+- [x] Meetings and transcription (reuse `kumo-meetings`): the bundled Relay records Kumo's own call
+  (`kumo-app/src/meetings.rs` answers `window.__kumoMeet`; kumo-app's `calls/heard.rs` reads each remote audio track
+  through the WebRTC engine's audio tap, and your microphone, as 16 kHz mono only while recording or listening for a meeting), with Better Kumo's
+  settings.
+- [x] Calendar: today's events, the current meeting on people, reminders with Go to Room / Join Meeting;
+      connecting Google or Outlook stays on kumospace.com (OAuth).
+- [x] Recordings (Kumospace's own): Record in the dock (Daily cloud recording, registered with
+      `POST /v1/recordings`), who else records, the space's recordings with downloads in Settings. Verified offline
+      only (mock SFU); needs a paid space.
+- [x] Space settings (name, description, who can enter, guests, desktop only), invitations by email and link,
+      access requests (approve / deny).
+- [x] Floor editing (build mode, owners, admins and Floor managers): place, move, rotate, duplicate and delete
+      furniture from the official catalog with undo / redo; add, move, resize, rename and delete rooms; walls and
+      Doors on wall segments. Verified offline only (the demo plays the server).
+- [x] Guest List and email-domain access, JWT and SAML bypass lists (single sign-on itself is set up by
+      Kumospace); CSV invites (`usedCsv`).
+- [x] Profile editing (name, job title, phone, about), photo upload with a square crop.
+- [x] Guest flows: join with an invite link (`/invite/{id}` or a space link) as a guest (anonymous Firebase) or
+      signed in; `inviteToken` on the socket and on `join`; the link's Floor and room. Not tried live.
+- [x] Idle detection: Away after N minutes without input on the computer, back on input.
+- [ ] Packaging: signed (notarized) macOS app, Windows installer, Linux packages.
+- [x] Auto-update (as `kumo-desktop` does): macOS and Windows Setup in place, Homebrew / APT / portable told how.
+
+## D5. Kumo in the browser (one codebase)
+
+- [x] kumo-core for `wasm32-unknown-unknown` behind `kumo_core::platform` (spawn, timers, clock, WebSocket,
+      localStorage session); native builds unchanged. Browser platform tests (`tests/web.rs`, wasm-bindgen-test).
+- [x] kumo-app on iced's WebGL2 backend: sign-in (password, `kumospace://login` link, invite), the Floor, chat,
+      notifications, sounds, settings; desktop-only parts stand in or say so. `scripts/build-kumo-web.sh`,
+      `?demo` built-in demo Floor, CI job `web`, optional GitHub Pages under `/kumo/`.
+- [ ] Calls in the browser: a second `webrtc-engine` implementation on `RTCPeerConnection` / `getUserMedia` /
+      `getDisplayMedia` (web-sys), reusing the signalling and SDP code. First the engine traits' `Send` bounds become
+      `MaybeSend` and the clients' signalling moves onto the platform WebSocket and timers; remote video reaches the
+      tiles by drawing each `<video>` into a canvas, remote audio plays through `<audio>` elements.
+- [ ] Files: choosing a photo or file (`<input type=file>`), pasting pictures, dropping files on the page.
+- [ ] Try the Office socket from a non-kumospace.com origin with a test account (the `Origin` question).
+- [ ] Persistent chat cache (SQLite on OPFS through sqlite-wasm-rs' VFS) instead of memory.
+- [ ] Smaller download: wasm-opt in CI, fonts and furniture catalogs loaded on demand.
+
+## D6. Make Kumo your own (later; the user's direction, 2026-12-02)
+
+The aim is a constructor: every colour and every visual setting in Kumo can be overridden, and in the end the
+layout too. Not started; keep new UI code ready for it.
+
+- [x] Themes: 23 colour tokens (`theme::Tokens`), built-in and custom themes with an editor; the avatar and name
+      plate look (`look.rs`: corners, size, font, plate colours, badges).
+- [ ] Every colour a token: what is still fixed in code goes into the theme (the speaking ring, status badges,
+      mic-off badge, the earshot circle and its opacity, the weak-connection note, room labels, ripple, GIF and
+      video placeholders, the Broadcast window, message cards).
+- [ ] A settings constructor over all of it: search, grouped by part of the app, live preview, reset per value,
+      export and import as a file, shareable themes.
+- [ ] Sizes and spacing as settings (dock, panels, plates, fonts), not only colours.
+- [ ] Layout: move and hide parts of the window (dock position, side panels, the place card, the map's buttons).
+
+When adding UI: take colours from `theme::t()` / `look::get()` rather than literals, so D6 only has to expose them.
+

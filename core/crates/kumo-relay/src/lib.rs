@@ -5,8 +5,8 @@ pub mod desktop;
 pub mod devices;
 pub mod diagnostics;
 pub mod events;
-mod folder_picker;
-mod idle;
+pub mod folder_picker;
+pub mod idle;
 pub mod mcp_setup;
 pub mod mcp_version;
 mod meetings;
@@ -25,7 +25,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::Context;
-use kumo_core::auth::MemorySessionStore;
+use kumo_core::MemorySessionStore;
 use kumo_core::chat::alert::{Alert, AlertKind, message_alert};
 use kumo_core::chat::notifications::{MyStatus, NotificationProfile, NotificationsRequest};
 use kumo_core::chat::{
@@ -34,9 +34,15 @@ use kumo_core::chat::{
 };
 use kumo_core::desktop::{DesktopState, PageError};
 use kumo_core::events::{EventsPage, MessageScope, OfficeEvent, WatchRules, Who};
-use kumo_core::http::{build_http_client, now_ms};
+use kumo_core::http::build_http_client;
+use kumo_core::platform::now_ms;
 use kumo_core::{Auth, AuthSession, FileSessionStore, FirebaseAuth, KumoApi, KumoConfig};
+pub use kumo_meetings::MeetingPage;
+/// The meetings script's version, which an app answering it itself checks for.
+pub use kumo_meetings::page::PAGE_VERSION as MEETING_PAGE_VERSION;
 use kumo_meetings::{MeetingEntry, Meetings, MeetingsConfig, MeetingsStatus};
+/// The meetings service as [`run_with_page`] assembles it, for tests of an app's page.
+pub use meetings::with_page as meetings_with_page;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -99,6 +105,7 @@ pub fn open_problem_report(title: &str, description: &str, log: &str) -> anyhow:
     }))
     .context("cannot open GitHub in the browser")
 }
+
 use devices::Devices;
 use phone::PhoneActivity;
 use push::{Apns, Ntfy, Outcome};
@@ -593,7 +600,7 @@ impl Relay {
     pub fn transcribe_pending_meetings(&self) -> anyhow::Result<()> {
         self.meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?
+            .context("meeting recording needs the Kumospace app or Kumo")?
             .transcribe_pending()
     }
 
@@ -631,7 +638,7 @@ impl Relay {
     pub fn start_meeting_now(&self) -> anyhow::Result<()> {
         self.meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?
+            .context("meeting recording needs the Kumospace app or Kumo")?
             .start_now()
     }
 
@@ -645,6 +652,31 @@ impl Relay {
         self.meetings.as_ref().map(|m| m.folder())
     }
 
+    /// Opens the meetings folder in the file manager, making it first. Blocks: the folder can be
+    /// on a network drive that stalls.
+    pub fn open_meetings_folder(&self) -> anyhow::Result<()> {
+        let folder = self
+            .meetings_folder()
+            .context("meetings need the Kumospace app or Kumo")?;
+        std::fs::create_dir_all(&folder)
+            .with_context(|| format!("cannot create {}", folder.display()))?;
+        // The folder setting takes any path: never open a file that sits there.
+        anyhow::ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+        open::that_detached(&folder).with_context(|| format!("cannot open {}", folder.display()))
+    }
+
+    /// Opens a listed meeting's transcript, or its folder (`folder`, or no transcript yet). Only
+    /// meetings in the list can be named, so no other path is ever opened.
+    pub fn open_meeting(&self, name: &str, folder: bool) -> anyhow::Result<()> {
+        let meeting = self
+            .meeting_list()?
+            .into_iter()
+            .find(|m| m.name == name)
+            .with_context(|| format!("no meeting named \"{name}\""))?;
+        let path = meeting_target(meeting, folder);
+        open::that_detached(&path).with_context(|| format!("cannot open {}", path.display()))
+    }
+
     pub fn meetings_config(&self) -> Option<MeetingsConfig> {
         self.meetings.as_ref().map(|m| m.config())
     }
@@ -652,7 +684,7 @@ impl Relay {
     pub fn set_meetings_auto_start(&self, auto_start: bool) -> anyhow::Result<()> {
         let mut config = self
             .meetings_config()
-            .context("meeting recording needs the desktop app")?;
+            .context("meeting recording needs the Kumospace app or Kumo")?;
         config.auto_start = auto_start;
         self.set_meetings_config(config)
     }
@@ -661,7 +693,7 @@ impl Relay {
         let meetings = self
             .meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?;
+            .context("meeting recording needs the Kumospace app or Kumo")?;
         let mut config = config.validated()?;
         config.transcriber = meetings.config().transcriber;
         if config.auto_start && !meetings.module_ready() {
@@ -709,7 +741,7 @@ impl Relay {
     pub async fn delete_meeting_audio(&self, folder: PathBuf) -> anyhow::Result<usize> {
         self.meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?
+            .context("meeting recording needs the Kumospace app or Kumo")?
             .delete_audio(folder)
             .await
     }
@@ -766,7 +798,7 @@ impl Relay {
     pub fn install_meetings_module(&self) -> anyhow::Result<()> {
         self.meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?
+            .context("meeting recording needs the Kumospace app or Kumo")?
             .install_module();
         Ok(())
     }
@@ -775,7 +807,7 @@ impl Relay {
         let meetings = self
             .meetings
             .as_ref()
-            .context("meeting recording needs the desktop app")?;
+            .context("meeting recording needs the Kumospace app or Kumo")?;
         if meetings.config().auto_start {
             self.set_meetings_auto_start(false)?;
         }
@@ -960,6 +992,30 @@ pub async fn login_with_token(path: &Path, token: &str) -> anyhow::Result<AuthSe
         .await?)
 }
 
+/// Phones paired with this Relay see and steer whoever Kumo has open, so relay.toml must be for
+/// the same space and person; a mismatch is refused rather than mixing two identities.
+fn check_same_identity(config: &Config, space: &str, uid: &str) -> anyhow::Result<()> {
+    if !config.space.eq_ignore_ascii_case(space) {
+        anyhow::bail!(
+            "relay.toml is set up for the space \"{}\" and Kumo has \"{space}\" open; \
+             open that space in Kumo, or change the space in relay.toml",
+            config.space
+        );
+    }
+    let saved = kumo_core::SessionStore::load(&FileSessionStore::new(config.session_path()));
+    if let Some(saved) = saved
+        && !uid.is_empty()
+        && saved.uid != uid
+    {
+        anyhow::bail!(
+            "the Relay is signed in as another Kumospace account than Kumo; delete {} to sign \
+             it in as this one",
+            config.session_path().display()
+        );
+    }
+    Ok(())
+}
+
 pub fn is_signed_in(config: &Config) -> bool {
     kumo_core::SessionStore::load(&FileSessionStore::new(config.session_path())).is_some()
 }
@@ -1012,6 +1068,35 @@ pub async fn setup_from_desktop(path: &Path, cdp_url: &str) -> anyhow::Result<Co
         config.desktop_cdp = Some(cdp_url.to_string());
         config.save(path)?;
     }
+    if !is_signed_in(&config) {
+        let token = api.mint_login_token().await?;
+        login_with_token(path, &token).await?;
+    }
+    Ok(config)
+}
+
+/// Sets the Relay up for an app that is itself the Kumospace client (Kumo): from its signed-in
+/// session, for the space it has open, with no Desktop bridge over DevTools. An existing
+/// relay.toml (paired phones, ntfy, agents set up by Better Kumo) is kept as it is.
+pub async fn setup_from_session(
+    path: &Path,
+    session: kumo_core::AuthSession,
+    space: &str,
+) -> anyhow::Result<Config> {
+    let uid = session.uid.clone();
+    let http = build_http_client()?;
+    let core_config = KumoConfig::default();
+    let auth = Arc::new(Auth::new(
+        FirebaseAuth::new(http.clone()),
+        Arc::new(MemorySessionStore::default()),
+    ));
+    auth.set_session(session).await?;
+    auth.refreshed_id_token()
+        .await
+        .context("the session could not be refreshed")?;
+    let api = KumoApi::new(http, core_config.api_base_url.clone(), auth);
+    let config = load_or_init(path, async || Ok(space.to_string())).await?;
+    check_same_identity(&config, space, &uid)?;
     if !is_signed_in(&config) {
         let token = api.mint_login_token().await?;
         login_with_token(path, &token).await?;
@@ -1156,7 +1241,61 @@ pub async fn run(
     shutdown: impl Future<Output = ()> + Send + 'static,
     on_ready: impl FnOnce(Arc<Relay>),
 ) -> anyhow::Result<()> {
-    let config = Config::load(path)?;
+    run_with(path, shutdown, on_ready, DesktopSource::Config).await
+}
+
+/// The Relay inside an app that is itself the Kumospace client (Kumo): no Desktop bridge over
+/// DevTools, whatever relay.toml says (Better Kumo may have written one).
+pub async fn run_without_desktop(
+    path: &Path,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    on_ready: impl FnOnce(Arc<Relay>),
+) -> anyhow::Result<()> {
+    run_with(path, shutdown, on_ready, DesktopSource::None).await
+}
+
+/// The Relay inside an app that is itself the Kumospace client and answers the Desktop
+/// bridge's page calls from its own state (Kumo): phones see and steer that app's avatar. With
+/// `meetings`, that app also answers the meetings script (`window.__kumoMeet`) from its own call,
+/// and meetings are recorded and transcribed from it.
+pub async fn run_with_page(
+    path: &Path,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    on_ready: impl FnOnce(Arc<Relay>),
+    page: Arc<dyn desktop::DevTools>,
+    meetings: Option<Arc<dyn MeetingPage>>,
+) -> anyhow::Result<()> {
+    run_with(
+        path,
+        shutdown,
+        on_ready,
+        DesktopSource::Page { page, meetings },
+    )
+    .await
+}
+
+/// Where the Desktop bridge reads the office from.
+enum DesktopSource {
+    /// relay.toml's `desktop_cdp`: the Kumospace desktop app over DevTools.
+    Config,
+    None,
+    /// An app answering the page calls itself, and the meetings script's when it records.
+    Page {
+        page: Arc<dyn desktop::DevTools>,
+        meetings: Option<Arc<dyn MeetingPage>>,
+    },
+}
+
+async fn run_with(
+    path: &Path,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    on_ready: impl FnOnce(Arc<Relay>),
+    source: DesktopSource,
+) -> anyhow::Result<()> {
+    let mut config = Config::load(path)?;
+    if !matches!(source, DesktopSource::Config) {
+        config.desktop_cdp = None;
+    }
     std::fs::create_dir_all(config.data_dir())?;
     let bind = config.bind_address();
     let listener = tokio::net::TcpListener::bind(&bind)
@@ -1182,10 +1321,18 @@ pub async fn run(
         .context("Kumospace returned the space without a uid")?
         .to_string();
 
-    let desktop = config
-        .desktop_cdp
-        .clone()
-        .map(|cdp| desktop::Desktop::new(cdp, config.space.clone()));
+    let (page, meeting_page) = match source {
+        DesktopSource::Page { page, meetings } => (Some(page), meetings),
+        _ => (None, None),
+    };
+    let from_page = page.is_some();
+    let desktop = match page {
+        Some(page) => Some(desktop::Desktop::with_dev_tools(page)),
+        None => config
+            .desktop_cdp
+            .clone()
+            .map(|cdp| desktop::Desktop::new(cdp, config.space.clone())),
+    };
     let relay = Relay::new(RelayParts {
         uid,
         data_dir: config.data_dir(),
@@ -1197,7 +1344,13 @@ pub async fn run(
         config_path: Some(path.to_path_buf()),
         agents_path: kumo_core::desktop::AgentAccess::default_path(),
         watch_path: WatchRules::default_path(),
-        meetings: desktop.as_ref().map(|d| meetings::for_desktop(&config, d)),
+        meetings: match meeting_page {
+            Some(page) => Some(meetings::with_page(&config, page)),
+            None => desktop
+                .as_ref()
+                .filter(|_| !from_page)
+                .map(|d| meetings::for_desktop(&config, d)),
+        },
         desktop,
     });
     relay.access.wait_for_phone(config.waiting_for_phone());
@@ -1285,8 +1438,53 @@ async fn own_loopback(
         })
 }
 
+fn meeting_target(meeting: MeetingEntry, folder: bool) -> PathBuf {
+    match meeting.transcript {
+        Some(transcript) if !folder => transcript,
+        _ => meeting.dir,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_bundled_relay_refuses_another_space_or_account() {
+        let dir = tempfile_dir("identity");
+        let config = new_config("acme", None).unwrap();
+        let config = Config {
+            data_dir: Some(dir.clone()),
+            ..config
+        };
+        assert!(
+            check_same_identity(&config, "ACME", "u1").is_ok(),
+            "no session saved yet"
+        );
+        assert!(check_same_identity(&config, "other", "u1").is_err());
+        kumo_core::SessionStore::save(
+            &FileSessionStore::new(config.session_path()),
+            &kumo_core::AuthSession {
+                uid: "u1".into(),
+                email: Some("a@b".into()),
+                display_name: None,
+                api_key: String::new(),
+                refresh_token: String::new(),
+                id_token: None,
+                expires_at_ms: 0,
+            },
+        )
+        .unwrap();
+        assert!(check_same_identity(&config, "acme", "u1").is_ok());
+        assert!(check_same_identity(&config, "acme", "u2").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn tempfile_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("kumo-relay-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
     use super::*;
     use kumo_core::chat::model::ChannelCategory;
     use kumo_core::chat::transport::ChatCall;

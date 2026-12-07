@@ -1,0 +1,6 @@
+This crate is a Rust port of mediasoup-client 3.21.0 (https://github.com/versatica/mediasoup-client):
+its capability matching (ortc), device, send and receive transports with the Chrome111 handler,
+remote SDP and SDP utilities, and H.264 profile-level-id handling, line by line.
+
+mediasoup-client is Copyright © 2015, Iñaki Baz Castillo <ibc@aliax.net>, under the ISC License;
+its text is in LICENSE-mediasoup-client. The port itself is under the MIT License.

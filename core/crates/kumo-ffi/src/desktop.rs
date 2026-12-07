@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use kumo_core::desktop as core;
-use kumo_core::http::HttpClient;
 use kumo_core::ws;
 
 use crate::notifications::{MyStatus, NotificationKinds, NotificationProfile};
@@ -456,7 +455,7 @@ struct Paired {
 
 struct Inner {
     runtime: tokio::runtime::Handle,
-    http: HttpClient,
+    http: reqwest::Client,
     storage: Arc<dyn RelayStorage>,
     listener: Arc<dyn AppListener>,
     pairing: Mutex<Paired>,
@@ -471,7 +470,7 @@ pub struct RelayClient {
 
 pub struct RelayClientDeps {
     pub runtime: tokio::runtime::Handle,
-    pub http: HttpClient,
+    pub http: reqwest::Client,
     pub storage: Arc<dyn RelayStorage>,
     pub listener: Arc<dyn AppListener>,
 }

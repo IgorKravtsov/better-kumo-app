@@ -1,11 +1,9 @@
-use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-
 use crate::error::{CoreError, Result};
+use crate::platform::{WebSocket, WsMessage};
 use crate::ws::{CLOSE_CODE_BANNED, ClientOp, ConnectParams, ServerOp};
+
+/// The normal closure code (RFC 6455).
+const CLOSE_NORMAL: u16 = 1000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpaceEvent {
@@ -15,58 +13,55 @@ pub enum SpaceEvent {
 }
 
 pub struct SpaceConnection {
-    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    socket: WebSocket,
+    tap: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl SpaceConnection {
     pub async fn connect(params: &ConnectParams) -> Result<Self> {
         let url = params.url().map_err(|e| CoreError::Socket(e.to_string()))?;
-        let (socket, _) = tokio_tungstenite::connect_async(url.as_str()).await?;
-        Ok(Self { socket })
+        let socket = WebSocket::connect(url.as_str()).await?;
+        Ok(Self { socket, tap: None })
+    }
+
+    /// Every incoming text frame is also sent here, as received (for Better Kumo's Desktop
+    /// bridge, which reads the raw Office frames).
+    pub fn tap(&mut self, tap: Option<tokio::sync::mpsc::UnboundedSender<String>>) {
+        self.tap = tap;
     }
 
     pub async fn send(&mut self, op: &ClientOp) -> Result<()> {
-        self.socket.send(Message::text(op.to_frame())).await?;
+        self.socket.send_text(op.to_frame()).await?;
         Ok(())
     }
 
     pub async fn next_event(&mut self) -> Option<SpaceEvent> {
-        loop {
-            let msg = match self.socket.next().await? {
-                Ok(m) => m,
-                Err(_) => {
-                    return Some(SpaceEvent::Closed {
-                        code: None,
-                        banned: false,
-                    });
+        let Ok(msg) = self.socket.next().await? else {
+            return Some(SpaceEvent::Closed {
+                code: None,
+                banned: false,
+            });
+        };
+        Some(match msg {
+            WsMessage::Text(text) => {
+                if let Some(tap) = &self.tap
+                    && tap.send(text.clone()).is_err()
+                {
+                    self.tap = None;
                 }
-            };
-            match msg {
-                Message::Text(text) => {
-                    return Some(match ServerOp::parse(text.as_str()) {
-                        Ok(op) => SpaceEvent::Op(op),
-                        Err(e) => SpaceEvent::Malformed(e.to_string()),
-                    });
+                match ServerOp::parse(&text) {
+                    Ok(op) => SpaceEvent::Op(op),
+                    Err(e) => SpaceEvent::Malformed(e.to_string()),
                 }
-                Message::Close(frame) => {
-                    let code = frame.map(|f| u16::from(f.code));
-                    return Some(SpaceEvent::Closed {
-                        code,
-                        banned: code == Some(CLOSE_CODE_BANNED),
-                    });
-                }
-                Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_) => {}
             }
-        }
+            WsMessage::Close(code) => SpaceEvent::Closed {
+                code,
+                banned: code == Some(CLOSE_CODE_BANNED),
+            },
+        })
     }
 
     pub async fn close(mut self) {
-        let _ = self
-            .socket
-            .close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
-                code: CloseCode::Normal,
-                reason: "".into(),
-            }))
-            .await;
+        self.socket.close(Some(CLOSE_NORMAL)).await;
     }
 }

@@ -1,58 +1,32 @@
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, anyhow};
 use futures_util::future::BoxFuture;
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::Message;
+use tokio::sync::mpsc;
 
 use super::dev_tools::{DevTools, PageEvent, PageEvents};
 
 const FIND_SOCKET: &str = "function(){const w=this.filter(w=>w&&w.url&&w.url.startsWith('wss://ws.kumospace.com')&&w.readyState===1).pop();if(!w)return false;window.__kumo.ws=w;return true}";
 
-type Pending = (Value, oneshot::Sender<Value>);
-
-struct Session {
-    commands: mpsc::UnboundedSender<Pending>,
-    seq: AtomicU64,
-    pump: tokio::task::JoinHandle<()>,
+/// The relay's words for what went wrong.
+fn desktop_error(e: cdp_client::Error) -> anyhow::Error {
+    match e {
+        cdp_client::Error::Disconnected => anyhow!("desktop disconnected"),
+        cdp_client::Error::Timeout => anyhow!("desktop did not answer"),
+        e => e.into(),
+    }
 }
+
+struct Session(cdp_client::Session);
 
 impl Session {
     async fn call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
-        let id = self.seq.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = oneshot::channel();
-        self.commands
-            .send((json!({ "id": id, "method": method, "params": params }), tx))
-            .map_err(|_| anyhow!("desktop disconnected"))?;
-        let reply = tokio::time::timeout(Duration::from_secs(10), rx)
-            .await
-            .context("desktop did not answer")?
-            .map_err(|_| anyhow!("desktop disconnected"))?;
-        if let Some(err) = reply.get("error") {
-            bail!("cdp error: {err}");
-        }
-        Ok(reply["result"].clone())
+        self.0.call(method, params).await.map_err(desktop_error)
     }
 
     async fn eval(&self, expression: &str) -> anyhow::Result<Value> {
-        let result = self
-            .call(
-                "Runtime.evaluate",
-                json!({ "expression": expression, "returnByValue": true, "awaitPromise": true }),
-            )
-            .await?;
-        if let Some(ex) = result.get("exceptionDetails") {
-            bail!(
-                "page error: {}",
-                ex["exception"]["description"].as_str().unwrap_or("unknown")
-            );
-        }
-        Ok(result["result"]["value"].clone())
+        self.0.evaluate(expression).await.map_err(desktop_error)
     }
 
     async fn find_socket(&self) -> anyhow::Result<bool> {
@@ -113,58 +87,35 @@ impl Cdp {
     async fn connect(&self) -> anyhow::Result<PageEvents> {
         self.detach();
         let ws_url = kumo_devtools::find_desktop_app_page_in(&self.url, Some(&self.space)).await?;
-        let (socket, _) = tokio_tungstenite::connect_async(ws_url.as_str()).await?;
-        let (mut sink, mut stream) = socket.split();
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Pending>();
+        let (session, mut cdp_events) = cdp_client::Session::connect(ws_url.as_str()).await?;
         let (event_tx, event_rx) = mpsc::unbounded_channel::<PageEvent>();
-        let pump = tokio::spawn(async move {
-            let mut pending: HashMap<u64, oneshot::Sender<Value>> = HashMap::new();
+        tokio::spawn(async move {
             let mut cleared = false;
-            loop {
-                tokio::select! {
-                    cmd = cmd_rx.recv() => {
-                        let Some((msg, tx)) = cmd else { break };
-                        if let Some(id) = msg["id"].as_u64() { pending.insert(id, tx); }
-                        if sink.send(Message::text(msg.to_string())).await.is_err() { break; }
+            while let Some(e) = cdp_events.recv().await {
+                let event = match e.method.as_str() {
+                    "Network.webSocketFrameReceived" => e.params["response"]["payloadData"]
+                        .as_str()
+                        .map(|p| PageEvent::OfficeFrame(p.to_string())),
+                    "Runtime.executionContextsCleared" => {
+                        cleared = true;
+                        None
                     }
-                    incoming = stream.next() => {
-                        let Some(Ok(Message::Text(text))) = incoming else {
-                            if matches!(incoming, Some(Ok(_))) { continue; }
-                            break;
-                        };
-                        let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-                        if let Some(id) = v["id"].as_u64() {
-                            if let Some(tx) = pending.remove(&id) { let _ = tx.send(v); }
-                            continue;
-                        }
-                        let event = match v["method"].as_str() {
-                            Some("Network.webSocketFrameReceived") => v["params"]["response"]["payloadData"]
-                                .as_str()
-                                .map(|p| PageEvent::OfficeFrame(p.to_string())),
-                            Some("Runtime.executionContextsCleared") => {
-                                cleared = true;
-                                None
-                            }
-                            Some("Runtime.executionContextCreated")
-                                if cleared && v["params"]["context"]["auxData"]["isDefault"] == true =>
-                            {
-                                cleared = false;
-                                Some(PageEvent::Reloaded)
-                            }
-                            _ => None,
-                        };
-                        if let Some(event) = event && event_tx.send(event).is_err() {
-                            break;
-                        }
+                    "Runtime.executionContextCreated"
+                        if cleared && e.params["context"]["auxData"]["isDefault"] == true =>
+                    {
+                        cleared = false;
+                        Some(PageEvent::Reloaded)
                     }
+                    _ => None,
+                };
+                if let Some(event) = event
+                    && event_tx.send(event).is_err()
+                {
+                    break;
                 }
             }
         });
-        let session = Arc::new(Session {
-            commands: cmd_tx,
-            seq: AtomicU64::new(1),
-            pump,
-        });
+        let session = Arc::new(Session(session));
         session.call("Network.enable", json!({})).await?;
         session.call("Runtime.enable", json!({})).await?;
         if let Ok(mut current) = self.session.lock() {
@@ -181,7 +132,7 @@ impl DevTools for Cdp {
 
     fn detach(&self) {
         if let Some(session) = self.session.lock().ok().and_then(|mut s| s.take()) {
-            session.pump.abort();
+            session.0.abort();
         }
     }
 
@@ -191,5 +142,104 @@ impl DevTools for Cdp {
 
     fn bind_office_socket(&self) -> BoxFuture<'_, anyhow::Result<bool>> {
         Box::pin(async move { self.session()?.find_socket().await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::Message;
+
+    use super::*;
+
+    /// The answer of a fake Kumospace page to one command.
+    fn answer(method: &str, params: &Value) -> Value {
+        match method {
+            "Runtime.evaluate" if params["expression"] == "WebSocket.prototype" => {
+                json!({ "result": { "objectId": "proto" } })
+            }
+            "Runtime.evaluate" if params["expression"] == "boom()" => json!({
+                "result": { "type": "object" },
+                "exceptionDetails": { "exception": { "description": "ReferenceError: boom" } },
+            }),
+            "Runtime.evaluate" => json!({ "result": { "value": 42 } }),
+            "Runtime.queryObjects" => json!({ "objects": { "objectId": "sockets" } }),
+            "Runtime.callFunctionOn" => json!({ "result": { "value": true } }),
+            _ => json!({}),
+        }
+    }
+
+    /// DevTools with one Kumospace page in `acme`; once `Runtime.enable` arrives, the page
+    /// shows an Office frame, then reloads.
+    async fn fake_desktop() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut peeked = [0u8; 32];
+                let n = stream.peek(&mut peeked).await.unwrap_or(0);
+                if peeked[..n].starts_with(b"GET /json/list") {
+                    let mut request = [0u8; 4096];
+                    let _ = stream.read(&mut request).await;
+                    let body = json!([{
+                        "type": "page",
+                        "url": "https://www.kumospace.com/acme",
+                        "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/ACME",
+                    }])
+                    .to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    while let Some(Ok(Message::Text(text))) = socket.next().await {
+                        let request: Value = serde_json::from_str(text.as_str()).unwrap();
+                        let method = request["method"].as_str().unwrap_or_default();
+                        let reply = json!({ "id": request["id"], "result": answer(method, &request["params"]) });
+                        let _ = socket.send(Message::text(reply.to_string())).await;
+                        if method == "Runtime.enable" {
+                            for event in [
+                                json!({ "method": "Network.webSocketFrameReceived", "params": { "response": { "payloadData": "42[\"census\"]" } } }),
+                                json!({ "method": "Runtime.executionContextCreated", "params": { "context": { "auxData": { "isDefault": true } } } }),
+                                json!({ "method": "Runtime.executionContextsCleared" }),
+                                json!({ "method": "Runtime.executionContextCreated", "params": { "context": { "auxData": { "isDefault": false } } } }),
+                                json!({ "method": "Runtime.executionContextCreated", "params": { "context": { "auxData": { "isDefault": true } } } }),
+                            ] {
+                                let _ = socket.send(Message::text(event.to_string())).await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn attaches_to_the_space_page_and_reads_its_events() {
+        let cdp = Cdp::new(fake_desktop().await, "acme".into());
+        assert!(cdp.evaluate("1").await.is_err(), "not attached yet");
+        let mut events = cdp.attach().await.unwrap();
+        assert_eq!(
+            events.recv().await,
+            Some(PageEvent::OfficeFrame("42[\"census\"]".into()))
+        );
+        assert_eq!(events.recv().await, Some(PageEvent::Reloaded));
+        assert_eq!(cdp.evaluate("1").await.unwrap(), json!(42));
+        let error = cdp.evaluate("boom()").await.unwrap_err();
+        assert_eq!(error.to_string(), "page error: ReferenceError: boom");
+        assert!(cdp.bind_office_socket().await.unwrap());
+        cdp.detach();
+        let error = cdp.evaluate("1").await.unwrap_err();
+        assert!(error.to_string().contains("not connected"));
     }
 }

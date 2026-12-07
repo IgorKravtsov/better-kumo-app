@@ -1,0 +1,291 @@
+//! The side panels, the status menu, reactions and the Floor chat.
+
+use web_time::Instant;
+
+use iced::Task;
+use kumo_core::ClientOp;
+use kumo_core::space::SessionChat;
+use kumo_core::ws::SessionChatData;
+
+use super::{App, MapMenu, Message, Screen, SessionLine};
+
+impl App {
+    pub(super) fn update_panels(&mut self, message: Message) -> Task<Message> {
+        let backend = self.backend.clone();
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        match message {
+            Message::TogglePeople => {
+                let open = !m.people_panel.value();
+                m.people_panel.go_mut(open, Instant::now());
+            }
+            Message::ToggleSection(section) => {
+                self.settings.sidebar_collapsed.toggle(section);
+                self.settings.save(&backend.data_dir);
+            }
+            Message::ToggleSortMenu => m.sort_menu = !m.sort_menu,
+            Message::SortSidebar(sort) => {
+                m.sort_menu = false;
+                self.settings.sidebar_sort = sort;
+                self.settings.save(&backend.data_dir);
+            }
+            Message::ToggleStatus(anchor) => {
+                let open = !m.status_open() || m.status_anchor != anchor;
+                if open && !m.status_open() {
+                    // The message to edit starts as the one set now.
+                    m.status_message = m
+                        .office
+                        .me()
+                        .map(|p| p.status_message.clone())
+                        .unwrap_or_default();
+                }
+                m.status_anchor = anchor;
+                m.map_menu = None;
+                m.status_menu.go_mut(open, Instant::now());
+                if open {
+                    use iced::widget::operation;
+                    let id = crate::ui::sidebar::STATUS_INPUT;
+                    return operation::focus(id).chain(operation::move_cursor_to_end(id));
+                }
+            }
+            Message::ToggleChat => {
+                let open = !m.chat_panel.value();
+                m.chat_panel.go_mut(open, Instant::now());
+            }
+            Message::CloseConversation => {
+                m.conversation.go_mut(false, Instant::now());
+                m.thread_panel.go_mut(false, Instant::now());
+            }
+            // Cmd+, while it is open: already there (opening again would drop unsaved edits).
+            Message::OpenSettings if m.settings_dialog.value() => {}
+            Message::OpenSettings => {
+                // Nothing under the dialog stays hovered.
+                m.hovered_message = None;
+                m.card_hover.on = None;
+                m.status_menu.go_mut(false, Instant::now());
+                m.settings_dialog.go_mut(true, Instant::now());
+                let name = backend.session().and_then(|s| s.display_name);
+                m.account.open(&m.office, name.as_deref());
+                // Both reads are slow (a process list; the first device list starts the call
+                // engine), so they are made off the UI thread, not in the dialog's first frames.
+                let devices = if self.settings.join_calls && crate::calls::AVAILABLE {
+                    read_audio_devices(backend)
+                } else {
+                    Task::none()
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.relay_pane.tab == crate::relay_pane::Tab::Relay {
+                    return Task::batch([
+                        self.check_better_kumo(),
+                        devices,
+                        self.relay_tab_shown(),
+                    ]);
+                }
+                return Task::batch([self.check_better_kumo(), devices]);
+            }
+            Message::SettingsPage(page) => {
+                m.settings_query.clear();
+                m.settings_page = page;
+                let top = iced::widget::operation::scroll_to(
+                    crate::ui::settings::SETTINGS_SCROLL,
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    use crate::relay_pane::{Msg, Tab};
+                    let tab = if page == crate::settings_page::Page::Advanced {
+                        Tab::Relay
+                    } else {
+                        Tab::Kumo
+                    };
+                    if self.relay_pane.tab != tab {
+                        return Task::batch([top, self.on_relay_pane(Msg::Tab(tab))]);
+                    }
+                }
+                return top;
+            }
+            Message::SettingsQuery(query) => m.settings_query = query,
+            Message::FocusSettingsSearch if !m.settings_dialog.value() => {}
+            Message::FocusSettingsSearch => {
+                return iced::widget::operation::focus(crate::ui::settings::SETTINGS_SEARCH);
+            }
+            Message::CloseSettings => {
+                m.settings_query.clear();
+                m.settings_dialog.go_mut(false, Instant::now());
+                #[cfg(not(target_arch = "wasm32"))]
+                self.relay_pane.closed();
+                // Closing the dialog drops an unsaved theme and puts the chosen one back.
+                if self.theme_editor.take().is_some() {
+                    crate::theme::set_tokens(crate::themes::resolve(
+                        &self.settings.theme,
+                        &self.settings.custom_themes,
+                        self.system_dark,
+                    ));
+                    m.redraw_map();
+                }
+            }
+            Message::ToggleMapMenu(menu) => {
+                m.map_menu = if m.map_menu == Some(menu) {
+                    None
+                } else {
+                    Some(menu)
+                };
+                if m.map_menu == Some(MapMenu::Reactions) {
+                    m.emote_query.clear();
+                }
+            }
+            Message::StatusNote(s) => {
+                m.status_message = s;
+                return typed(m, &backend);
+            }
+            Message::SetStatus(availability) => {
+                // A pause timer still running must not save over this.
+                m.status_edits += 1;
+                backend.send(ClientOp::SetUserStatus(crate::status_note::user_change(
+                    availability,
+                    &m.status_message,
+                )));
+                m.status_menu.go_mut(false, Instant::now());
+            }
+            Message::StatusMenuSave => {
+                let current = m.office.me().map(|p| p.availability.clone());
+                let availability =
+                    crate::status_note::availability(current.as_deref().unwrap_or(""));
+                return self.update_main(Message::SetStatus(availability));
+            }
+            Message::QuickStatus { availability, note } => {
+                let current = m
+                    .office
+                    .me()
+                    .map(|p| p.status_message.clone())
+                    .unwrap_or_default();
+                let (change, open) = crate::status_note::shortcut(availability, &current);
+                backend.send(ClientOp::SetUserStatus(change));
+                if note {
+                    m.status_menu.go_mut(false, Instant::now());
+                    m.status_note = Some(open);
+                    return iced::widget::operation::focus(crate::status_note::INPUT);
+                }
+            }
+            Message::StatusNoteInput(s) => {
+                if let Some(n) = m.status_note.as_mut() {
+                    n.draft = s;
+                    return typed(m, &backend);
+                }
+            }
+            Message::StatusNoteSave => {
+                m.status_edits += 1;
+                if let Some(n) = m.status_note.take() {
+                    backend.send(ClientOp::SetUserStatus(n.change()));
+                }
+            }
+            Message::StatusNoteClose => {
+                m.status_edits += 1;
+                m.status_note = None;
+            }
+            Message::StatusTyped(n) if n == m.status_edits => {
+                let me = m.office.me();
+                let change = match &m.status_note {
+                    Some(note) => note.change(),
+                    None => crate::status_note::user_change(
+                        crate::status_note::availability(
+                            me.map_or("", |p| p.availability.as_str()),
+                        ),
+                        &m.status_message,
+                    ),
+                };
+                if me.is_some_and(|p| p.status_message.trim() != change.message) {
+                    backend.send(ClientOp::SetUserStatus(change));
+                }
+            }
+            Message::Emote(emoji) => backend.send(ClientOp::Emote { emoji }),
+            Message::EmoteQuery(q) => m.emote_query = q,
+            Message::EmoteGroup(i) => {
+                m.emote_group = i;
+                m.emote_query.clear();
+            }
+            Message::CloseMenus => m.close_menus(Instant::now()),
+            Message::Side(side) => m.side = side,
+            Message::SessionDraft(s) => m.session_draft = s,
+            Message::SessionPublic(public) => m.session_public = public,
+            Message::SessionSend => {
+                let text = m.session_draft.trim().to_string();
+                if text.is_empty() {
+                    return Task::none();
+                }
+                let map = &m.office.map;
+                let mut participants: Vec<String> = map
+                    .in_earshot()
+                    .iter()
+                    .map(|a| crate::bridge::uid_of(&m.office, a))
+                    .filter(|u| !u.is_empty())
+                    .collect();
+                participants.sort();
+                participants.dedup();
+                let (range, zone_id, chat) = if m.session_public {
+                    ("space", None, SessionChat::Public)
+                } else {
+                    (
+                        "nearby",
+                        map.me().and_then(|me| me.zone_id.clone()),
+                        SessionChat::Nearby,
+                    )
+                };
+                backend.send(ClientOp::Chat(SessionChatData {
+                    message: text.clone(),
+                    range: range.into(),
+                    participant_ids: if m.session_public {
+                        Vec::new()
+                    } else {
+                        participants
+                    },
+                    zone_id,
+                }));
+                m.session.push(SessionLine {
+                    chat,
+                    sender: "You".into(),
+                    text,
+                    at: kumo_core::platform::now_ms() as i64,
+                    mine: true,
+                });
+                m.session_draft.clear();
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_audio_devices(backend: std::sync::Arc<crate::backend::Backend>) -> Task<Message> {
+    Task::perform(
+        crate::os::blocking(move || backend.calls.devices(&backend)),
+        |devices| {
+            let (mics, speakers) = devices.unwrap_or_default();
+            Message::AudioDevices(mics, speakers)
+        },
+    )
+}
+
+/// The browser has no device list to read.
+#[cfg(target_arch = "wasm32")]
+fn read_audio_devices(_: std::sync::Arc<crate::backend::Backend>) -> Task<Message> {
+    Task::none()
+}
+
+/// How long typing in a status message pauses before the message is saved.
+const STATUS_PAUSE: std::time::Duration = std::time::Duration::from_millis(800);
+
+/// Counts an edit to a status message and saves it once typing pauses, without Enter.
+fn typed(m: &mut super::Main, backend: &crate::backend::Backend) -> Task<Message> {
+    m.status_edits += 1;
+    let n = m.status_edits;
+    Task::perform(
+        backend.run(async {
+            kumo_core::platform::time::sleep(STATUS_PAUSE).await;
+            Ok(())
+        }),
+        move |_: Result<(), String>| Message::StatusTyped(n),
+    )
+}

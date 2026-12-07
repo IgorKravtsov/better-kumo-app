@@ -1,0 +1,354 @@
+//! Small building blocks in T3 Code's metrics: 13 px text, 8 px radius, hairlines, ghost icon
+//! buttons, count pills.
+
+use iced::widget::{Space, button, container, image, row, stack, text, tooltip};
+use iced::{Alignment, Border, Color, Element, Length, alignment};
+
+use crate::icons::{Icon, icon};
+use crate::images::Images;
+use crate::theme;
+use crate::ui::map::initials;
+
+/// A round photo, or initials on a colour when there is none (yet).
+pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -> Element<'a, M> {
+    // Small ones from the list size; larger, or until it loads, the map's.
+    let tiers = if size <= 48.0 {
+        [
+            crate::ui::map::LIST_AVATAR_TEXTURE,
+            crate::ui::map::AVATAR_TEXTURE,
+        ]
+    } else {
+        [
+            crate::ui::map::AVATAR_TEXTURE,
+            crate::ui::map::LIST_AVATAR_TEXTURE,
+        ]
+    };
+    match tiers.into_iter().find_map(|t| images.avatar(url, t)) {
+        Some((img, corner)) => {
+            let look = crate::look::get();
+            let picture = image(img.handle.clone())
+                .width(size)
+                .height(size)
+                .opacity(theme::fade());
+            // Masked with a smaller corner while the look's corner changes: clipped to it.
+            if corner < look.corner_pct() {
+                picture.border_radius(size * look.corner).into()
+            } else {
+                picture.into()
+            }
+        }
+        None => {
+            let bg = theme::alpha(theme::initials_bg(name), theme::fade());
+            container(
+                text(initials(name))
+                    .size((size * 0.38).round())
+                    .font(theme::SEMIBOLD)
+                    .color(theme::alpha(Color::WHITE, theme::fade())),
+            )
+            .width(size)
+            .height(size)
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Center)
+            .style(move |_| container::Style {
+                background: Some(bg.into()),
+                border: Border {
+                    radius: (size * crate::look::get().corner).into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            })
+            .into()
+        }
+    }
+}
+
+/// A coloured dot.
+pub fn dot<'a, M: 'a>(color: Color, size: f32, ring: Color) -> Element<'a, M> {
+    container(Space::new().width(size).height(size))
+        .style(move |_| container::Style {
+            background: Some(color.into()),
+            border: Border {
+                radius: (size / 2.0 + 2.0).into(),
+                width: if ring.a > 0.0 { 2.0 } else { 0.0 },
+                color: ring,
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// An avatar with an availability dot in its corner, ringed in `surface`.
+pub fn avatar_with_status<'a, M: 'a>(
+    images: &'a Images,
+    url: &str,
+    name: &str,
+    availability: &str,
+    size: f32,
+    surface: Color,
+) -> Element<'a, M> {
+    let d = (size * 0.34).clamp(7.0, 11.0);
+    stack![
+        avatar(images, url, name, size),
+        container(dot(theme::availability(availability), d, surface))
+            .width(Length::Fixed(size + 2.0))
+            .height(Length::Fixed(size + 2.0))
+            .align_x(alignment::Horizontal::Right)
+            .align_y(alignment::Vertical::Bottom)
+    ]
+    .into()
+}
+
+/// A count pill: neutral, or blue when it counts mentions.
+pub fn badge<'a, M: 'a>(count: u64, strong: bool) -> Element<'a, M> {
+    let label = if count > 99 {
+        "99+".to_string()
+    } else {
+        count.to_string()
+    };
+    let (bg, fg) = if strong {
+        (theme::t().primary, theme::t().on_primary)
+    } else {
+        (theme::tint(0.1), theme::t().foreground)
+    };
+    container(text(label).size(theme::TEXT_XS).font(theme::MEDIUM))
+        .padding([1, 6])
+        .style(theme::pill(bg, fg))
+        .into()
+}
+
+pub fn label<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(theme::TEXT)
+}
+
+pub fn muted<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(theme::TEXT_SM).color(theme::t().muted)
+}
+
+pub fn subtle<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(theme::TEXT_XS).color(theme::t().subtle)
+}
+
+pub fn title<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(s).size(theme::TITLE).font(theme::SEMIBOLD)
+}
+
+pub fn heading<'a>(s: impl text::IntoFragment<'a>, size: f32) -> text::Text<'a> {
+    text(s).size(size).font(theme::SEMIBOLD)
+}
+
+/// A 1 px horizontal rule in the border colour.
+pub fn hline<'a, M: 'a>() -> Element<'a, M> {
+    container(Space::new().width(Length::Fill).height(1))
+        .style(theme::hairline)
+        .into()
+}
+
+/// A 1 px vertical rule in the border colour.
+pub fn vline<'a, M: 'a>() -> Element<'a, M> {
+    container(Space::new().width(1).height(Length::Fill))
+        .style(theme::hairline)
+        .into()
+}
+
+/// A tooltip in a popover bubble.
+pub fn tip<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    hint: &'a str,
+    position: tooltip::Position,
+) -> Element<'a, M> {
+    tooltip(
+        content,
+        container(text(hint).size(theme::TEXT_SM))
+            .padding([5, 9])
+            .style(theme::popover(1.0)),
+        position,
+    )
+    .gap(6)
+    .into()
+}
+
+/// T3 Code's `icon-sm` ghost button: 28 px square, muted icon, accent on hover.
+pub fn icon_button<'a, M: Clone + 'a>(
+    glyph: Icon,
+    on_press: Option<M>,
+    hint: &'a str,
+) -> Element<'a, M> {
+    let color = if on_press.is_some() {
+        theme::t().muted
+    } else {
+        theme::t().subtle
+    };
+    tip(
+        button(
+            container(icon(glyph, 16.0, color))
+                .center_x(28)
+                .center_y(28),
+        )
+        .padding(0)
+        .style(theme::ghost)
+        .on_press_maybe(on_press),
+        hint,
+        tooltip::Position::Bottom,
+    )
+}
+
+/// A button with a leading icon and a label.
+pub fn icon_label<'a, M: 'a>(glyph: Icon, label: &'a str, color: Color) -> Element<'a, M> {
+    row![icon(glyph, 15.0, color), text(label).size(theme::TEXT)]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// Local time of a millisecond timestamp, `HH:MM`.
+pub fn clock(ms: i64) -> String {
+    local(ms)
+        .map(|z| z.strftime("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+/// "Today", "Yesterday" or a date, for day separators.
+pub fn day(ms: i64) -> String {
+    let Some(z) = local(ms) else {
+        return String::new();
+    };
+    let today = jiff::Zoned::now().date();
+    let d = z.date();
+    if d == today {
+        "Today".into()
+    } else if today.yesterday().ok() == Some(d) {
+        "Yesterday".into()
+    } else if d.year() == today.year() {
+        z.strftime("%A, %B %-d").to_string()
+    } else {
+        z.strftime("%B %-d, %Y").to_string()
+    }
+}
+
+pub fn same_day(a: i64, b: i64) -> bool {
+    matches!((local(a), local(b)), (Some(x), Some(y)) if x.date() == y.date())
+}
+
+fn local(ms: i64) -> Option<jiff::Zoned> {
+    Some(
+        jiff::Timestamp::from_millisecond(ms)
+            .ok()?
+            .to_zoned(jiff::tz::TimeZone::system()),
+    )
+}
+
+/// iced lacks modified deletions, and stretching a selection would delete extra text.
+pub fn editor_keys<M>(
+    key: iced::widget::text_editor::KeyPress,
+    selected: bool,
+) -> Option<iced::widget::text_editor::Binding<M>> {
+    use iced::keyboard::{Key, key::Named};
+    use iced::widget::text_editor::{Binding, Motion, Status};
+    if !matches!(key.status, Status::Focused { .. }) {
+        return iced::widget::text_editor::Binding::from_key_press(key);
+    }
+    let m = key.modifiers;
+    let line = cfg!(target_os = "macos") && m.logo();
+    let word = if cfg!(target_os = "macos") {
+        m.alt()
+    } else {
+        m.control()
+    };
+    if selected {
+        return Binding::from_key_press(key);
+    }
+    let deletion = match key.key.as_ref() {
+        Key::Named(Named::Backspace) if line => Some((Motion::Home, Binding::Backspace)),
+        Key::Named(Named::Backspace) if word => Some((Motion::WordLeft, Binding::Backspace)),
+        Key::Named(Named::Delete) if line => Some((Motion::End, Binding::Delete)),
+        Key::Named(Named::Delete) if word => Some((Motion::WordRight, Binding::Delete)),
+        _ => None,
+    };
+    match deletion {
+        Some((motion, delete)) => Some(Binding::Sequence(vec![Binding::Select(motion), delete])),
+        None => Binding::from_key_press(key),
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    use iced::keyboard::{Key, Modifiers, key::Named, key::Physical};
+    use iced::widget::text_editor::{Action, Binding, Content, Edit, KeyPress, Status};
+
+    fn press(key: Named, modifiers: Modifiers, selected: bool) -> Option<Binding<()>> {
+        super::editor_keys(
+            KeyPress {
+                key: Key::Named(key),
+                modified_key: Key::Named(key),
+                physical_key: Physical::Unidentified(iced::keyboard::key::NativeCode::Unidentified),
+                modifiers,
+                text: None,
+                status: Status::Focused { is_hovered: false },
+            },
+            selected,
+        )
+    }
+
+    fn apply(content: &mut Content, binding: Binding<()>) {
+        match binding {
+            Binding::Sequence(steps) => steps.into_iter().for_each(|b| apply(content, b)),
+            Binding::Select(motion) => content.perform(Action::Select(motion)),
+            Binding::Backspace => content.perform(Action::Edit(Edit::Backspace)),
+            Binding::Delete => content.perform(Action::Edit(Edit::Delete)),
+            Binding::Move(motion) => content.perform(Action::Move(motion)),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn after(keys: Named, modifiers: Modifiers) -> String {
+        let mut content = Content::with_text("first line\nhello big world");
+        content.perform(Action::Move(iced::widget::text_editor::Motion::DocumentEnd));
+        apply(&mut content, press(keys, modifiers, false).expect("bound"));
+        content.text()
+    }
+
+    #[test]
+    fn option_backspace_deletes_a_word_and_command_backspace_the_line() {
+        let word = if cfg!(target_os = "macos") {
+            Modifiers::ALT
+        } else {
+            Modifiers::CTRL
+        };
+        assert_eq!(after(Named::Backspace, word), "first line\nhello big ");
+        if cfg!(target_os = "macos") {
+            assert_eq!(after(Named::Backspace, Modifiers::LOGO), "first line\n");
+        }
+        assert_eq!(
+            after(Named::Backspace, Modifiers::empty()),
+            "first line\nhello big worl"
+        );
+    }
+
+    #[test]
+    fn a_selection_is_deleted_as_it_is() {
+        use iced::widget::text_editor::Motion;
+        let word = if cfg!(target_os = "macos") {
+            Modifiers::ALT
+        } else {
+            Modifiers::CTRL
+        };
+        for key in [Named::Backspace, Named::Delete] {
+            for (from, to) in [
+                (Motion::WordLeft, Motion::WordRight),
+                (Motion::WordRight, Motion::WordLeft),
+            ] {
+                let mut content = Content::with_text("hello big world");
+                content.perform(Action::Move(Motion::DocumentStart));
+                content.perform(Action::Move(Motion::WordRight));
+                content.perform(Action::Move(Motion::Right));
+                if from == Motion::WordRight {
+                    content.perform(Action::Move(Motion::WordRight));
+                }
+                content.perform(Action::Select(to));
+                assert_eq!(content.selection().as_deref().map(str::trim), Some("big"));
+                apply(&mut content, press(key, word, true).expect("bound"));
+                assert_eq!(content.text(), "hello  world");
+            }
+        }
+    }
+}

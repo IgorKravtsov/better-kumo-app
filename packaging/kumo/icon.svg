@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Kumo's app icon, Better Kumo's logo (apps/ios/…/icon-1024.png) on a rounded square: the source of every
+       icon file next to it (scripts/generate-kumo-icons.sh). -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#5b4bdb"/>
+  <g transform="translate(512 512) scale(0.805) translate(-512 -512)">
+    <circle cx="512" cy="398" r="114" fill="#ffffff"/>
+    <path d="M303 740 A209 187 0 0 1 721 740 Z" fill="#ffffff"/>
+    <circle cx="664" cy="341" r="57" fill="#7ce0a0"/>
+  </g>
+</svg>

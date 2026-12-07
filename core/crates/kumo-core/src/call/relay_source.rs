@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
+use crate::platform::BoxFuture;
 
 use super::ports::RelayCalls;
 use super::types::{CallZone, Credentials, Grant, HandoffFailure, RenewOutcome};

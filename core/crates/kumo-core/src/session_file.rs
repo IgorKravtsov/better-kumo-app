@@ -2,8 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
-use crate::auth::{AuthSession, SessionStore};
-use crate::error::CoreError;
+use firebase_auth_client::{AuthSession, Error, Result, SessionStore};
 
 pub struct FileSessionStore {
     path: PathBuf,
@@ -30,8 +29,8 @@ impl SessionStore for FileSessionStore {
         serde_json::from_str(&text).ok()
     }
 
-    fn save(&self, session: &AuthSession) -> crate::error::Result<()> {
-        let storage = |e: std::io::Error| CoreError::Storage(e.to_string());
+    fn save(&self, session: &AuthSession) -> Result<()> {
+        let storage = |e: std::io::Error| Error::Storage(e.to_string());
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir).map_err(storage)?;
         }
@@ -63,11 +62,47 @@ impl SessionStore for FileSessionStore {
         written.map_err(storage)
     }
 
-    fn clear(&self) -> crate::error::Result<()> {
+    fn clear(&self) -> Result<()> {
         match fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(CoreError::Storage(e.to_string())),
+            Err(e) => Err(Error::Storage(e.to_string())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session file written by an earlier release still signs the user in.
+    #[test]
+    fn loads_a_session_file_saved_by_an_earlier_release() {
+        let dir = std::env::temp_dir().join(format!("session-file-compat-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+        fs::write(
+            &path,
+            r#"{
+  "uid": "u1",
+  "email": "a@b.c",
+  "display_name": "Amy",
+  "api_key": "KEY",
+  "refresh_token": "r1",
+  "id_token": "t1",
+  "expires_at_ms": 1700000000000
+}"#,
+        )
+        .unwrap();
+        let store = FileSessionStore::new(path.clone());
+        let session = store.load().expect("the saved session loads");
+        assert_eq!(session.uid, "u1");
+        assert_eq!(session.display_name.as_deref(), Some("Amy"));
+        assert_eq!(session.refresh_token, "r1");
+        store.save(&session).unwrap();
+        assert_eq!(store.load(), Some(session));
+        store.clear().unwrap();
+        assert_eq!(store.load(), None);
+        let _ = fs::remove_dir_all(dir);
     }
 }
