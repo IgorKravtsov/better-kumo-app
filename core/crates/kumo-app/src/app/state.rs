@@ -232,11 +232,6 @@ pub struct Main {
     pub office: SpaceState,
     pub camera: Camera,
     pub follow_me: bool,
-    /// Where you have stood still, and since when, while the camera looks elsewhere.
-    pub(super) still: Option<(Point, Instant)>,
-    /// Your position when the user last panned or zoomed; no recentring (see `App::tick`) until
-    /// you leave it.
-    pub(super) parked: Option<Point>,
     pub floor_cache: Cache,
     pub overhead_cache: Cache,
     /// The Map window's Floor, drawn again only when the Floor or its pictures change (see
@@ -378,8 +373,6 @@ impl Main {
                 ..Camera::default()
             },
             follow_me: true,
-            still: None,
-            parked: None,
             floor_cache: Cache::new(),
             overhead_cache: Cache::new(),
             overview_floor: Cache::new(),
@@ -533,15 +526,10 @@ impl Main {
         self.overview_overhead.clear();
     }
 
-    /// A pan or zoom by the user: stop following you and park the camera (see `parked`).
+    /// A pan or zoom by the user: stop following you until something asks to again (walking
+    /// with the keys, Center on me, Go to, …); the camera never comes back by itself.
     pub fn free_camera(&mut self) {
         self.follow_me = false;
-        self.still = None;
-        self.parked = self
-            .office
-            .map
-            .me()
-            .map(|me| Point::new(me.x as f32, me.y as f32));
     }
 
     fn floor_size(&self) -> Option<iced::Size> {
@@ -571,12 +559,6 @@ impl Main {
             }
             None => cam,
         }
-    }
-
-    /// Whether the whole Floor is in view, a margin inside it.
-    pub fn floor_fits(&self) -> bool {
-        self.floor_size()
-            .is_some_and(|f| crate::ui::floor_map::fits(self.camera.zoom, self.map_view.get(), f))
     }
 
     pub fn zoomed_at(&self, size: iced::Size, anchor: Point, factor: f32) -> Camera {

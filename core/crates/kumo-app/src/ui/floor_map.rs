@@ -77,7 +77,8 @@ pub fn clamp(cam: Camera, view: Size, floor: Size, centred: bool) -> Camera {
 }
 
 /// Whether the Floor at `zoom` fits in `view` with [`MARGIN`] around it.
-pub fn fits(zoom: f32, view: Size, floor: Size) -> bool {
+#[cfg(test)]
+fn fits(zoom: f32, view: Size, floor: Size) -> bool {
     floor.width * zoom + 2.0 * MARGIN <= view.width
         && floor.height * zoom + 2.0 * MARGIN <= view.height
 }
