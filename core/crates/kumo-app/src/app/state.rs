@@ -598,7 +598,7 @@ impl Main {
         self.saved_edit = None;
     }
 
-    /// Closes every popover (a click outside, or Escape).
+    /// Closes the menus and map popovers (a click outside, or Escape); not the chat's pickers.
     pub fn close_menus(&mut self, now: Instant) {
         self.close_status_menu(now);
         self.map_menu = None;

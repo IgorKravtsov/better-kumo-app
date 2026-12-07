@@ -20,6 +20,17 @@ pub const SEMIBOLD: iced::Font = iced::Font {
     ..FONT
 };
 
+/// The system's colour emoji font: Inter's own plain ❤ and ☺ win over the colour ones even
+/// with U+FE0F. A missing family falls back to the other fonts; the web build loads no system fonts.
+#[cfg(target_os = "macos")]
+pub const EMOJI: iced::Font = iced::Font::with_name("Apple Color Emoji");
+#[cfg(target_os = "windows")]
+pub const EMOJI: iced::Font = iced::Font::with_name("Segoe UI Emoji");
+#[cfg(target_arch = "wasm32")]
+pub const EMOJI: iced::Font = FONT;
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")))]
+pub const EMOJI: iced::Font = iced::Font::with_name("Noto Color Emoji");
+
 pub const FONTS: [&[u8]; 4] = [
     include_bytes!("../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../assets/fonts/Inter-Italic.ttf"),

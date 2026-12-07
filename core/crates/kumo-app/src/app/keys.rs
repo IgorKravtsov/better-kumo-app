@@ -84,6 +84,9 @@ impl App {
                     m.gallery = false;
                     m.close_card();
                     m.close_menus(Instant::now());
+                    m.reaction_picker = None;
+                    m.composer.emoji_open = false;
+                    m.composer.gifs.open = false;
                     return Task::none();
                 }
                 if let Some(d) = direction(&key)
