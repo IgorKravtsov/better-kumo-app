@@ -1,7 +1,7 @@
 //! Alert sounds. Each plays the official app's file (fetched from kumospace.com as its web
 //! client loads it, never shipped with Kumo), Kumo's own synthesized tone, or a file the user
 //! picks; a missing or unreadable file plays the tone. The audio device is opened per sound
-//! and closed after it. One sound at a time: a knock or nudge cuts in, others are skipped.
+//! and closed after it. One sound at a time: a knock, a nudge or a Settings preview cuts in; others are skipped.
 
 use std::f32::consts::TAU;
 #[cfg(not(target_arch = "wasm32"))]
@@ -257,6 +257,135 @@ fn prepared(sound: Sound, choice: &SoundChoice, dir: &Path, volume: f32) -> Deco
     }
 }
 
+/// cpal's `DeviceId`, stable across restarts, and the last name seen, shown while the device is
+/// not connected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputDevice {
+    pub id: String,
+    pub name: String,
+}
+
+/// None: the system default, resolved per sound so headphones put on are followed.
+#[cfg(not(target_arch = "wasm32"))]
+static OUTPUT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+#[cfg(not(target_arch = "wasm32"))]
+static OUTPUT_CHANGES: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_output(device: Option<&OutputDevice>) {
+    if let Ok(mut o) = OUTPUT.lock() {
+        *o = device.map(|d| d.id.clone());
+    }
+    OUTPUT_CHANGES.fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn set_output(_: Option<&OutputDevice>) {}
+
+/// Bumped by [`set_output`]: a sink kept open (ambience) reopens when it changed.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn output_changes() -> u64 {
+    OUTPUT_CHANGES.load(Ordering::SeqCst)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn output_devices() -> Vec<OutputDevice> {
+    use rodio::cpal::traits::HostTrait;
+    let Ok(devices) = rodio::cpal::default_host().output_devices() else {
+        return Vec::new();
+    };
+    let mut found: Vec<OutputDevice> = devices
+        .filter_map(|d| {
+            let description = rodio::DeviceTrait::description(&d).ok()?;
+            (description.driver() != Some("null")).then_some(())?;
+            Some(OutputDevice {
+                id: rodio::DeviceTrait::id(&d).ok()?.to_string(),
+                name: description.name().to_string(),
+            })
+        })
+        .collect();
+    number_alike(&mut found);
+    found
+}
+
+/// Two of the same model would look alike: "Name", "Name (2)", "Name (3)".
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn number_alike(devices: &mut [OutputDevice]) {
+    let names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
+    for (i, d) in devices.iter_mut().enumerate() {
+        let before = names[..i].iter().filter(|n| **n == names[i]).count();
+        if before > 0 {
+            d.name = format!("{} ({})", names[i], before + 1);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn device_name(device: &rodio::cpal::Device) -> Option<String> {
+    use rodio::DeviceTrait;
+    device.description().ok().map(|d| d.name().to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_output() -> Option<rodio::MixerDeviceSink> {
+    use rodio::DeviceTrait;
+    use rodio::cpal::traits::HostTrait;
+    let host = rodio::cpal::default_host();
+    let chosen = OUTPUT
+        .lock()
+        .ok()
+        .and_then(|o| o.clone())
+        .and_then(|id| id.parse::<rodio::cpal::DeviceId>().ok())
+        .and_then(|id| host.device_by_id(&id));
+    chosen
+        .and_then(open_on)
+        .or_else(|| host.default_output_device().and_then(open_on))
+        .or_else(|| {
+            // Not rodio's filter: cpal gives macOS devices no driver, so it matched none.
+            host.output_devices()
+                .ok()?
+                .filter(|d| d.description().is_ok_and(|d| d.driver() != Some("null")))
+                .find_map(open_on)
+        })
+}
+
+/// A fixed buffer is asked for on ALSA only: rodio's 50 ms is beyond some devices' range
+/// (AirPods: 960 frames), and on CoreAudio it would resize the device for the call too.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_on(device: rodio::cpal::Device) -> Option<rodio::MixerDeviceSink> {
+    use rodio::DeviceTrait;
+    use rodio::cpal::{BufferSize, SupportedBufferSize};
+    let opened = device
+        .default_output_config()
+        .map_err(rodio::DeviceSinkError::DefaultSinkConfigError)
+        .and_then(|config| {
+            let buffer = match config.buffer_size() {
+                SupportedBufferSize::Range { min, max }
+                    if cfg!(target_os = "linux") && 0 < *min && min <= max =>
+                {
+                    BufferSize::Fixed((config.sample_rate() / 20).clamp(*min, *max))
+                }
+                _ => BufferSize::Default,
+            };
+            rodio::DeviceSinkBuilder::default()
+                .with_device(device.clone())
+                .with_supported_config(&config)
+                .with_buffer_size(buffer)
+                .open_sink_or_fallback()
+        });
+    match opened {
+        Ok(mut sink) => {
+            sink.log_on_drop(false);
+            Some(sink)
+        }
+        Err(e) => {
+            let name = device_name(&device).unwrap_or_default();
+            eprintln!("kumo: sound: cannot play on {name:?}: {e:?}");
+            None
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 static PLAYING: AtomicBool = AtomicBool::new(false);
 /// The newest sound let play; an older one still playing stops.
@@ -292,14 +421,14 @@ impl Drop for Turn {
     }
 }
 
-/// Plays a sound on the default output in the background. `volume` is 0–1; the official app's
+/// Plays a sound in the background on [`open_output`]'s device. `volume` is 0–1; the official app's
 /// is [`DEFAULT_VOLUME`]. `dir` keeps the official sounds.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn play(sound: Sound, choice: &SoundChoice, volume: f32, dir: &Path) {
+pub fn play(sound: Sound, choice: &SoundChoice, volume: f32, dir: &Path, urgent: bool) {
     if volume <= 0.0 {
         return;
     }
-    let Some(turn) = Turn::take(matches!(sound, Sound::Knock | Sound::Nudge)) else {
+    let Some(turn) = Turn::take(urgent || matches!(sound, Sound::Knock | Sound::Nudge)) else {
         return;
     };
     let (choice, dir) = (choice.clone(), dir.to_path_buf());
@@ -311,9 +440,8 @@ pub fn play(sound: Sound, choice: &SoundChoice, volume: f32, dir: &Path) {
             let length = Duration::from_secs_f32(frames as f32 / d.rate.max(1) as f32);
             if let (Some(channels), Some(rate)) = (NonZero::new(d.channels), NonZero::new(d.rate))
                 && turn.current()
-                && let Ok(mut sink) = rodio::DeviceSinkBuilder::open_default_sink()
+                && let Some(sink) = open_output()
             {
-                sink.log_on_drop(false);
                 sink.mixer()
                     .add(rodio::buffer::SamplesBuffer::new(channels, rate, d.samples));
                 // Let the device drain before it is closed, unless a newer sound took over.
@@ -329,7 +457,7 @@ pub fn play(sound: Sound, choice: &SoundChoice, volume: f32, dir: &Path) {
 /// Plays a sound in the browser: the official file straight from Kumospace (an `<audio>` needs
 /// no CORS), Kumo's tone through Web Audio. Picked files are a desktop feature.
 #[cfg(target_arch = "wasm32")]
-pub fn play(sound: Sound, choice: &SoundChoice, volume: f32, _dir: &Path) {
+pub fn play(sound: Sound, choice: &SoundChoice, volume: f32, _dir: &Path, _urgent: bool) {
     if volume <= 0.0 {
         return;
     }
@@ -424,8 +552,7 @@ pub fn play_effect(file: &Path, volume: f32, id: Option<String>) {
                     use rodio::Source;
                     let decoder =
                         rodio::Decoder::try_from(std::fs::File::open(&file).ok()?).ok()?;
-                    let mut sink = rodio::DeviceSinkBuilder::open_default_sink().ok()?;
-                    sink.log_on_drop(false);
+                    let sink = open_output()?;
                     let player = rodio::Player::connect_new(sink.mixer());
                     player.set_volume(volume);
                     player.append(decoder.take_duration(MAX_EFFECT));
@@ -526,6 +653,21 @@ pub fn samples(sound: Sound) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devices_of_one_model_are_numbered() {
+        let mut d: Vec<OutputDevice> = ["A", "B", "A", "A"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| OutputDevice {
+                id: i.to_string(),
+                name: n.to_string(),
+            })
+            .collect();
+        super::number_alike(&mut d);
+        let names: Vec<&str> = d.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "A (2)", "A (3)"]);
+    }
 
     #[test]
     fn tones_are_short_quiet_and_end_in_silence() {

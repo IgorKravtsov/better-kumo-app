@@ -293,6 +293,11 @@ pub enum Message {
     SoundFilePicked(Sound, Result<Option<PathBuf>, String>),
     SoundVolume(u8),
     SoundVolumeSet(u8),
+    SoundDevice(crate::ui::settings::Speakers),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    SoundDevices(Vec<crate::sound::OutputDevice>),
+    /// The speakers list opened: devices plugged in since Settings opened show too.
+    ReadSoundDevices,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SoundsFetched,
     Send,

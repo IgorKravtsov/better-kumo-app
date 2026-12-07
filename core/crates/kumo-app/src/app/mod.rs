@@ -148,6 +148,7 @@ pub struct App {
     pub call: kumo_core::call::CallView,
     /// Microphones and speakers, read when Settings opens with calls on.
     pub audio_devices: (Vec<String>, Vec<String>),
+    pub sound_devices: Vec<crate::sound::OutputDevice>,
     /// Census keys of the people speaking in the call.
     pub speaking: Vec<String>,
     /// Census keys of the people in the call with their microphone off (yours included).
@@ -204,6 +205,7 @@ impl App {
         let data_dir = crate::paths::data_dir();
         let backend = Backend::new(data_dir.clone()).expect("start the network runtime");
         let settings = Settings::load(&data_dir);
+        crate::sound::set_output(settings.sound_device.as_ref());
         let images = Images::new(backend.http.clone(), crate::paths::image_cache_dir());
         let mut app = Self {
             backend,
@@ -230,6 +232,7 @@ impl App {
             start_at_login: crate::bundled::start_at_login(),
             call: Default::default(),
             audio_devices: Default::default(),
+            sound_devices: Vec::new(),
             speaking: Vec::new(),
             mic_off: Vec::new(),
             presenting: Vec::new(),
@@ -620,7 +623,10 @@ impl App {
             | Message::SoundFilePicked(..)
             | Message::SoundsFetched
             | Message::SoundVolume(..)
-            | Message::SoundVolumeSet(..)) => self.on_sound_msg(msg),
+            | Message::SoundVolumeSet(..)
+            | Message::SoundDevice(..)
+            | Message::SoundDevices(..)
+            | Message::ReadSoundDevices) => self.on_sound_msg(msg),
             message => self.update_main(message),
         }
     }

@@ -68,13 +68,14 @@ impl App {
                 m.settings_dialog.go_mut(true, Instant::now());
                 let name = backend.session().and_then(|s| s.display_name);
                 m.account.open(&m.office, name.as_deref());
-                // Both reads are slow (a process list; the first device list starts the call
-                // engine), so they are made off the UI thread, not in the dialog's first frames.
-                let devices = if self.settings.join_calls && crate::calls::AVAILABLE {
+                // These reads are slow (a process list; device lists, the first of which starts
+                // the call engine), so they are made off the UI thread, not in the dialog's first frames.
+                let call_devices = if self.settings.join_calls && crate::calls::AVAILABLE {
                     read_audio_devices(backend)
                 } else {
                     Task::none()
                 };
+                let devices = Task::batch([call_devices, super::sounds::read_sound_devices()]);
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.relay_pane.tab == crate::relay_pane::Tab::Relay {
                     return Task::batch([

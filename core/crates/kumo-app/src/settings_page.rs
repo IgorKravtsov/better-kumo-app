@@ -240,7 +240,7 @@ impl Page {
             Page::Sounds => {
                 "play sounds volume direct messages mentions floor messages nearby public chat \
                  nudge knock door opens door closes enters earshot recording starts sound \
-                 effects ambient sounds music furniture campfire alerts mute"
+                 effects ambient sounds music furniture campfire alerts mute speakers headphones output"
             }
             Page::Calls => {
                 "join calls floor broadcasts mirror videos camera screen share window stop \

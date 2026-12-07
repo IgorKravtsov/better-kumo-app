@@ -78,6 +78,8 @@ pub struct Settings {
     pub sound_choices: std::collections::BTreeMap<String, crate::sound::SoundChoice>,
     /// Alert volume in percent; the official app's is 20.
     pub sound_volume: u8,
+    /// Speakers for alerts and furniture sounds, apart from the call's; none follows the system.
+    pub sound_device: Option<crate::sound::OutputDevice>,
     pub show_names: bool,
     /// Room names over the map. Off by default: the official app has none, and they cover
     /// the name plates at the doors.
@@ -170,6 +172,7 @@ impl Default for Settings {
             ambient_sounds: false,
             sound_choices: Default::default(),
             sound_volume: 20,
+            sound_device: None,
             show_names: true,
             show_rooms: false,
             double_click_to_walk: true,
