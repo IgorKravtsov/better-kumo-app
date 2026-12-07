@@ -21,8 +21,7 @@ impl App {
         let tick = crate::frame_clock::frame(raw);
         let now = tick.at;
         crate::frame_trace::step(tick.dt);
-        self.toasts
-            .retain(|t| t.anim.value() || t.anim.is_animating(now));
+        self.sweep_toasts(now);
         self.cards.sweep(now);
         let Screen::Main(m) = &mut self.screen else {
             return;
@@ -84,13 +83,20 @@ impl App {
         }
     }
 
+    fn sweep_toasts(&mut self, now: Instant) {
+        let alive = |t: &super::Toast| t.anim.value() || t.anim.is_animating(now);
+        self.toasts.retain(alive);
+        self.floor_notices.retain(alive);
+    }
+
     pub(super) fn tick(&mut self) {
         let now = Instant::now();
-        for t in &mut self.toasts {
+        for t in self.toasts.iter_mut().chain(&mut self.floor_notices) {
             if t.anim.value() && now - t.at >= TOAST_TTL {
                 t.anim.go_mut(false, now);
             }
         }
+        self.sweep_toasts(now);
         self.cards.tick(now);
         self.cards.sweep(now);
         if let Screen::Main(m) = &mut self.screen {

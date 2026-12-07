@@ -950,7 +950,7 @@ pub fn messages(url: &str) -> Vec<MessageRow> {
 
 /// Messages that arrive a moment after the demo opens (`KUMO_DEMO_SHOW=cards`), for the
 /// message cards: a mention in a channel from someone on the Floor, a GIF in a direct message,
-/// a line in Public Chat and a longer direct message.
+/// a line in Public Chat, someone joining the Floor and a longer direct message.
 pub fn incoming() -> Vec<crate::backend::Event> {
     use crate::backend::Event;
     use kumo_core::chat::{ChatEvent, IncomingMessage};
@@ -997,6 +997,9 @@ pub fn incoming() -> Vec<crate::backend::Event> {
             sender_id: "cleo".into(),
             sender_name: Some("Cleo Park".into()),
             text: "Pizza in the Lounge in 10 minutes 🍕".into(),
+        }),
+        Event::Space(SpaceUpdate::FloorEntry {
+            message: "Finn Hale joined the Floor".into(),
         }),
         chat(
             "demo-sam",

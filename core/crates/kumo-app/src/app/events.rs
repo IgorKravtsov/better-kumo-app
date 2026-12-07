@@ -135,6 +135,7 @@ impl App {
                     m.floor_since = Instant::now();
                     m.walk_target = None;
                     m.follow_me = true;
+                    self.floor_notices.clear();
                 }
                 if let Some(pending) = &m.pending_join
                     && m.office.map.current_floor_id() == Some(pending.floor.as_str())
@@ -379,7 +380,20 @@ impl App {
                 let few = matches!(&self.screen, Screen::Main(m) if m.office.map.avatars_here().count() < 30);
                 self.chime(Sound::Enter, self.settings.sound_enter && few);
                 if self.settings.notify_floor_entries {
-                    self.notify(message, String::new(), true);
+                    if !self.focused && !self.backend.is_demo() {
+                        crate::notify::show(&message, "");
+                    }
+                    // A presentation over the window, a Floor still loading or Settings hides the dock.
+                    let dock_shown = matches!(&self.screen, Screen::Main(m)
+                        if m.floor_ready
+                            && m.office.map.current_floor().is_some()
+                            && !(m.present.viewing.is_some() && m.present.place.fills())
+                            && !m.settings_dialog.value());
+                    if dock_shown {
+                        self.floor_notice(message);
+                    } else if self.focused {
+                        self.toast(message, "");
+                    }
                 }
             }
             SpaceUpdate::Broadcast {

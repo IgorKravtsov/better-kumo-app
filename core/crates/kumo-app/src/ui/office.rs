@@ -85,6 +85,11 @@ fn dock_height(compact: bool) -> f32 {
     if compact { 46.0 } else { 62.0 }
 }
 
+/// The bottom margin of what sits just above the dock (its 14 margin, then 8 apart).
+fn above_dock_bottom(compact: bool) -> f32 {
+    14.0 + dock_height(compact) + 8.0
+}
+
 /// How many of Present, Record, Gallery and Pop-out fit in the dock beside the Chat button;
 /// the first six items always show. Below the compact width each item is 40 wide.
 fn dock_extras(compact: bool, width: f32) -> usize {
@@ -961,13 +966,16 @@ fn map_view<'a>(
             .into(),
         chat_button(m),
     ];
+    if let Some(notices) = floor_notices(app, compact) {
+        layers.push(notices);
+    }
     if !gallery_on && let Some(card) = map_person_card(app, m, view_size) {
         layers.push(card);
     }
     if app.settings.show_minimap && !gallery_on {
         // Beside the view controls, as the official app's window is, and clear of the dock.
         let (top, right) = (12.0, 60.0);
-        let bottom = 14.0 + dock_height(compact) + 8.0;
+        let bottom = above_dock_bottom(compact);
         let room = iced::Size::new(
             view_size.width - right - 12.0,
             view_size.height - top - bottom,
@@ -1107,6 +1115,48 @@ fn map_view<'a>(
         layers.push(above_dock(menu.into()));
     }
     stack(layers).into()
+}
+
+/// Floor-entry notices, centred just above the call dock. Not buttons: they sit over the
+/// walkable Floor and leave by themselves.
+fn floor_notices(app: &App, compact: bool) -> Option<Element<'_, Message>> {
+    if app.floor_notices.is_empty() {
+        return None;
+    }
+    let now = crate::frame_clock::now();
+    let list = column(app.floor_notices.iter().map(|n| {
+        let p = anim::progress(&n.anim, now);
+        container(
+            row![
+                icon(Icon::Users, 14.0, theme::alpha(t().muted, p)),
+                text(&n.title)
+                    .size(theme::TEXT)
+                    .font(theme::MEDIUM)
+                    .color(theme::alpha(t().foreground, p)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([7, 14])
+        .style(theme::popover(p))
+        .into()
+    }))
+    .spacing(6)
+    .align_x(Alignment::Center);
+    Some(
+        container(list)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                left: CHAT_BUTTON_EDGE,
+                right: if compact { 14.0 } else { CHAT_BUTTON_EDGE },
+                top: 14.0,
+                bottom: above_dock_bottom(compact),
+            })
+            .align_x(alignment::Horizontal::Center)
+            .align_y(alignment::Vertical::Bottom)
+            .into(),
+    )
 }
 
 /// Bottom left: the official app's Chat button, here showing and hiding the chat column.
