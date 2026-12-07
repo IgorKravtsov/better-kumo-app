@@ -49,6 +49,7 @@ jobs:
         run: packaging/windows/smoke-test.ps1 -Setup (Get-Item dist/Better-Kumo-Windows-x64-*-Setup.exe).FullName
 
   kumo-app:
+    name: Better Kumo Desktop (${{ matrix.os }})
     # The native client is cross-platform; the core job above builds it on macOS only.
     strategy:
       fail-fast: false
