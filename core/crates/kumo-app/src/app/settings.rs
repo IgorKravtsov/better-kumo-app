@@ -204,6 +204,7 @@ impl App {
                     SettingKey::AmbientSounds => &mut s.ambient_sounds,
                     SettingKey::Broadcasts => &mut s.watch_broadcasts,
                     SettingKey::StopShareWithView => &mut s.stop_share_with_view,
+                    SettingKey::SharpenScreens => &mut s.sharpen_screens,
                     SettingKey::MirrorVideos => &mut s.mirror_videos,
                 };
                 *flag = !*flag;

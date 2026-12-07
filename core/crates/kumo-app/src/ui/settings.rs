@@ -1690,6 +1690,13 @@ fn calls_section(app: &App) -> Element<'_, Message> {
             s.stop_share_with_view,
             SettingKey::StopShareWithView,
         ),
+        switch(
+            "Sharpen shared screens",
+            "A shared screen arrives softened by its video codec. Sharpening brings back \
+             the edges of its text and lines.",
+            s.sharpen_screens,
+            SettingKey::SharpenScreens,
+        ),
     ];
     if !mics.is_empty() {
         devices.push(setting_row(

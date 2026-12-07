@@ -39,10 +39,16 @@ impl ScreenFrame {
     }
 }
 
-/// The widget's program: draws `frame`.
+/// The widget's program: draws `frame`, sharpened when `sharpen` (see [`SHARPNESS`]).
 pub struct Screen {
     pub frame: ScreenFrame,
+    pub sharpen: bool,
 }
+
+/// How hard a sharpened screen is sharpened, 0 to 1 (AMD's contrast-adaptive sharpening). The
+/// codec keeps colour at half resolution and smooths fine detail; at 0.6 text gets its edges
+/// back without halos round it.
+pub const SHARPNESS: f32 = 0.6;
 
 impl<Message> shader::Program<Message> for Screen {
     type State = ();
@@ -51,6 +57,7 @@ impl<Message> shader::Program<Message> for Screen {
     fn draw(&self, _: &(), _: mouse::Cursor, _: Rectangle) -> Primitive {
         Primitive {
             frame: self.frame.clone(),
+            sharpen: self.sharpen,
         }
     }
 }
@@ -58,6 +65,7 @@ impl<Message> shader::Program<Message> for Screen {
 #[derive(Debug)]
 pub struct Primitive {
     frame: ScreenFrame,
+    sharpen: bool,
 }
 
 /// Where a picture of `w`×`h` sits in `bounds` (fitted, centred), in logical pixels.
@@ -102,7 +110,14 @@ impl shader::Primitive for Primitive {
             to_x(r.x + r.width),
             to_y(r.y + r.height),
         ];
+        let params = [
+            1.0 / f.width as f32,
+            1.0 / f.height as f32,
+            if self.sharpen { SHARPNESS } else { 0.0 },
+            0.0,
+        ];
         queue.write_buffer(&pipeline.uniform, 0, bytemuck_f32(&rect));
+        queue.write_buffer(&pipeline.uniform, 16, bytemuck_f32(&params));
         pipeline.drawable = true;
     }
 
@@ -204,7 +219,8 @@ impl Pipeline {
 }
 
 const SHADER: &str = r#"
-struct U { rect: vec4<f32> };
+// rect: the picture in clip space; params: one texel (x, y), sharpness 0..1.
+struct U { rect: vec4<f32>, params: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var t: texture_2d<f32>;
 @group(0) @binding(2) var s: sampler;
@@ -225,9 +241,28 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
     return out;
 }
 
+// Contrast-adaptive sharpening (after AMD FidelityFX CAS): a cross of texels one apart, weighed
+// less where they already span a wide range, so strong edges do not ring and flat areas keep
+// their noise down.
 @fragment
 fn fs(input: Out) -> @location(0) vec4<f32> {
-    return textureSample(t, s, input.uv);
+    let e = textureSample(t, s, input.uv);
+    let k = u.params.z;
+    let dx = vec2<f32>(u.params.x, 0.0);
+    let dy = vec2<f32>(0.0, u.params.y);
+    let b = textureSample(t, s, input.uv - dy).rgb;
+    let d = textureSample(t, s, input.uv - dx).rgb;
+    let f = textureSample(t, s, input.uv + dx).rgb;
+    let h = textureSample(t, s, input.uv + dy).rgb;
+    if k <= 0.0 {
+        return e;
+    }
+    let mn = min(e.rgb, min(min(b, d), min(f, h)));
+    let mx = max(e.rgb, max(max(b, d), max(f, h)));
+    let amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3<f32>(1e-5)), vec3<f32>(0.0), vec3<f32>(1.0)));
+    let w = -amp / mix(8.0, 5.0, k);
+    let rgb = (e.rgb + (b + d + f + h) * w) / (1.0 + 4.0 * w);
+    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), e.a);
 }
 "#;
 
@@ -242,7 +277,7 @@ impl shader::Pipeline for Pipeline {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -309,7 +344,7 @@ impl shader::Pipeline for Pipeline {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("kumo shared screen"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

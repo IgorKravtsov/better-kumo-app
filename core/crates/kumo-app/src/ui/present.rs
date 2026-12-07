@@ -91,9 +91,12 @@ pub fn chat_toggle<'a>(chat_open: bool) -> Element<'a, Message> {
 fn screen<'a>(app: &'a App, m: &'a Main, v: &'a crate::present::Viewing) -> Element<'a, Message> {
     match &v.frame {
         Some(f) => iced::widget::stack![
-            iced::widget::shader(crate::ui::screen_texture::Screen { frame: f.clone() })
-                .width(Length::Fill)
-                .height(Length::Fill),
+            iced::widget::shader(crate::ui::screen_texture::Screen {
+                frame: f.clone(),
+                sharpen: app.settings.sharpen_screens,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill),
             Canvas::new(Overlay {
                 size: Size::new(f.width as f32, f.height as f32),
                 pointers: &m.present.pointers,
