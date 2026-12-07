@@ -137,7 +137,7 @@ jobs:
             dist/better-kumo_*.deb
 
   kumo-macos:
-    name: Kumo for macOS
+    name: Better Kumo Desktop for macOS
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -165,7 +165,7 @@ jobs:
           path: dist/Better-Kumo-Desktop-macOS-*.zip
 
   kumo-windows:
-    name: Kumo for Windows
+    name: Better Kumo Desktop for Windows
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -193,7 +193,7 @@ jobs:
             dist/Better-Kumo-Desktop-Windows-*.zip
 
   kumo-linux:
-    name: Kumo for Linux
+    name: Better Kumo Desktop for Linux
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
