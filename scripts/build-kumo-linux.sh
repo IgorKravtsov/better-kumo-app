@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Kumo for Linux on Debian or Ubuntu: dist/Kumo-Linux-<arch>-<version>.tar.gz and dist/kumo_<version>_<arch>.deb.
+# Builds Kumo for Linux on Debian or Ubuntu: dist/Better-Kumo-Desktop-Linux-<arch>-<version>.tar.gz and dist/better-kumo-desktop_<version>_<arch>.deb.
 #   scripts/build-kumo-linux.sh [version]
 set -euo pipefail
 
@@ -22,10 +22,10 @@ install -m 755 "$BIN" "$TAR/kumo"
 install -m 755 "$MCP" "$TAR/kumo-mcp"
 install -m 644 "$ROOT/packaging/linux/kumo.desktop" "$ROOT/LICENSE" "$TAR/"
 install -m 644 "$ROOT/packaging/kumo/linux/kumo-256.png" "$TAR/kumo.png"
-tar -C "$(dirname "$TAR")" -czf "$DIST/Kumo-Linux-$ARCH-$VERSION.tar.gz" "kumo-$VERSION"
-echo "$DIST/Kumo-Linux-$ARCH-$VERSION.tar.gz"
+tar -C "$(dirname "$TAR")" -czf "$DIST/Better-Kumo-Desktop-Linux-$ARCH-$VERSION.tar.gz" "kumo-$VERSION"
+echo "$DIST/Better-Kumo-Desktop-Linux-$ARCH-$VERSION.tar.gz"
 
-ROOTFS="$(mktemp -d)/kumo_${VERSION}_$DEB_ARCH"
+ROOTFS="$(mktemp -d)/better-kumo-desktop_${VERSION}_$DEB_ARCH"
 # The program lives in /usr/lib/kumo with kumo-mcp beside it (the built-in Relay sets AI agents up with
 # the kumo-mcp next to the running program); /usr/bin/kumo-mcp belongs to the better-kumo package.
 install -Dm755 "$BIN" "$ROOTFS/usr/lib/kumo/kumo"
@@ -43,7 +43,7 @@ mkdir -p "$ROOTFS/DEBIAN"
 # (t64 on Ubuntu 24.04+, versioned before): an unversioned `libasound2` lets apt pick liboss4-salsa-asound2,
 # which lacks symbols Kumo links.
 cat > "$ROOTFS/DEBIAN/control" <<CONTROL
-Package: kumo
+Package: better-kumo-desktop
 Version: $VERSION
 Architecture: $DEB_ARCH
 Maintainer: Igor Kravtsov <86327720+IgorKravtsov@users.noreply.github.com>
@@ -56,5 +56,5 @@ Description: Native Kumospace desktop client
  Kumo shows your Kumospace office, chats and people in a native window,
  without a browser engine.
 CONTROL
-dpkg-deb --build --root-owner-group "$ROOTFS" "$DIST/kumo_${VERSION}_$DEB_ARCH.deb"
-dpkg-deb --info "$DIST/kumo_${VERSION}_$DEB_ARCH.deb"
+dpkg-deb --build --root-owner-group "$ROOTFS" "$DIST/better-kumo-desktop_${VERSION}_$DEB_ARCH.deb"
+dpkg-deb --info "$DIST/better-kumo-desktop_${VERSION}_$DEB_ARCH.deb"

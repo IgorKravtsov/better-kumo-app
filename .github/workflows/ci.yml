@@ -86,7 +86,7 @@ jobs:
       - name: Install, start and uninstall
         if: runner.os == 'Windows'
         shell: pwsh
-        run: packaging/windows/kumo-smoke-test.ps1 -Setup (Get-Item dist/Kumo-Windows-x64-*-Setup.exe).FullName
+        run: packaging/windows/kumo-smoke-test.ps1 -Setup (Get-Item dist/Better-Kumo-Desktop-Windows-x64-*-Setup.exe).FullName
       - name: Debian package
         if: runner.os == 'Linux'
         run: scripts/build-kumo-linux.sh 0.0.1
@@ -97,7 +97,7 @@ jobs:
           docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" ubuntu:24.04 bash -c '
             set -e
             apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /dist/kumo_0.0.1_amd64.deb > /dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /dist/better-kumo-desktop_0.0.1_amd64.deb > /dev/null
             /scripts/check-kumo-linux.sh /usr/bin/kumo
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb xauth > /dev/null
             KUMO_DATA_DIR=/tmp/kumo xvfb-run -a -s "-screen 0 1600x1000x24" bash -c "kumo & sleep 8; kill -0 \$!" \

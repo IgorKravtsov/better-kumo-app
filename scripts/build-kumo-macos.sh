@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds Kumo.app (the native Kumospace client) and zips it: dist/Kumo-macOS-<arch>-<version>-<build>.zip.
-# The bundle id is also in core/crates/kumo-app/src/notify.rs and packaging/homebrew/kumo.rb.
+# Builds Kumo.app (the native Kumospace client) and zips it: dist/Better-Kumo-Desktop-macOS-<arch>-<version>-<build>.zip.
+# The bundle id is also in core/crates/kumo-app/src/notify.rs and packaging/homebrew/better-kumo-desktop.rb.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,7 +40,7 @@ cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app -p kumo-mcp --re
 for bin in kumo kumo-mcp; do install -m 755 "$ROOT/core/target/${TARGET:+$TARGET/}release/$bin" "$APP/Contents/MacOS/$bin"; done
 cp "$ROOT/packaging/kumo/Kumo.icns" "$APP/Contents/Resources/AppIcon.icns"
 # The name people see; kumo-app's APP_NAME (core/crates/kumo-app/src/main.rs) is the same.
-NAME="Better Kumo Desktop - beta"
+NAME="Better Kumo Desktop"
 mkdir -p "$APP/Contents/Resources/en.lproj"
 printf '"CFBundleName" = "%s";\n"CFBundleDisplayName" = "%s";\n' "$NAME" "$NAME" > "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
 
@@ -72,7 +72,7 @@ PLIST
 # Ad hoc by default. KUMO_CODESIGN_IDENTITY (e.g. an "Apple Development" identity) keeps one
 # signature across builds, so macOS remembers the microphone and camera permissions.
 codesign --force --deep --sign "${KUMO_CODESIGN_IDENTITY:--}" "$APP"
-ZIP="$DIST/Kumo-macOS-${ARCH:-$(uname -m | sed 's/x86_64/x64/')}-$VERSION-$BUILD.zip"
+ZIP="$DIST/Better-Kumo-Desktop-macOS-${ARCH:-$(uname -m | sed 's/x86_64/x64/')}-$VERSION-$BUILD.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 echo "App: $APP"

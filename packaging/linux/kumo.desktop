@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Better Kumo Desktop - beta
+Name=Better Kumo Desktop
 Comment=Native Kumospace desktop client
 Exec=kumo %u
 Icon=kumo

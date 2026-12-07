@@ -1,12 +1,12 @@
-cask "kumo" do
+cask "better-kumo-desktop" do
   arch arm: "arm64", intel: "x64"
 
   version "@VERSION@"
   sha256 arm:   "@SHA256_ARM64@",
          intel: "@SHA256_X64@"
 
-  url "https://github.com/IgorKravtsov/better-kumo-app/releases/download/v#{version}/Kumo-macOS-#{arch}-#{version}.zip"
-  name "Kumo"
+  url "https://github.com/IgorKravtsov/better-kumo-app/releases/download/v#{version}/Better-Kumo-Desktop-macOS-#{arch}-#{version}.zip"
+  name "Better Kumo Desktop"
   desc "Native Kumospace desktop client"
   homepage "https://github.com/IgorKravtsov/better-kumo-app"
 
@@ -26,7 +26,7 @@ cask "kumo" do
   zap trash: "~/Library/Application Support/Kumo"
 
   caveats <<~EOS
-    Kumo is not notarized by Apple. The first time, open it from Applications, then allow it in
+    Better Kumo Desktop is not notarized by Apple. The first time, open it from Applications, then allow it in
     System Settings → Privacy & Security → Open Anyway (or right-click it → Open).
   EOS
 end

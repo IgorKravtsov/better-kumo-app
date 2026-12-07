@@ -155,14 +155,14 @@ jobs:
           mkdir -p out
           for arch in arm64 x64; do
             zip="$(KUMO_ARCH=$arch scripts/build-kumo-macos.sh | sed -n 's/^Zip: //p')"
-            mv "$zip" "out/Kumo-macOS-${arch}-${KUMO_VERSION}.zip"
+            mv "$zip" "out/Better-Kumo-Desktop-macOS-${arch}-${KUMO_VERSION}.zip"
           done
           mv out/* dist/
           ls -la dist/*.zip
       - uses: actions/upload-artifact@v7
         with:
           name: kumo-macos
-          path: dist/Kumo-macOS-*.zip
+          path: dist/Better-Kumo-Desktop-macOS-*.zip
 
   kumo-windows:
     name: Kumo for Windows
@@ -184,13 +184,13 @@ jobs:
         run: KUMO_VERSION="${VERSION#v}" scripts/build-kumo-windows.sh
       - name: Install, start and uninstall
         shell: pwsh
-        run: packaging/windows/kumo-smoke-test.ps1 -Setup (Get-Item dist/Kumo-Windows-x64-*-Setup.exe).FullName
+        run: packaging/windows/kumo-smoke-test.ps1 -Setup (Get-Item dist/Better-Kumo-Desktop-Windows-x64-*-Setup.exe).FullName
       - uses: actions/upload-artifact@v7
         with:
           name: kumo-windows
           path: |
-            dist/Kumo-Windows-*-Setup.exe
-            dist/Kumo-Windows-*.zip
+            dist/Better-Kumo-Desktop-Windows-*-Setup.exe
+            dist/Better-Kumo-Desktop-Windows-*.zip
 
   kumo-linux:
     name: Kumo for Linux
@@ -210,7 +210,7 @@ jobs:
         run: |
           # The package path goes in as data, never as part of the script.
           # Without recommends: Depends alone must start it (it draws in software without a GPU).
-          docker run --rm -e "DEB=/dist/kumo_${VERSION#v}_amd64.deb" -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" ubuntu:22.04 bash -c '
+          docker run --rm -e "DEB=/dist/better-kumo-desktop_${VERSION#v}_amd64.deb" -v "$PWD/dist:/dist:ro" -v "$PWD/scripts:/scripts:ro" ubuntu:22.04 bash -c '
             set -e
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$DEB" > /dev/null
@@ -222,8 +222,8 @@ jobs:
         with:
           name: kumo-linux
           path: |
-            dist/Kumo-Linux-x64-*.tar.gz
-            dist/kumo_*.deb
+            dist/Better-Kumo-Desktop-Linux-x64-*.tar.gz
+            dist/better-kumo-desktop_*.deb
 
   transcriber:
     name: Meetings module (${{ matrix.platform }})
@@ -369,7 +369,7 @@ jobs:
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
           # Only the files the in-app updaters install (Install::asset in kumo-desktop's and kumo-app's updater.rs).
           for name in "Better-Kumo-macOS-arm64-${v}.zip" "Better-Kumo-macOS-x64-${v}.zip" "Better-Kumo-macOS-${v}.zip" "Better-Kumo-Windows-x64-${v}.zip" "Better-Kumo-Linux-x64-${v}-webkit.tar.gz" "better-kumo_${v}_amd64.deb" \
-            "Kumo-macOS-arm64-${v}.zip" "Kumo-macOS-x64-${v}.zip" "Kumo-Windows-x64-${v}-Setup.exe"; do
+            "Better-Kumo-Desktop-macOS-arm64-${v}.zip" "Better-Kumo-Desktop-macOS-x64-${v}.zip" "Better-Kumo-Desktop-Windows-x64-${v}-Setup.exe"; do
             minisign -S -s "$key" -m "install/$name" -x "service/$name.minisig" > /dev/null
             minisign -V -q -p packaging/release-minisign.pub -m "install/$name" -x "service/$name.minisig"
             # The apps also require the signed file name, which minisign writes into the trusted comment.
@@ -400,11 +400,11 @@ jobs:
           - **Updating**: if your Better Kumo menu has **Update to … and restart**, use it; Better Kumo checks the update's signature before installing it.
           - **Meetings module**: optional, Better Kumo downloads it from Settings → Meetings.
 
-          **Kumo**, the native Kumospace client (no browser engine; it does not need Better Kumo):
+          **Better Kumo Desktop**, the native Kumospace client (no browser engine; it does not need Better Kumo):
 
-          - **macOS** (13+): \`Kumo-macOS-arm64-${tag#v}.zip\` (Apple Silicon) or \`Kumo-macOS-x64-${tag#v}.zip\` (Intel), or \`brew install --cask kumo\` from the tap above. Not notarized: right-click → Open the first time.
-          - **Windows** (10/11, x64): \`Kumo-Windows-x64-${tag#v}-Setup.exe\`, no administrator rights needed; or the portable \`Kumo-Windows-x64-${tag#v}.zip\`.
-          - **Linux** (x64): \`sudo apt install kumo\` from the APT repository, or \`kumo_${tag#v}_amd64.deb\`, or \`Kumo-Linux-x64-${tag#v}.tar.gz\`.
+          - **macOS** (13+): \`Better-Kumo-Desktop-macOS-arm64-${tag#v}.zip\` (Apple Silicon) or \`Better-Kumo-Desktop-macOS-x64-${tag#v}.zip\` (Intel), or \`brew install --cask better-kumo-desktop\` from the tap above. Not notarized: right-click → Open the first time.
+          - **Windows** (10/11, x64): \`Better-Kumo-Desktop-Windows-x64-${tag#v}-Setup.exe\`, no administrator rights needed; or the portable \`Better-Kumo-Desktop-Windows-x64-${tag#v}.zip\`.
+          - **Linux** (x64): \`sudo apt install better-kumo-desktop\` from the APT repository, or \`better-kumo-desktop_${tag#v}_amd64.deb\`, or \`Better-Kumo-Desktop-Linux-x64-${tag#v}.tar.gz\`.
           - **Updating**: Kumo checks for updates by itself (Settings → This computer → Updates); on macOS and with the Windows Setup it installs them after checking their signature.
 
           Setup guide: https://github.com/${{ github.repository }}/blob/main/docs/install.md"
@@ -443,9 +443,9 @@ jobs:
           git clone --quiet --branch gh-pages --depth 1 "$repo" site || { mkdir site && git -C site init -q -b gh-pages; }
           git -C site config user.name "github-actions[bot]"
           git -C site config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          mkdir -p site/apt/pool/main/b/better-kumo site/apt/pool/main/k/kumo site/apt/dists/stable/main/binary-amd64
+          mkdir -p site/apt/pool/main/b/better-kumo site/apt/pool/main/b/better-kumo-desktop site/apt/dists/stable/main/binary-amd64
           cp dist/better-kumo_*.deb site/apt/pool/main/b/better-kumo/
-          cp dist/kumo_*.deb site/apt/pool/main/k/kumo/
+          cp dist/better-kumo-desktop_*.deb site/apt/pool/main/b/better-kumo-desktop/
           install -m 644 src/scripts/kumo-mcp.sh site/kumo-mcp.sh
           touch site/.nojekyll
           cd site/apt
@@ -610,9 +610,9 @@ jobs:
           git clone --quiet git@github.com:IgorKravtsov/homebrew-tap.git tap
           mkdir -p tap/Casks
           sed -e "s/@VERSION@/${v}/" -e "s/@SHA256_ARM64@/${arm64}/" -e "s/@SHA256_X64@/${x64}/" packaging/homebrew/better-kumo.rb > tap/Casks/better-kumo.rb
-          arm64="$(sha256sum "dist/Kumo-macOS-arm64-${v}.zip" | cut -d' ' -f1)"
-          x64="$(sha256sum "dist/Kumo-macOS-x64-${v}.zip" | cut -d' ' -f1)"
-          sed -e "s/@VERSION@/${v}/" -e "s/@SHA256_ARM64@/${arm64}/" -e "s/@SHA256_X64@/${x64}/" packaging/homebrew/kumo.rb > tap/Casks/kumo.rb
+          arm64="$(sha256sum "dist/Better-Kumo-Desktop-macOS-arm64-${v}.zip" | cut -d' ' -f1)"
+          x64="$(sha256sum "dist/Better-Kumo-Desktop-macOS-x64-${v}.zip" | cut -d' ' -f1)"
+          sed -e "s/@VERSION@/${v}/" -e "s/@SHA256_ARM64@/${arm64}/" -e "s/@SHA256_X64@/${x64}/" packaging/homebrew/better-kumo-desktop.rb > tap/Casks/better-kumo-desktop.rb
           cd tap
           git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \

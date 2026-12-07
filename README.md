@@ -84,10 +84,10 @@ Sign in with **Sign in with browser**, or with a sign-in link from a computer th
 
 Android shows notifications itself by default (**This phone**). Switch to ntfy in the same place if you prefer it.
 
-**Optional: Kumo, a native Kumospace client for the computer** (no browser engine; it doesn't need Better Kumo or
-Kumospace desktop). From the same release: `brew install --cask kumo` on macOS (after the tap above) or
-`Kumo-macOS-<arm64|x64>-<version>.zip`; `Kumo-Windows-x64-<version>-Setup.exe` on Windows; `sudo apt install kumo`
-(same APT repository) or `kumo_<version>_amd64.deb` on Linux. Details: [install guide §6.8](docs/install.md#68-kumo-the-native-kumospace-client-optional).
+**Optional: Better Kumo Desktop, a native Kumospace client for the computer** (no browser engine; it doesn't need Better Kumo or
+Kumospace desktop). From the same release: `brew install --cask better-kumo-desktop` on macOS (after the tap above) or
+`Better-Kumo-Desktop-macOS-<arm64|x64>-<version>.zip`; `Better-Kumo-Desktop-Windows-x64-<version>-Setup.exe` on Windows; `sudo apt install better-kumo-desktop`
+(same APT repository) or `better-kumo-desktop_<version>_amd64.deb` on Linux. Details: [install guide §6.8](docs/install.md#68-better-kumo-desktop-the-native-kumospace-client-optional).
 
 **Kumo in a web browser:** the same client also builds for the browser (`scripts/build-kumo-web.sh`, then serve
 `dist/kumo-web/`; `?demo` opens a demo Floor). Office and chat work there; calls are desktop only for now. See

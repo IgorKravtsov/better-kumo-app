@@ -4,10 +4,10 @@
 //! signatures in the `release-files` prerelease, the signed file name bound in the trusted
 //! comment) and only then installed.
 //!
-//! - **macOS:** `Kumo-macOS-<arm64|x64>-<v>.zip` (the Mac's own processor, also under
+//! - **macOS:** `Better-Kumo-Desktop-macOS-<arm64|x64>-<v>.zip` (the Mac's own processor, also under
 //!   Rosetta). The new Kumo.app replaces the old one in place, then Kumo restarts. A Homebrew
-//!   install is told to run `brew upgrade --cask kumo` instead.
-//! - **Windows:** `Kumo-Windows-x64-<v>-Setup.exe`, run silently over the installed Kumo with
+//!   install is told to run `brew upgrade --cask better-kumo-desktop` instead.
+//! - **Windows:** `Better-Kumo-Desktop-Windows-x64-<v>-Setup.exe`, run silently over the installed Kumo with
 //!   `/relaunch=1`, which starts Kumo again when it is done (`packaging/windows/kumo.iss`).
 //!   The portable zip gets the download page.
 //! - **Linux:** the APT package updates with the system, so Kumo only says so; a tarball gets
@@ -107,11 +107,13 @@ impl Install {
         match self {
             Self::MacApp { homebrew: true, .. } => {
                 // The tap refreshes only once a day on its own, too late right after a release.
-                Way::Command("brew update && brew upgrade --cask kumo")
+                Way::Command("brew update && brew upgrade --cask better-kumo-desktop")
             }
             Self::MacApp { .. } => Way::InApp,
             Self::WindowsSetup if std::env::consts::ARCH == "x86_64" => Way::InApp,
-            Self::Apt => Way::Command("sudo apt update && sudo apt install --only-upgrade kumo"),
+            Self::Apt => Way::Command(
+                "sudo apt update && sudo apt install --only-upgrade better-kumo-desktop",
+            ),
             Self::WindowsSetup | Self::Folder => Way::Download,
             Self::Source => Way::Never,
         }
@@ -119,8 +121,13 @@ impl Install {
 
     fn asset(&self, version: &str) -> Option<String> {
         match self {
-            Self::MacApp { .. } => Some(format!("Kumo-macOS-{}-{version}.zip", mac_arch())),
-            Self::WindowsSetup => Some(format!("Kumo-Windows-x64-{version}-Setup.exe")),
+            Self::MacApp { .. } => Some(format!(
+                "Better-Kumo-Desktop-macOS-{}-{version}.zip",
+                mac_arch()
+            )),
+            Self::WindowsSetup => Some(format!(
+                "Better-Kumo-Desktop-Windows-x64-{version}-Setup.exe"
+            )),
             _ => None,
         }
     }
@@ -469,7 +476,7 @@ mod tests {
         std::fs::create_dir_all(root.join("opt/homebrew/Caskroom/kumo")).unwrap();
         assert_eq!(
             Install::detect(&app, &root).way(),
-            Way::Command("brew update && brew upgrade --cask kumo")
+            Way::Command("brew update && brew upgrade --cask better-kumo-desktop")
         );
         assert_eq!(
             Install::detect(&root.join("usr/lib/kumo/kumo"), &root),
@@ -492,7 +499,7 @@ mod tests {
         );
         assert_eq!(
             Install::WindowsSetup.asset("1.2.3").as_deref(),
-            Some("Kumo-Windows-x64-1.2.3-Setup.exe")
+            Some("Better-Kumo-Desktop-Windows-x64-1.2.3-Setup.exe")
         );
         assert_eq!(Install::Source.way(), Way::Never);
         let _ = std::fs::remove_dir_all(root);
@@ -513,7 +520,7 @@ mod tests {
                 TEST_KEY,
                 b"hello",
                 TEST_SIGNATURE,
-                "Kumo-macOS-arm64-9.9.9.zip"
+                "Better-Kumo-Desktop-macOS-arm64-9.9.9.zip"
             )
             .is_err()
         );

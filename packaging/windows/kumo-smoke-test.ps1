@@ -19,7 +19,7 @@ Install
 foreach ($f in 'Kumo.exe', 'kumo-mcp.exe', 'unins000.exe') {
     if (-not (Test-Path (Join-Path $app $f))) { throw "missing $f" }
 }
-if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Kumo.lnk'))) { throw 'no Start menu shortcut' }
+if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'Better Kumo Desktop.lnk'))) { throw 'no Start menu shortcut' }
 if (Select-String -Path $exe, (Join-Path $app 'kumo-mcp.exe') -Pattern 'VCRUNTIME140' -SimpleMatch -Quiet) { throw 'linked to the VC++ runtime DLL' }
 & (Join-Path $app 'kumo-mcp.exe') --version
 if ($LASTEXITCODE -ne 0) { throw "kumo-mcp --version exited with $LASTEXITCODE" }

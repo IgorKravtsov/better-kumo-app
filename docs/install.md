@@ -963,20 +963,20 @@ after you change the relay's secret; remove them with `DELETE` or by deleting th
 To try it without Kumospace, `cargo run -p kumo-relay --example demo_relay` serves a made-up office on port 8788 whose
 earshot, call and connection change every 15 s, with a nudge each round; it prints the secret to use.
 
-### 6.8 Kumo, the native Kumospace client (optional)
+### 6.8 Better Kumo Desktop, the native Kumospace client (optional)
 
-Kumo is a Kumospace desktop client of its own (Rust, no browser engine): the office map, chats and people in a native
+Better Kumo Desktop (Kumo for short) is a Kumospace desktop client of its own (Rust, no browser engine): the office map, chats and people in a native
 window. It is a separate app from Better Kumo and needs neither it nor Kumospace desktop; sign in from its first
 screen. Every release has it next to Better Kumo, under the same version.
 
-- **macOS** (13+): `brew install --cask kumo` (after `brew tap igorkravtsov/tap` and `brew trust igorkravtsov/tap`
-  as in §6.1), or download `Kumo-macOS-arm64-<version>.zip` (Apple Silicon) or `Kumo-macOS-x64-<version>.zip` (Intel)
-  and move `Kumo.app` to `/Applications`. Not notarized: the first time, right-click it → **Open**, or System Settings
+- **macOS** (13+): `brew install --cask better-kumo-desktop` (after `brew tap igorkravtsov/tap` and `brew trust igorkravtsov/tap`
+  as in §6.1), or download `Better-Kumo-Desktop-macOS-arm64-<version>.zip` (Apple Silicon) or `Better-Kumo-Desktop-macOS-x64-<version>.zip` (Intel)
+  and move `Kumo.app` (Finder shows it as Better Kumo Desktop) to `/Applications`. Not notarized: the first time, right-click it → **Open**, or System Settings
   → Privacy & Security → **Open Anyway**.
-- **Windows** (10/11, x64): run `Kumo-Windows-x64-<version>-Setup.exe` (no administrator rights needed; a newer one
-  updates it), or unzip `Kumo-Windows-x64-<version>.zip` and run `Kumo.exe`.
-- **Linux** (x64): with the APT repository from §6.1, `sudo apt install kumo`; or `sudo apt install ./kumo_<version>_amd64.deb`
-  from the release. Other distributions: unpack `Kumo-Linux-x64-<version>.tar.gz` and run `kumo`; it needs
+- **Windows** (10/11, x64): run `Better-Kumo-Desktop-Windows-x64-<version>-Setup.exe` (no administrator rights needed; a newer one
+  updates it), or unzip `Better-Kumo-Desktop-Windows-x64-<version>.zip` and run `Kumo.exe`.
+- **Linux** (x64): with the APT repository from §6.1, `sudo apt install better-kumo-desktop`; or `sudo apt install ./better-kumo-desktop_<version>_amd64.deb`
+  from the release. Other distributions: unpack `Better-Kumo-Desktop-Linux-x64-<version>.tar.gz` and run `kumo`; it needs
   `libxkbcommon`, the X11 or Wayland client libraries and, for the GPU, Vulkan or EGL (without them it draws in
   software).
 
@@ -1142,7 +1142,7 @@ bell means off.
 | Better Kumo, Homebrew | **Update in Terminal** in its menu, or `brew upgrade --cask better-kumo`, then start it again |
 | Better Kumo, APT | **Update in Terminal** in its menu, or `sudo apt update && sudo apt upgrade`, then start it again |
 | Better Kumo, by hand | Quit it, replace the app with the one from the new release (or your own build), start it again |
-| Kumo (§6.8) | `brew upgrade --cask kumo`, `sudo apt upgrade`, or run the new `Kumo-Windows-x64-<version>-Setup.exe` |
+| Kumo (§6.8) | `brew upgrade --cask better-kumo-desktop`, `sudo apt upgrade`, or run the new `Better-Kumo-Desktop-Windows-x64-<version>-Setup.exe` |
 | Relay as a service (§6.4) | `git pull && scripts/install-relay.sh` (on the office Mac) |
 | `kumo-mcp` from source (§6.6) | `git pull && scripts/install-mcp.sh` |
 | iOS via TestFlight | `git pull && scripts/build-ios-testflight.sh`, then update in the TestFlight app |

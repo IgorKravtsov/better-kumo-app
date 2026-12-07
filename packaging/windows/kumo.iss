@@ -11,7 +11,7 @@
 #endif
 
 #define AppGuid "3446D638-2343-4C17-8ABB-113759ADCC3B"
-#define AppName "Kumo"
+#define AppName "Better Kumo Desktop"
 #define AppExe "Kumo.exe"
 
 [Setup]
@@ -22,7 +22,7 @@ AppPublisher=Igor Kravtsov
 AppPublisherURL=https://github.com/IgorKravtsov/better-kumo-app
 AppSupportURL=https://github.com/IgorKravtsov/better-kumo-app/blob/main/docs/install.md
 AppUpdatesURL=https://github.com/IgorKravtsov/better-kumo-app/releases/latest
-DefaultDirName={autopf}\{#AppName}
+DefaultDirName={autopf}\Kumo
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -33,7 +33,7 @@ SetupIconFile=..\kumo\kumo.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 OutputDir={#OutputDir}
-OutputBaseFilename=Kumo-Windows-x64-{#AppVersion}-Setup
+OutputBaseFilename=Better-Kumo-Desktop-Windows-x64-{#AppVersion}-Setup
 Compression=lzma2/max
 SolidCompression=yes
 ; Kumo has a window, so Restart Manager can close it for an update.

@@ -68,7 +68,7 @@ mod webrtc_log;
 
 /// The app's name where people see it (window title, tray, notifications, Settings). The bundle
 /// (scripts/build-kumo-macos.sh) shows the same; files, paths and the binary keep "kumo".
-pub const APP_NAME: &str = "Better Kumo Desktop - beta";
+pub const APP_NAME: &str = "Better Kumo Desktop";
 /// The name without the stage, for Open/Quit and update messages.
 pub const APP_SHORT: &str = "Better Kumo Desktop";
 
