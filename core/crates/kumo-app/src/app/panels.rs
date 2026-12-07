@@ -66,7 +66,7 @@ impl App {
                 // Nothing under the dialog stays hovered.
                 m.hovered_message = None;
                 m.card_hover.on = None;
-                m.status_menu.go_mut(false, Instant::now());
+                m.close_status_menu(Instant::now());
                 m.settings_dialog.go_mut(true, Instant::now());
                 let name = backend.session().and_then(|s| s.display_name);
                 m.account.open(&m.office, name.as_deref());
@@ -156,7 +156,7 @@ impl App {
                     availability,
                     &m.status_message,
                 )));
-                m.status_menu.go_mut(false, Instant::now());
+                m.close_status_menu(Instant::now());
             }
             Message::ToggleSaveAs => m.status_saving = !m.status_saving,
             Message::SaveStatus(availability) => {
@@ -183,8 +183,7 @@ impl App {
                 m.status_messages.set(change.availability, &change.message);
                 m.status_message = change.message.clone();
                 backend.send(ClientOp::SetUserStatus(change));
-                m.status_saving = false;
-                m.status_menu.go_mut(false, Instant::now());
+                m.close_status_menu(Instant::now());
             }
             Message::RemoveSavedStatus(i) if i < self.settings.saved_statuses.len() => {
                 self.settings.saved_statuses.remove(i);
@@ -229,7 +228,7 @@ impl App {
                     return iced::widget::operation::focus(crate::ui::sidebar::SAVED_EDIT_INPUT);
                 }
             }
-            // An empty or duplicate message keeps the field open, as its ✓ is disabled for it.
+            // Keeps the field open when the edit is refused.
             Message::SavedEditSave => {
                 if let Some(e) = &m.saved_edit
                     && e.apply(&mut self.settings.saved_statuses)
@@ -240,9 +239,8 @@ impl App {
             }
             Message::SavedEditCancel => m.saved_edit = None,
             Message::StatusMenuSave => {
-                let current = m.office.me().map(|p| p.availability.clone());
-                let availability =
-                    crate::status_note::availability(current.as_deref().unwrap_or(""));
+                // During an idle Away, owner is Available: acting on the status means being back.
+                let availability = owner(m);
                 return self.update_main(Message::SetStatus(availability));
             }
             Message::QuickStatus { availability, note } => {
@@ -255,7 +253,7 @@ impl App {
                 let (change, open) = crate::status_note::shortcut(availability, &current);
                 backend.send(ClientOp::SetUserStatus(change));
                 if note {
-                    m.status_menu.go_mut(false, Instant::now());
+                    m.close_status_menu(Instant::now());
                     m.status_note = Some(open);
                     return iced::widget::operation::focus(crate::status_note::INPUT);
                 }
@@ -281,12 +279,7 @@ impl App {
                 let me = m.office.me();
                 let change = match &m.status_note {
                     Some(note) => note.change(),
-                    None => crate::status_note::user_change(
-                        crate::status_note::availability(
-                            me.map_or("", |p| p.availability.as_str()),
-                        ),
-                        &m.status_message,
-                    ),
+                    None => crate::status_note::user_change(owner(m), &m.status_message),
                 };
                 if me.is_some_and(|p| p.status_message.trim() != change.message) {
                     backend.send(ClientOp::SetUserStatus(change));
@@ -383,7 +376,6 @@ fn typed(m: &mut super::Main, backend: &crate::backend::Backend) -> Task<Message
     )
 }
 
-/// Whose message is set now: see [`crate::status_note::owner`].
 fn owner(m: &super::Main) -> kumo_core::ws::Availability {
     let me = m.office.me();
     crate::status_note::owner(

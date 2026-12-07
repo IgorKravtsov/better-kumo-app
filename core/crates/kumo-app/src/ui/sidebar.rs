@@ -639,7 +639,7 @@ pub fn status_menu<'a>(app: &'a App, m: &'a Main, t: f32) -> Element<'a, Message
     let mut rows = column![].spacing(2);
     for (i, s) in saved.iter().enumerate().filter(|_| !folded) {
         if let Some(e) = m.saved_edit.as_ref().filter(|e| e.index == i) {
-            rows = rows.push(saved_edit_row(e, t));
+            rows = rows.push(saved_edit_row(e, e.is_valid(saved), t));
             continue;
         }
         let mark: Element<'_, Message> = match s.availability {
@@ -657,7 +657,7 @@ pub fn status_menu<'a>(app: &'a App, m: &'a Main, t: f32) -> Element<'a, Message
                 button(icon(glyph, 12.0, fade(theme::t().subtle)))
                     .padding(2)
                     .style(theme::ghost)
-                    .on_press(message),
+                    .on_press_maybe(m.saved_drag.is_none().then_some(message)),
                 hint,
                 iced::widget::tooltip::Position::Top,
             )
@@ -743,7 +743,7 @@ const SAVED_MAX_HEIGHT: f32 = 220.0;
 /// The rename field's id, focused when renaming starts.
 pub const SAVED_EDIT_INPUT: &str = "saved-status-edit";
 
-fn saved_edit_row(e: &crate::status_note::SavedEdit, t: f32) -> Element<'_, Message> {
+fn saved_edit_row(e: &crate::status_note::SavedEdit, valid: bool, t: f32) -> Element<'_, Message> {
     let choices = std::iter::once(None)
         .chain(Availability::ALL.map(Some))
         .fold(row![].spacing(6), |r, a| {
@@ -768,7 +768,7 @@ fn saved_edit_row(e: &crate::status_note::SavedEdit, t: f32) -> Element<'_, Mess
                     .style(theme::input),
                 crate::ui::widgets::icon_button(
                     Icon::Check,
-                    (!e.message.trim().is_empty()).then_some(Message::SavedEditSave),
+                    valid.then_some(Message::SavedEditSave),
                     "Save"
                 ),
                 crate::ui::widgets::icon_button(Icon::X, Some(Message::SavedEditCancel), "Cancel"),

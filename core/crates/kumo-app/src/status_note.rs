@@ -64,8 +64,7 @@ impl PerStatus {
     }
 }
 
-/// Whose message is set now: an idle Away (Kumo's, `idle`) kept the message of the Available it
-/// replaced, so coming back must not hand that message to Away.
+/// Whose message is set now: an idle Away kept the message of the Available it replaced.
 pub fn owner(census: &str, idle: bool) -> Availability {
     if idle {
         Availability::Available
@@ -140,21 +139,30 @@ impl SavedEdit {
         }
     }
 
-    /// Writes the edit into `saved`; false (nothing changed) when the message is empty, the
-    /// entry is gone or another entry is the same already.
-    pub fn apply(&self, saved: &mut [SavedStatus]) -> bool {
-        let edited = SavedStatus {
+    fn edited(&self) -> SavedStatus {
+        SavedStatus {
             message: self.message.trim().to_string(),
             availability: self.availability,
-        };
-        let taken = saved
-            .iter()
-            .enumerate()
-            .any(|(i, s)| i != self.index && *s == edited);
-        if edited.message.is_empty() || taken || self.index >= saved.len() {
+        }
+    }
+
+    /// False when the message is empty, the entry is gone or another entry is the same already.
+    pub fn is_valid(&self, saved: &[SavedStatus]) -> bool {
+        let edited = self.edited();
+        !edited.message.is_empty()
+            && self.index < saved.len()
+            && !saved
+                .iter()
+                .enumerate()
+                .any(|(i, s)| i != self.index && *s == edited)
+    }
+
+    /// Writes the edit into `saved` when [`Self::is_valid`].
+    pub fn apply(&self, saved: &mut [SavedStatus]) -> bool {
+        if !self.is_valid(saved) {
             return false;
         }
-        saved[self.index] = edited;
+        saved[self.index] = self.edited();
         true
     }
 }
@@ -162,7 +170,10 @@ impl SavedEdit {
 /// `saved_statuses` read leniently: an entry that does not parse (a hand edit, `"Away"`) is
 /// dropped instead of failing the whole settings file, which would reset every setting.
 pub fn lenient_saved<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<SavedStatus>, D::Error> {
-    let values = Vec::<serde_json::Value>::deserialize(d).unwrap_or_default();
+    // The whole value is read first: a failed list read can leave serde_json mid-value.
+    let serde_json::Value::Array(values) = serde_json::Value::deserialize(d)? else {
+        return Ok(Vec::new());
+    };
     Ok(values
         .into_iter()
         .filter_map(|v| serde_json::from_value::<SavedStatus>(v).ok())
@@ -330,6 +341,16 @@ mod tests {
             .map(|s| s.message.as_str())
             .collect();
         assert_eq!(messages, ["Lunch", "Text"]);
+    }
+
+    #[test]
+    fn saved_statuses_that_are_not_a_list_keep_the_other_settings() {
+        for bad in [r#"{"message": "Lunch"}"#, "null", r#""Lunch""#, "3"] {
+            let json = format!(r#"{{"saved_statuses": {bad}, "sound_volume": 55}}"#);
+            let s: crate::settings::Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(s.sound_volume, 55, "{bad}");
+            assert!(s.saved_statuses.is_empty());
+        }
     }
 
     #[test]

@@ -845,14 +845,20 @@ impl App {
             if m.saved_drag.is_some() {
                 subs.push(iced::event::listen_with(saved_drag_end_events));
             }
-            // The focused rename field captures Escape, so `keys` never sees it.
+            // The focused rename field captures Escape, so `keys` never sees it; an uncaptured
+            // one is left to `keys` alone, as two handlers would race.
             if m.saved_edit.is_some() {
-                subs.push(iced::event::listen_with(|event, _, _| match event {
-                    iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                        key: Key::Named(Named::Escape),
-                        ..
-                    }) => Some(Message::SavedEditCancel),
-                    _ => None,
+                subs.push(iced::event::listen_with(|event, status, _| {
+                    match (event, status) {
+                        (
+                            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                                key: Key::Named(Named::Escape),
+                                ..
+                            }),
+                            iced::event::Status::Captured,
+                        ) => Some(Message::SavedEditCancel),
+                        _ => None,
+                    }
                 }));
             }
             // Escape closes the status message input even while it has the keyboard.

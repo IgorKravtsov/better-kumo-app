@@ -587,14 +587,20 @@ impl Main {
             || self.status_note.is_some()
     }
 
-    /// Closes every popover (a click outside, or Escape).
-    pub fn close_menus(&mut self, now: Instant) {
+    /// Closes the status menu with its Save as choices, rename and drag, which would otherwise
+    /// outlive it (a later Escape only ending an unseen rename).
+    pub fn close_status_menu(&mut self, now: Instant) {
         if self.status_open() {
             self.status_menu.go_mut(false, now);
         }
         self.status_saving = false;
         self.saved_drag = None;
         self.saved_edit = None;
+    }
+
+    /// Closes every popover (a click outside, or Escape).
+    pub fn close_menus(&mut self, now: Instant) {
+        self.close_status_menu(now);
         self.map_menu = None;
         self.sort_menu = false;
         self.delete_confirm = None;
