@@ -406,6 +406,12 @@ The web client connects without a `platform` query parameter and receives the Fl
   rotated sprite (`…/90.png`). `behavior.type` seen: `none, customText ({text, …}), customImage ({imageUrl, …}),
   pictureFrame, stickyNote, drink, instrument, soundEffect, chess, broadcast, kiosk` (kiosks are hidden from
   non-hosts).
+- A `pictureFrame`'s `imageUrl` is the empty frame (e.g. `custom/photo-frame-04/0.png`, "Picture Frame (16:9)",
+  `width × height` 310 × 190, sprite 320 × 320). The picture put up is `behavior.data.imageUrl` (the catalog sets it
+  to the frame's own sprite until one is put up) with `data.left`/`data.top` (30/30 for that frame): the web client
+  draws it over the frame, centred on `x, y`, stretched to `width − left` × `height − top`, only when it differs from
+  the frame's `imageUrl` (`SpacePage-B_NXEFnL.js`, the `pictureFrame` furniture class, and `GET /v1/stockFurniture`,
+  read 2026-12-07). **Kumo does the same**, for `https://` pictures only, with negative `left`/`top` taken as 0.
 - `entities`: users on this Floor with `x, y` (world pixels), `zoneId` (absent in the common area), `roomName` (the
   Floor), `avatarUrl`, `userStatus`, `emoji`, `drink`, `handRaisedTimestamp`, `platform`, `networkThreshold`.
 - Drawing (Phaser): sprites are centred on `(x, y)` at `imgWidth × imgHeight`; depth is

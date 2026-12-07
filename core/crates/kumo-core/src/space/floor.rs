@@ -160,6 +160,22 @@ impl Furniture {
         depth(self.elevation, self.y, self.height, floor_height)
     }
 
+    /// The picture put up in a Picture Frame, whose sprite is the empty frame: link and size in
+    /// world pixels, drawn centred over the frame as the web client does (`docs/kumospace-api.md`).
+    pub fn framed_picture(&self) -> Option<(&str, f64, f64)> {
+        if self.behavior != "pictureFrame" {
+            return None;
+        }
+        let url = self.data["imageUrl"]
+            .as_str()
+            .map(str::trim)
+            .filter(|u| u.starts_with("https://") && *u != self.image_url)?;
+        // Never larger than the frame: the picture is culled and layered by the frame's sprite.
+        let inset = |k: &str| self.data[k].as_f64().unwrap_or(0.0).max(0.0);
+        let (w, h) = (self.width - inset("left"), self.height - inset("top"));
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((url, w, h))
+    }
+
     /// Music plays by itself to whoever is near it: in the web client it takes no clicks.
     pub fn interactive(&self) -> bool {
         !matches!(self.behavior.as_str(), "" | "none" | "staticMusic")
@@ -1015,5 +1031,54 @@ mod tests {
         ])));
         let here: Vec<&str> = map.avatars_here().map(|a| a.id.as_str()).collect();
         assert_eq!(here, vec!["me"]);
+    }
+
+    #[test]
+    fn a_picture_frame_shows_its_picture_inside_the_frame() {
+        let frame = |data: Value| Furniture {
+            behavior: "pictureFrame".into(),
+            image_url: "https://a/frame.png".into(),
+            width: 200.0,
+            height: 120.0,
+            data,
+            ..Furniture::default()
+        };
+        let f = frame(serde_json::json!({"imageUrl": "https://a/logo.png", "left": 20, "top": 16}));
+        assert_eq!(
+            f.framed_picture(),
+            Some(("https://a/logo.png", 180.0, 104.0))
+        );
+        let f = frame(serde_json::json!({"imageUrl": "https://a/logo.png"}));
+        assert_eq!(
+            f.framed_picture(),
+            Some(("https://a/logo.png", 200.0, 120.0))
+        );
+        assert_eq!(
+            frame(serde_json::json!({"imageUrl": "https://a/frame.png"})).framed_picture(),
+            None
+        );
+        let f = frame(serde_json::json!({"imageUrl": " https://a/logo.png ", "left": -50}));
+        assert_eq!(
+            f.framed_picture(),
+            Some(("https://a/logo.png", 200.0, 120.0)),
+            "trimmed, and never larger than the frame"
+        );
+        let f = frame(serde_json::json!({"imageUrl": "https://a/logo.png", "left": 200}));
+        assert_eq!(f.framed_picture(), None, "no room inside the frame");
+        for url in ["file:///x.png", "http://a/logo.png"] {
+            assert_eq!(
+                frame(serde_json::json!({"imageUrl": url})).framed_picture(),
+                None,
+                "{url}: Kumo fetches only https"
+            );
+        }
+        assert_eq!(frame(Value::Null).framed_picture(), None);
+        let mut image = frame(serde_json::json!({"imageUrl": "https://a/logo.png"}));
+        image.behavior = "customImage".into();
+        assert_eq!(
+            image.framed_picture(),
+            None,
+            "only frames draw a second picture"
+        );
     }
 }
