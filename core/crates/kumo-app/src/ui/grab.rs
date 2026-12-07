@@ -1,4 +1,4 @@
-//! Where a drag of the settings dialog starts: its title or one of its resize grips. Unlike
+//! Where a drag of a window drawn over Kumo starts: its title or one of its resize grips. Unlike
 //! `mouse_area`, the press carries the pointer's position, and its release is reported even when
 //! it comes in the same batch of events as the press (a trackpad's tap), before any subscription
 //! for the drag exists.
@@ -205,4 +205,88 @@ impl<'a, Message: Clone + 'a> From<Grab<'a, Message>> for Element<'a, Message> {
     fn from(grab: Grab<'a, Message>) -> Self {
         Element::new(grab)
     }
+}
+
+/// The edges a resize grip holds: one, or two at a corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Edges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl Edges {
+    pub fn cursor(self) -> mouse::Interaction {
+        match (self.left || self.right, self.top || self.bottom) {
+            (true, false) => mouse::Interaction::ResizingHorizontally,
+            (false, false) => mouse::Interaction::None,
+            (false, true) => mouse::Interaction::ResizingVertically,
+            (true, true) if (self.left && self.top) || (self.right && self.bottom) => {
+                mouse::Interaction::ResizingDiagonallyDown
+            }
+            (true, true) => mouse::Interaction::ResizingDiagonallyUp,
+        }
+    }
+}
+
+/// Resize grips `edge` deep around a box that fills the space; both arms of a corner are
+/// `corner` long, so a corner is as easy to catch from either side.
+pub fn resize_grips<'a, Message: Clone + 'a>(
+    edge: f32,
+    corner: f32,
+    on_press: impl Fn(Edges, Point) -> Message + Copy + 'a,
+    on_release: Message,
+) -> Element<'a, Message> {
+    use iced::widget::{Space, column, row};
+    let grip = |left, right, top, bottom, width, height| -> Element<'a, Message> {
+        let edges = Edges {
+            left,
+            right,
+            top,
+            bottom,
+        };
+        grab(
+            Space::new().width(width).height(height),
+            move |p| on_press(edges, p),
+            on_release.clone(),
+            edges.cursor(),
+        )
+        .into()
+    };
+    let fill = Length::Fill;
+    let (edge_len, corner_len, arm) = (
+        Length::Fixed(edge),
+        Length::Fixed(corner),
+        Length::Fixed((corner - edge).max(0.0)),
+    );
+    let side = |left, right| {
+        column![
+            grip(left, right, true, false, edge_len, arm),
+            grip(left, right, false, false, edge_len, fill),
+            grip(left, right, false, true, edge_len, arm),
+        ]
+        .height(fill)
+    };
+    column![
+        row![
+            grip(true, false, true, false, corner_len, edge_len),
+            grip(false, false, true, false, fill, edge_len),
+            grip(false, true, true, false, corner_len, edge_len),
+        ],
+        row![
+            side(true, false),
+            Space::new().width(fill).height(fill),
+            side(false, true),
+        ]
+        .height(fill),
+        row![
+            grip(true, false, false, true, corner_len, edge_len),
+            grip(false, false, false, true, fill, edge_len),
+            grip(false, true, false, true, corner_len, edge_len),
+        ],
+    ]
+    .width(fill)
+    .height(fill)
+    .into()
 }

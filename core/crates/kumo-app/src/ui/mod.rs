@@ -294,6 +294,14 @@ fn shell_layers<'a>(
                 .into(),
         );
     }
+    // Last, so the layers under it keep their place (and state) as a drag starts and ends.
+    // Holds the drag's cursor over all of Kumo, and keeps what is under it from reacting, when
+    // the pointer outruns the presentation window's grip.
+    if let Some(cursor) = m.present.place.drag_cursor() {
+        layers.push(opaque(
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).interaction(cursor),
+        ));
+    }
     stack(layers).into()
 }
 

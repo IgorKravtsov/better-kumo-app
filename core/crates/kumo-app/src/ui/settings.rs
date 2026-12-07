@@ -15,7 +15,7 @@ use crate::settings_page::{Grip, Page};
 use crate::sound::{OutputDevice, Sound, SoundChoice};
 use crate::theme::{self, DARK, LIGHT, Tokens, t};
 use crate::themes;
-use crate::ui::grab::grab;
+use crate::ui::grab::{grab, resize_grips};
 use crate::ui::motion::{self, reveal};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ui::popup::popup;
@@ -999,70 +999,18 @@ pub fn dialog<'a>(app: &'a App, m: &'a Main, size: Option<(f32, f32)>) -> Elemen
 pub fn grip_cursor(grip: Grip) -> Interaction {
     match grip {
         Grip::Move => Interaction::Grabbing,
-        Grip::Resize {
-            left,
-            right,
-            top,
-            bottom,
-        } => match (left || right, top || bottom) {
-            (true, false) => Interaction::ResizingHorizontally,
-            (false, _) => Interaction::ResizingVertically,
-            (true, true) if (left && top) || (right && bottom) => {
-                Interaction::ResizingDiagonallyDown
-            }
-            (true, true) => Interaction::ResizingDiagonallyUp,
-        },
+        Grip::Resize(edges) => edges.cursor(),
     }
 }
 
-/// The margin around the dialog, outside its border so it never covers the page's scrollbar;
-/// the part of an edge near a corner resizes both ways, as a window's does.
+/// The margin around the dialog, outside its border so it never covers the page's scrollbar.
 fn grips<'a>() -> Element<'a, Message> {
-    let grip = |left, right, top, bottom, width, height| -> Element<'a, Message> {
-        let grip = Grip::Resize {
-            left,
-            right,
-            top,
-            bottom,
-        };
-        grab(
-            Space::new().width(width).height(height),
-            move |p| Message::SettingsGrab(grip, p),
-            Message::SettingsRelease,
-            grip_cursor(grip),
-        )
-        .into()
-    };
-    let (fill, edge, corner) = (Length::Fill, Length::Fixed(EDGE), Length::Fixed(CORNER));
-    let side = |left, right| {
-        column![
-            grip(left, right, true, false, edge, corner),
-            grip(left, right, false, false, edge, fill),
-            grip(left, right, false, true, edge, corner),
-        ]
-        .height(fill)
-    };
-    column![
-        row![
-            grip(true, false, true, false, corner, edge),
-            grip(false, false, true, false, fill, edge),
-            grip(false, true, true, false, corner, edge),
-        ],
-        row![
-            side(true, false),
-            Space::new().width(fill).height(fill),
-            side(false, true)
-        ]
-        .height(fill),
-        row![
-            grip(true, false, false, true, corner, edge),
-            grip(false, false, false, true, fill, edge),
-            grip(false, true, false, true, corner, edge),
-        ],
-    ]
-    .width(fill)
-    .height(fill)
-    .into()
+    resize_grips(
+        EDGE,
+        CORNER,
+        |e, p| Message::SettingsGrab(Grip::Resize(e), p),
+        Message::SettingsRelease,
+    )
 }
 
 /// Where a sound comes from, as the Sounds section offers it.

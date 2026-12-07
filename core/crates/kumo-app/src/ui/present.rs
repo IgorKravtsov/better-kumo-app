@@ -159,14 +159,13 @@ fn header<'a>(
     .center_y(30)
     .clip(true);
     let title: Element<_> = match frame {
-        Some(frame) => iced::widget::mouse_area(title)
-            .on_press(Msg::Place(PlaceMsg::Start(frame)).into())
-            .interaction(if m.present.place.dragging() {
-                mouse::Interaction::Grabbing
-            } else {
-                mouse::Interaction::Grab
-            })
-            .into(),
+        Some(_) => crate::ui::grab::grab(
+            title,
+            |p| Msg::Place(PlaceMsg::Start(p)).into(),
+            Msg::Place(PlaceMsg::End).into(),
+            mouse::Interaction::Grab,
+        )
+        .into(),
         None => title.into(),
     };
     let mut header = row![title].spacing(8).align_y(Alignment::Center);
@@ -284,8 +283,7 @@ fn header<'a>(
         .into()
 }
 
-/// The presentation being watched, in a window over the map that moves by its title and
-/// resizes by its corner; `None` when none is, or when it fills the window.
+/// The presentation in its window over the map (`ViewMode::Window` only).
 pub fn presentation<'a>(app: &'a App, m: &'a Main, map: Size) -> Option<Element<'a, Message>> {
     let v = m
         .present
@@ -293,9 +291,6 @@ pub fn presentation<'a>(app: &'a App, m: &'a Main, map: Size) -> Option<Element<
         .as_ref()
         .filter(|_| !m.present.place.fills())?;
     let frame = m.present.place.frame(map);
-    let grip = iced::widget::mouse_area(Space::new().width(16).height(16))
-        .on_press(Msg::Place(PlaceMsg::Resize(frame)).into())
-        .interaction(mouse::Interaction::ResizingDiagonallyDown);
     let compact = frame.width < crate::present::COMPACT_WIDTH;
     let window = opaque(iced::widget::stack![
         container(
@@ -310,24 +305,27 @@ pub fn presentation<'a>(app: &'a App, m: &'a Main, map: Size) -> Option<Element<
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::popover(1.0)),
-        container(grip)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_right(Length::Fill)
-            .align_bottom(Length::Fill),
+        crate::ui::grab::resize_grips(
+            GRIP_EDGE,
+            GRIP_CORNER,
+            |e, p| Msg::Place(PlaceMsg::Resize(e, p)).into(),
+            Msg::Place(PlaceMsg::End).into(),
+        ),
     ]);
-    Some(
-        container(container(window).width(frame.width).height(frame.height))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(iced::Padding {
-                top: frame.y,
-                left: frame.x,
-                ..iced::Padding::ZERO
-            })
-            .into(),
-    )
+    let placed = container(container(window).width(frame.width).height(frame.height))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(iced::Padding {
+            top: frame.y,
+            left: frame.x,
+            ..iced::Padding::ZERO
+        });
+    Some(placed.into())
 }
+
+/// At most the compact padding (6), so the grips never cover the header or the screen.
+const GRIP_EDGE: f32 = 6.0;
+const GRIP_CORNER: f32 = 16.0;
 
 /// While the window is moved or resized: every cursor move and the release, wherever the
 /// cursor is.

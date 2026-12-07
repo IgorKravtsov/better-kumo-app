@@ -13,6 +13,7 @@ use kumo_core::space::pointer::{self, CursorThrottle, PointerStyle, Pointers};
 use kumo_core::ws::{ClientOp, Presenter};
 
 use crate::app::{App, Message, Screen};
+use crate::ui::grab::Edges;
 use crate::ui::screen_texture::ScreenFrame;
 
 /// A presentation is shown at most this wide (pixels of the frame kept).
@@ -288,14 +289,12 @@ impl LocalRecording {
     }
 }
 
-/// Moving or resizing the presentation's window.
+/// Moving or resizing the presentation's window. Points are the cursor in window coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlaceMsg {
-    /// By its title, from where it is drawn now.
-    Start(iced::Rectangle),
-    /// By its bottom right corner, from where it is drawn now.
-    Resize(iced::Rectangle),
-    /// The cursor, in window coordinates.
+    /// By its title.
+    Start(iced::Point),
+    Resize(Edges, iced::Point),
     Move(iced::Point),
     End,
 }
@@ -340,9 +339,8 @@ impl Place {
 
 #[derive(Debug, Clone, Copy)]
 struct PlaceDrag {
-    resize: bool,
-    /// The cursor where the drag started; known at the first move after the press.
-    anchor: Option<iced::Point>,
+    resize: Option<Edges>,
+    anchor: iced::Point,
     from: iced::Rectangle,
 }
 
@@ -351,28 +349,51 @@ impl Place {
         self.drag.is_some()
     }
 
-    pub fn on(&mut self, msg: PlaceMsg) {
+    pub fn drag_cursor(&self) -> Option<iced::mouse::Interaction> {
+        let d = self.drag?;
+        Some(
+            d.resize
+                .map_or(iced::mouse::Interaction::Grabbing, Edges::cursor),
+        )
+    }
+
+    pub fn on(&mut self, msg: PlaceMsg, map: iced::Size) {
+        let start = |resize, anchor| PlaceDrag {
+            resize,
+            anchor,
+            from: self.frame(map),
+        };
         match msg {
-            PlaceMsg::Start(from) | PlaceMsg::Resize(from) => {
-                self.drag = Some(PlaceDrag {
-                    resize: matches!(msg, PlaceMsg::Resize(_)),
-                    anchor: None,
-                    from,
-                });
-            }
+            PlaceMsg::Start(at) => self.drag = Some(start(None, at)),
+            PlaceMsg::Resize(edges, at) => self.drag = Some(start(Some(edges), at)),
             PlaceMsg::Move(p) => {
-                let Some(d) = self.drag.as_mut() else { return };
-                let Some(a) = d.anchor else {
-                    d.anchor = Some(p);
-                    return;
-                };
-                let (dx, dy) = (p.x - a.x, p.y - a.y);
+                let Some(d) = self.drag else { return };
+                let (dx, dy) = (p.x - d.anchor.x, p.y - d.anchor.y);
                 let f = d.from;
-                self.rect = Some(if d.resize {
+                self.rect = Some(if let Some(e) = d.resize {
+                    // Clamped here, not in `frame`: frame would push a window grown past the
+                    // map back, moving the edge not held.
+                    let (mut x0, mut y0) = (f.x, f.y);
+                    let (mut x1, mut y1) = (f.x + f.width, f.y + f.height);
+                    if e.left {
+                        x0 = (x0 + dx).clamp(0.0, (x1 - MIN_VIEW.width).max(0.0));
+                    }
+                    if e.right {
+                        x1 = (x1 + dx)
+                            .clamp(x0 + MIN_VIEW.width, map.width.max(x0 + MIN_VIEW.width));
+                    }
+                    if e.top {
+                        y0 = (y0 + dy).clamp(0.0, (y1 - MIN_VIEW.height).max(0.0));
+                    }
+                    if e.bottom {
+                        y1 = (y1 + dy)
+                            .clamp(y0 + MIN_VIEW.height, map.height.max(y0 + MIN_VIEW.height));
+                    }
                     iced::Rectangle {
-                        width: (f.width + dx).max(MIN_VIEW.width),
-                        height: (f.height + dy).max(MIN_VIEW.height),
-                        ..f
+                        x: x0,
+                        y: y0,
+                        width: x1 - x0,
+                        height: y1 - y0,
                     }
                 } else {
                     iced::Rectangle {
@@ -524,6 +545,11 @@ impl App {
                 }
             }
             Msg::View(key) => {
+                m.gallery = false;
+                // Leaving and joining again would blank the screen and turn your pointer off.
+                if p.viewing.as_ref().is_some_and(|v| v.presenter == key) {
+                    return Task::none();
+                }
                 if let Some(v) = p.viewing.take() {
                     leave_presentation(&backend, &v, &mut p.throttle, now);
                 }
@@ -539,11 +565,10 @@ impl App {
                     hover: None,
                     gone_since: None,
                 });
-                m.gallery = false;
             }
             Msg::CloseView => {
                 // It also closes by itself (the share ended), maybe in the middle of a drag.
-                p.place.on(PlaceMsg::End);
+                p.place.on(PlaceMsg::End, m.map_view.get());
                 if let Some(v) = p.viewing.take() {
                     leave_presentation(&backend, &v, &mut p.throttle, now);
                     p.pointers.clear(&v.presenter);
@@ -639,7 +664,7 @@ impl App {
             }
             Msg::Mode(_) => {}
             Msg::Chat => p.place.chat = !p.place.chat,
-            Msg::Place(d) => p.place.on(d),
+            Msg::Place(d) => p.place.on(d, m.map_view.get()),
             Msg::Switch(_) => {}
             Msg::PointerUp => {
                 if let Some(v) = p.viewing.as_mut()
@@ -1015,16 +1040,22 @@ mod tests {
         let mut place = Place::default();
         let first = place.frame(map);
         assert_eq!((first.x, first.y), (24.0, 64.0), "over the map at first");
-        place.on(PlaceMsg::Start(first));
-        place.on(PlaceMsg::Move(iced::Point::new(100.0, 100.0)));
-        place.on(PlaceMsg::Move(iced::Point::new(60.0, 130.0)));
-        place.on(PlaceMsg::End);
+        place.on(PlaceMsg::Start(iced::Point::new(100.0, 100.0)), map);
+        place.on(PlaceMsg::Move(iced::Point::new(60.0, 130.0)), map);
+        place.on(PlaceMsg::End, map);
         let moved = place.frame(map);
         assert_eq!((moved.x, moved.y), (0.0, 94.0), "kept inside on the left");
-        place.on(PlaceMsg::Resize(moved));
-        place.on(PlaceMsg::Move(iced::Point::new(500.0, 500.0)));
-        place.on(PlaceMsg::Move(iced::Point::new(-900.0, 500.0)));
-        place.on(PlaceMsg::End);
+        let corner = Edges {
+            right: true,
+            bottom: true,
+            ..Edges::default()
+        };
+        place.on(
+            PlaceMsg::Resize(corner, iced::Point::new(500.0, 500.0)),
+            map,
+        );
+        place.on(PlaceMsg::Move(iced::Point::new(-900.0, 500.0)), map);
+        place.on(PlaceMsg::End, map);
         let small = place.frame(map);
         assert_eq!(small.width, MIN_VIEW.width, "no smaller than the smallest");
         assert!(!place.dragging());
@@ -1033,6 +1064,104 @@ mod tests {
         assert_eq!(
             (tiny.x, tiny.y, tiny.width, tiny.height),
             (0.0, 0.0, 150.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn the_presentation_window_resizes_by_every_edge_and_corner() {
+        let map = iced::Size::new(1000.0, 700.0);
+        let from = iced::Rectangle::new(
+            iced::Point::new(300.0, 200.0),
+            iced::Size::new(400.0, 300.0),
+        );
+        let drag_from = |from: iced::Rectangle, edges: Edges, by: (f32, f32)| {
+            let mut place = Place {
+                rect: Some(from),
+                ..Place::default()
+            };
+            place.on(PlaceMsg::Resize(edges, iced::Point::new(500.0, 500.0)), map);
+            place.on(
+                PlaceMsg::Move(iced::Point::new(500.0 + by.0, 500.0 + by.1)),
+                map,
+            );
+            place.on(PlaceMsg::End, map);
+            let r = place.frame(map);
+            (r.x, r.y, r.width, r.height)
+        };
+        let drag = |edges, by| drag_from(from, edges, by);
+        let left = Edges {
+            left: true,
+            ..Edges::default()
+        };
+        let top = Edges {
+            top: true,
+            ..Edges::default()
+        };
+        let top_left = Edges {
+            left: true,
+            top: true,
+            ..Edges::default()
+        };
+        let top_right = Edges {
+            right: true,
+            top: true,
+            ..Edges::default()
+        };
+        let right = Edges {
+            right: true,
+            ..Edges::default()
+        };
+        let bottom = Edges {
+            bottom: true,
+            ..Edges::default()
+        };
+        let bottom_right = Edges {
+            right: true,
+            bottom: true,
+            ..Edges::default()
+        };
+        assert_eq!(
+            drag(left, (-50.0, 30.0)),
+            (250.0, 200.0, 450.0, 300.0),
+            "the right edge stays"
+        );
+        assert_eq!(
+            drag(top, (20.0, -40.0)),
+            (300.0, 160.0, 400.0, 340.0),
+            "the bottom stays"
+        );
+        assert_eq!(drag(top_left, (30.0, 20.0)), (330.0, 220.0, 370.0, 280.0));
+        assert_eq!(drag(top_right, (30.0, 20.0)), (300.0, 220.0, 430.0, 280.0));
+        assert_eq!(
+            drag(left, (900.0, 0.0)),
+            (700.0 - MIN_VIEW.width, 200.0, MIN_VIEW.width, 300.0),
+            "the left edge stops at the smallest width, the right edge still put"
+        );
+        assert_eq!(
+            drag(top_left, (-900.0, -900.0)),
+            (0.0, 0.0, 700.0, 500.0),
+            "stops at the map's top left"
+        );
+        assert_eq!(
+            drag(right, (900.0, 0.0)),
+            (300.0, 200.0, 700.0, 300.0),
+            "stops at the map's right, the left edge still put"
+        );
+        assert_eq!(
+            drag(bottom, (0.0, 900.0)),
+            (300.0, 200.0, 400.0, 500.0),
+            "stops at the map's bottom, the top still put"
+        );
+        assert_eq!(
+            drag(bottom_right, (-900.0, -900.0)),
+            (300.0, 200.0, MIN_VIEW.width, MIN_VIEW.height)
+        );
+        let at_left =
+            iced::Rectangle::new(iced::Point::new(0.0, 200.0), iced::Size::new(400.0, 300.0));
+        assert_eq!(
+            drag_from(at_left, left, (-50.0, 0.0)),
+            (0.0, 200.0, 400.0, 300.0),
+            "already at the map's left: nothing moves"
         );
     }
 
