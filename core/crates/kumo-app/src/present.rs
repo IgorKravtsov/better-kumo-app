@@ -128,6 +128,24 @@ pub struct Viewing {
     pub drawing: bool,
     /// Where your pointer is, as fractions.
     pub hover: Option<(f32, f32)>,
+    /// When the presenter's screen left the call.
+    pub gone_since: Option<Instant>,
+}
+
+/// How long a watched screen may be missing from the call before its view closes: long enough
+/// to outlast a brief drop of the SFU's tracks while it reconnects.
+pub const SHARE_GONE: Duration = Duration::from_secs(4);
+
+impl Viewing {
+    /// Whether the presenter has stopped sharing: their screen has been out of the call for
+    /// [`SHARE_GONE`].
+    fn ended(&mut self, in_call: bool, now: Instant) -> bool {
+        if in_call {
+            self.gone_since = None;
+            return false;
+        }
+        now.duration_since(*self.gone_since.get_or_insert(now)) >= SHARE_GONE
+    }
 }
 
 /// A recording you started.
@@ -282,8 +300,12 @@ pub enum PlaceMsg {
     End,
 }
 
-/// The smallest the presentation's window gets.
-pub const MIN_VIEW: iced::Size = iced::Size::new(360.0, 240.0);
+/// Small enough to keep a presentation in a corner and see the office around it.
+pub const MIN_VIEW: iced::Size = iced::Size::new(200.0, 130.0);
+/// Below this width the header shows only the title, the pointer (while on), mode and close.
+pub const COMPACT_WIDTH: f32 = 520.0;
+/// Below this width the pointer's colours and emoji do not fit beside the rest of the header.
+pub const PALETTE_WIDTH: f32 = 860.0;
 
 /// How a presentation is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -515,10 +537,13 @@ impl App {
                     pointer_on: false,
                     drawing: false,
                     hover: None,
+                    gone_since: None,
                 });
                 m.gallery = false;
             }
             Msg::CloseView => {
+                // It also closes by itself (the share ended), maybe in the middle of a drag.
+                p.place.on(PlaceMsg::End);
                 if let Some(v) = p.viewing.take() {
                     leave_presentation(&backend, &v, &mut p.throttle, now);
                     p.pointers.clear(&v.presenter);
@@ -864,14 +889,12 @@ impl App {
         self.update(Message::ToggleSetting(crate::app::SettingKey::Calls))
     }
 
-    /// The presentation's newest frame, while one is watched.
-    pub fn update_presentation_frame(&mut self) {
+    /// The presentation's newest frame, while one is watched; closes it once the share ended.
+    pub fn update_presentation_frame(&mut self) -> Option<Task<Message>> {
         let Screen::Main(m) = &mut self.screen else {
-            return;
+            return None;
         };
-        let Some(v) = m.present.viewing.as_mut() else {
-            return;
-        };
+        let v = m.present.viewing.as_mut()?;
         // `KUMO_DEMO_LIVE=<seconds>` (demo): a moving 2560×1656 screen at the video tick for
         // that long, then the view closes, to measure what live frames cost and leave behind.
         if crate::demo::dir().is_some()
@@ -886,7 +909,7 @@ impl App {
                     unsafe { std::env::set_var("KUMO_DEMO_LIVE_DONE", "1") };
                 }
                 m.present.viewing = None;
-                return;
+                return None;
             }
             let (w, h) = (2560u32, 1656u32);
             let shift = (start.elapsed().as_millis() / 16) as u32;
@@ -896,15 +919,19 @@ impl App {
                 p.copy_from_slice(&[((x + shift) / 10) as u8, (y / 7) as u8, 120, 255]);
             }
             v.show(w, h, px);
-            return;
+            return None;
         }
         if m.office.map.self_id.as_ref() == Some(&v.presenter) {
             if let Some((w, h, px)) = self.backend.calls.own_screen_frame(PRESENTATION_WIDTH) {
                 v.show(w, h, px);
             }
-            return;
+            return None;
         }
-        let Some(peer) = self
+        // A Broadcast keeps the tick going while the call reconnects, when it has no screens.
+        if self.call.phase != kumo_core::call::CallPhase::Joined {
+            return None;
+        }
+        let peer = self
             .call
             .tiles
             .iter()
@@ -916,13 +943,16 @@ impl App {
                     .iter()
                     .find(|b| b.key == v.presenter && b.has_screen)
                     .map(|b| b.participant_id.clone())
-            })
-        else {
-            return;
-        };
-        if let Some((w, h, px)) = self.backend.calls.screen_frame(&peer, PRESENTATION_WIDTH) {
+            });
+        if v.ended(peer.is_some(), Instant::now()) {
+            return Some(self.update_present(Msg::CloseView));
+        }
+        if let Some(peer) = peer
+            && let Some((w, h, px)) = self.backend.calls.screen_frame(&peer, PRESENTATION_WIDTH)
+        {
             v.show(w, h, px);
         }
+        None
     }
 
     /// Tells the office you present (or stopped), as the web client does around its share.
@@ -999,8 +1029,30 @@ mod tests {
         assert_eq!(small.width, MIN_VIEW.width, "no smaller than the smallest");
         assert!(!place.dragging());
         // A smaller map later: still all on it.
-        let tiny = place.frame(iced::Size::new(300.0, 200.0));
-        assert!(tiny.x >= 0.0 && tiny.y >= 0.0 && tiny.width <= 300.0 && tiny.height <= 200.0);
+        let tiny = place.frame(iced::Size::new(150.0, 100.0));
+        assert_eq!(
+            (tiny.x, tiny.y, tiny.width, tiny.height),
+            (0.0, 0.0, 150.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn a_presentation_ends_once_its_screen_stays_out_of_the_call() {
+        let mut v = Viewing {
+            presenter: "p".into(),
+            frame: None,
+            pointer_on: false,
+            drawing: false,
+            hover: None,
+            gone_since: None,
+        };
+        let t = Instant::now();
+        assert!(!v.ended(true, t));
+        assert!(!v.ended(false, t), "gone a moment: a reconnect");
+        assert!(!v.ended(true, t + SHARE_GONE), "back in time");
+        assert!(!v.ended(false, t + SHARE_GONE));
+        assert!(!v.ended(false, t + SHARE_GONE * 2 - Duration::from_millis(1)));
+        assert!(v.ended(false, t + SHARE_GONE * 2), "gone for good");
     }
 
     #[test]

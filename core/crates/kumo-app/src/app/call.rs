@@ -425,8 +425,11 @@ impl App {
                     return task;
                 }
                 self.update_videos();
-                self.update_presentation_frame();
+                let ended = self.update_presentation_frame();
                 self.update_broadcast_frame();
+                if let Some(task) = ended {
+                    return task;
+                }
             }
             Message::BroadcastMute(muted) => {
                 if let Screen::Main(m) = &mut self.screen {
