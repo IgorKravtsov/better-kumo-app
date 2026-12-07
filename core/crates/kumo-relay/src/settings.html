@@ -274,7 +274,7 @@
     <button id="transcribe" hidden>Transcribe the rest</button>
   </div>
   <div class="message" id="list-message"></div>
-  <div class="message" id="open-message"></div>
+  <div class="message" id="action-message"></div>
 </section>
 </section>
 
@@ -741,6 +741,7 @@ const STATES = {
   transcribing: "Transcribing",
   queued: "Waiting in line",
   failed: "Failed",
+  stopped: "Stopped",
   not_transcribed: "Not transcribed",
   done: "Transcribed",
 };
@@ -788,7 +789,50 @@ function meetingRow(m) {
     });
     return b;
   };
+  const transcription = (label, method, hint) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "secondary";
+    b.textContent = label;
+    b.title = hint;
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      $("action-message").textContent = "";
+      try {
+        showList(await call({ method, path: "/settings/meetings/transcribe", body: { name: m.name } }));
+      } catch (e) {
+        b.disabled = false;
+        $("action-message").textContent = String(e.message || e);
+        $("action-message").className = "message error";
+      }
+    });
+    return b;
+  };
   side.append(badge);
+  const state = m.state.state;
+  if (state === "recording") side.append(transcription("Stop, don't transcribe", "DELETE", "Stops the recording and keeps it without a transcript"));
+  if (state === "transcribing" || state === "queued") side.append(transcription("Stop transcribing", "DELETE", "Keeps the recording without a transcript; Transcribe brings it back"));
+  if (state === "stopped") side.append(transcription("Transcribe", "POST", "Transcribes this meeting"));
+  if (state === "stopped" || state === "failed" || state === "not_transcribed") {
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "secondary";
+    del.textContent = "Delete";
+    del.title = "Deletes this recording and its audio";
+    del.addEventListener("click", async () => {
+      if (!confirm("Delete this recording? Its audio is gone for good.")) return;
+      del.disabled = true;
+      $("action-message").textContent = "";
+      try {
+        showList(await call({ method: "POST", path: "/settings/meetings/delete", body: { name: m.name } }));
+      } catch (e) {
+        del.disabled = false;
+        $("action-message").textContent = String(e.message || e);
+        $("action-message").className = "message error";
+      }
+    });
+    side.append(del);
+  }
   if (m.transcript) side.append(button("Open", m.transcript, false));
   side.append(button("Folder", m.dir, true));
   row.append(text, side);
@@ -821,14 +865,14 @@ async function refreshList() {
   }
 }
 
-// Not in list-message: the next list poll would clear a failure to open.
+// Not in list-message: the next list poll would clear a failed action.
 async function openFrom(request) {
-  $("open-message").textContent = "";
+  $("action-message").textContent = "";
   try {
     await call(request);
   } catch (e) {
-    $("open-message").textContent = String(e.message || e);
-    $("open-message").className = "message error";
+    $("action-message").textContent = String(e.message || e);
+    $("action-message").className = "message error";
   }
 }
 

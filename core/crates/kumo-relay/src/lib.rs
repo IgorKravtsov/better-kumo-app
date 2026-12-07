@@ -604,6 +604,27 @@ impl Relay {
             .transcribe_pending()
     }
 
+    pub fn transcribe_meeting(&self, name: &str) -> anyhow::Result<()> {
+        self.meetings
+            .as_ref()
+            .context("meeting recording needs the desktop app")?
+            .transcribe_meeting(name)
+    }
+
+    pub fn stop_meeting_transcription(&self, name: &str) -> anyhow::Result<()> {
+        self.meetings
+            .as_ref()
+            .context("meeting recording needs the desktop app")?
+            .stop_transcribing(name)
+    }
+
+    pub fn delete_meeting(&self, name: &str) -> anyhow::Result<()> {
+        self.meetings
+            .as_ref()
+            .context("meeting recording needs the desktop app")?
+            .delete_meeting(name)
+    }
+
     pub fn meetings_auto_start(&self) -> bool {
         self.meetings
             .as_ref()

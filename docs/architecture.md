@@ -279,7 +279,14 @@ one-time Whisper model download.
   re-encodes kept audio as FLAC if `compress_audio` (off by default); transcribing such a meeting again turns the FLACs
   back into WAVs first, since the transcriber reads WAV only. An hourly pass deletes kept audio `audio_days` after
   the Meeting when that is set (`storage.rs`); turning `keep_audio` off never deletes audio kept before. A Meeting left
-  without a transcript (the app quit) is transcribed on the next start.
+  without a transcript (the app quit) is transcribed on the next start, unless the person stopped its transcription:
+  *Stop transcribing* on the Recordings list (`DELETE /settings/meetings/transcribe {"name"}`) kills the transcriber
+  or takes the Meeting out of the line (on a Meeting still being recorded it ends the recording too) and leaves a
+  `transcription-stopped` file in its folder (a transcript written before the stop landed is kept as usual). Such a
+  Meeting keeps its audio, even one too short for an automatic recording to keep, and is skipped on start and by *Transcribe
+  the rest* until *Transcribe* on its row (`POST` with `{"name"}`) removes the file. *Delete* on a stopped, failed or untranscribed row
+  (`POST /settings/meetings/delete {"name"}`) removes its folder; a transcribed meeting is deleted from its folder by
+  hand, since storage upkeep works on those without the lock that guards untranscribed ones.
 - **Relay.** `kumo-relay` owns one `Meetings` per Desktop bridge (`meetings.rs` adapts `Desktop` to `MeetingPage`).
   The Settings page (`GET /settings`, JSON under `/settings/meetings`) installs or removes the module and edits
   `[meetings]` in `relay.toml`; the Settings window's *Start recording automatically* switch flips `auto_start`, and *Start recording now* / *Stop recording*

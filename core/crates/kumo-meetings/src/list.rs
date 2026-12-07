@@ -7,6 +7,9 @@ use serde::Serialize;
 use crate::recording::{MEETING_FILE, RecordedMeeting};
 use crate::transcript::TRANSCRIPT_FILE;
 
+/// A file, not memory, so a stopped meeting stays stopped across restarts.
+pub const STOPPED_FILE: &str = "transcription-stopped";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum MeetingState {
@@ -14,6 +17,7 @@ pub enum MeetingState {
     Transcribing,
     Queued,
     Failed { error: String },
+    Stopped,
     NotTranscribed,
     Done,
 }
@@ -39,7 +43,7 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    fn state(&self, dir: &Path, done: bool) -> MeetingState {
+    fn state(&self, dir: &Path, done: bool, stopped: bool) -> MeetingState {
         if self.recording.as_deref() == Some(dir) {
             MeetingState::Recording
         } else if self.transcribing.as_deref() == Some(dir) {
@@ -48,6 +52,8 @@ impl Jobs {
             MeetingState::Queued
         } else if done {
             MeetingState::Done
+        } else if stopped {
+            MeetingState::Stopped
         } else if let Some(error) = self.failed.get(dir) {
             MeetingState::Failed {
                 error: error.clone(),
@@ -93,7 +99,11 @@ fn entry(recorded: RecordedMeeting, jobs: &Jobs) -> MeetingEntry {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        state: jobs.state(&recorded.dir, transcript.is_some()),
+        state: jobs.state(
+            &recorded.dir,
+            transcript.is_some(),
+            recorded.dir.join(STOPPED_FILE).exists(),
+        ),
         started_ms: recorded.meeting.started_ms,
         ended_ms: recorded.meeting.ended_ms,
         zones: recorded.meeting.zones,
@@ -150,6 +160,8 @@ mod tests {
         let queued = meeting(folder.path(), "queued", 4_000, false);
         let failed = meeting(folder.path(), "failed", 3_000, false);
         meeting(folder.path(), "waiting", 2_000, false);
+        let stopped = meeting(folder.path(), "stopped", 1_500, false);
+        std::fs::write(stopped.join(STOPPED_FILE), "").unwrap();
         std::fs::create_dir_all(folder.path().join("not a meeting")).unwrap();
         let jobs = Jobs {
             recording: Some(live),
@@ -175,6 +187,7 @@ mod tests {
                     }
                 ),
                 ("waiting", &MeetingState::NotTranscribed),
+                ("stopped", &MeetingState::Stopped),
                 ("done", &MeetingState::Done),
             ]
         );

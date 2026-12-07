@@ -5,22 +5,27 @@ struct AvatarView: View {
     let url: String
     var size: CGFloat = 40
     var online = false
+    @State private var loaded: (url: String, image: UIImage)?
 
     var body: some View {
+        // A rebuilt row (a sent message getting its server id) must not flash initials while the avatar is cached.
+        let image = loaded?.url == url ? loaded?.image : ImageStore.shared.cached(url, size: .thumb)
         ZStack(alignment: .bottomTrailing) {
             ZStack {
                 Circle().fill(color(for: name))
                 Text(initials(name)).font(.system(size: size * 0.38, weight: .medium)).foregroundStyle(.white)
-                if let u = URL(string: url), !url.isEmpty {
-                    AsyncImage(url: u) { image in
-                        image.resizable().scaledToFill()
-                    } placeholder: {
-                        Color.clear
-                    }
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
                 }
             }
             .frame(width: size, height: size)
             .clipShape(Circle())
+            .task(id: url) {
+                // Keep the image in state even on a cache hit: the shared cache may evict it later.
+                guard !url.isEmpty else { return }
+                guard let fetched = await ImageStore.shared.image(url, size: .thumb), !Task.isCancelled else { return }
+                loaded = (url, fetched)
+            }
             if online {
                 Circle().fill(.green).frame(width: size / 4, height: size / 4)
                     .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))

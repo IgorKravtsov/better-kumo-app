@@ -12,7 +12,7 @@ pub mod storage;
 pub mod transcript;
 
 pub use config::MeetingsConfig;
-pub use list::{MeetingEntry, MeetingState};
+pub use list::{MeetingEntry, MeetingState, STOPPED_FILE};
 pub use module::{Module, ModuleState, ProcessTranscriber, Transcribe};
 pub use page::MeetingPage;
 pub use service::{ANNOUNCEMENT, Activity, Meetings, MeetingsDeps, MeetingsStatus};
