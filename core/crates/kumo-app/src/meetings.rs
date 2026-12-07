@@ -299,8 +299,9 @@ impl MeetingPage for KumoMeetings {
     }
 }
 
-/// Better Kumo's meetings end to end against a fake call (`meetings_e2e.rs`).
-#[cfg(all(test, feature = "calls", not(target_arch = "wasm32")))]
+/// Better Kumo's meetings end to end against a fake call (`meetings_e2e.rs`). Unix only: its
+/// fake transcriber is a shell script, which Windows cannot start.
+#[cfg(all(test, feature = "calls", unix))]
 #[path = "meetings_e2e.rs"]
 mod e2e;
 
