@@ -41,12 +41,10 @@ impl App {
                         .unwrap_or_default();
                 }
                 m.status_anchor = anchor;
-                m.status_saving = false;
-                m.saved_drag = None;
-                m.saved_edit = None;
                 m.map_menu = None;
-                m.status_menu.go_mut(open, Instant::now());
+                m.close_status_menu(Instant::now());
                 if open {
+                    m.status_menu.go_mut(true, Instant::now());
                     use iced::widget::operation;
                     let id = crate::ui::sidebar::STATUS_INPUT;
                     return operation::focus(id).chain(operation::move_cursor_to_end(id));
@@ -191,6 +189,7 @@ impl App {
                 self.settings.save(&backend.data_dir);
             }
             Message::ToggleSavedStatuses => {
+                m.saved_edit = None;
                 self.settings.saved_statuses_collapsed = !self.settings.saved_statuses_collapsed;
                 self.settings.save(&backend.data_dir);
             }
