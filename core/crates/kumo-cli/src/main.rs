@@ -123,6 +123,13 @@ enum Command {
         #[arg(long)]
         raw: bool,
     },
+    /// Shows whether a reconnect keeps the status: sets Focusing on a connection of its own,
+    /// drops it as a sleeping computer would, connects again without and then with
+    /// `reconnectAs`, and puts the status back. Colleagues see Focusing meanwhile.
+    StatusProbe {
+        space: String,
+        floor: String,
+    },
 }
 
 #[tokio::main]
@@ -623,6 +630,9 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::TailSpace { space, raw } => tail_space(&auth, &config, &space, raw).await?,
+        Command::StatusProbe { space, floor } => {
+            status_probe(&auth, &config, &space, &floor).await?
+        }
     }
     Ok(())
 }
@@ -911,4 +921,135 @@ fn print_json(value: &Value) {
         "{}",
         serde_json::to_string_pretty(value).unwrap_or_default()
     );
+}
+
+async fn pump(
+    conn: &mut SpaceConnection,
+    state: &mut kumo_core::space::session::SpaceState,
+    secs: u64,
+) {
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        match tokio::time::timeout_at(until, conn.next_event()).await {
+            Ok(Some(SpaceEvent::Op(op))) => {
+                state.apply(op);
+            }
+            Ok(Some(SpaceEvent::Closed { code, .. })) => {
+                eprintln!("  closed {code:?}");
+                return;
+            }
+            Ok(Some(_)) => {}
+            _ => return,
+        }
+    }
+}
+
+fn show(label: &str, state: &kumo_core::space::session::SpaceState) {
+    let me = state.me();
+    eprintln!(
+        "{label}: availability={:?} message={:?} idle={:?} floor={:?}",
+        me.map(|p| &p.availability),
+        me.map(|p| &p.status_message),
+        me.map(|p| p.idle),
+        me.and_then(|p| p.floor_id.as_ref()),
+    );
+}
+
+async fn status_probe(
+    auth: &Auth,
+    config: &KumoConfig,
+    space: &str,
+    floor: &str,
+) -> anyhow::Result<()> {
+    use kumo_core::ClientOp;
+    use kumo_core::space::session::SpaceState;
+    use kumo_core::ws::{Availability, JoinData, UserStatusChange};
+    let params = |reconnect_as: Option<String>| async move {
+        anyhow::Ok(ConnectParams {
+            ws_base_url: config.ws_base_url.clone(),
+            space_name: space.to_string(),
+            id_token: auth.id_token().await?,
+            time_zone: local_time_zone(),
+            platform: Platform::Web,
+            reconnect_as,
+            invite_token: None,
+            name: None,
+        })
+    };
+    let join = |state: &SpaceState| {
+        let id = state
+            .map
+            .floors
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(floor))
+            .map(|f| f.id.clone())
+            .ok_or_else(|| anyhow::anyhow!("no Floor named {floor}"))?;
+        anyhow::Ok(ClientOp::Join(JoinData {
+            room_name: Some(id),
+            ..JoinData::default()
+        }))
+    };
+    let mut original = None;
+    for with in [false, true] {
+        eprintln!(
+            "== reconnect {} reconnectAs",
+            if with { "with" } else { "without" }
+        );
+        let mut state = SpaceState {
+            connected: true,
+            ..SpaceState::default()
+        };
+        let mut conn = SpaceConnection::connect(&params(None).await?).await?;
+        pump(&mut conn, &mut state, 4).await;
+        conn.send(&join(&state)?).await?;
+        pump(&mut conn, &mut state, 4).await;
+        show("  joined", &state);
+        if original.is_none() {
+            original = state.me().and_then(|p| {
+                Some((
+                    p.availability.parse::<Availability>().ok()?,
+                    p.status_message.clone(),
+                ))
+            });
+        }
+        let Some((availability, message)) = original.clone() else {
+            anyhow::bail!("could not read the status to put back");
+        };
+        conn.send(&ClientOp::SetUserStatus(UserStatusChange {
+            availability: Availability::Focusing,
+            message: "reconnect test".into(),
+            set_by: None,
+        }))
+        .await?;
+        pump(&mut conn, &mut state, 3).await;
+        show("  set focusing", &state);
+        let entity = conn.self_entity();
+        eprintln!(
+            "  self entity: {} bytes",
+            entity.as_ref().map_or(0, |e| e.len())
+        );
+        drop(conn);
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        let mut state = SpaceState {
+            connected: true,
+            ..SpaceState::default()
+        };
+        let mut conn = SpaceConnection::connect(&params(entity.filter(|_| with)).await?).await?;
+        pump(&mut conn, &mut state, 4).await;
+        show("  back, before join", &state);
+        conn.send(&join(&state)?).await?;
+        pump(&mut conn, &mut state, 4).await;
+        show("  back, joined", &state);
+        conn.send(&ClientOp::SetUserStatus(UserStatusChange {
+            availability,
+            message,
+            set_by: None,
+        }))
+        .await?;
+        pump(&mut conn, &mut state, 3).await;
+        show("  restored", &state);
+        conn.close().await;
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+    Ok(())
 }
