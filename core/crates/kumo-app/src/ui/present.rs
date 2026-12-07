@@ -167,8 +167,15 @@ fn header<'a>(
         None => title.into(),
     };
     let mut header = row![title].spacing(8).align_y(Alignment::Center);
+    let narrower = |w: f32| {
+        frame
+            .map(|f| f.width)
+            .or(app.window_width)
+            .is_some_and(|width| width < w)
+    };
+    let compact = narrower(crate::present::COMPACT_WIDTH);
     // More than one presentation: one button each, to go from one to another.
-    if app.presenting.len() > 1 {
+    if app.presenting.len() > 1 && !compact {
         for key in &app.presenting {
             let who = m
                 .office
@@ -186,7 +193,7 @@ fn header<'a>(
     }
     // Your own screen: you point with your real cursor, so there is no pointer to show.
     let mine = m.office.map.self_id.as_deref() == Some(v.presenter.as_str());
-    if v.pointer_on && !mine {
+    if v.pointer_on && !mine && !narrower(crate::present::PALETTE_WIDTH) {
         for c in COLORS {
             let selected = m.present.style == PointerStyle::Color(c.to_string());
             header = header.push(
@@ -218,10 +225,26 @@ fn header<'a>(
             );
         }
     }
-    if !mine {
-        header = header.push(pointer_button(v.pointer_on, pointer_label));
-    } else {
-        header = header.push(quality_picker(app.settings.screen_quality));
+    if !compact {
+        header = header.push(if mine {
+            quality_picker(app.settings.screen_quality)
+        } else {
+            pointer_button(v.pointer_on, pointer_label)
+        });
+    } else if v.pointer_on && !mine {
+        // Still drawing on their screen: keep the way to stop it.
+        header = header.push(tip(
+            button(
+                container(icon(Icon::MousePointer, 16.0, t().primary))
+                    .center_x(28)
+                    .center_y(28),
+            )
+            .padding(0)
+            .style(theme::ghost)
+            .on_press(Msg::TogglePointer.into()),
+            pointer_label,
+            iced::widget::tooltip::Position::Bottom,
+        ));
     }
     let mode = |glyph: Icon, to: ViewMode, hint: &'static str| {
         crate::ui::widgets::icon_button(glyph, Some(Msg::Mode(to).into()), hint)
@@ -270,12 +293,20 @@ pub fn presentation<'a>(app: &'a App, m: &'a Main, map: Size) -> Option<Element<
     let grip = iced::widget::mouse_area(Space::new().width(16).height(16))
         .on_press(Msg::Place(PlaceMsg::Resize(frame)).into())
         .interaction(mouse::Interaction::ResizingDiagonallyDown);
+    let compact = frame.width < crate::present::COMPACT_WIDTH;
     let window = opaque(iced::widget::stack![
-        container(column![header(app, m, v, Some(frame)), screen(app, m, v)].spacing(10))
-            .padding(12)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(theme::popover(1.0)),
+        container(
+            column![header(app, m, v, Some(frame)), screen(app, m, v)].spacing(if compact {
+                4
+            } else {
+                10
+            })
+        )
+        .padding(if compact { 6 } else { 12 })
+        .clip(true)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::popover(1.0)),
         container(grip)
             .width(Length::Fill)
             .height(Length::Fill)

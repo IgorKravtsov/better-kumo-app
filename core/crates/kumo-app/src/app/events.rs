@@ -184,7 +184,8 @@ impl App {
                 let before: HashSet<String> = self.others_in_call();
                 let was_joined = self.call.phase == kumo_core::call::CallPhase::Joined;
                 self.call = self.backend.calls.view();
-                if was_joined && self.call.phase != kumo_core::call::CallPhase::Joined {
+                let joined = self.call.phase == kumo_core::call::CallPhase::Joined;
+                if was_joined && !joined {
                     self.mic_asking = None;
                     // A recording's stop is not heard once out of the call (the official client
                     // forgets them on left-meeting too).
@@ -192,6 +193,26 @@ impl App {
                         m.present.others_recording.clear();
                     }
                 }
+                // Out of the call (often by way of Waiting) someone else's screen no longer
+                // comes, and the video tick that would see their share end stops too.
+                let close_view = matches!(
+                    self.call.phase,
+                    kumo_core::call::CallPhase::Idle | kumo_core::call::CallPhase::Failed { .. }
+                ) && matches!(&self.screen, Screen::Main(m)
+                    if m.present.viewing.as_ref().is_some_and(|v| Some(&v.presenter) != m.office.map.self_id.as_ref()));
+                // Back in the call: its screens get the whole grace to come back.
+                if !was_joined
+                    && joined
+                    && let Screen::Main(m) = &mut self.screen
+                    && let Some(v) = m.present.viewing.as_mut()
+                {
+                    v.gone_since = None;
+                }
+                let close = if close_view {
+                    self.update_present(crate::present::Msg::CloseView)
+                } else {
+                    Task::none()
+                };
                 // As the official app: someone entering or leaving your earshot rings while
                 // Kumo is in the background.
                 if !self.focused && self.call.phase == kumo_core::call::CallPhase::Joined {
@@ -204,6 +225,9 @@ impl App {
                 }
                 self.mark_call_tiles();
                 self.update_videos();
+                if close_view {
+                    return close;
+                }
                 if self.call.phase == kumo_core::call::CallPhase::Joined
                     && !self.call.mic_on
                     && let Some(secs) = test_mic()

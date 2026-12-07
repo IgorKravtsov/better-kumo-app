@@ -1170,6 +1170,7 @@ pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::Cal
         pointer_on: true,
         drawing: false,
         hover: Some((0.42, 0.5)),
+        gone_since: None,
     });
     main.gallery = false;
 }

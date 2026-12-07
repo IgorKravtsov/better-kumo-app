@@ -219,6 +219,9 @@ impl App {
                     }
                     self.sync_broadcasts();
                     self.sync_call();
+                    if !self.settings.join_calls {
+                        return self.update_present(crate::present::Msg::CloseView);
+                    }
                 }
                 if matches!(key, SettingKey::Sounds | SettingKey::AmbientSounds) {
                     return self.sync_ambience();
