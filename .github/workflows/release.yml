@@ -577,10 +577,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Install Kumo as the docs describe
+      - name: Install Better Kumo Desktop as the docs describe
         run: |
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "kumo=${VERSION#v}" > /dev/null
-          dpkg -s kumo | grep -E "^(Status|Version)"
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "better-kumo-desktop=${VERSION#v}" > /dev/null
+          dpkg -s better-kumo-desktop | grep -E "^(Status|Version)"
           scripts/check-kumo-linux.sh /usr/bin/kumo
 
   homebrew:
