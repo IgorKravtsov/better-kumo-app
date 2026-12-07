@@ -345,6 +345,18 @@ impl App {
                 // Messages arrive one by one; `cards-hold` keeps the cards for screenshots and
                 // `cards-reply` opens Reply on the newest.
                 let events = crate::demo::incoming();
+                // The Floor entry makes a notice, not a card: card ids run 1..=cards.
+                let cards = events
+                    .iter()
+                    .filter(|e| {
+                        !matches!(
+                            e,
+                            crate::backend::Event::Space(
+                                kumo_core::space::SpaceUpdate::FloorEntry { .. }
+                            )
+                        )
+                    })
+                    .count() as u64;
                 let n = events.len() as u64;
                 let mut tasks = vec![calendar];
                 for (i, event) in events.into_iter().enumerate() {
@@ -355,7 +367,7 @@ impl App {
                 }
                 let at = Duration::from_millis(2000 + 700 * n);
                 if show.contains("cards-hold") || show.contains("cards-reply") {
-                    for id in 1..=n {
+                    for id in 1..=cards {
                         tasks.push(Task::perform(crate::os::sleep(at), move |_| {
                             Message::Card(crate::cards::Msg::Hover(id, true))
                         }));
@@ -363,7 +375,7 @@ impl App {
                 }
                 if show.contains("cards-reply") {
                     tasks.push(Task::perform(crate::os::sleep(at), move |_| {
-                        Message::Card(crate::cards::Msg::Reply(n))
+                        Message::Card(crate::cards::Msg::Reply(cards))
                     }));
                 }
                 calendar = Task::batch(tasks);

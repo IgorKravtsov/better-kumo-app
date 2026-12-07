@@ -72,6 +72,8 @@ pub struct App {
     pub images: Images,
     pub screen: Screen,
     pub toasts: Vec<Toast>,
+    /// "Amy joined the Floor": small notices above the Office's call dock.
+    pub floor_notices: Vec<Toast>,
     next_toast: u64,
     /// Kumo's windows are left out of screen captures (see `sync_capture_hiding`).
     capture_hidden: bool,
@@ -176,6 +178,7 @@ impl App {
             images,
             screen: Screen::Loading,
             toasts: Vec::new(),
+            floor_notices: Vec::new(),
             next_toast: 0,
             capture_hidden: false,
             video_shown: [false; 2],
@@ -830,6 +833,7 @@ impl App {
                 );
             }
             if !self.toasts.is_empty()
+                || !self.floor_notices.is_empty()
                 || !self.cards.is_empty()
                 || m.walk_target.is_some()
                 || !m.follow_me
@@ -837,10 +841,16 @@ impl App {
             {
                 subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
             }
-        } else if !self.toasts.is_empty() {
+        } else if !self.toasts.is_empty() || !self.floor_notices.is_empty() {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
         }
-        if self.toasts.iter().any(|t| t.anim.is_animating(now)) || self.cards.animating(now) {
+        if self
+            .toasts
+            .iter()
+            .chain(&self.floor_notices)
+            .any(|t| t.anim.is_animating(now))
+            || self.cards.animating(now)
+        {
             subs.push(window::frames().map(Message::Frame));
         }
         Subscription::batch(subs)

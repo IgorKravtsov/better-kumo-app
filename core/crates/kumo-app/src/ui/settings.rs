@@ -1458,7 +1458,7 @@ fn notifications_section(app: &App) -> Element<'_, Message> {
             ),
             switch(
                 "People joining your floor",
-                "\u{201c}Amy joined the Floor\u{201d}",
+                "\u{201c}Amy joined the Floor\u{201d} above the call dock",
                 s.notify_floor_entries,
                 SettingKey::FloorEntries,
             ),

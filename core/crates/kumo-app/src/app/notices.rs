@@ -11,18 +11,31 @@ use crate::anim;
 use crate::ui;
 
 impl App {
-    pub(crate) fn toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
+    fn new_toast(&mut self, title: String, body: String) -> Toast {
         self.next_toast += 1;
         let now = Instant::now();
-        self.toasts.push(Toast {
+        Toast {
             id: self.next_toast,
-            title: title.into(),
-            body: body.into(),
+            title,
+            body,
             at: now,
             anim: anim::toggle(false, anim::QUICK).go(true, now),
-        });
+        }
+    }
+
+    pub(crate) fn toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        let toast = self.new_toast(title.into(), body.into());
+        self.toasts.push(toast);
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
+        }
+    }
+
+    pub(crate) fn floor_notice(&mut self, text: String) {
+        let notice = self.new_toast(text, String::new());
+        self.floor_notices.push(notice);
+        if self.floor_notices.len() > 3 {
+            self.floor_notices.remove(0);
         }
     }
 
