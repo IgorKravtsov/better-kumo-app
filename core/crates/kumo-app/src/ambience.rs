@@ -108,6 +108,7 @@ mod engine {
 
     fn run(rx: mpsc::Receiver<Vec<Voice>>) {
         let mut sink: Option<rodio::MixerDeviceSink> = None;
+        let mut output = crate::sound::output_changes();
         let mut playing: HashMap<String, Playing> = HashMap::new();
         let mut last = Instant::now();
         loop {
@@ -131,6 +132,11 @@ mod engine {
                 while let Ok(newer) = rx.try_recv() {
                     voices = newer;
                 }
+                if output != crate::sound::output_changes() {
+                    output = crate::sound::output_changes();
+                    playing.clear();
+                    sink = None;
+                }
                 for p in playing.values_mut() {
                     p.wanted = false;
                 }
@@ -141,12 +147,7 @@ mod engine {
                         continue;
                     }
                     if sink.is_none() {
-                        sink = rodio::DeviceSinkBuilder::open_default_sink()
-                            .ok()
-                            .map(|mut s| {
-                                s.log_on_drop(false);
-                                s
-                            });
+                        sink = crate::sound::open_output();
                     }
                     let Some(player) = sink.as_ref().and_then(|s| start(s, &v)) else {
                         continue;

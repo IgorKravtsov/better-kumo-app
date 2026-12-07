@@ -185,16 +185,18 @@ impl App {
     pub(crate) fn chime(&self, sound: Sound, wanted: bool) {
         // As the web client: no sounds while your sound is off.
         if self.settings.sounds && wanted && !self.deafened() {
-            self.play_sound(sound);
+            self.play_sound(sound, false);
         }
     }
 
-    fn play_sound(&self, sound: Sound) {
+    /// `urgent`: a Settings preview, so it cuts in instead of being skipped.
+    fn play_sound(&self, sound: Sound, urgent: bool) {
         sound::play(
             sound,
             &self.settings.sound_choice(sound),
             f32::from(self.settings.sound_volume) / 100.0,
             &self.sounds_dir(),
+            urgent,
         );
     }
 
@@ -230,12 +232,12 @@ impl App {
                 .insert(sound.id().to_string(), choice);
         }
         self.settings.save(&self.backend.data_dir);
-        self.play_sound(sound);
+        self.play_sound(sound, true);
     }
 
     pub(super) fn on_sound_msg(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::PreviewSound(s) => self.play_sound(s),
+            Message::PreviewSound(s) => self.play_sound(s, true),
             Message::ChooseSound(sound, source) => {
                 use crate::ui::settings::SoundSource;
                 let choice = match source {
@@ -270,8 +272,33 @@ impl App {
                 return self.sync_ambience();
             }
             Message::SoundVolumeSet(_) => {}
+            Message::SoundDevice(crate::ui::settings::Speakers::Absent(_)) => {}
+            Message::SoundDevice(speakers) => {
+                let device = speakers.device();
+                sound::set_output(device.as_ref());
+                self.settings.sound_device = device;
+                self.settings.save(&self.backend.data_dir);
+                self.play_sound(Sound::Message, true);
+                // Resent even though unchanged, for the ambience to reopen on the new device.
+                self.furniture_audio.playing.clear();
+                return self.sync_ambience();
+            }
+            Message::SoundDevices(devices) => self.sound_devices = devices,
+            Message::ReadSoundDevices => return read_sound_devices(),
             _ => {}
         }
         Task::none()
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn read_sound_devices() -> Task<Message> {
+    Task::perform(crate::os::blocking(sound::output_devices), |devices| {
+        Message::SoundDevices(devices.unwrap_or_default())
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn read_sound_devices() -> Task<Message> {
+    Task::none()
 }

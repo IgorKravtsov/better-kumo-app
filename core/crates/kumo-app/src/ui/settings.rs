@@ -12,7 +12,7 @@ use crate::app::{App, Main, Message, SettingKey, ThemeDraft};
 use crate::icons::{Icon, icon};
 use crate::look::{Edit, NameFont, NameWeight, Preset};
 use crate::settings_page::{Grip, Page};
-use crate::sound::{Sound, SoundChoice};
+use crate::sound::{OutputDevice, Sound, SoundChoice};
 use crate::theme::{self, DARK, LIGHT, Tokens, t};
 use crate::themes;
 use crate::ui::grab::grab;
@@ -1088,6 +1088,32 @@ impl std::fmt::Display for SoundSource {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Speakers {
+    System,
+    Device(OutputDevice),
+    Absent(OutputDevice),
+}
+
+impl Speakers {
+    pub fn device(self) -> Option<OutputDevice> {
+        match self {
+            Speakers::System => None,
+            Speakers::Device(d) | Speakers::Absent(d) => Some(d),
+        }
+    }
+}
+
+impl std::fmt::Display for Speakers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Speakers::System => f.write_str("System default"),
+            Speakers::Device(d) => f.write_str(&d.name),
+            Speakers::Absent(d) => write!(f, "{} (not connected: system default)", d.name),
+        }
+    }
+}
+
 /// The official app's Settings → Alerts sounds and the other sounds it plays, plus one for
 /// mentions. Each plays the official sound by default, Kumo's tone or a file of your own.
 fn sounds_section(app: &App) -> Element<'_, Message> {
@@ -1113,6 +1139,31 @@ fn sounds_section(app: &App) -> Element<'_, Message> {
         .spacing(10)
         .align_y(Alignment::Center),
     ));
+    if cfg!(not(target_arch = "wasm32")) {
+        let mut options = vec![Speakers::System];
+        options.extend(app.sound_devices.iter().cloned().map(Speakers::Device));
+        let live = |d: &OutputDevice| app.sound_devices.iter().find(|x| x.id == d.id);
+        let chosen = match &s.sound_device {
+            None => Speakers::System,
+            Some(d) if let Some(live) = live(d) => Speakers::Device(live.clone()),
+            // Not read yet: not "not connected" for the moment before the list arrives.
+            Some(d) if app.sound_devices.is_empty() => Speakers::Device(d.clone()),
+            Some(d) => {
+                options.push(Speakers::Absent(d.clone()));
+                Speakers::Absent(d.clone())
+            }
+        };
+        rows.push(setting_row(
+            "Speakers for sounds",
+            "System default follows the system: headphones while you wear them",
+            pick_list(options, Some(chosen), Message::SoundDevice)
+                .on_open(Message::ReadSoundDevices)
+                .text_size(theme::TEXT)
+                .width(220)
+                .style(theme::pick)
+                .menu_style(theme::pick_menu),
+        ));
+    }
     let kinds: [(&str, &str, bool, SettingKey, Sound); 10] = [
         (
             "Direct messages",
