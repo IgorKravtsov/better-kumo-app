@@ -31,13 +31,16 @@ ABIS="${ABIS:-arm64-v8a}"
 
 cd "$ROOT/apps/android"
 VERSION="${KUMO_VERSION:-$(sed -n 's/.*orElse("\([0-9.]*\)").*/\1/p' app/build.gradle.kts | head -1)}"
-./gradlew -q :app:assembleRelease -Pkumowatch.abis="$(echo "$ABIS" | tr ' ' ',')" -Pkumowatch.versionName="$VERSION"
+./gradlew -q :app:assembleRelease :app:bundleRelease -Pkumowatch.abis="$(echo "$ABIS" | tr ' ' ',')" -Pkumowatch.versionName="$VERSION"
 BUILD="$(git -C "$ROOT" rev-list --count HEAD)"
 mkdir -p "$DIST"
 APK="$DIST/kumowatch-$VERSION-$BUILD.apk"
 cp app/build/outputs/apk/release/app-release.apk "$APK"
 cp "$APK" "$DIST/kumowatch-latest.apk"
+# The bundle is what Google Play takes; it has the same version code as the APK.
+cp app/build/outputs/bundle/release/app-release.aab "$DIST/kumowatch-latest.aab"
 echo "APK: $APK"
+echo "Bundle: $DIST/kumowatch-latest.aab"
 
 if [ "$INSTALL" = 1 ]; then
   for serial in $(adb devices | awk 'NR>1 && $2=="device" {print $1}'); do

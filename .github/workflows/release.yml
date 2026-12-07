@@ -304,6 +304,7 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.1.12297006" KUMO_VERSION="${VERSION#v}"
           scripts/build-android-release.sh
           mv dist/kumowatch-latest.apk "dist/Better-Kumo-Android-${KUMO_VERSION}.apk"
+          mkdir -p play && mv dist/kumowatch-latest.aab "play/Better-Kumo-Android-${KUMO_VERSION}.aab"
       - name: Remove signing key
         if: always()
         run: rm -rf "$HOME/.config/kumowatch"
@@ -311,6 +312,11 @@ jobs:
         with:
           name: android
           path: dist/Better-Kumo-Android-*.apk
+      # Google Play takes the bundle; it stays off the release page (the google-play job below uploads it).
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-play
+          path: play/Better-Kumo-Android-*.aab
 
   ios:
     name: Better Kumo for iPhone (SideStore)
@@ -361,6 +367,8 @@ jobs:
           [ -n "$MINISIGN_SECRET_KEY" ] || { echo "MINISIGN_SECRET_KEY is not set: Better Kumo could not update itself to this release"; exit 1; }
           sudo apt-get update -qq && sudo apt-get install -y -qq minisign > /dev/null
           v="${VERSION#v}"
+          # The Android bundle is for Google Play only (the google-play job).
+          rm -f dist/*.aab
           # Install files go on the release page; everything the apps download by themselves goes to service/.
           mkdir -p install service
           mv dist/better-kumo-transcriber-* service/
@@ -683,3 +691,31 @@ jobs:
             git pull -q --rebase "$repo" gh-pages
           done
           exit 1
+
+  google-play:
+    name: Google Play
+    needs: release
+    runs-on: ubuntu-24.04
+    # Off until the repository has the secret GOOGLE_PLAY_SERVICE_ACCOUNT_JSON (docs/google-play.md).
+    env:
+      PLAY_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+    steps:
+      - name: Check
+        id: check
+        run: |
+          if [ -n "$PLAY_JSON" ]; then echo "upload=true" >> "$GITHUB_OUTPUT"; else echo "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is not set: skipping Google Play"; fi
+      - uses: actions/download-artifact@v8
+        if: steps.check.outputs.upload == 'true'
+        with:
+          name: android-play
+          path: play
+      - uses: r0adkll/upload-google-play@v1
+        if: steps.check.outputs.upload == 'true'
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.kravtsov.kumowatch
+          releaseFiles: play/*.aab
+          releaseName: ${{ env.VERSION }}
+          # Repository variables; while the app has never been published Google Play takes only status draft.
+          track: ${{ vars.GOOGLE_PLAY_TRACK || 'internal' }}
+          status: ${{ vars.GOOGLE_PLAY_STATUS || 'completed' }}

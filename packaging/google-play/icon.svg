@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="18 18 72 72">
+  <!-- The launcher icon (apps/android/app/src/main/res/drawable/ic_launcher_foreground.xml) on its background, cut to the adaptive icon's visible 72x72. -->
+  <rect x="18" y="18" width="72" height="72" fill="#5B4BDB"/>
+  <path fill="#FFFFFF" d="M54,30a12,12 0,1 1,0 24a12,12 0,1 1,0 -24z"/>
+  <path fill="#FFFFFF" d="M32,78c0,-12 10,-20 22,-20s22,8 22,20z"/>
+  <path fill="#7CE0A0" d="M70,30a6,6 0,1 1,0 12a6,6 0,1 1,0 -12z"/>
+</svg>
