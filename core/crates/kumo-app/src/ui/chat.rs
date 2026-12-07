@@ -120,6 +120,46 @@ fn conversation<'a>(
     m: &'a Main,
     channel: Option<&'a ChannelRow>,
 ) -> Element<'a, Message> {
+    let url = m.open.as_deref().unwrap_or_default();
+    let typing = m
+        .typing
+        .get(url)
+        .filter(|n| !n.is_empty())
+        .map(|names| format!("{} typing…", names.join(", ")))
+        .unwrap_or_default();
+    let title = channel.map_or("", |c| c.title.as_str());
+    let frozen = channel.is_some_and(|c| c.frozen);
+    let suggestions = if frozen {
+        Vec::new()
+    } else {
+        m.suggestions(&app.backend)
+    };
+    let composer: Element<_> = if frozen {
+        container(muted("This chat is closed."))
+            .center_x(Length::Fill)
+            .padding(16)
+            .into()
+    } else {
+        composer_card(m, title, typing, suggestions.len())
+    };
+    // The reaction and emoji pickers, GIFs and mention suggestions float over the messages.
+    let popover: Option<Element<_>> = if let Some(p) = m
+        .reaction_picker
+        .as_ref()
+        .filter(|p| !in_thread_panel(m, p.message_id))
+    {
+        Some(reaction_picker(app, p))
+    } else if !suggestions.is_empty() {
+        Some(mention_list(app, &suggestions, m.composer.highlight))
+    } else if m.composer.emoji_open && !frozen {
+        Some(emoji_picker(m))
+    } else if m.composer.gifs.open && !frozen {
+        Some(gif_picker(app, m))
+    } else {
+        None
+    };
+    // The hover toolbar floats above every layer, so it is left out under a popover.
+    let covered = popover.is_some();
     let mut list = column![].spacing(0);
     list = list.push(
         container(
@@ -148,52 +188,14 @@ fn conversation<'a>(
                 && msg.created_at - p.created_at < GROUP_MS
                 && same_day(p.created_at, msg.created_at)
         });
-        list = list.push(message(app, m, msg, grouped, true));
+        list = list.push(message(app, m, msg, grouped, true, covered));
         if let Some(t) = m.thread.as_ref().filter(|t| t.is_inline(msg.id)) {
-            list = list.push(inline_thread(app, m, t));
+            list = list.push(inline_thread(app, m, t, covered));
         }
         prev = Some(msg);
     }
     list = list.push(Space::new().height(12));
 
-    let url = m.open.as_deref().unwrap_or_default();
-    let typing = m
-        .typing
-        .get(url)
-        .filter(|n| !n.is_empty())
-        .map(|names| format!("{} typing…", names.join(", ")))
-        .unwrap_or_default();
-    let title = channel.map_or("", |c| c.title.as_str());
-    let frozen = channel.is_some_and(|c| c.frozen);
-    let suggestions = if frozen {
-        Vec::new()
-    } else {
-        m.suggestions(&app.backend)
-    };
-    let composer: Element<_> = if frozen {
-        container(muted("This chat is closed."))
-            .center_x(Length::Fill)
-            .padding(16)
-            .into()
-    } else {
-        composer_card(m, title, typing, suggestions.len())
-    };
-    // Mention suggestions and the emoji picker float over the bottom of the messages.
-    let popover: Option<Element<_>> = if let Some(p) = m
-        .reaction_picker
-        .as_ref()
-        .filter(|p| !in_thread_panel(m, p.message_id))
-    {
-        Some(reaction_picker(app, p))
-    } else if !suggestions.is_empty() {
-        Some(mention_list(app, &suggestions, m.composer.highlight))
-    } else if m.composer.emoji_open && !frozen {
-        Some(emoji_picker(m))
-    } else if m.composer.gifs.open && !frozen {
-        Some(gif_picker(app, m))
-    } else {
-        None
-    };
     let messages = scrollable(container(list).padding([0, 8]))
         .id(MESSAGES)
         .anchor_bottom()
@@ -367,10 +369,14 @@ fn emoji_picker<'a>(m: &'a Main) -> Element<'a, Message> {
     };
     let tabs = row(EMOJI_GROUPS.iter().enumerate().map(|(i, g)| {
         tip(
-            button(text(g.emojis.first().copied().unwrap_or("·")).size(15))
-                .padding([3, 6])
-                .style(theme::row(i == group && c.emoji_query.is_empty()))
-                .on_press(Message::EmojiGroup(i)),
+            button(
+                text(g.emojis.first().copied().unwrap_or("·"))
+                    .size(15)
+                    .font(theme::EMOJI),
+            )
+            .padding([3, 6])
+            .style(theme::row(i == group && c.emoji_query.is_empty()))
+            .on_press(Message::EmojiGroup(i)),
             g.name,
             iced::widget::tooltip::Position::Top,
         )
@@ -768,14 +774,19 @@ fn text_action<'a>(glyph: Icon, label: &'a str, msg: Message) -> Element<'a, Mes
 }
 
 /// A thread expanded under its message: the replies, a reply box, and a way to the side panel.
-fn inline_thread<'a>(app: &'a App, m: &'a Main, t: &'a Thread) -> Element<'a, Message> {
+fn inline_thread<'a>(
+    app: &'a App,
+    m: &'a Main,
+    t: &'a Thread,
+    covered: bool,
+) -> Element<'a, Message> {
     let mut list = column![].spacing(0);
     let mut prev: Option<&MessageRow> = None;
     for msg in &t.messages {
         let grouped = prev.is_some_and(|p| {
             p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
         });
-        list = list.push(message(app, m, msg, grouped, false));
+        list = list.push(message(app, m, msg, grouped, false, covered));
         prev = Some(msg);
     }
     let actions = row![
@@ -894,10 +905,15 @@ pub fn thread_panel<'a>(
     t: &'a Thread,
     width: f32,
 ) -> Element<'a, Message> {
+    let picker = m
+        .reaction_picker
+        .as_ref()
+        .filter(|p| in_thread_panel(m, p.message_id));
+    let covered = picker.is_some();
     let parent = m.messages.iter().find(|r| r.id == t.parent_id);
     let mut list = column![].spacing(0).padding([8, 4]);
     if let Some(p) = parent {
-        list = list.push(message(app, m, p, false, false));
+        list = list.push(message(app, m, p, false, false, covered));
         let n = t.messages.len();
         list = list.push(
             row![
@@ -918,7 +934,7 @@ pub fn thread_panel<'a>(
         let grouped = prev.is_some_and(|p| {
             p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
         });
-        list = list.push(message(app, m, msg, grouped, false));
+        list = list.push(message(app, m, msg, grouped, false, covered));
         prev = Some(msg);
     }
     let replies = scrollable(list)
@@ -929,11 +945,7 @@ pub fn thread_panel<'a>(
         })
         .height(Length::Fill)
         .style(theme::scrollbar);
-    let body: Element<_> = match m
-        .reaction_picker
-        .as_ref()
-        .filter(|p| in_thread_panel(m, p.message_id))
-    {
+    let body: Element<_> = match picker {
         Some(p) => stack![
             replies,
             container(reaction_picker(app, p))
@@ -1139,6 +1151,7 @@ fn message<'a>(
     msg: &'a MessageRow,
     grouped: bool,
     in_channel: bool,
+    covered: bool,
 ) -> Element<'a, Message> {
     let mine = msg.sender_id == m.self_id;
     let mut body = column![].spacing(4).width(Length::Fill);
@@ -1319,8 +1332,7 @@ fn message<'a>(
         content
     };
     let content = mouse_area(content).on_enter(Message::Hover(Some(msg.id)));
-    // The toolbar floats above every layer, so it would cover a popover open over the list.
-    if !hovered || popover_open(m) {
+    if !hovered || covered {
         return content.into();
     }
     // The actions float over the row's top right corner, lifted onto its top edge (kept inside
@@ -1338,14 +1350,6 @@ fn message<'a>(
             })
     ]
     .into()
-}
-
-/// A popover (the reaction or emoji picker, GIFs, mention suggestions) floats over a message list.
-fn popover_open(m: &Main) -> bool {
-    m.reaction_picker.is_some()
-        || m.composer.emoji_open
-        || m.composer.gifs.open
-        || m.composer.mention_query().is_some()
 }
 
 /// How far the hover toolbar rises above its row.

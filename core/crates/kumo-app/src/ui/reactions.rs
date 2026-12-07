@@ -48,10 +48,14 @@ pub fn menu(m: &Main) -> Element<'_, Message> {
     let quick = row(QUICK.iter().map(|e| emoji_button(e, 40.0, 20.0))).spacing(2);
     let tabs = row(GROUPS.iter().enumerate().map(|(i, g)| {
         tip(
-            button(text(g.emojis.first().copied().unwrap_or("·")).size(15))
-                .padding([3, 6])
-                .style(theme::row(i == group && m.emote_query.is_empty()))
-                .on_press(Message::EmoteGroup(i)),
+            button(
+                text(g.emojis.first().copied().unwrap_or("·"))
+                    .size(15)
+                    .font(theme::EMOJI),
+            )
+            .padding([3, 6])
+            .style(theme::row(i == group && m.emote_query.is_empty()))
+            .on_press(Message::EmoteGroup(i)),
             g.name,
             tooltip::Position::Top,
         )

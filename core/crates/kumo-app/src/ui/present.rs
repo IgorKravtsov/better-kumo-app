@@ -474,6 +474,7 @@ impl canvas::Program<Message> for Overlay<'_> {
                 content: emoji,
                 position: to(x, y),
                 size: 40.0.into(),
+                font: theme::EMOJI,
                 ..canvas::Text::default()
             });
         }
@@ -501,6 +502,7 @@ fn pointer(frame: &mut Frame, at: Point, name: &str, emoji: Option<&str>, color:
             content: e.to_string(),
             position: Point::new(at.x - 10.0, at.y - 10.0),
             size: 20.0.into(),
+            font: theme::EMOJI,
             ..canvas::Text::default()
         }),
         None => {
