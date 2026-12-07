@@ -171,6 +171,10 @@ jobs:
           java-version: 17
       - run: cargo install cargo-ndk --locked
       - run: PROFILE=debug ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" scripts/build-core-android.sh
+      # Gradle gives up on the first network error while it downloads plugins and libraries; try that part again.
+      - name: Download Gradle dependencies
+        working-directory: apps/android
+        run: for i in 1 2 3; do ./gradlew -q :app:dependencies > /dev/null && exit 0; sleep $((i * 20)); done; exit 1
       - run: ./gradlew :app:assembleDebug :app:testDebugUnitTest
         working-directory: apps/android
 
