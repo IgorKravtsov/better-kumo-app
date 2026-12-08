@@ -38,12 +38,12 @@ pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -
             }
         }
         None => {
-            let bg = theme::alpha(theme::initials_bg(name), theme::fade());
+            let bg = theme::faded(theme::initials_bg(name));
             container(
                 text(initials(name))
                     .size((size * 0.38).round())
                     .font(theme::SEMIBOLD)
-                    .color(theme::alpha(Color::WHITE, theme::fade())),
+                    .color(theme::faded(Color::WHITE)),
             )
             .width(size)
             .height(size)

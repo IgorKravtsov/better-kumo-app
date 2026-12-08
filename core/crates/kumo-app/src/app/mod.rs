@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use iced::keyboard::{self, Key, key::Named};
+use iced::keyboard;
 use iced::{Element, Subscription, Task, window};
 use kumo_core::ws::Availability;
 
@@ -133,6 +133,8 @@ pub struct App {
     system_dark: bool,
     /// A theme being made or edited; the app shows it live while it is open.
     pub theme_editor: Option<ThemeDraft>,
+    /// See [`Message::ByEscape`].
+    escape_taken: bool,
     /// Continuous avatar look edits so far, and whether the last one has not settled yet
     /// (see `settle_look`).
     look_edits: u64,
@@ -238,6 +240,7 @@ impl App {
             focused: true,
             system_dark: true,
             theme_editor: None,
+            escape_taken: false,
             look_edits: 0,
             look_unsettled: false,
             font_picker: None,
@@ -629,6 +632,8 @@ impl App {
             | Message::CloseSharePicker
             | Message::MuteParticipant(..)) => self.on_call_msg(msg),
             Message::Key(event) => self.on_key(event),
+            Message::EscapeKey(target, repeat) => self.on_escape(target, repeat),
+            Message::ByEscape(msg) => self.by_escape(*msg),
             Message::TogglePip => self.toggle_pip(),
             Message::Window(id, msg) => self.on_window_msg(id, *msg),
             Message::PopOut(url) => self.pop_out(url),
@@ -949,31 +954,14 @@ impl App {
             if m.saved_drag.is_some() {
                 subs.push(iced::event::listen_with(saved_drag_end_events));
             }
-            // The focused rename field captures Escape, so `keys` never sees it; an uncaptured
-            // one is left to `keys` alone, as two handlers would race.
-            if m.saved_edit.is_some() {
-                subs.push(iced::event::listen_with(|event, status, _| {
-                    match (event, status) {
-                        (
-                            iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                                key: Key::Named(Named::Escape),
-                                ..
-                            }),
-                            iced::event::Status::Captured,
-                        ) => Some(Message::SavedEditCancel),
-                        _ => None,
-                    }
-                }));
-            }
-            // Escape closes the status message input even while it has the keyboard.
-            if m.status_note.is_some() {
-                subs.push(iced::event::listen_with(|event, _, _| match event {
-                    iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                        key: Key::Named(Named::Escape),
-                        ..
-                    }) => Some(Message::StatusNoteClose),
-                    _ => None,
-                }));
+            // No widget's own Escape message may change the target: the re-track would drop
+            // this stream with the press still in it.
+            if let Some(target) = self.escape_target() {
+                subs.push(
+                    iced::event::listen_with(keys::escape_pressed)
+                        .with(target)
+                        .map(|(target, repeat)| Message::EscapeKey(target, repeat)),
+                );
             }
             if m.present.ticking() {
                 subs.push(
