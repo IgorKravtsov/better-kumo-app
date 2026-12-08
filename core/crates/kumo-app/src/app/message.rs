@@ -125,6 +125,8 @@ pub enum Message {
     ToggleChat,
     CloseConversation,
     OpenSettings,
+    /// Settings, on This computer, scrolled to Updates.
+    ShowUpdates,
     CloseSettings,
     /// A page picked in Settings' sidebar.
     SettingsPage(crate::settings_page::Page),

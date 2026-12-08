@@ -28,10 +28,17 @@ impl App {
                 self.update = match result {
                     Ok(latest) if is_newer(&latest, VERSION) => {
                         if before != U::Available(latest.clone()) && !clicked {
-                            self.toast(
-                                format!("{} {latest} is available", crate::APP_SHORT),
-                                "Settings → This computer → Updates.",
-                            );
+                            let title = format!("{} {latest} is available", crate::APP_SHORT);
+                            // Settings exist only inside a space.
+                            if matches!(self.screen, super::Screen::Main(_)) {
+                                self.toast_with(
+                                    title,
+                                    "Click to open Settings → This computer → Updates.",
+                                    Message::ShowUpdates,
+                                );
+                            } else {
+                                self.toast(title, "Settings → This computer → Updates.");
+                            }
                         }
                         U::Available(latest)
                     }

@@ -619,10 +619,10 @@ impl App {
             },
             Message::Card(msg) => self.on_card(msg),
             Message::Backdrop(msg) => self.on_backdrop(msg),
-            Message::DismissToast(id) => {
-                self.dismiss_toast(id);
-                Task::none()
-            }
+            Message::DismissToast(id) => match self.dismiss_toast(id) {
+                Some(action) => self.update(action),
+                None => Task::none(),
+            },
             msg @ (Message::PreviewSound(..)
             | Message::ChooseSound(..)
             | Message::SoundFilePicked(..)
@@ -669,6 +669,7 @@ impl App {
             | Message::ToggleChat
             | Message::CloseConversation
             | Message::OpenSettings
+            | Message::ShowUpdates
             | Message::CloseSettings
             | Message::SettingsPage(..)
             | Message::SettingsGrab(..)

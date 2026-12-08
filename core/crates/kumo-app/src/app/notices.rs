@@ -20,11 +20,27 @@ impl App {
             body,
             at: now,
             anim: anim::toggle(false, anim::QUICK).go(true, now),
+            action: None,
         }
     }
 
     pub(crate) fn toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
         let toast = self.new_toast(title.into(), body.into());
+        self.push_toast(toast);
+    }
+
+    pub(crate) fn toast_with(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        action: Message,
+    ) {
+        let mut toast = self.new_toast(title.into(), body.into());
+        toast.action = Some(action);
+        self.push_toast(toast);
+    }
+
+    fn push_toast(&mut self, toast: Toast) {
         self.toasts.push(toast);
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
@@ -252,10 +268,11 @@ impl App {
         Task::none()
     }
 
-    pub(super) fn dismiss_toast(&mut self, id: u64) {
+    /// Returns the toast's click action, at most once.
+    pub(super) fn dismiss_toast(&mut self, id: u64) -> Option<Message> {
         let now = Instant::now();
-        if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
-            t.anim.go_mut(false, now);
-        }
+        let t = self.toasts.iter_mut().find(|t| t.id == id)?;
+        t.anim.go_mut(false, now);
+        t.action.take()
     }
 }
