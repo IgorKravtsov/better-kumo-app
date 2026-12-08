@@ -261,7 +261,11 @@ fn content<'a>(
                     let set = done(app, s);
                     setting_row(
                         s.title(),
-                        "Settings → Phones and agents",
+                        if s == Step::Agents {
+                            "Settings → AI agents (MCP)"
+                        } else {
+                            "Settings → Phones"
+                        },
                         text(if set { "✓ Set up" } else { "Skipped" })
                             .size(theme::TEXT_SM)
                             .color(if set { t().primary } else { t().muted }),

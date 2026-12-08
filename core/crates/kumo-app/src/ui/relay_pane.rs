@@ -1140,7 +1140,7 @@ pub fn guide_sections(app: &App, step: crate::onboarding::Step) -> Vec<Element<'
     let p = &app.relay_pane;
     let mut out = Vec::new();
     if app.backend.bundled.status().is_none() {
-        out.push(status(app));
+        out.push(status(app, step == Step::Agents));
     }
     let Some(s) = &p.snapshot else {
         out.push(match &p.load_error {
