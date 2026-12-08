@@ -369,6 +369,9 @@ pub fn relaunch() {
 }
 
 /// Started by the Kumo it replaces: wait for that one to quit before claiming the one-copy lock.
+///
+/// One that will not quit is killed: holding the lock, it would get this one's arguments and
+/// this one would quit too, leaving no Kumo running.
 pub fn wait_for_previous(args: &[String]) {
     let Some(pid) = args
         .iter()
@@ -378,14 +381,66 @@ pub fn wait_for_previous(args: &[String]) {
     else {
         return;
     };
-    let pid = sysinfo::Pid::from(pid);
+    let name = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_name().map(ToOwned::to_owned))
+        .unwrap_or_else(|| "kumo".into());
+    let started = std::time::Instant::now();
+    let outcome = outlast(sysinfo::Pid::from(pid), &name, QUIT_PATIENCE);
+    eprintln!(
+        "kumo: after the update, the previous Kumo ({pid}) {outcome:?} in {:.1} s",
+        started.elapsed().as_secs_f32()
+    );
+}
+
+/// `UpdateInstalled` waits for draft saving before starting this one.
+const QUIT_PATIENCE: Duration = Duration::from_secs(10);
+const KILL_PATIENCE: Duration = Duration::from_secs(5);
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outlasted {
+    Quit,
+    Killed,
+    Stuck,
+}
+
+fn outlast(pid: sysinfo::Pid, name: &std::ffi::OsStr, patience: Duration) -> Outlasted {
     let Ok(mut system) = sysinfo::System::new() else {
-        return;
+        return Outlasted::Stuck;
     };
-    for _ in 0..100 {
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    let Some(born) = system.process(pid).map(sysinfo::Process::start_time) else {
+        return Outlasted::Quit;
+    };
+    if gone_within(&mut system, pid, born, patience) {
+        return Outlasted::Quit;
+    }
+    let killed = system
+        .process(pid)
+        .filter(|p| p.name() == name && p.start_time() == born)
+        .is_some_and(sysinfo::Process::kill);
+    if killed && gone_within(&mut system, pid, born, KILL_PATIENCE) {
+        Outlasted::Killed
+    } else {
+        Outlasted::Stuck
+    }
+}
+
+/// Whether the process `pid` that started at `born` ends within `wait`; a new process that got
+/// its pid does not count.
+fn gone_within(system: &mut sysinfo::System, pid: sysinfo::Pid, born: u64, wait: Duration) -> bool {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
         system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
-        if system.process(pid).is_none() {
-            return;
+        // A killed child of this process stays a zombie until reaped.
+        let alive = system.process(pid).is_some_and(|p| {
+            p.start_time() == born && p.status() != sysinfo::ProcessStatus::Zombie
+        });
+        if !alive {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -525,6 +580,36 @@ mod tests {
             .is_err()
         );
         assert!(verify(PUBLIC_KEY, b"hello", TEST_SIGNATURE, name).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ends_a_previous_kumo_that_does_not_quit() {
+        let mut quick = Command::new("sleep").arg("0.2").spawn().unwrap();
+        let pid = sysinfo::Pid::from(quick.id() as usize);
+        std::thread::spawn(move || quick.wait());
+        assert_eq!(
+            outlast(pid, "sleep".as_ref(), Duration::from_secs(5)),
+            Outlasted::Quit
+        );
+
+        let mut stuck = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = sysinfo::Pid::from(stuck.id() as usize);
+        let mut system = sysinfo::System::new().unwrap();
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+        let born = system.process(pid).unwrap().start_time();
+        // A process that started at another time is someone else at a reused pid.
+        assert!(gone_within(&mut system, pid, born + 1, Duration::ZERO));
+        assert!(!gone_within(&mut system, pid, born, Duration::ZERO));
+        assert_eq!(
+            outlast(pid, "kumo".as_ref(), Duration::from_millis(300)),
+            Outlasted::Stuck
+        );
+        assert_eq!(
+            outlast(pid, "sleep".as_ref(), Duration::from_millis(300)),
+            Outlasted::Killed
+        );
+        assert!(!stuck.wait().unwrap().success());
     }
 
     #[test]

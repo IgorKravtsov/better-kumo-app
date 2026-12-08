@@ -86,9 +86,10 @@ impl App {
                     Ok(()) => {
                         eprintln!("kumo: update {version} installed, restarting");
                         self.update = U::Restarting(version);
+                        // Before the new app starts: it kills this one if it is slow to quit.
+                        self.save_drafts();
                         // macOS starts the new app here; on Windows Setup starts it.
                         crate::updater::relaunch();
-                        self.save_drafts();
                         return iced::exit();
                     }
                     Err(e) => {
