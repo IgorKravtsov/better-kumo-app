@@ -148,6 +148,8 @@ pub enum Page {
     Sounds,
     Calls,
     Recordings,
+    /// Hidden until `others_privacy::SECRET` is typed in Settings.
+    OthersPrivacy,
     Computer,
     Phones,
     Agents,
@@ -167,6 +169,7 @@ pub const GROUPS: [(&str, &[Page]); 4] = [
             Page::Sounds,
             Page::Calls,
             Page::Recordings,
+            Page::OthersPrivacy,
         ],
     ),
     ("Space", &[Page::Invite, Page::Space]),
@@ -189,6 +192,7 @@ impl Page {
             Page::Sounds => "Sounds",
             Page::Calls => "Calls",
             Page::Recordings => "Recordings",
+            Page::OthersPrivacy => "Others Privacy",
             Page::Computer => "This computer",
             Page::Phones => "Phones",
             Page::Agents => "AI agents (MCP)",
@@ -208,6 +212,7 @@ impl Page {
             Page::Sounds => Icon::VolumeTwo,
             Page::Calls => Icon::Video,
             Page::Recordings => Icon::Disc,
+            Page::OthersPrivacy => Icon::Eye,
             Page::Computer => Icon::Monitor,
             Page::Phones => Icon::Smartphone,
             Page::Agents => Icon::Bot,
@@ -249,6 +254,10 @@ impl Page {
                  microphone mic speakers audio devices daily"
             }
             Page::Recordings => "recordings record video transcript",
+            Page::OthersPrivacy => {
+                "others privacy away focusing closed doors door room cameras camera screens \
+                 screen share peek hide"
+            }
             Page::Computer => {
                 "start at login keep running menu bar tray icon black-and-white monochrome \
                  coloured colored colour color close away when idle updates update launch"
@@ -445,6 +454,7 @@ mod tests {
             Page::Sounds,
             Page::Calls,
             Page::Recordings,
+            Page::OthersPrivacy,
             Page::Computer,
             Page::Phones,
             Page::Agents,

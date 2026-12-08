@@ -45,6 +45,7 @@ mod memory;
 mod notify;
 mod onboarding;
 mod os;
+mod others_privacy;
 mod paths;
 mod pick;
 mod present;

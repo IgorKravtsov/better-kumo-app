@@ -206,6 +206,9 @@ impl App {
                     SettingKey::StopShareWithView => &mut s.stop_share_with_view,
                     SettingKey::SharpenScreens => &mut s.sharpen_screens,
                     SettingKey::MirrorVideos => &mut s.mirror_videos,
+                    SettingKey::PrivacyAway => &mut s.others_privacy.hide_when_away,
+                    SettingKey::PrivacyFocusing => &mut s.others_privacy.hide_when_focusing,
+                    SettingKey::PrivacyDoors => &mut s.others_privacy.hide_behind_closed_doors,
                 };
                 *flag = !*flag;
                 s.save(&self.backend.data_dir);
@@ -227,6 +230,14 @@ impl App {
                 }
                 if matches!(key, SettingKey::Sounds | SettingKey::AmbientSounds) {
                     return self.sync_ambience();
+                }
+                if matches!(
+                    key,
+                    SettingKey::PrivacyAway
+                        | SettingKey::PrivacyFocusing
+                        | SettingKey::PrivacyDoors
+                ) {
+                    return self.check_privacy();
                 }
             }
             _ => {}

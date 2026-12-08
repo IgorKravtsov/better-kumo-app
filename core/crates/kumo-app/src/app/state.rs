@@ -225,6 +225,8 @@ pub struct Main {
     pub settings_grab: Option<crate::settings_page::Drag>,
     /// Settings' search.
     pub settings_query: String,
+    /// The last letters typed in Settings (see `others_privacy::SECRET`).
+    pub secret_typed: crate::others_privacy::Typed,
     /// The setup guide, drawn in the settings dialog instead of Settings' pages while set.
     pub guide: Option<crate::onboarding::Guide>,
     pub status_anchor: Anchor,
@@ -367,6 +369,7 @@ impl Main {
             settings_page: crate::settings_page::Page::default(),
             settings_grab: None,
             settings_query: String::new(),
+            secret_typed: Default::default(),
             guide: None,
             status_anchor: Anchor::Sidebar,
             map_menu: None,

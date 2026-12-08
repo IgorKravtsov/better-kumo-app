@@ -147,6 +147,8 @@ pub enum Message {
     SettingsQuery(String),
     /// `/` in Settings: the cursor goes to its search.
     FocusSettingsSearch,
+    /// A letter typed while Settings is open (to find `others_privacy::SECRET`).
+    SettingsTyped(char),
     ToggleMapMenu(MapMenu),
     Key(keyboard::Event),
     Resized(window::Id, iced::Size),
@@ -382,4 +384,7 @@ pub enum SettingKey {
     StopShareWithView,
     SharpenScreens,
     MirrorVideos,
+    PrivacyAway,
+    PrivacyFocusing,
+    PrivacyDoors,
 }

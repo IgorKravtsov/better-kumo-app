@@ -84,6 +84,41 @@ impl App {
         matches!(&self.screen, Screen::Main(m) if m.office.map.me().is_some_and(|a| a.deafened))
     }
 
+    /// The call from the call machine, without the cameras and screens others' privacy hides.
+    pub(super) fn call_view(&self) -> kumo_core::call::CallView {
+        let mut view = self.backend.calls.view();
+        self.privacy_hidden.apply(&mut view);
+        view
+    }
+
+    /// Call after the office or the privacy rules changed.
+    pub(super) fn check_privacy(&mut self) -> Task<Message> {
+        // The demo's call is made up: the call machine has none to take again.
+        if crate::demo::dir().is_some() {
+            return Task::none();
+        }
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let Some(hidden) = self.settings.others_privacy.hidden(&m.office.map) else {
+            return Task::none();
+        };
+        if hidden == self.privacy_hidden {
+            return Task::none();
+        }
+        let watching_hidden = m.present.viewing.as_ref().is_some_and(|v| {
+            m.office.map.self_id.as_ref() != Some(&v.presenter) && hidden.hides(&v.presenter)
+        });
+        self.privacy_hidden = hidden;
+        self.call = self.call_view();
+        self.mark_call_tiles();
+        self.update_videos();
+        if watching_hidden {
+            return self.update_present(crate::present::Msg::CloseView);
+        }
+        Task::none()
+    }
+
     /// After the office or the call changed: whom to hear, and the connection to report.
     pub(super) fn sync_call(&mut self) {
         let Screen::Main(m) = &self.screen else {
