@@ -64,7 +64,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP"
+# Ad hoc by default; the release signs with KUMO_CODESIGN_IDENTITY (scripts/import-macos-signing-identity.sh).
+codesign --force --deep --sign "${KUMO_CODESIGN_IDENTITY:--}" "$APP"
 case "$ARCH" in arm64 | x64) ZIP="$DIST/Better-Kumo-macOS-$ARCH-$VERSION-$BUILD.zip" ;; *) ZIP="$DIST/Better-Kumo-macOS-$VERSION-$BUILD.zip" ;; esac
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"

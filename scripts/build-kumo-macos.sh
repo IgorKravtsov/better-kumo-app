@@ -69,7 +69,8 @@ $URL_TYPES</dict>
 </plist>
 PLIST
 
-# Ad hoc by default. KUMO_CODESIGN_IDENTITY (e.g. an "Apple Development" identity) keeps one
+# Ad hoc by default. KUMO_CODESIGN_IDENTITY (e.g. an "Apple Development" identity; the release sets it,
+# scripts/import-macos-signing-identity.sh) keeps one
 # signature across builds, so macOS remembers the microphone and camera permissions.
 codesign --force --deep --sign "${KUMO_CODESIGN_IDENTITY:--}" "$APP"
 ZIP="$DIST/Better-Kumo-Desktop-macOS-${ARCH:-$(uname -m | sed 's/x86_64/x64/')}-$VERSION-$BUILD.zip"
