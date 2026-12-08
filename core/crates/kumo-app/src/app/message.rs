@@ -429,6 +429,7 @@ pub enum SettingKey {
     SoundEnter,
     SoundDoors,
     SoundRange,
+    SoundRangeMine,
     SoundRecording,
     SoundEffects,
     AmbientSounds,

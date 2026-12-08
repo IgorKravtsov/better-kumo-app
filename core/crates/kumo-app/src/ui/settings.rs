@@ -1191,7 +1191,7 @@ fn sounds_section(app: &App) -> Element<'_, Message> {
                 .menu_style(theme::pick_menu),
         ));
     }
-    let kinds: [(&str, &str, bool, SettingKey, Sound); 10] = [
+    let kinds: [(&str, &str, bool, SettingKey, Sound); 11] = [
         (
             "Direct messages",
             "A new DM or group DM",
@@ -1253,6 +1253,13 @@ fn sounds_section(app: &App) -> Element<'_, Message> {
             "In a call, while Kumo is in the background",
             s.sound_range,
             SettingKey::SoundRange,
+            Sound::RangeEnter,
+        ),
+        (
+            "You enter someone's earshot",
+            "In a call: you walk up to people or join where they are, also while Kumo is in front",
+            s.sound_range_mine,
+            SettingKey::SoundRangeMine,
             Sound::RangeEnter,
         ),
         (

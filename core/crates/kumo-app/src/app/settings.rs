@@ -242,6 +242,7 @@ impl App {
                     SettingKey::SoundEnter => &mut s.sound_enter,
                     SettingKey::SoundDoors => &mut s.sound_doors,
                     SettingKey::SoundRange => &mut s.sound_range,
+                    SettingKey::SoundRangeMine => &mut s.sound_range_mine,
                     SettingKey::SoundRecording => &mut s.sound_recording,
                     SettingKey::SoundEffects => &mut s.sound_effects,
                     SettingKey::AmbientSounds => &mut s.ambient_sounds,

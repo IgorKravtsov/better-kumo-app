@@ -30,6 +30,37 @@ fn test_mic() -> Option<u64> {
     (!ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)).then_some(secs)
 }
 
+/// The call's roster follows your move (or your join) a moment later, in its own event.
+const YOU_ENTER_WINDOW: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The earshot sound for a change of the call's other people while joined. `you_entered`: you
+/// moved or joined within [`YOU_ENTER_WINDOW`], so newcomers are taken as people you walked up to.
+fn earshot_sound(
+    before: &HashSet<String>,
+    now: &HashSet<String>,
+    was_joined: bool,
+    background: bool,
+    you_entered: bool,
+    settings: &crate::settings::Settings,
+) -> Option<Sound> {
+    let added = now.difference(before).next().is_some();
+    // People already shown while Joining were never announced.
+    let added_for_you = if was_joined { added } else { !now.is_empty() };
+    if (background && settings.sound_range && added)
+        || (you_entered && settings.sound_range_mine && added_for_you)
+    {
+        Some(Sound::RangeEnter)
+    } else if background
+        && settings.sound_range
+        && !added
+        && before.difference(now).next().is_some()
+    {
+        Some(Sound::RangeLeave)
+    } else {
+        None
+    }
+}
+
 impl App {
     pub(super) fn on_backend(&mut self, event: Event) -> Task<Message> {
         match event {
@@ -47,6 +78,14 @@ impl App {
                     || !std::sync::Arc::ptr_eq(&m.office.map.furniture, &snapshot.map.furniture)
                     || !std::sync::Arc::ptr_eq(&m.office.map.floors, &snapshot.map.floors);
                 let was_ready = m.office.connected && m.office.me().is_some();
+                if floor_changed
+                    || match (m.office.map.me(), snapshot.map.me()) {
+                        (Some(before), Some(me)) => (me.x, me.y) != (before.x, before.y),
+                        (before, me) => before.is_some() != me.is_some(),
+                    }
+                {
+                    m.moved_at = Some(Instant::now());
+                }
                 if walk_log()
                     && let (Some(before), Some(me)) = (m.office.map.me(), snapshot.map.me())
                     && (me.x, me.y) != (before.x, before.y)
@@ -214,14 +253,25 @@ impl App {
                 } else {
                     Task::none()
                 };
-                // As the official app: someone entering or leaving your earshot rings while
-                // Kumo is in the background.
-                if !self.main_focused() && self.call.phase == kumo_core::call::CallPhase::Joined {
-                    let now = self.others_in_call();
-                    if now.difference(&before).next().is_some() {
-                        self.chime(Sound::RangeEnter, self.settings.sound_range);
-                    } else if before.difference(&now).next().is_some() {
-                        self.chime(Sound::RangeLeave, self.settings.sound_range);
+                if self.call.phase == kumo_core::call::CallPhase::Joined {
+                    let you_entered = match &mut self.screen {
+                        Screen::Main(m) => {
+                            if !was_joined {
+                                m.moved_at = Some(Instant::now());
+                            }
+                            m.moved_at.is_some_and(|t| t.elapsed() < YOU_ENTER_WINDOW)
+                        }
+                        _ => false,
+                    };
+                    if let Some(sound) = earshot_sound(
+                        &before,
+                        &self.others_in_call(),
+                        was_joined,
+                        !self.main_focused(),
+                        you_entered,
+                        &self.settings,
+                    ) {
+                        self.chime(sound, true);
                     }
                 }
                 self.mark_call_tiles();
@@ -591,5 +641,81 @@ impl App {
             ChatEvent::Error(_) => {}
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+
+    fn set(ids: &[&str]) -> HashSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn settings(range: bool, mine: bool) -> Settings {
+        Settings {
+            sound_range: range,
+            sound_range_mine: mine,
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn you_walk_up_to_someone_while_in_front() {
+        let on = settings(true, true);
+        let (a, ab) = (set(&["a"]), set(&["a", "b"]));
+        assert_eq!(
+            earshot_sound(&a, &ab, true, false, true, &on),
+            Some(Sound::RangeEnter)
+        );
+        // Turned off, or nobody new, or you stood still: nothing in front.
+        assert_eq!(
+            earshot_sound(&a, &ab, true, false, true, &settings(true, false)),
+            None
+        );
+        assert_eq!(earshot_sound(&ab, &ab, true, false, true, &on), None);
+        assert_eq!(earshot_sound(&a, &ab, true, false, false, &on), None);
+        // Walking away rings nothing in front.
+        assert_eq!(earshot_sound(&ab, &a, true, false, true, &on), None);
+    }
+
+    #[test]
+    fn background_keeps_the_official_sounds() {
+        let (a, ab) = (set(&["a"]), set(&["a", "b"]));
+        let only_range = settings(true, false);
+        assert_eq!(
+            earshot_sound(&a, &ab, true, true, false, &only_range),
+            Some(Sound::RangeEnter)
+        );
+        assert_eq!(
+            earshot_sound(&ab, &a, true, true, false, &only_range),
+            Some(Sound::RangeLeave)
+        );
+        assert_eq!(
+            earshot_sound(&a, &ab, true, true, false, &settings(false, true)),
+            None
+        );
+        assert_eq!(
+            earshot_sound(&a, &ab, true, true, true, &settings(false, true)),
+            Some(Sound::RangeEnter)
+        );
+    }
+
+    #[test]
+    fn joining_where_people_are() {
+        let on = settings(true, true);
+        let (none, a) = (set(&[]), set(&["a"]));
+        // People already shown while Joining count as you entering.
+        assert_eq!(
+            earshot_sound(&a, &a, false, false, true, &on),
+            Some(Sound::RangeEnter)
+        );
+        // An empty call rings nothing; its people arriving in a later event do (within the window).
+        assert_eq!(earshot_sound(&none, &none, false, false, true, &on), None);
+        assert_eq!(
+            earshot_sound(&none, &a, true, false, true, &on),
+            Some(Sound::RangeEnter)
+        );
     }
 }
