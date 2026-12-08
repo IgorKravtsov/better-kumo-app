@@ -1127,6 +1127,25 @@ async fn live_messages_reach_the_list_and_the_open_conversation_and_a_reply_is_s
     .await
     .expect("the open conversation is read");
 
+    // Open in another window only: still open.
+    h.engine.close(DM);
+    h.engine.open_also(DM);
+    socket
+        .send(live(
+            r#"MESG{"msg_id":22,"channel_url":"sp_amy_me","message":"third","ts":920,"user":{"user_id":"amy","nickname":"Amy"}}"#,
+        ))
+        .await
+        .unwrap();
+    let incoming = h
+        .wait_for(|e| match e {
+            ChatEvent::Incoming(m) if m.text == "third" => Some(m),
+            _ => None,
+        })
+        .await;
+    assert!(incoming.channel_is_open, "open in another window");
+    h.engine.close_also(DM);
+    h.engine.open(DM);
+
     h.engine
         .send(OutgoingMessage {
             channel_url: DM.into(),

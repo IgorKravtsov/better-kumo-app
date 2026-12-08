@@ -89,7 +89,7 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
 fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Message>> {
     let now = crate::frame_clock::now();
     let conversation_t = anim::progress(&m.conversation, now) * chat_t;
-    let thread_t = anim::progress(&m.thread_panel, now) * conversation_t;
+    let thread_t = anim::progress(&m.chat.thread_panel, now) * conversation_t;
     let mut screen: Vec<Element<'a, Message>> = Vec::new();
     let sidebar_width = crate::chat_state::clamp_sidebar(app.settings.sidebar_width);
     if let Some(d) = drawer(
@@ -110,17 +110,18 @@ fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Me
         sidebar_width,
         app.settings.chat_width,
         app.settings.thread_width,
-        m.open.is_some(),
-        m.thread
+        m.chat.open.is_some(),
+        m.chat
+            .thread
             .as_ref()
             .is_some_and(|t| t.mode == ThreadMode::Panel),
         app.window_width,
     );
-    if m.open.is_some()
+    if m.chat.open.is_some()
         && chat_width > 0.0
         && let Some(d) = drawer(
             row![
-                container(chat::view(app, m, chat_width))
+                container(chat::view(app, m, &m.chat, Length::Fixed(chat_width)))
                     .height(Length::Fill)
                     .style(theme::panel),
                 resize_handle(Pane::Conversation)
@@ -132,11 +133,15 @@ fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Me
     {
         screen.push(d);
     }
-    if let Some(thread) = m.thread.as_ref().filter(|t| t.mode == ThreadMode::Panel)
+    if let Some(thread) = m
+        .chat
+        .thread
+        .as_ref()
+        .filter(|t| t.mode == ThreadMode::Panel)
         && thread_width > 0.0
         && let Some(d) = drawer(
             row![
-                container(chat::thread_panel(app, m, thread, thread_width))
+                container(chat::thread_panel(app, m, &m.chat, thread, thread_width))
                     .height(Length::Fill)
                     .style(theme::panel),
                 resize_handle(Pane::Thread)
@@ -257,23 +262,10 @@ fn shell_layers<'a>(
             .into(),
         ));
     }
-    if let Some(id) = m.delete_confirm {
-        let file = m
-            .messages
-            .iter()
-            .chain(m.thread.iter().flat_map(|t| t.messages.iter()))
-            .any(|x| x.id == id && !x.file_url.is_empty());
-        layers.push(modal(
-            stack![
-                scrim(1.0, Some(Message::CancelDelete)),
-                container(opaque(delete_dialog(id, file)))
-                    .center(Length::Fill)
-                    .padding(40)
-            ]
-            .into(),
-        ));
-    }
-    if let Some(url) = &m.photo_open {
+    layers.extend(delete_layer(&m.chat));
+    if m.photo_window.is_none()
+        && let Some(url) = &m.photo_open
+    {
         layers.push(modal(chat::photo_viewer(app, url)));
     }
     if app.better_kumo_conflict {
@@ -323,6 +315,25 @@ fn resize_handle<'a>(pane: Pane) -> Element<'a, Message> {
     .on_press(Message::ResizeStart(pane))
     .interaction(iced::mouse::Interaction::ResizingHorizontally)
     .into()
+}
+
+/// "Delete this message?" over a conversation, while it asks.
+pub(crate) fn delete_layer<'a>(pane: &crate::chat_state::ChatPane) -> Option<Element<'a, Message>> {
+    let id = pane.delete_confirm?;
+    let file = pane
+        .messages
+        .iter()
+        .chain(pane.thread.iter().flat_map(|t| t.messages.iter()))
+        .any(|x| x.id == id && !x.file_url.is_empty());
+    Some(modal(
+        stack![
+            scrim(1.0, Some(Message::CancelDelete)),
+            container(opaque(delete_dialog(id, file)))
+                .center(Length::Fill)
+                .padding(40)
+        ]
+        .into(),
+    ))
 }
 
 /// Shown while the Better Kumo tray app runs next to Kumo.
@@ -411,7 +422,7 @@ pub fn settings_area(window: Option<iced::Size>) -> Option<(f32, f32)> {
 /// A full-window overlay drawn above everything. iced merges consecutive layers with the same
 /// bounds and draws a layer's quads before its text and images, so an overlay exactly the
 /// window's size can end up under the panels; one pixel less keeps it a layer of its own.
-fn modal(content: Element<'_, Message>) -> Element<'_, Message> {
+pub(crate) fn modal(content: Element<'_, Message>) -> Element<'_, Message> {
     container(
         container(content)
             .width(Length::Fill)

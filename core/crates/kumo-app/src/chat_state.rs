@@ -1,8 +1,94 @@
 //! The chat view's own state: the conversation's and the thread panel's widths, the open thread
 //! (inline under its message, or in the side panel) and the reaction picker.
 
+use iced::animation::Animation;
 use kumo_core::chat::MessageRow;
 use kumo_core::chat::emoji;
+
+use crate::anim;
+use crate::composer::{Composer, InlineEdit};
+
+/// Messages read into a conversation at a time.
+pub const MESSAGE_PAGE: u32 = 120;
+
+/// One open conversation: the one docked beside the map, or one in a window of its own.
+pub struct ChatPane {
+    /// Its own window; `None` beside the map.
+    pub window: Option<iced::window::Id>,
+    /// Its widgets' ids: iced runs an operation (focus, scroll) on every window, so each
+    /// conversation needs ids of its own.
+    pub ids: PaneIds,
+    pub open: Option<String>,
+    pub messages: Vec<MessageRow>,
+    /// The conversation is scrolled away from its newest messages (their GIFs stand still).
+    pub reading_older: bool,
+    pub message_limit: u32,
+    pub loading_older: bool,
+    pub composer: Composer,
+    /// Files are being dragged over the window.
+    pub drop_hover: bool,
+    pub hovered_message: Option<i64>,
+    pub thread: Option<Thread>,
+    pub thread_panel: Animation<bool>,
+    pub reaction_picker: Option<ReactionPicker>,
+    /// The message being edited in its own place in the conversation.
+    pub edit: Option<InlineEdit>,
+    /// The message whose deletion waits for a yes.
+    pub delete_confirm: Option<i64>,
+    /// Edits to the composer so far: its draft is saved once typing pauses (see `drafts`).
+    pub draft_edits: u64,
+}
+
+impl Default for ChatPane {
+    fn default() -> Self {
+        Self {
+            window: None,
+            ids: PaneIds::default(),
+            open: None,
+            messages: Vec::new(),
+            reading_older: false,
+            message_limit: MESSAGE_PAGE,
+            loading_older: false,
+            composer: Composer::default(),
+            drop_hover: false,
+            hovered_message: None,
+            thread: None,
+            thread_panel: anim::toggle(false, anim::PANEL),
+            reaction_picker: None,
+            edit: None,
+            delete_confirm: None,
+            draft_edits: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PaneIds {
+    pub messages: iced::widget::Id,
+    pub composer: iced::widget::Id,
+    pub thread_reply: iced::widget::Id,
+    pub edit: iced::widget::Id,
+}
+
+impl Default for PaneIds {
+    fn default() -> Self {
+        Self {
+            messages: iced::widget::Id::unique(),
+            composer: iced::widget::Id::unique(),
+            thread_reply: iced::widget::Id::unique(),
+            edit: iced::widget::Id::unique(),
+        }
+    }
+}
+
+/// Conversations can be popped out into windows of their own (not in the browser).
+pub const POPOUTS: bool = !cfg!(target_arch = "wasm32");
+
+/// A conversation popped out into a window of its own.
+pub struct Popout {
+    pub id: iced::window::Id,
+    pub pane: ChatPane,
+}
 
 /// The conversation and the thread panel: dragging their right edge resizes them.
 pub const DEFAULT_WIDTH: f32 = 440.0;

@@ -11,7 +11,36 @@ use super::{App, MapMenu, Message, Screen};
 
 impl App {
     pub(super) fn on_key(&mut self, event: keyboard::Event) -> Task<Message> {
-        let free = matches!(&self.screen, Screen::Main(m) if !m.settings_dialog.value() && m.password.is_none() && m.photo_open.is_none());
+        // A conversation's window: no walking or shortcuts there; Escape closes its pickers
+        // (or the picture over it).
+        if let Some(id) = self.active_popout
+            && self.focused
+        {
+            if let keyboard::Event::KeyPressed {
+                key: Key::Named(Named::Escape),
+                ..
+            } = event
+            {
+                if matches!(&self.screen, Screen::Main(m) if m.photo_window == Some(id)) {
+                    return self.update(Message::ClosePhoto);
+                }
+                self.with_pane(id, |app| {
+                    if let Screen::Main(m) = &mut app.screen {
+                        let c = &mut m.chat;
+                        c.reaction_picker = None;
+                        c.composer.emoji_open = false;
+                        c.composer.gifs.open = false;
+                        c.delete_confirm = None;
+                        c.edit = None;
+                        if let Some((line, at, _)) = c.composer.mention_query() {
+                            c.composer.dismissed = Some((line, at));
+                        }
+                    }
+                });
+            }
+            return Task::none();
+        }
+        let free = matches!(&self.screen, Screen::Main(m) if !m.settings_dialog.value() && m.password.is_none() && (m.photo_open.is_none() || m.photo_window.is_some()));
         if free
             && self.settings.keyboard_shortcuts
             && let keyboard::Event::KeyPressed {
@@ -54,7 +83,7 @@ impl App {
                     return Task::none();
                 }
                 // Nothing under the picture reacts: a walk would happen unseen.
-                if m.photo_open.is_some() {
+                if m.photo_open.is_some() && m.photo_window.is_none() {
                     if key == Key::Named(Named::Escape) {
                         return self.update(Message::ClosePhoto);
                     }
@@ -91,9 +120,9 @@ impl App {
                     m.gallery = false;
                     m.close_card();
                     m.close_menus(Instant::now());
-                    m.reaction_picker = None;
-                    m.composer.emoji_open = false;
-                    m.composer.gifs.open = false;
+                    m.chat.reaction_picker = None;
+                    m.chat.composer.emoji_open = false;
+                    m.chat.composer.gifs.open = false;
                     return Task::none();
                 }
                 if let Some(d) = direction(&key)

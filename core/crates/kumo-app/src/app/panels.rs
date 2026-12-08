@@ -25,6 +25,10 @@ impl App {
                 self.settings.save(&backend.data_dir);
             }
             Message::ToggleSortMenu => m.sort_menu = !m.sort_menu,
+            Message::RowMenu(url) => {
+                m.sort_menu = false;
+                m.row_menu = url;
+            }
             Message::SortSidebar(sort) => {
                 m.sort_menu = false;
                 self.settings.sidebar_sort = sort;
@@ -56,7 +60,7 @@ impl App {
             }
             Message::CloseConversation => {
                 m.conversation.go_mut(false, Instant::now());
-                m.thread_panel.go_mut(false, Instant::now());
+                m.chat.thread_panel.go_mut(false, Instant::now());
             }
             Message::ShowUpdates => {
                 let page =
@@ -74,7 +78,7 @@ impl App {
             Message::OpenSettings => {
                 super::chat::close_photo(m, &mut self.images);
                 // Nothing under the dialog stays hovered.
-                m.hovered_message = None;
+                m.chat.hovered_message = None;
                 m.card_hover.on = None;
                 m.close_status_menu(Instant::now());
                 m.settings_dialog.go_mut(true, Instant::now());

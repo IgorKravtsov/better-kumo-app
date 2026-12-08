@@ -77,7 +77,10 @@ impl App {
                 return self.show_window();
             }
             DesktopEvent::Activated => {}
-            DesktopEvent::Quit => return iced::exit(),
+            DesktopEvent::Quit => {
+                self.save_drafts();
+                return iced::exit();
+            }
             DesktopEvent::Pinch(magnification) => {
                 // Only while the cursor is over the map, zooming around it.
                 if let Screen::Main(m) = &self.screen
@@ -191,6 +194,9 @@ impl App {
     /// time. Kumo runs on without windows (`iced::daemon`); `show_window` opens it again.
     pub(super) fn close_window(&mut self, id: window::Id) -> Task<Message> {
         self.window = None;
+        // Its `Unfocused` comes after it is no longer `self.window`.
+        self.focused = false;
+        self.closed_windows.insert(id);
         self.main_view = None;
         self.out_of_sight_since = None;
         // wgpu's Metal layer outlives its window, with the last frame drawn and the
@@ -310,14 +316,19 @@ impl App {
                 self.settings.save(&self.backend.data_dir);
             }
             Message::CloseRequested(id) if Some(id) == self.pip => return self.toggle_pip(),
+            Message::CloseRequested(id) if self.is_popout(id) => return self.close_popout(id),
+            Message::CloseRequested(id) if self.closed_windows.contains(&id) => {}
             Message::CloseRequested(id) => {
                 if self.settings.close_to_tray && crate::tray::available() {
-                    if let Screen::Main(m) = &mut self.screen {
+                    if let Screen::Main(m) = &mut self.screen
+                        && m.photo_window.is_none()
+                    {
                         super::chat::close_photo(m, &mut self.images);
                     }
                     self.slept = false;
                     return self.close_window(id);
                 }
+                self.save_drafts();
                 return iced::exit();
             }
             Message::MainView(id, view) => {
@@ -373,8 +384,21 @@ impl App {
                 }
             }
             Message::Unfocused(id) | Message::Focused(id) if Some(id) == self.pip => {}
-            Message::Unfocused(_) => {
+            Message::Focused(id) if self.is_popout(id) => {
+                self.active_popout = Some(id);
+                self.focused = true;
+            }
+            // Focus may reach the new window before it leaves the old one.
+            Message::Unfocused(id) if self.is_popout(id) && self.active_popout == Some(id) => {
+                self.active_popout = None;
                 self.focused = false;
+            }
+            Message::Unfocused(id) if self.is_popout(id) => {}
+            Message::Unfocused(id) | Message::Focused(id) if self.closed_windows.contains(&id) => {}
+            Message::Unfocused(_) => {
+                if self.active_popout.is_none() {
+                    self.focused = false;
+                }
                 if let Screen::Main(m) = &mut self.screen
                     && !m.keys_down.is_empty()
                 {
@@ -382,7 +406,10 @@ impl App {
                     self.backend.send(ClientOp::Command(Command::Cancel));
                 }
             }
-            Message::Focused(_) => self.focused = true,
+            Message::Focused(_) => {
+                self.focused = true;
+                self.active_popout = None;
+            }
             Message::OpenUrl(url) => {
                 crate::web_link::open(&url);
             }

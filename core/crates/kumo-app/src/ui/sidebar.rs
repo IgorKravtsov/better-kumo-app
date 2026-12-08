@@ -374,25 +374,96 @@ fn conversation<'a>(
     availability: Option<&str>,
     offline: bool,
 ) -> Element<'a, Message> {
-    let selected = m.conversation.value() && m.open.as_deref() == Some(c.url.as_str());
+    let selected = m.conversation.value() && m.chat.open.as_deref() == Some(c.url.as_str());
+    let in_window = m
+        .popouts
+        .iter()
+        .any(|p| p.pane.open.as_deref() == Some(c.url.as_str()));
+    let draft = m.drafts.get(&c.url);
+    let menu_open = m.row_menu.as_deref() == Some(c.url.as_str());
     let a = if offline { theme::OFFLINE_OPACITY } else { 1.0 };
     let (lead, name) = theme::with_fade(a, || lead_and_name(app, m, c, availability, selected));
     let mut r = row![fade(a, lead), fade(a, name)]
         .spacing(10)
         .align_y(Alignment::Center);
+    if draft.is_some() {
+        r = r.push(tip(
+            icon(Icon::Pencil, 12.0, theme::t().muted),
+            "Draft",
+            iced::widget::tooltip::Position::Top,
+        ));
+    }
+    if in_window {
+        r = r.push(tip(
+            icon(Icon::PictureInPictureTwo, 12.0, theme::t().muted),
+            "In its own window",
+            iced::widget::tooltip::Position::Top,
+        ));
+    }
     if c.unread > 0 {
         r = r.push(badge(c.unread, c.mentions > 0));
     }
-    button(r)
+    let row_button = button(r)
         .width(Length::Fill)
         .padding([6, 10])
-        .style(theme::row(selected))
+        .style(theme::row(selected || menu_open))
         // A second press on the open conversation closes it again.
         .on_press(if selected {
             Message::CloseConversation
         } else {
             Message::OpenChannel(c.url.clone())
-        })
+        });
+    let has_menu = crate::chat_state::POPOUTS || draft.is_some();
+    let row_button = mouse_area(row_button).on_right_press(Message::RowMenu(
+        (!menu_open && has_menu).then(|| c.url.clone()),
+    ));
+    if !menu_open {
+        return row_button.into();
+    }
+    column![row_button, row_menu(c, draft.is_some(), in_window)]
+        .spacing(2)
+        .into()
+}
+
+/// A conversation's menu, under its row: open it in a window of its own, throw its draft away.
+fn row_menu<'a>(c: &'a ChannelRow, draft: bool, in_window: bool) -> Element<'a, Message> {
+    let item = |glyph: Icon, label: &'a str, msg: Message| -> Element<'a, Message> {
+        button(
+            row![
+                icon(glyph, 14.0, theme::t().muted),
+                text(label).size(theme::TEXT_SM).width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([6, 8])
+        .style(theme::row(false))
+        .on_press(msg)
+        .into()
+    };
+    let mut items: Vec<Element<'a, Message>> = Vec::new();
+    if crate::chat_state::POPOUTS {
+        items.push(item(
+            Icon::PictureInPictureTwo,
+            if in_window {
+                "Show its window"
+            } else {
+                "Open in new window"
+            },
+            Message::PopOut(c.url.clone()),
+        ));
+    }
+    if draft {
+        items.push(item(
+            Icon::TrashTwo,
+            "Discard draft",
+            Message::DiscardDraft(c.url.clone()),
+        ));
+    }
+    container(column(items).spacing(2))
+        .padding(4)
+        .style(theme::popover(1.0))
         .into()
 }
 

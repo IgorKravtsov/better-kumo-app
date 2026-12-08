@@ -125,6 +125,9 @@ struct Inner {
     listener: Arc<dyn ChatListener>,
     session: Mutex<Session>,
     open_channel: Mutex<Option<String>>,
+    /// Conversations open besides `open_channel` (a desktop app's other windows), once per
+    /// window.
+    also_open: Mutex<Vec<String>>,
     typing: Mutex<HashMap<String, TypingUsers>>,
     last_read_sent: Mutex<HashMap<String, u64>>,
     directory: Mutex<Option<HashMap<String, DirectoryUser>>>,
@@ -151,6 +154,7 @@ impl ChatEngine {
                 listener: deps.listener,
                 session: Mutex::new(Session::default()),
                 open_channel: Mutex::new(None),
+                also_open: Mutex::new(Vec::new()),
                 typing: Mutex::new(HashMap::new()),
                 last_read_sent: Mutex::new(HashMap::new()),
                 directory: Mutex::new(None),
@@ -182,6 +186,13 @@ impl ChatEngine {
 
     pub fn stop(&self) {
         self.inner.generation.fetch_add(1, Ordering::SeqCst);
+        // Reused for the next space or session, it must not count old windows as open.
+        if let Ok(mut open) = self.inner.open_channel.lock() {
+            *open = None;
+        }
+        if let Ok(mut also) = self.inner.also_open.lock() {
+            also.clear();
+        }
         if let Ok(mut s) = self.inner.session.lock()
             && let Some(link) = s.take_live()
         {
@@ -296,6 +307,31 @@ impl ChatEngine {
             && open.as_deref() == Some(channel_url)
         {
             *open = None;
+        }
+    }
+
+    /// A conversation opened in another window, beside the one [`open`](Self::open) keeps:
+    /// it is caught up and marked read as that one is, until [`close_also`](Self::close_also).
+    pub fn open_also(&self, channel_url: &str) {
+        if let Ok(mut also) = self.inner.also_open.lock() {
+            also.push(channel_url.to_string());
+        }
+        let inner = self.inner.clone();
+        let url = channel_url.to_string();
+        crate::platform::spawn(async move {
+            if let Err(e) = inner.catch_up(&url).await {
+                inner.emit(ChatEvent::Error(e.to_string()));
+            }
+            inner.mark_read_if_needed(&url).await;
+        });
+    }
+
+    /// Its window closed (one window of it, when it is open in several).
+    pub fn close_also(&self, channel_url: &str) {
+        if let Ok(mut also) = self.inner.also_open.lock()
+            && let Some(i) = also.iter().position(|u| u == channel_url)
+        {
+            also.remove(i);
         }
     }
 
@@ -697,7 +733,7 @@ impl Inner {
             *cached = None;
         }
         self.emit(ChatEvent::ChannelsChanged);
-        if let Some(open) = self.open_channel.lock().ok().and_then(|o| o.clone()) {
+        for open in self.open_channels() {
             self.emit(ChatEvent::MessagesChanged { channel_url: open });
         }
         Ok(())
@@ -735,10 +771,26 @@ impl Inner {
     }
 
     fn is_open(&self, channel_url: &str) -> bool {
-        self.open_channel
+        self.open_channels().iter().any(|u| u == channel_url)
+    }
+
+    /// The open conversation, then those open in other windows, each once.
+    fn open_channels(&self) -> Vec<String> {
+        let mut all: Vec<String> = self
+            .open_channel
             .lock()
-            .map(|o| o.as_deref() == Some(channel_url))
-            .unwrap_or(false)
+            .ok()
+            .and_then(|o| o.clone())
+            .into_iter()
+            .collect();
+        if let Ok(also) = self.also_open.lock() {
+            for u in also.iter() {
+                if !all.contains(u) {
+                    all.push(u.clone());
+                }
+            }
+        }
+        all
     }
 
     async fn run(self: Arc<Self>, generation: u64) {
@@ -803,8 +855,7 @@ impl Inner {
             s.live = true;
         }
         if file_key_changed {
-            let open = self.open_channel.lock().ok().and_then(|o| o.clone());
-            if let Some(channel_url) = open {
+            for channel_url in self.open_channels() {
                 self.emit(ChatEvent::MessagesChanged { channel_url });
             }
         }
@@ -868,11 +919,9 @@ impl Inner {
                 urls.push(c.channel_url.clone());
             }
         }
-        let open = self.open_channel.lock().ok().and_then(|o| o.clone());
-        if let Some(open) = open {
-            urls.retain(|u| *u != open);
-            urls.insert(0, open);
-        }
+        let open = self.open_channels();
+        urls.retain(|u| !open.contains(u));
+        urls.splice(0..0, open);
         stream::iter(urls)
             .map(|url| {
                 let me = self.clone();

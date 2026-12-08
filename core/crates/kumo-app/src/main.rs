@@ -25,6 +25,7 @@ mod chat_state;
 mod composer;
 mod demo;
 mod desktop;
+mod drafts;
 mod fonts;
 mod frame_clock;
 mod frame_trace;

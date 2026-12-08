@@ -8,15 +8,15 @@ use iced::Point;
 use iced::animation::Animation;
 use iced::widget::canvas::Cache;
 use kumo_core::ClientOp;
-use kumo_core::chat::{ChannelCategory, ChannelRow, ConnectionState, MessageRow};
+use kumo_core::chat::{ChannelCategory, ChannelRow, ConnectionState};
 use kumo_core::space::{SessionChat, SpaceState};
 use kumo_core::ws::{Direction, DoorData, JoinData, Position};
 
-use super::{MESSAGE_PAGE, RIPPLE};
+use super::RIPPLE;
 use crate::anim;
 use crate::backend::Backend;
-use crate::chat_state::{Pane, ReactionPicker};
-use crate::composer::{self, Candidate, Composer};
+use crate::chat_state::{ChatPane, Pane, Popout};
+use crate::composer::{self, Candidate};
 use crate::settings::SpaceRef;
 use crate::ui::map::Camera;
 
@@ -289,10 +289,10 @@ pub struct Main {
     pub status_menu: Animation<bool>,
     /// The sidebar's sort menu (beside "Direct messages") is open.
     pub sort_menu: bool,
-    /// The message whose deletion waits for a yes.
-    pub delete_confirm: Option<i64>,
     /// The picture link open in the viewer (authorized when it is a chat file).
     pub photo_open: Option<String>,
+    /// The conversation window the viewer is open in (none: the main window).
+    pub photo_window: Option<iced::window::Id>,
     /// The status message input a status shortcut opens (`status_note`).
     pub status_note: Option<crate::status_note::StatusNote>,
     /// Edits to a status message so far; the last one is saved once typing pauses.
@@ -309,10 +309,7 @@ pub struct Main {
     /// away after you return.
     pub status_banner: Option<StatusBanner>,
     pub banner_open: bool,
-    /// The message being edited in its own place in the conversation.
-    pub edit: Option<crate::composer::InlineEdit>,
     pub people_panel: Animation<bool>,
-    pub thread_panel: Animation<bool>,
     /// Where the camera glides to after a button press (zoom, center on me).
     pub camera_goal: Option<Camera>,
     // Chat
@@ -320,20 +317,18 @@ pub struct Main {
     pub connection: ConnectionState,
     pub channels: Vec<ChannelRow>,
     pub chat_query: String,
-    pub open: Option<String>,
-    pub messages: Vec<MessageRow>,
-    /// The conversation is scrolled away from its newest messages (their GIFs stand still).
-    pub reading_older: bool,
-    pub message_limit: u32,
-    pub loading_older: bool,
-    pub composer: Composer,
-    /// Files are being dragged over the window.
-    pub drop_hover: bool,
-    pub hovered_message: Option<i64>,
-    pub thread: Option<Thread>,
+    /// The open conversation docked beside the map. A conversation popped out into a window of
+    /// its own has its own [`ChatPane`] in [`Main::popouts`]; while a message of that window is
+    /// handled, the two are swapped (see `App::with_pane`).
+    pub chat: ChatPane,
+    /// Conversations in windows of their own.
+    pub popouts: Vec<Popout>,
+    /// Unsent messages of the conversations not open (see `drafts`).
+    pub drafts: crate::drafts::Drafts,
+    /// The conversation whose menu (right click in the sidebar) is open.
+    pub row_menu: Option<String>,
     /// The panel whose edge is being dragged.
     pub resizing: Option<Pane>,
-    pub reaction_picker: Option<ReactionPicker>,
     pub typing: HashMap<String, Vec<String>>,
     // Floor extras
     pub prompts: Vec<Prompt>,
@@ -361,7 +356,8 @@ pub struct Main {
 }
 
 impl Main {
-    pub(super) fn new(space: SpaceRef, zoom: f32) -> Self {
+    /// `drafts`: the folder this space's unsent messages are kept in (none: in memory only).
+    pub(super) fn new(space: SpaceRef, zoom: f32, drafts: Option<std::path::PathBuf>) -> Self {
         Self {
             space,
             chat_panel: anim::toggle(false, anim::PANEL),
@@ -413,8 +409,8 @@ impl Main {
             status_message: String::new(),
             status_menu: anim::toggle(false, anim::QUICK),
             sort_menu: false,
-            delete_confirm: None,
             photo_open: None,
+            photo_window: None,
             status_note: None,
             status_edits: 0,
             status_messages: Default::default(),
@@ -422,26 +418,18 @@ impl Main {
             saved_drag: None,
             saved_edit: None,
             people_panel: anim::toggle(false, anim::PANEL),
-            thread_panel: anim::toggle(false, anim::PANEL),
             camera_goal: None,
             self_id: String::new(),
             connection: ConnectionState::Offline,
             channels: Vec::new(),
             chat_query: String::new(),
-            open: None,
-            messages: Vec::new(),
-            message_limit: MESSAGE_PAGE,
-            loading_older: false,
-            composer: Composer::default(),
-            drop_hover: false,
-            edit: None,
+            chat: ChatPane::default(),
+            popouts: Vec::new(),
+            drafts: crate::drafts::Drafts::load(drafts),
+            row_menu: None,
             status_banner: None,
             banner_open: false,
-            hovered_message: None,
-            reading_older: false,
-            thread: None,
             resizing: None,
-            reaction_picker: None,
             typing: HashMap::new(),
             prompts: Vec::new(),
             gallery: false,
@@ -606,7 +594,7 @@ impl Main {
             || self.conversation.is_animating(now)
             || self.settings_dialog.is_animating(now)
             || self.people_panel.is_animating(now)
-            || self.thread_panel.is_animating(now)
+            || self.chat.thread_panel.is_animating(now)
     }
 
     /// A dialog covers the office: everything under it is inert.
@@ -615,7 +603,19 @@ impl Main {
             || self.password.is_some()
             || self.shortcuts_open
             || self.account.crop.is_some()
-            || self.photo_open.is_some()
+            || (self.photo_open.is_some() && self.photo_window.is_none())
+    }
+
+    /// Something covers a conversation: in the main window its dialogs, in a conversation's
+    /// own window only what opened there.
+    pub fn pane_covered(&self, pane: &ChatPane) -> bool {
+        match pane.window {
+            Some(id) => {
+                pane.delete_confirm.is_some()
+                    || (self.photo_open.is_some() && self.photo_window == Some(id))
+            }
+            None => self.modal_open(),
+        }
     }
 
     pub fn status_open(&self) -> bool {
@@ -648,7 +648,8 @@ impl Main {
         self.close_status_menu(now);
         self.map_menu = None;
         self.sort_menu = false;
-        self.delete_confirm = None;
+        self.row_menu = None;
+        self.chat.delete_confirm = None;
         self.build.sound = None;
         self.share_picker = None;
         self.present.menu = None;
@@ -660,17 +661,22 @@ impl Main {
     }
 
     pub fn open_channel(&self) -> Option<&ChannelRow> {
-        let url = self.open.as_deref()?;
+        self.channel_of(&self.chat)
+    }
+
+    /// The conversation a pane shows.
+    pub fn channel_of(&self, pane: &ChatPane) -> Option<&ChannelRow> {
+        let url = pane.open.as_deref()?;
         self.channels.iter().find(|c| c.url == url)
     }
 
     /// Who the `@mention` being typed can complete to: the conversation's members, then the
     /// rest of the space.
-    pub fn suggestions(&self, backend: &Backend) -> Vec<Candidate> {
-        let Some((.., query)) = self.composer.mention_query() else {
+    pub fn suggestions(&self, pane: &ChatPane, backend: &Backend) -> Vec<Candidate> {
+        let Some((.., query)) = pane.composer.mention_query() else {
             return Vec::new();
         };
-        let channel = self.open_channel();
+        let channel = self.channel_of(pane);
         let members = channel.map(|c| c.members.as_slice()).unwrap_or_default();
         let directory = if query.is_empty() {
             Vec::new()
@@ -702,7 +708,7 @@ mod tests {
             display_name: "Acme".into(),
             guest: None,
         };
-        let mut m = Main::new(space, 0.5);
+        let mut m = Main::new(space, 0.5, None);
         assert!(!m.map_popover_open());
         let now = Instant::now();
         for open in [

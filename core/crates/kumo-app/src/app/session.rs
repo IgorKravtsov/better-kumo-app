@@ -32,7 +32,13 @@ impl App {
                 crate::demo::call_extras(&mut office);
             }
             self.backend.start_demo(office);
-            let mut main = Main::new(space, self.settings.zoom);
+            // Before the new space reads its drafts.
+            self.leave_main();
+            let mut main = Main::new(
+                space.clone(),
+                self.settings.zoom,
+                crate::drafts::dir(&self.backend.data_dir, crate::demo::SELF_ID, &space.uid),
+            );
             main.self_id = crate::demo::SELF_ID.into();
             // `KUMO_DEMO_ZOOM=<zoom>`: the Floor from near or far, for screenshots.
             if let Some(zoom) = crate::os::env("KUMO_DEMO_ZOOM").and_then(|z| z.parse().ok()) {
@@ -43,8 +49,8 @@ impl App {
             main.chat_panel = anim::toggle(true, anim::PANEL);
             if let Some(url) = crate::os::env("KUMO_DEMO_OPEN") {
                 main.conversation = anim::toggle(true, anim::PANEL);
-                main.messages = crate::demo::messages(&url);
-                main.open = Some(url);
+                main.chat.messages = crate::demo::messages(&url);
+                main.chat.open = Some(url);
             }
             // Opens panels at start, for screenshots of the demo.
             let show = crate::os::env("KUMO_DEMO_SHOW").unwrap_or_default();
@@ -108,33 +114,33 @@ impl App {
                 ("inline", ThreadMode::Inline),
             ] {
                 if show.contains(word)
-                    && let Some(parent) = main.messages.iter().find(|m| m.reply_count > 0)
+                    && let Some(parent) = main.chat.messages.iter().find(|m| m.reply_count > 0)
                 {
                     let mut t = Thread::new(parent.id, mode);
                     t.messages = crate::demo::replies(&parent.channel_url, parent.id);
-                    main.thread = Some(t);
+                    main.chat.thread = Some(t);
                     if mode == ThreadMode::Panel {
-                        main.thread_panel.go_mut(true, now);
+                        main.chat.thread_panel.go_mut(true, now);
                     }
                 }
             }
             if show.contains("react")
-                && let Some(last) = main.messages.last()
+                && let Some(last) = main.chat.messages.last()
             {
-                main.hovered_message = Some(last.id);
-                main.reaction_picker = Some(ReactionPicker {
+                main.chat.hovered_message = Some(last.id);
+                main.chat.reaction_picker = Some(ReactionPicker {
                     message_id: last.id,
                     ..Default::default()
                 });
             }
             if show.contains("emoji") {
-                main.composer.emoji_open = true;
+                main.chat.composer.emoji_open = true;
             }
             if show.contains("mention") {
-                main.composer.paste("Thanks @");
+                main.chat.composer.paste("Thanks @");
             }
             if show.contains("attach") {
-                main.composer.attach([Attachment {
+                main.chat.composer.attach([Attachment {
                     name: "Quarterly report.pdf".into(),
                     mime_type: "application/pdf".into(),
                     data: vec![0; 180_000],
@@ -153,12 +159,13 @@ impl App {
             }
             if show.contains("edit")
                 && let Some(mine) = main
+                    .chat
                     .messages
                     .iter()
                     .rev()
                     .find(|r| r.sender_id == crate::demo::SELF_ID)
             {
-                main.edit = Some(crate::composer::InlineEdit::new(
+                main.chat.edit = Some(crate::composer::InlineEdit::new(
                     mine.id,
                     &mine.text,
                     |_| None,
@@ -218,7 +225,7 @@ impl App {
             main.account.open(&main.office, None);
             crate::build::demo_show(&mut main, &show);
             if show.contains("delete") {
-                main.delete_confirm = Some(5);
+                main.chat.delete_confirm = Some(5);
             }
             if show.contains("sortmenu") {
                 main.sort_menu = true;
@@ -373,10 +380,34 @@ impl App {
                     },
                 ]);
             }
+            // `draft`: a draft in each conversation not open; `rowmenu`: the first one's menu
+            // open; `popout`: the open one (`KUMO_DEMO_OPEN`) in a window of its own.
+            if show.contains("draft") {
+                let open = main.chat.open.clone();
+                for c in main
+                    .channels
+                    .iter()
+                    .filter(|c| Some(&c.url) != open.as_ref())
+                {
+                    let mut composer = crate::composer::Composer::default();
+                    composer.paste("Half a thought, to finish later");
+                    main.drafts.stash(&c.url, &mut composer);
+                }
+            }
+            if show.contains("rowmenu") {
+                main.row_menu = main.channels.first().map(|c| c.url.clone());
+            }
+            let popout = show
+                .contains("popout")
+                .then(|| main.chat.open.clone())
+                .flatten();
             #[cfg(not(target_arch = "wasm32"))]
             self.relay_pane.closed();
             self.screen = Screen::Main(Box::new(main));
             let mut calendar = Task::done(Message::Account(crate::account::Msg::CalendarTick));
+            if let Some(url) = popout {
+                calendar = Task::batch([calendar, Task::done(Message::PopOut(url))]);
+            }
             if show.contains("cards") {
                 // Messages arrive one by one; `cards-hold` keeps the cards for screenshots and
                 // `cards-reply` opens Reply on the newest.
@@ -459,6 +490,7 @@ impl App {
             return Task::perform(self.backend.sign_out(), |_| Message::SignedOut);
         }
         if self.backend.session().is_none() {
+            self.leave_main();
             self.screen = Screen::SignIn(SignIn {
                 can_import: Backend::importable_session().is_some(),
                 ..SignIn::default()
@@ -468,6 +500,7 @@ impl App {
         if let Some(space) = self.settings.space.clone() {
             return self.enter(space);
         }
+        self.leave_main();
         self.screen = Screen::Spaces(Spaces {
             loading: true,
             auto: true,
@@ -478,6 +511,7 @@ impl App {
 
     fn enter(&mut self, space: SpaceRef) -> Task<Message> {
         if let Err(e) = self.backend.start(&space) {
+            self.leave_main();
             self.screen = Screen::Spaces(Spaces {
                 error: Some(e),
                 ..Spaces::default()
@@ -489,7 +523,18 @@ impl App {
             self.settings.space = Some(space.clone());
             self.settings.save(&self.backend.data_dir);
         }
-        let mut main = Main::new(space, self.settings.zoom);
+        // Before the new space reads its drafts. After `start` is fine: `start` already reset the chat
+        // engine, so the `close_also` calls in here have nothing left to close.
+        self.leave_main();
+        let mut main = Main::new(
+            space.clone(),
+            self.settings.zoom,
+            // A guest's visit is not kept: its drafts stay in memory.
+            self.backend
+                .session()
+                .filter(|s| !s.is_anonymous())
+                .and_then(|s| crate::drafts::dir(&self.backend.data_dir, &s.uid, &space.uid)),
+        );
         if let Some(g) = guest {
             main.last_floor = g.floor_id;
             main.invite_zone = g.zone_id;
@@ -613,12 +658,14 @@ impl App {
                         if auto && let Some(space) = pick {
                             return self.enter(space);
                         }
+                        self.leave_main();
                         self.screen = Screen::Spaces(Spaces {
                             list,
                             ..Spaces::default()
                         });
                     }
                     Err(e) => {
+                        self.leave_main();
                         self.screen = Screen::Spaces(Spaces {
                             error: Some(e),
                             ..Spaces::default()
@@ -630,6 +677,7 @@ impl App {
             Message::SwitchSpace => {
                 self.backend.stop();
                 self.forget_space_notices();
+                self.leave_main();
                 self.screen = Screen::Spaces(Spaces {
                     loading: true,
                     ..Spaces::default()
@@ -637,12 +685,18 @@ impl App {
                 return Task::perform(self.backend.spaces(), Message::SpacesLoaded);
             }
             Message::SignOut => {
+                // Later stashes (leaving the screen, autosaves) stay in memory, after the wipe.
+                if let Screen::Main(m) = &mut self.screen {
+                    m.drafts = crate::drafts::Drafts::default();
+                }
+                crate::drafts::remove_all(&self.backend.data_dir);
                 self.settings.space = None;
                 self.settings.save(&self.backend.data_dir);
                 return Task::perform(self.backend.sign_out(), |_| Message::SignedOut);
             }
             Message::SignedOut => {
                 self.forget_space_notices();
+                self.leave_main();
                 self.screen = Screen::SignIn(SignIn {
                     can_import: Backend::importable_session().is_some(),
                     ..SignIn::default()

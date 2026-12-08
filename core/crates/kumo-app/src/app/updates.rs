@@ -88,6 +88,7 @@ impl App {
                         self.update = U::Restarting(version);
                         // macOS starts the new app here; on Windows Setup starts it.
                         crate::updater::relaunch();
+                        self.save_drafts();
                         return iced::exit();
                     }
                     Err(e) => {

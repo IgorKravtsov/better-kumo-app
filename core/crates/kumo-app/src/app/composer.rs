@@ -30,7 +30,51 @@ impl App {
         }
     }
 
+    /// A composer's message; a change to what it holds saves its draft once typing pauses.
     pub(super) fn update_composer(&mut self, message: Message) -> Task<Message> {
+        let fingerprint = |app: &Self| match &app.screen {
+            Screen::Main(m) => Some((
+                m.chat.open.clone(),
+                m.chat.composer.text(),
+                m.chat
+                    .composer
+                    .files
+                    .iter()
+                    .map(|f| (f.name.clone(), f.data.len()))
+                    .collect::<Vec<_>>(),
+            )),
+            _ => None,
+        };
+        let changes = matches!(
+            &message,
+            Message::Compose(a) if a.is_edit()
+        ) || matches!(
+            message,
+            Message::MentionPick(..)
+                | Message::InsertEmoji(..)
+                | Message::Pasted(..)
+                | Message::PasteText(..)
+                | Message::FileLoaded(..)
+                | Message::RemoveFile(..)
+        );
+        let before = changes.then(|| fingerprint(self));
+        let task = self.composer_message(message);
+        if changes
+            && before != Some(fingerprint(self))
+            && let Screen::Main(m) = &mut self.screen
+            && m.chat.open.is_some()
+        {
+            m.chat.draft_edits += 1;
+            let edit = m.chat.draft_edits;
+            let save = Task::perform(crate::os::sleep(DRAFT_PAUSE), move |_| {
+                Message::DraftAutosave(edit)
+            });
+            return Task::batch([task, save]);
+        }
+        task
+    }
+
+    fn composer_message(&mut self, message: Message) -> Task<Message> {
         let backend = self.backend.clone();
         let Screen::Main(m) = &mut self.screen else {
             return Task::none();
@@ -38,13 +82,13 @@ impl App {
         match message {
             Message::Compose(action) => {
                 let edit = action.is_edit();
-                m.composer.editor.perform(action);
+                m.chat.composer.editor.perform(action);
                 if !edit {
                     return Task::none();
                 }
-                m.composer.highlight = 0;
-                let typing = !m.composer.text().trim().is_empty();
-                if let Some(url) = m.open.clone()
+                m.chat.composer.highlight = 0;
+                let typing = !m.chat.composer.text().trim().is_empty();
+                if let Some(url) = m.chat.open.clone()
                     && let Some(engine) = backend.chat()
                 {
                     return Task::perform(
@@ -57,42 +101,42 @@ impl App {
                 }
             }
             Message::MentionPick(index) => {
-                let found = m.suggestions(&backend);
+                let found = m.suggestions(&m.chat, &backend);
                 if let Some(c) = found.get(index).or(found.first()) {
-                    m.composer.complete(c);
+                    m.chat.composer.complete(c);
                 }
             }
             Message::MentionMove(delta) => {
-                let n = m.suggestions(&backend).len();
+                let n = m.suggestions(&m.chat, &backend).len();
                 if n > 0 {
-                    let h = m.composer.highlight as i32 + delta;
-                    m.composer.highlight = h.rem_euclid(n as i32) as usize;
+                    let h = m.chat.composer.highlight as i32 + delta;
+                    m.chat.composer.highlight = h.rem_euclid(n as i32) as usize;
                 }
             }
             Message::MentionDismiss => {
-                if let Some((line, at, _)) = m.composer.mention_query() {
-                    m.composer.dismissed = Some((line, at));
+                if let Some((line, at, _)) = m.chat.composer.mention_query() {
+                    m.chat.composer.dismissed = Some((line, at));
                 }
             }
             Message::ToggleGifs => {
-                let g = &mut m.composer.gifs;
+                let g = &mut m.chat.composer.gifs;
                 g.open = !g.open;
                 g.scroll_y = 0.0;
-                m.composer.emoji_open = false;
+                m.chat.composer.emoji_open = false;
                 if g.open && g.found.is_empty() && !g.loading {
                     return search_gifs(&backend, g, 0, false);
                 }
                 if !g.open {
-                    return iced::widget::operation::focus(ui::chat::COMPOSER);
+                    return iced::widget::operation::focus(m.chat.ids.composer.clone());
                 }
             }
             Message::GifQuery(q) => {
-                let g = &mut m.composer.gifs;
+                let g = &mut m.chat.composer.gifs;
                 g.query = q;
                 return search_gifs(&backend, g, 0, true);
             }
             Message::GifsScrolled { y, near_end } => {
-                let g = &mut m.composer.gifs;
+                let g = &mut m.chat.composer.gifs;
                 g.scroll_y = y;
                 if near_end && !g.loading && !g.reached_end {
                     let offset = g.next_offset;
@@ -100,7 +144,7 @@ impl App {
                 }
             }
             Message::GifsFound(search, offset, result) => {
-                let g = &mut m.composer.gifs;
+                let g = &mut m.chat.composer.gifs;
                 if !g.is_latest(search) {
                     return Task::none();
                 }
@@ -121,15 +165,15 @@ impl App {
                 return self.want_chat_images();
             }
             Message::SendGif(i) => {
-                let Some(gif) = m.composer.gifs.found.get(i) else {
+                let Some(gif) = m.chat.composer.gifs.found.get(i) else {
                     return Task::none();
                 };
-                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                let (Some(url), Some(engine)) = (m.chat.open.clone(), backend.chat()) else {
                     return Task::none();
                 };
                 // On its own, as the official composer sends it: the GIF as a Markdown image.
                 let text = kumo_core::chat::gifs::GifMarkdown::markdown(gif);
-                m.composer.gifs.open = false;
+                m.chat.composer.gifs.open = false;
                 return Task::batch([
                     Task::perform(
                         backend.run(async move {
@@ -145,27 +189,27 @@ impl App {
                         }),
                         Message::ChatDone,
                     ),
-                    ui::chat::to_newest(),
-                    iced::widget::operation::focus(ui::chat::COMPOSER),
+                    ui::chat::to_newest(&m.chat.ids),
+                    iced::widget::operation::focus(m.chat.ids.composer.clone()),
                 ]);
             }
             Message::ToggleEmoji => {
-                m.composer.gifs.open = false;
-                m.composer.emoji_open = !m.composer.emoji_open;
-                m.composer.emoji_query.clear();
-                if !m.composer.emoji_open {
-                    return iced::widget::operation::focus(ui::chat::COMPOSER);
+                m.chat.composer.gifs.open = false;
+                m.chat.composer.emoji_open = !m.chat.composer.emoji_open;
+                m.chat.composer.emoji_query.clear();
+                if !m.chat.composer.emoji_open {
+                    return iced::widget::operation::focus(m.chat.ids.composer.clone());
                 }
             }
-            Message::EmojiQuery(q) => m.composer.emoji_query = q,
+            Message::EmojiQuery(q) => m.chat.composer.emoji_query = q,
             Message::EmojiGroup(g) => {
-                m.composer.emoji_group = g;
-                m.composer.emoji_query.clear();
+                m.chat.composer.emoji_group = g;
+                m.chat.composer.emoji_query.clear();
             }
             Message::InsertEmoji(e) => {
-                m.composer.paste(&e);
-                m.composer.emoji_open = false;
-                return iced::widget::operation::focus(ui::chat::COMPOSER);
+                m.chat.composer.paste(&e);
+                m.chat.composer.emoji_open = false;
+                return iced::widget::operation::focus(m.chat.ids.composer.clone());
             }
             Message::Paste => {
                 return Task::perform(
@@ -178,14 +222,14 @@ impl App {
                 );
             }
             Message::Pasted(clip) => match clip {
-                composer::Clip::Text(text) => m.composer.paste(&text),
+                composer::Clip::Text(text) => m.chat.composer.paste(&text),
                 composer::Clip::Files(files) => {
                     let mut errors = Vec::new();
                     let ok: Vec<Attachment> = files
                         .into_iter()
                         .filter_map(|f| f.map_err(|e| errors.push(e)).ok())
                         .collect();
-                    let left_out = m.composer.attach(ok);
+                    let left_out = m.chat.composer.attach(ok);
                     self.attach_errors(errors, left_out);
                 }
                 composer::Clip::Empty => {}
@@ -194,19 +238,23 @@ impl App {
                     return iced::clipboard::read().map(Message::PasteText);
                 }
             },
-            Message::PasteText(Some(text)) => m.composer.paste(&text),
+            Message::PasteText(Some(text)) => m.chat.composer.paste(&text),
             Message::PasteText(None) => {}
             Message::FileHovered | Message::FileDropped(_) if m.photo_open.is_some() => {}
-            Message::FileHovered => m.drop_hover = true,
-            Message::FilesHoveredLeft => m.drop_hover = false,
-            Message::FileDropped(path) if m.settings_dialog.value() => {
-                m.drop_hover = false;
+            Message::FileHovered => m.chat.drop_hover = true,
+            Message::FilesHoveredLeft => m.chat.drop_hover = false,
+            // Settings' profile photo; not in a conversation's own window.
+            Message::FileDropped(path)
+                if m.settings_dialog.value() && self.pane_window.is_none() =>
+            {
+                m.chat.drop_hover = false;
                 return crate::account::dropped_photo(path);
             }
             Message::FileDropped(path) => {
-                m.drop_hover = false;
+                m.chat.drop_hover = false;
                 let frozen = m.open_channel().is_some_and(|c| c.frozen);
-                if m.open.is_none() || !m.conversation.value() || frozen {
+                let shown = self.pane_window.is_some() || m.conversation.value();
+                if m.chat.open.is_none() || !shown || frozen {
                     self.toast("Open a conversation to attach files", "");
                     return Task::none();
                 }
@@ -216,23 +264,24 @@ impl App {
             Message::FilesPicked(Ok(paths)) => return load_files(paths),
             Message::FilesPicked(Err(e)) => self.attach_errors(vec![e], 0),
             Message::FileLoaded(Ok(file)) => {
-                let left_out = m.composer.attach([file]);
+                let left_out = m.chat.composer.attach([file]);
                 self.attach_errors(Vec::new(), left_out);
             }
             Message::FileLoaded(Err(e)) => self.attach_errors(vec![e], 0),
-            Message::RemoveFile(i) if i < m.composer.files.len() => {
-                m.composer.files.remove(i);
+            Message::RemoveFile(i) if i < m.chat.composer.files.len() => {
+                m.chat.composer.files.remove(i);
             }
             Message::Send => {
-                let text = m.composer.wire_text();
-                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                let text = m.chat.composer.wire_text();
+                let (Some(url), Some(engine)) = (m.chat.open.clone(), backend.chat()) else {
                     return Task::none();
                 };
-                if m.composer.is_empty() {
+                if m.chat.composer.is_empty() {
                     return Task::none();
                 }
-                let files = std::mem::take(&mut m.composer.files);
-                m.composer.clear();
+                let files = std::mem::take(&mut m.chat.composer.files);
+                m.chat.composer.clear();
+                m.drafts.forget(&url);
                 return Task::batch([
                     Task::perform(
                         backend.run(async move {
@@ -249,14 +298,28 @@ impl App {
                         }),
                         Message::ChatDone,
                     ),
-                    ui::chat::to_newest(),
+                    ui::chat::to_newest(&m.chat.ids),
                 ]);
+            }
+            Message::DraftAutosave(edit) => {
+                if edit == m.chat.draft_edits
+                    && let Some(url) = &m.chat.open
+                {
+                    m.drafts.autosave(url, &m.chat.composer);
+                }
+            }
+            Message::DiscardDraft(url) => {
+                m.row_menu = None;
+                m.drafts.forget(&url);
             }
             _ => {}
         }
         Task::none()
     }
 }
+
+/// How long typing pauses before the draft is saved.
+const DRAFT_PAUSE: Duration = Duration::from_secs(1);
 
 /// Reads files to attach (as a drop does), each into the composer once read.
 fn load_files(paths: Vec<std::path::PathBuf>) -> Task<Message> {
