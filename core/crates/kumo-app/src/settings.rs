@@ -68,6 +68,8 @@ pub struct Settings {
     /// Someone enters or leaves your earshot in a call, while Kumo is in the background (as in
     /// the official app).
     pub sound_range: bool,
+    /// The entry sound for your own approach (or joining where people are), also while focused.
+    pub sound_range_mine: bool,
     /// A recording of your call starts.
     pub sound_recording: bool,
     /// Furniture sounds the server plays to the people near it (a cat, a car, a gong), a drink
@@ -251,6 +253,7 @@ impl Default for Settings {
             sound_enter: true,
             sound_doors: true,
             sound_range: true,
+            sound_range_mine: true,
             sound_recording: true,
             sound_effects: true,
             ambient_sounds: false,
@@ -534,6 +537,22 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn own_earshot_sound_is_on_unless_turned_off() {
+        let old: super::Settings = serde_json::from_str("{}").unwrap();
+        assert!(
+            old.sound_range_mine,
+            "missing from an older settings.json: on"
+        );
+        let off = super::Settings {
+            sound_range_mine: false,
+            ..super::Settings::default()
+        };
+        let back: super::Settings =
+            serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back.sound_range_mine);
+    }
+
     use super::*;
 
     #[test]

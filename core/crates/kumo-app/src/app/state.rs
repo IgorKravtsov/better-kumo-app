@@ -268,6 +268,8 @@ pub struct Main {
     /// `KUMO_WALK_LOG`: when the last walk was sent and when the server last moved you.
     pub walk_sent: Option<Instant>,
     pub walk_moved: Option<Instant>,
+    /// When you last moved, changed Floor or joined the call (see `earshot_sound`).
+    pub moved_at: Option<Instant>,
     pub(super) last_frame: Option<Instant>,
     pub selected_person: Option<String>,
     pub map_card: Option<String>,
@@ -402,6 +404,7 @@ impl Main {
             map_card: None,
             card_hover: CardHover::default(),
             walk_target: None,
+            moved_at: None,
             sips: HashMap::new(),
             entered: false,
             last_floor: None,
