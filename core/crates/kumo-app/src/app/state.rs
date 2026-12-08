@@ -177,6 +177,9 @@ pub struct Toast {
     pub anim: Animation<bool>,
     /// Run when the toast is clicked.
     pub action: Option<super::Message>,
+    /// News from others or the system: stays as `Settings::notice_seconds` says. Otherwise a
+    /// confirmation of your own action, which always leaves after a few seconds.
+    pub lasting: bool,
 }
 
 /// Collapsible groups of the sidebar's conversation list.

@@ -21,11 +21,19 @@ impl App {
             at: now,
             anim: anim::toggle(false, anim::QUICK).go(true, now),
             action: None,
+            lasting: false,
         }
     }
 
     pub(crate) fn toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
         let toast = self.new_toast(title.into(), body.into());
+        self.push_toast(toast);
+    }
+
+    /// A toast that tells of others or the system (see [`Toast::lasting`]).
+    pub(crate) fn notice(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        let mut toast = self.new_toast(title.into(), body.into());
+        toast.lasting = true;
         self.push_toast(toast);
     }
 
@@ -37,14 +45,30 @@ impl App {
     ) {
         let mut toast = self.new_toast(title.into(), body.into());
         toast.action = Some(action);
+        toast.lasting = true;
         self.push_toast(toast);
     }
 
+    /// At most four: a closed one leaves first, then the oldest confirmation, then the oldest
+    /// without an action (the update toast stays).
     fn push_toast(&mut self, toast: Toast) {
         self.toasts.push(toast);
         if self.toasts.len() > 4 {
-            self.toasts.remove(0);
+            let older = &self.toasts[..self.toasts.len() - 1];
+            let gone = older
+                .iter()
+                .position(|t| !t.anim.value())
+                .or_else(|| older.iter().position(|t| !t.lasting))
+                .or_else(|| older.iter().position(|t| t.action.is_none()))
+                .unwrap_or(0);
+            self.toasts.remove(gone);
         }
+    }
+
+    /// Leaving a space: its cards and news no longer apply.
+    pub(super) fn forget_space_notices(&mut self) {
+        self.cards.clear();
+        self.toasts.retain(|t| !t.lasting || t.action.is_some());
     }
 
     pub(crate) fn floor_notice(&mut self, text: String) {
@@ -59,7 +83,7 @@ impl App {
         if !self.focused {
             crate::notify::show(&title, &body);
         } else if toast {
-            self.toast(title, body);
+            self.notice(title, body);
         }
     }
 

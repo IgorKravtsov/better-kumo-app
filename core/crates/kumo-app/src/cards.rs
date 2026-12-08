@@ -12,8 +12,6 @@ use web_time::Instant;
 
 use crate::anim;
 
-/// How long a card stays when left alone.
-pub const TTL: Duration = Duration::from_secs(8);
 /// At most this many cards at once; the oldest leaves for a new one.
 pub const MAX: usize = 3;
 const PREVIEW_CHARS: usize = 160;
@@ -51,7 +49,7 @@ pub struct Note {
 pub struct Card {
     pub id: u64,
     pub note: Note,
-    /// When the card was shown, or last left by the pointer; it leaves `TTL` after.
+    /// When the card was shown, or last left by the pointer: its time counts from here.
     pub since: Instant,
     pub anim: Animation<bool>,
     pub hovered: bool,
@@ -169,10 +167,13 @@ impl Cards {
         self.list.is_empty()
     }
 
-    /// Cards left alone for `TTL` start to leave.
-    pub fn tick(&mut self, now: Instant) {
+    /// Cards left alone for `ttl` start to leave.
+    pub fn tick(&mut self, now: Instant, ttl: Option<Duration>) {
+        let Some(ttl) = ttl else {
+            return;
+        };
         for card in &mut self.list {
-            if card.open() && !card.held() && now.saturating_duration_since(card.since) >= TTL {
+            if card.open() && !card.held() && now.saturating_duration_since(card.since) >= ttl {
                 card.anim.go_mut(false, now);
             }
         }
@@ -181,6 +182,13 @@ impl Cards {
     /// Drops the cards that finished leaving.
     pub fn sweep(&mut self, now: Instant) {
         self.list.retain(|c| c.open() || c.anim.is_animating(now));
+    }
+
+    /// Every card's time starts again from `now`.
+    pub fn restart(&mut self, now: Instant) {
+        for card in &mut self.list {
+            card.since = now;
+        }
     }
 
     pub fn animating(&self, now: Instant) -> bool {
@@ -314,6 +322,8 @@ pub fn preview(
 mod tests {
     use super::*;
 
+    const TTL: Duration = Duration::from_secs(8);
+
     fn floor_target(chat: SessionChat) -> Target {
         Target::Floor {
             chat,
@@ -388,20 +398,31 @@ mod tests {
         let replying = cards.push(note("c", "x"), t0);
         cards.hover(hovered, true, t0);
         assert!(cards.start_reply(replying));
-        cards.tick(t0 + TTL - Duration::from_millis(1));
+        cards.tick(t0 + TTL - Duration::from_millis(1), Some(TTL));
         assert_eq!(open_ids(&cards).len(), 3);
         let late = t0 + TTL + Duration::from_secs(5);
-        cards.tick(late);
+        cards.tick(late, Some(TTL));
         assert!(!cards.get(idle).unwrap().open());
         assert!(cards.get(hovered).unwrap().open());
         assert!(cards.get(replying).unwrap().open());
         // Leaving the card restarts its time.
         cards.hover(hovered, false, late);
-        cards.tick(late + TTL - Duration::from_millis(1));
+        cards.tick(late + TTL - Duration::from_millis(1), Some(TTL));
         assert!(cards.get(hovered).unwrap().open());
-        cards.tick(late + TTL);
+        cards.tick(late + TTL, Some(TTL));
         assert!(!cards.get(hovered).unwrap().open());
         assert!(cards.get(replying).unwrap().open());
+    }
+
+    #[test]
+    fn without_a_time_cards_stay_until_closed() {
+        let t0 = Instant::now();
+        let mut cards = Cards::default();
+        let id = cards.push(note("a", "x"), t0);
+        cards.tick(t0 + Duration::from_secs(24 * 60 * 60), None);
+        assert!(cards.get(id).unwrap().open());
+        cards.dismiss(id, t0);
+        assert!(!cards.get(id).unwrap().open());
     }
 
     #[test]

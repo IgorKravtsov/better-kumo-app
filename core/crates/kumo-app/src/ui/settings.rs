@@ -582,23 +582,18 @@ pub(crate) fn desktop_section(app: &App) -> Element<'_, Message> {
             "Away when idle",
             "After this many minutes without keyboard or mouse input, your status turns Away; \
              it turns back to Available when you return.",
-            container(
-                row(crate::idle::MINUTES.iter().map(|&n| {
-                    let label = if n == 0 {
-                        "Off".to_string()
+            segments(
+                &crate::idle::MINUTES,
+                s.away_when_idle_minutes,
+                |n| {
+                    if n == 0 {
+                        "Off".into()
                     } else {
                         format!("{n} min")
-                    };
-                    button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
-                        .padding([5, 10])
-                        .style(theme::segment(n == s.away_when_idle_minutes))
-                        .on_press(Message::IdleMinutes(n))
-                        .into()
-                }))
-                .spacing(2),
-            )
-            .padding(2)
-            .style(theme::track),
+                    }
+                },
+                Message::IdleMinutes,
+            ),
         ),
         update_row(app),
     ]);
@@ -1592,6 +1587,7 @@ pub(crate) fn notifications_section(app: &App) -> Element<'_, Message> {
         "Notifications",
         "System notifications while Kumo is in the background, toasts while you use it.",
         vec![
+            notice_time_row(s.notice_seconds),
             switch(
                 "Direct messages",
                 "DMs and group DMs",
@@ -1618,6 +1614,46 @@ pub(crate) fn notifications_section(app: &App) -> Element<'_, Message> {
             ),
         ],
     )
+}
+
+fn notice_time_row<'a>(current: u32) -> Element<'a, Message> {
+    setting_row(
+        "Keep notifications",
+        "How long message cards and notices from others or Kumo stay on screen. Confirmations and \
+         \u{201c}joined the Floor\u{201d} notes leave on their own.",
+        segments(
+            &crate::settings::NOTICE_SECONDS,
+            current,
+            |n| match n {
+                0 => "Until closed".into(),
+                n if n % 60 == 0 => format!("{} min", n / 60),
+                n => format!("{n} s"),
+            },
+            Message::NoticeSeconds,
+        ),
+    )
+}
+
+/// A row of numbers to pick one from.
+fn segments<'a>(
+    values: &[u32],
+    current: u32,
+    label: fn(u32) -> String,
+    on_press: fn(u32) -> Message,
+) -> Element<'a, Message> {
+    container(
+        row(values.iter().map(|&n| {
+            button(text(label(n)).size(theme::TEXT_SM).font(theme::MEDIUM))
+                .padding([5, 10])
+                .style(theme::segment(n == current))
+                .on_press(on_press(n))
+                .into()
+        }))
+        .spacing(2),
+    )
+    .padding(2)
+    .style(theme::track)
+    .into()
 }
 
 fn office_section(app: &App) -> Element<'_, Message> {

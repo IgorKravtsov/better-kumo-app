@@ -452,7 +452,7 @@ impl App {
                     );
                 }
             }
-            SpaceUpdate::Notice(text) => self.toast(text, ""),
+            SpaceUpdate::Notice(text) => self.notice(text, ""),
             SpaceUpdate::HostMuted => {
                 // The web client turns the microphone off without a word; Kumo says why.
                 self.backend.calls.set_mic(false);
@@ -464,11 +464,11 @@ impl App {
                     _ => None,
                 };
                 match room {
-                    Some(name) => self.toast(
+                    Some(name) => self.notice(
                         "You were muted",
                         format!("{name} mutes people as they enter. Turn your mic on when you want to talk."),
                     ),
-                    None => self.toast("You were muted", "A host turned your microphone off."),
+                    None => self.notice("You were muted", "A host turned your microphone off."),
                 }
             }
             SpaceUpdate::Error { code, message } => {
@@ -488,7 +488,7 @@ impl App {
                     return;
                 }
                 let body = if message.is_empty() { code } else { message };
-                self.toast("Kumospace", body);
+                self.notice("Kumospace", body);
             }
             _ => {}
         }
@@ -499,6 +499,25 @@ impl App {
             ChatEvent::ChannelsChanged => {
                 let channels = self.backend.with_chat(|c| c.channels().unwrap_or_default());
                 if let (Screen::Main(m), Some(channels)) = (&mut self.screen, channels) {
+                    // Read elsewhere (a phone, the official app): its cards close. Only a drop to
+                    // 0 tells: thread replies and the open channel never count as unread.
+                    let now = Instant::now();
+                    let before: std::collections::HashMap<&str, u64> = m
+                        .channels
+                        .iter()
+                        .map(|o| (o.url.as_str(), o.unread))
+                        .collect();
+                    for c in &channels {
+                        if c.unread == 0 && before.get(c.url.as_str()).is_some_and(|&n| n > 0) {
+                            self.cards.seen(
+                                &crate::cards::Target::Chat {
+                                    channel_url: c.url.clone(),
+                                    parent_id: None,
+                                },
+                                now,
+                            );
+                        }
+                    }
                     m.channels = channels;
                     if m.self_id.is_empty()
                         && let Some(id) = self.backend.with_chat(|c| c.self_id())

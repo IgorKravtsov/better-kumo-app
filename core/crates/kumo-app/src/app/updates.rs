@@ -37,7 +37,7 @@ impl App {
                                     Message::ShowUpdates,
                                 );
                             } else {
-                                self.toast(title, "Settings → This computer → Updates.");
+                                self.notice(title, "Settings → This computer → Updates.");
                             }
                         }
                         U::Available(latest)

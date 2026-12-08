@@ -29,6 +29,7 @@ use iced::{Alignment, Element, Length, Padding, Vector, alignment};
 use crate::anim;
 use crate::app::{Anchor, App, Main, Message, Screen};
 use crate::chat_state::{HANDLE, Pane, ThreadMode};
+use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
 use widgets::{hline, muted, subtle, title, vline};
 
@@ -462,7 +463,11 @@ fn toasts(app: &App) -> Element<'_, Message> {
     let now = crate::frame_clock::now();
     // Message cards first (newest on top), then the other notices.
     let cards = cards::view(app);
-    let list = column(cards.into_iter().chain(app.toasts.iter().map(|toast| {
+    let shown = app
+        .toasts
+        .iter()
+        .filter(|t| t.anim.value() || t.anim.is_animating(now));
+    let list = column(cards.into_iter().chain(shown.map(|toast| {
         let p = anim::progress(&toast.anim, now);
         let mut body = column![
             text(&toast.title)
@@ -478,8 +483,19 @@ fn toasts(app: &App) -> Element<'_, Message> {
                     .color(theme::alpha(t().muted, p)),
             );
         }
+        let close = button(
+            container(icon(Icon::X, 14.0, theme::alpha(t().muted, p)))
+                .center_x(22)
+                .center_y(22),
+        )
+        .padding(0)
+        .style(theme::ghost)
+        .on_press(Message::CloseToast(toast.id));
+        let content = row![body.width(Length::Fill), close]
+            .spacing(6)
+            .align_y(alignment::Vertical::Top);
         let card = button(
-            container(body)
+            container(content)
                 .padding([10, 14])
                 .width(320)
                 .style(theme::popover(p)),
