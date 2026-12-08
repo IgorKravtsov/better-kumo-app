@@ -10,6 +10,7 @@ mod account;
 mod ambience;
 mod anim;
 mod app;
+mod attachment;
 mod backdrop;
 mod backend;
 mod bridge;

@@ -1,5 +1,6 @@
 //! The application: state, messages, `update` and `subscription`. Views live in `ui::*`.
 
+mod attachments;
 mod backdrop;
 mod call;
 mod chat;
@@ -651,6 +652,10 @@ impl App {
             Message::ByEscape(msg) => self.by_escape(*msg),
             Message::TogglePip => self.toggle_pip(),
             Message::Window(id, msg) => self.on_window_msg(id, *msg),
+            msg @ (Message::AttachmentMenu(..)
+            | Message::Attachment(..)
+            | Message::AttachmentDone(..)
+            | Message::RevealFile(..)) => self.update_attachments(msg),
             Message::PopOut(url) => self.pop_out(url),
             // Only a conversation's window has it (`on_window_msg`).
             Message::DockPopout => Task::none(),
@@ -828,6 +833,7 @@ impl App {
             | Message::GifsFound(..)
             | Message::SendGif(..)
             | Message::ToggleEmoji
+            | Message::FocusComposer
             | Message::EmojiQuery(..)
             | Message::EmojiGroup(..)
             | Message::InsertEmoji(..)

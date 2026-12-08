@@ -107,6 +107,16 @@ impl App {
                     problem: None,
                 });
             }
+            // `attachmenu`: the newest file's menu is open.
+            if show.contains("attachmenu") {
+                main.attachment_menu = main
+                    .chat
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| !m.file_url.is_empty())
+                    .map(|m| crate::ui::chat::menu_key(&main.chat, m.id, false, 0));
+            }
             if show.contains("joinoffer") {
                 main.present.menu = Some(crate::present::DockMenu::JoinToPresent);
             }
