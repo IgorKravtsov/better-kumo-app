@@ -144,6 +144,8 @@ pub struct App {
     pub font_picker: Option<String>,
     /// Settings → Chat: a quick reaction being chosen.
     pub quick_reaction_edit: Option<crate::chat_state::QuickReactionEdit>,
+    /// Settings → Office: waiting for People's new key.
+    pub rebinding_people: bool,
     /// Better Kumo is running: Kumo asks before starting its own copy of the Relay.
     pub better_kumo_conflict: bool,
     /// Kumo's Relay stopped (or never started) because Better Kumo runs; it starts once
@@ -252,6 +254,7 @@ impl App {
             look_unsettled: false,
             font_picker: None,
             quick_reaction_edit: None,
+            rebinding_people: false,
             better_kumo_conflict: false,
             relay_yielded: false,
             start_at_login: crate::bundled::start_at_login(),
@@ -761,6 +764,8 @@ impl App {
             | Message::SettingsQuery(..)
             | Message::FocusSettingsSearch
             | Message::SettingsTyped(..)
+            | Message::RebindPeople(..)
+            | Message::SetPeopleKey(..)
             | Message::ToggleMapMenu(..)
             | Message::StatusNote(..)
             | Message::SetStatus(..)
@@ -893,6 +898,9 @@ impl App {
             subs.push(iced::event::listen_with(keys::settings_shortcut));
             if m.settings_dialog.value() {
                 subs.push(iced::event::listen_with(keys::settings_typed));
+                if self.rebinding_people {
+                    subs.push(iced::event::listen_with(keys::people_key_typed));
+                }
             }
             let frames = m.animating(now) || m.last_frame.is_none();
             if frames {

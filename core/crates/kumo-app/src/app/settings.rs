@@ -79,6 +79,7 @@ impl App {
             }
             Message::EditQuickReaction(slot) => {
                 crate::chat_state::QuickReactionEdit::toggle(&mut self.quick_reaction_edit, slot);
+                self.rebinding_people = false;
                 if self.quick_reaction_edit.is_some() {
                     return iced::widget::operation::focus(
                         crate::ui::settings::QUICK_REACTION_SEARCH,

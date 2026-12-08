@@ -92,6 +92,9 @@ pub struct Settings {
     pub double_click_to_walk: bool,
     /// Single-key shortcuts on the map (`?` lists them), as in the official app.
     pub keyboard_shortcuts: bool,
+    /// Shows or hides People over a presentation that fills the window; a lowercase ASCII letter.
+    #[serde(deserialize_with = "lenient_people_key")]
+    pub people_key: char,
     /// The Map window: the whole Floor with everyone on it (`M`).
     pub show_minimap: bool,
     /// What is drawn around the Floor.
@@ -213,6 +216,16 @@ impl Settings {
     }
 }
 
+/// A hand-edited key that is not one letter falls back to `P` instead of failing the whole file.
+fn lenient_people_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<char, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let mut chars = value.as_str().unwrap_or_default().chars();
+    Ok(match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() => c.to_ascii_lowercase(),
+        _ => 'p',
+    })
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -241,6 +254,7 @@ impl Default for Settings {
             show_rooms: false,
             double_click_to_walk: true,
             keyboard_shortcuts: true,
+            people_key: 'p',
             show_minimap: false,
             backdrop: Backdrop::default(),
             show_place: false,
@@ -498,6 +512,22 @@ mod tests {
         assert!(!again.join_calls);
         let mut fresh = Settings::default();
         assert!(!fresh.turn_calls_on_once() && fresh.join_calls);
+    }
+
+    #[test]
+    fn a_bad_people_key_falls_back_to_p_and_keeps_the_rest() {
+        let key = |json: &str| {
+            let text = format!(r#"{{"people_key": {json}, "show_rooms": true}}"#);
+            let s: Settings = serde_json::from_str(&text).expect("settings load");
+            (s.people_key, s.show_rooms)
+        };
+        assert_eq!(key(r#""x""#), ('x', true));
+        assert_eq!(key(r#""X""#), ('x', true));
+        for bad in [r#""pp""#, r#""""#, r#""з""#, "7", "null"] {
+            assert_eq!(key(bad), ('p', true), "{bad}");
+        }
+        let old: Settings = serde_json::from_str("{}").expect("old settings");
+        assert_eq!(old.people_key, 'p');
     }
 
     #[test]

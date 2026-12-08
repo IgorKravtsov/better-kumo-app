@@ -82,6 +82,7 @@ impl App {
                 m.card_hover.on = None;
                 m.close_status_menu(Instant::now());
                 m.settings_dialog.go_mut(true, Instant::now());
+                self.rebinding_people = false;
                 let name = backend.session().and_then(|s| s.display_name);
                 m.account.open(&m.office, name.as_deref());
                 // These reads are slow (a process list; device lists, the first of which starts
@@ -119,6 +120,7 @@ impl App {
             Message::SettingsPage(page) => {
                 m.settings_query.clear();
                 self.quick_reaction_edit = None;
+                self.rebinding_people = false;
                 let was = std::mem::replace(&mut m.settings_page, page);
                 let top = iced::widget::operation::scroll_to(
                     crate::ui::settings::SETTINGS_SCROLL,
@@ -179,6 +181,18 @@ impl App {
             Message::SettingsQuery(query) => {
                 m.settings_query = query;
                 self.quick_reaction_edit = None;
+                self.rebinding_people = false;
+            }
+            Message::RebindPeople(on) => {
+                self.rebinding_people = on;
+                if on {
+                    self.quick_reaction_edit = None;
+                }
+            }
+            Message::SetPeopleKey(c) => {
+                self.rebinding_people = false;
+                self.settings.people_key = c.to_ascii_lowercase();
+                self.settings.save(&backend.data_dir);
             }
             Message::SettingsTyped(c)
                 if m.settings_dialog.value() && m.guide.is_none() && m.secret_typed.push(c) =>
@@ -194,10 +208,12 @@ impl App {
             Message::SettingsTyped(_) => {}
             Message::FocusSettingsSearch if !m.settings_dialog.value() => {}
             Message::FocusSettingsSearch => {
+                self.rebinding_people = false;
                 return iced::widget::operation::focus(crate::ui::settings::SETTINGS_SEARCH);
             }
             Message::CloseSettings => {
                 self.quick_reaction_edit = None;
+                self.rebinding_people = false;
                 // Closed or finished, the guide does not open by itself again.
                 if m.guide.take().is_some() {
                     #[cfg(not(target_arch = "wasm32"))]

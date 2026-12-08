@@ -145,6 +145,17 @@ pub struct MessageRow {
     pub file_type: String,
 }
 
+impl MessageRow {
+    /// Sendbird bumps `updated_at` for a new text or data (so a data-only update shows too), not
+    /// for reactions or replies; a soft delete is an edit that says so itself.
+    pub fn edited(&self) -> bool {
+        self.updated_at > self.created_at && self.text != DELETED_TEXT
+    }
+}
+
+/// A message deleted under its replies keeps them and reads this, as the official app writes it.
+pub const DELETED_TEXT: &str = "This message has been deleted.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     pub name: String,
@@ -249,6 +260,31 @@ pub fn mime_from_name(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_later_update_is_an_edit() {
+        let row = |created_at, updated_at, text: &str| MessageRow {
+            channel_url: String::new(),
+            id: 1,
+            state: MessageState::Sent,
+            kind: "MESG".into(),
+            created_at,
+            updated_at,
+            sender_id: String::new(),
+            sender_name: String::new(),
+            sender_avatar: String::new(),
+            text: text.into(),
+            parent_id: 0,
+            reply_count: 0,
+            reactions: Vec::new(),
+            file_url: String::new(),
+            file_name: String::new(),
+            file_type: String::new(),
+        };
+        assert!(!row(10, 10, "hi").edited());
+        assert!(row(10, 25, "hi").edited());
+        assert!(!row(10, 25, DELETED_TEXT).edited());
+    }
 
     #[test]
     fn titles_by_category() {

@@ -1799,8 +1799,46 @@ fn office_section(app: &App) -> Element<'_, Message> {
                 s.keyboard_shortcuts,
                 SettingKey::Shortcuts,
             ),
+            people_key_row(app),
         ],
     )
+}
+
+fn people_key_row(app: &App) -> Element<'_, Message> {
+    let waiting = app.rebinding_people;
+    let key = app.settings.people_key;
+    let label = if waiting {
+        "Press a letter (Esc cancels)".to_string()
+    } else {
+        key.to_ascii_uppercase().to_string()
+    };
+    let mut control = row![
+        button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
+            .padding([4, 12])
+            .style(if waiting {
+                theme::primary
+            } else {
+                theme::outline
+            })
+            .on_press(Message::RebindPeople(!waiting)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let default = crate::settings::Settings::default().people_key;
+    if key != default {
+        control = control.push(small_icon(
+            Icon::RotateCcw,
+            Message::SetPeopleKey(default),
+            "Back to the default",
+        ));
+    }
+    let mut hint = "Shows or hides everyone's cameras while a shared screen fills the window, \
+                    in place of that letter's own shortcut. Click, then press a letter."
+        .to_string();
+    if !app.settings.keyboard_shortcuts {
+        hint.push_str(" Works while Keyboard shortcuts are on.");
+    }
+    setting_row("People beside a shared screen", hint, control)
 }
 
 pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {

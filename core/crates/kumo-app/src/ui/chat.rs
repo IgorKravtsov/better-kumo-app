@@ -1411,9 +1411,13 @@ fn message<'a>(
         } else {
             theme::t().muted
         };
+        let mut spans = spans(app, caption);
+        if msg.edited() {
+            spans.push(Span::new(" (edited)".to_string()).color(theme::t().muted));
+        }
         // Selectable with the mouse (and ⌘C, ⌘A), links still open on a click.
         body = body.push(
-            iced_selection::text::Rich::with_spans(spans(app, caption))
+            iced_selection::text::Rich::with_spans(spans)
                 .size(BODY)
                 .line_height(1.5)
                 .style(move |_| iced_selection::text::Style {
