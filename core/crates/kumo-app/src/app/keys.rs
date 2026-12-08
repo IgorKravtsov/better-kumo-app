@@ -193,6 +193,8 @@ pub enum Escape {
     Settings,
     PresentScreen,
     PresentChat,
+    RowMenu,
+    AttachmentMenu,
     SavedEdit,
     StatusNote,
     Rest,
@@ -209,7 +211,13 @@ impl Escape {
         theme_editor: bool,
     ) -> Option<Self> {
         use crate::present::ViewMode;
-        Some(if m.photo_open.is_some() && m.photo_window.is_none() {
+        // A context menu floats over everything; its popup also closes it on this press, and the
+        // target of its own keeps the press from reaching what is under it.
+        Some(if m.row_menu.is_some() {
+            Self::RowMenu
+        } else if m.attachment_menu.is_some() {
+            Self::AttachmentMenu
+        } else if m.photo_open.is_some() && m.photo_window.is_none() {
             Self::Photo
         } else if m.chat.delete_confirm.is_some() {
             Self::Delete
@@ -279,6 +287,8 @@ impl Escape {
             Self::Shortcuts => Message::ToggleShortcuts,
             Self::PresentScreen => Msg::Mode(ViewMode::App).into(),
             Self::PresentChat => Msg::Chat.into(),
+            Self::RowMenu => Message::RowMenu(None),
+            Self::AttachmentMenu => Message::AttachmentMenu(None),
             Self::SavedEdit => Message::SavedEditCancel,
             Self::StatusNote => Message::StatusNoteClose,
             Self::Rest => return None,
@@ -607,6 +617,11 @@ mod tests {
         assert_eq!(of(&m), Some(Escape::Delete));
         m.photo_open = Some("u".into());
         assert_eq!(of(&m), Some(Escape::Photo));
+        // A context menu floats over all of these.
+        m.attachment_menu = Some("a".into());
+        assert_eq!(of(&m), Some(Escape::AttachmentMenu));
+        m.row_menu = Some("c".into());
+        assert_eq!(of(&m), Some(Escape::RowMenu));
     }
 
     #[test]
@@ -626,7 +641,15 @@ mod tests {
             assert!(e.covers(), "{e:?}");
         }
         // The chat over a presentation, and the status menu, keep their fields' own Escape.
-        for e in [PresentScreen, PresentChat, SavedEdit, StatusNote, Rest] {
+        for e in [
+            PresentScreen,
+            PresentChat,
+            RowMenu,
+            AttachmentMenu,
+            SavedEdit,
+            StatusNote,
+            Rest,
+        ] {
             assert!(!e.covers(), "{e:?}");
         }
     }
