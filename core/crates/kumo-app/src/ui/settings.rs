@@ -1663,8 +1663,8 @@ pub(crate) fn notifications_section(app: &App) -> Element<'_, Message> {
 fn notice_time_row<'a>(current: u32) -> Element<'a, Message> {
     setting_row(
         "Keep notifications",
-        "How long message cards and notices from others or Kumo stay on screen. Confirmations and \
-         \u{201c}joined the Floor\u{201d} notes leave on their own.",
+        "How long message cards and notices from others or Kumo stay on screen. Nudges stay until \
+         you close them; confirmations and \u{201c}joined the Floor\u{201d} notes leave on their own.",
         segments(
             &crate::settings::NOTICE_SECONDS,
             current,

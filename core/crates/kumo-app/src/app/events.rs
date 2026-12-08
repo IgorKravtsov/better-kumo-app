@@ -284,9 +284,14 @@ impl App {
                     },
                     _ => None,
                 };
+                let nudge = matches!(&update, SpaceUpdate::Sound { data, .. } if data["notificationType"] == "nudge");
                 self.on_space(update);
                 if let Some((url, id, override_mute)) = effect {
                     return self.sound_effect(url, id, override_mute);
+                }
+                // The nudger's avatar may not be among the Floor's loaded ones.
+                if nudge {
+                    return self.want_chat_images();
                 }
             }
             Event::Chat(event) => return self.on_chat(event),
@@ -307,10 +312,9 @@ impl App {
                 }
                 match data["notificationType"].as_str() {
                     Some("nudge") if self.settings.notify_nudges => {
-                        self.notify(format!("{who} nudged you"), String::new(), true);
-                        if self.main_focused() {
-                            crate::notify::show(&format!("{who} nudged you"), "");
-                        }
+                        // Unlike `notify`, the card is made in the background too: it waits there.
+                        self.nudge_card(&data, &who);
+                        crate::notify::show(&format!("{who} nudged you"), "");
                     }
                     Some("doorKnock") => {
                         if let Screen::Main(m) = &mut self.screen {

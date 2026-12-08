@@ -166,6 +166,8 @@ impl App {
         let now = Instant::now();
         match msg {
             Msg::Dismiss(id) | Msg::Cancel(id) => self.cards.dismiss(id, now),
+            Msg::DismissNudges => self.cards.dismiss_nudges(None, now),
+            Msg::Message(id) => return self.answer_nudge(id, false),
             Msg::Hover(id, on) => self.cards.hover(id, on, now),
             Msg::Edit(id, action) => self.cards.edit_reply(id, action),
             Msg::Reply(id) => {
@@ -177,6 +179,9 @@ impl App {
                 let Some(target) = self.cards.get(id).map(|c| c.note.target.clone()) else {
                     return Task::none();
                 };
+                if target.is_nudge() {
+                    return self.answer_nudge(id, false);
+                }
                 self.cards.dismiss(id, now);
                 match target {
                     Target::Chat {
@@ -207,6 +212,7 @@ impl App {
                             None => open,
                         };
                     }
+                    Target::Nudge { .. } => {}
                     Target::Floor { chat, .. } => {
                         if let Screen::Main(m) = &mut self.screen {
                             super::chat::close_photo(m, &mut self.images);
@@ -222,6 +228,9 @@ impl App {
                 }
             }
             Msg::GoTo(id) => {
+                if self.cards.get(id).is_some_and(|c| c.note.target.is_nudge()) {
+                    return self.answer_nudge(id, true);
+                }
                 let Some(sender) = self.cards.get(id).map(|c| c.note.sender_id.clone()) else {
                     return Task::none();
                 };
@@ -300,10 +309,64 @@ impl App {
                     }
                     return task;
                 }
-                None => {}
+                Some(Reply {
+                    target: Target::Nudge { .. },
+                    ..
+                })
+                | None => {}
             },
         }
         Task::none()
+    }
+
+    /// Message or Go to on a nudge card: the nudges from that person are answered and close.
+    fn answer_nudge(&mut self, id: u64, go_to: bool) -> Task<Message> {
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let Some((key, uid)) = self.cards.get(id).and_then(|c| match &c.note.target {
+            crate::cards::Target::Nudge { uid } => {
+                Some((c.note.person_key(&m.office), uid.clone()))
+            }
+            _ => None,
+        }) else {
+            return Task::none();
+        };
+        let then = if go_to {
+            Message::GoTo(key)
+        } else if !uid.is_empty() {
+            Message::OpenDirect(uid)
+        } else {
+            return Task::none();
+        };
+        self.cards.dismiss_nudges(Some(id), Instant::now());
+        self.update_main(then)
+    }
+
+    /// Someone nudged you: a card that stays until closed, with Message and Go to.
+    /// The caller loads its avatar (`want_chat_images`).
+    pub(super) fn nudge_card(&mut self, data: &serde_json::Value, who: &str) {
+        let Screen::Main(m) = &self.screen else {
+            return;
+        };
+        let person = m.office.sender(data);
+        let sender_id = person.map(|p| p.key.clone()).unwrap_or_else(|| {
+            kumo_core::space::session::sender_ids(data)
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        });
+        let note = crate::cards::Note {
+            target: crate::cards::Target::Nudge {
+                uid: person.map(|p| p.uid.clone()).unwrap_or_default(),
+            },
+            sender_id,
+            sender_name: who.to_string(),
+            avatar_url: person.map(|p| p.avatar_url.clone()).unwrap_or_default(),
+            place: None,
+            preview: "Nudged you".into(),
+        };
+        self.cards.push(note, Instant::now());
     }
 
     /// Returns the toast's click action, at most once.

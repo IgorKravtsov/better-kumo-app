@@ -1033,6 +1033,24 @@ pub fn incoming() -> Vec<crate::backend::Event> {
     ]
 }
 
+/// Nudges that arrive a moment after the demo opens (`KUMO_DEMO_SHOW=nudges`): three from Amy,
+/// then one from someone the office does not know (neither Message nor Go to).
+pub fn nudges() -> Vec<crate::backend::Event> {
+    use kumo_core::space::SpaceUpdate;
+    let nudge = |sender: &str, name: &str| {
+        crate::backend::Event::Space(SpaceUpdate::Sound {
+            data: serde_json::json!({ "notificationType": "nudge", "senderId": sender }),
+            sender_name: Some(name.into()),
+        })
+    };
+    vec![
+        nudge("amy", "Amy Lee"),
+        nudge("amy", "Amy Lee"),
+        nudge("amy", "Amy Lee"),
+        nudge("someone-away", "Dana Ruiz"),
+    ]
+}
+
 /// `KUMO_DEMO_SHOT=<file.png>` (with `KUMO_DEMO_SHOT_AFTER=<seconds>`, 6 by default): saves a
 /// picture of the demo's window, drawn by Kumo itself, so it needs no screen recording rights.
 #[cfg(not(target_arch = "wasm32"))]

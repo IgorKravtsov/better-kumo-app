@@ -461,6 +461,17 @@ impl App {
                 }
                 calendar = Task::batch(tasks);
             }
+            if show.contains("nudges") {
+                // Amy nudges you three times, Dana once: a card for each, kept until closed.
+                let tasks = crate::demo::nudges()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, event)| {
+                        let at = Duration::from_millis(2000 + 500 * i as u64);
+                        Task::perform(crate::os::sleep(at), move |_| Message::Backend(event))
+                    });
+                calendar = Task::batch(std::iter::once(calendar).chain(tasks));
+            }
             if crate::demo::tour() {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
