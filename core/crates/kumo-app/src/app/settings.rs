@@ -4,6 +4,8 @@ use iced::Task;
 
 use std::time::Duration;
 
+use web_time::Instant;
+
 use super::{App, Message, Screen, SettingKey, ThemeDraft};
 use crate::look::Edit;
 
@@ -173,6 +175,16 @@ impl App {
             Message::SystemTheme(mode) => {
                 self.system_dark = !matches!(mode, iced::theme::Mode::Light);
                 self.apply_theme();
+            }
+            Message::NoticeSeconds(seconds) => {
+                self.settings.notice_seconds = seconds;
+                self.settings.save(&self.backend.data_dir);
+                // What is on screen gets the new time in full, rather than leaving at once.
+                let now = Instant::now();
+                for t in self.toasts.iter_mut().filter(|t| t.lasting) {
+                    t.at = now;
+                }
+                self.cards.restart(now);
             }
             Message::ToggleSetting(key) => {
                 let s = &mut self.settings;

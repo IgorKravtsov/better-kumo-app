@@ -794,6 +794,8 @@ impl App {
         let space = m.space.name.clone();
         let p = &mut m.present;
         let mut toast: Option<(String, String)> = None;
+        // Someone else's recording is news (`Toast::lasting`); yours is a confirmation.
+        let mut theirs = false;
         let mut task = Task::none();
         let started = matches!(news, RecordingNews::Started { .. });
         match news {
@@ -841,6 +843,7 @@ impl App {
                     // none of yours (and outlives its starter leaving the call).
                     if my_id.as_ref().is_some_and(|me| recorded.contains(me)) {
                         toast = Some((format!("{who} started recording"), String::new()));
+                        theirs = true;
                     }
                     p.others_recording.retain(|r| r.instance_id != instance_id);
                     p.others_recording.push(OtherRecording {
@@ -866,6 +869,7 @@ impl App {
                     let r = p.others_recording.remove(i);
                     if r.near(&near).is_some() {
                         toast = Some((format!("{} stopped recording", r.who), String::new()));
+                        theirs = true;
                     }
                 }
             }
@@ -895,8 +899,10 @@ impl App {
                 self.settings.sound_recording,
             );
         }
-        if let Some((title, body)) = toast {
-            self.toast(title, body);
+        match toast {
+            Some((title, body)) if theirs => self.notice(title, body),
+            Some((title, body)) => self.toast(title, body),
+            None => {}
         }
         task
     }

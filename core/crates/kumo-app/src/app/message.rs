@@ -29,6 +29,7 @@ pub enum Message {
     IdleCheck,
     IdleRead(Option<u64>),
     IdleMinutes(u32),
+    NoticeSeconds(u32),
     /// Looks for a newer Kumo; `true` when the user asked (a failure is then shown).
     UpdateCheck(bool),
     UpdateChecked(bool, Result<String, String>),
@@ -165,7 +166,10 @@ pub enum Message {
     MainView(window::Id, Option<usize>),
     /// `KUMO_TRAY_CYCLE`: the window goes to the tray, or comes back from it (a memory test).
     TrayCycle,
+    /// A click on a toast: closes it and runs its action.
     DismissToast(u64),
+    /// The toast's ×: closes it without its action.
+    CloseToast(u64),
     Card(crate::cards::Msg),
     OpenUrl(String),
     /// A chat video, full screen in the system's player (`url` authorized).

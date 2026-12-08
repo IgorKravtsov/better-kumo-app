@@ -1,6 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,9 @@ pub struct Settings {
     pub notify_mentions: bool,
     pub notify_nudges: bool,
     pub notify_floor_entries: bool,
+    /// Seconds a message card or toast stays on screen when left alone; 0 (the default): until
+    /// you close it.
+    pub notice_seconds: u32,
     /// All alert sounds; each kind below can be turned off on its own, as in the official
     /// app's Settings → Alerts.
     pub sounds: bool,
@@ -163,6 +167,16 @@ fn yes() -> bool {
     true
 }
 
+/// The choices for [`Settings::notice_seconds`].
+pub const NOTICE_SECONDS: [u32; 5] = [0, 5, 10, 30, 60];
+
+impl Settings {
+    /// How long a notice stays when left alone; `None`: until it is closed.
+    pub fn notice_ttl(&self) -> Option<Duration> {
+        (self.notice_seconds > 0).then(|| Duration::from_secs(self.notice_seconds.into()))
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -171,6 +185,7 @@ impl Default for Settings {
             notify_mentions: true,
             notify_nudges: true,
             notify_floor_entries: false,
+            notice_seconds: 0,
             sounds: true,
             sound_direct: true,
             sound_mentions: true,
@@ -482,6 +497,8 @@ mod tests {
         assert!(loaded.close_to_tray);
         assert!(loaded.monochrome_tray_icon);
         assert_eq!(loaded.away_when_idle_minutes, 10);
+        assert_eq!(loaded.notice_seconds, 0, "notices stay until closed");
+        assert_eq!(loaded.notice_ttl(), None);
         assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);
         assert!(loaded.recent_reactions.is_empty());
         assert!(

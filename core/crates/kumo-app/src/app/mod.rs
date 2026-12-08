@@ -571,7 +571,8 @@ impl App {
             | Message::SaveTheme
             | Message::CancelTheme
             | Message::SystemTheme(..)
-            | Message::ToggleSetting(..)) => self.on_settings_msg(msg),
+            | Message::ToggleSetting(..)
+            | Message::NoticeSeconds(..)) => self.on_settings_msg(msg),
             msg @ (Message::ToggleMic
             | Message::MicAllowed(..)
             | Message::MicOff
@@ -630,6 +631,10 @@ impl App {
                 Some(action) => self.update(action),
                 None => Task::none(),
             },
+            Message::CloseToast(id) => {
+                self.dismiss_toast(id);
+                Task::none()
+            }
             msg @ (Message::PreviewSound(..)
             | Message::ChooseSound(..)
             | Message::SoundFilePicked(..)
@@ -929,15 +934,10 @@ impl App {
                         .map(|_| Message::Present(crate::present::Msg::PointerTick)),
                 );
             }
-            if !self.toasts.is_empty()
-                || !self.floor_notices.is_empty()
-                || !self.cards.is_empty()
-                || m.walk_target.is_some()
-                || m.present.recording.is_some()
-            {
+            if self.notices_expire() || m.walk_target.is_some() || m.present.recording.is_some() {
                 subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
             }
-        } else if !self.toasts.is_empty() || !self.floor_notices.is_empty() {
+        } else if self.notices_expire() {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
         }
         if self

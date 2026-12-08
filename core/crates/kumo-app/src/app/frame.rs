@@ -10,7 +10,8 @@ use super::{App, Screen};
 use crate::chat_state::ThreadMode;
 use crate::ui::map::Camera;
 
-const TOAST_TTL: Duration = Duration::from_secs(6);
+/// Confirmations and Floor notices always leave after this; other toasts follow the settings.
+const SHORT_TTL: Duration = Duration::from_secs(6);
 /// How fast the camera glides to a goal (per second).
 const CAMERA_EASE: f32 = 12.0;
 
@@ -88,15 +89,29 @@ impl App {
         self.floor_notices.retain(alive);
     }
 
+    /// A toast or card will leave on its own: only then does the tick need to run.
+    pub(super) fn notices_expire(&self) -> bool {
+        let timed = self.settings.notice_ttl().is_some();
+        // A closed one may outlive the last frame (the frame clock lags): the tick sweeps it.
+        !self.floor_notices.is_empty()
+            || self
+                .toasts
+                .iter()
+                .any(|t| timed || !t.lasting || !t.anim.value())
+            || self.cards.list.iter().any(|c| timed || !c.open())
+    }
+
     pub(super) fn tick(&mut self) {
         let now = Instant::now();
+        let ttl = self.settings.notice_ttl();
         for t in self.toasts.iter_mut().chain(&mut self.floor_notices) {
-            if t.anim.value() && now - t.at >= TOAST_TTL {
+            let ttl = if t.lasting { ttl } else { Some(SHORT_TTL) };
+            if t.anim.value() && ttl.is_some_and(|ttl| now - t.at >= ttl) {
                 t.anim.go_mut(false, now);
             }
         }
         self.sweep_toasts(now);
-        self.cards.tick(now);
+        self.cards.tick(now, ttl);
         self.cards.sweep(now);
         if let Screen::Main(m) = &mut self.screen
             && m.walk_target

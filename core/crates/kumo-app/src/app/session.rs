@@ -629,6 +629,7 @@ impl App {
             Message::PickSpace(space) => return self.enter(space),
             Message::SwitchSpace => {
                 self.backend.stop();
+                self.forget_space_notices();
                 self.screen = Screen::Spaces(Spaces {
                     loading: true,
                     ..Spaces::default()
@@ -641,7 +642,7 @@ impl App {
                 return Task::perform(self.backend.sign_out(), |_| Message::SignedOut);
             }
             Message::SignedOut => {
-                self.cards.clear();
+                self.forget_space_notices();
                 self.screen = Screen::SignIn(SignIn {
                     can_import: Backend::importable_session().is_some(),
                     ..SignIn::default()

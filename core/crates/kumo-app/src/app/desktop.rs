@@ -39,7 +39,7 @@ impl App {
         if running && !self.relay_yielded {
             self.relay_yielded = true;
             self.backend.stop_relay();
-            self.toast(
+            self.notice(
                 "Better Kumo is running",
                 "Phones and AI agents go through it while it runs; Kumo takes them back when it quits.",
             );
@@ -47,7 +47,7 @@ impl App {
             self.relay_yielded = false;
             self.better_kumo_conflict = false;
             self.start_bundled();
-            self.toast(
+            self.notice(
                 "Better Kumo quit",
                 "Phones and AI agents go through Kumo again.",
             );
