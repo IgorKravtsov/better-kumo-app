@@ -125,11 +125,11 @@ impl App {
                 }
             }
             if show.contains("react")
-                && let Some(last) = main.chat.messages.last()
+                && let Some(id) = main.chat.messages.last().map(|last| last.id)
             {
-                main.chat.hovered_message = Some(last.id);
+                main.chat.hover_row(id);
                 main.chat.reaction_picker = Some(ReactionPicker {
-                    message_id: last.id,
+                    message_id: id,
                     ..Default::default()
                 });
             }

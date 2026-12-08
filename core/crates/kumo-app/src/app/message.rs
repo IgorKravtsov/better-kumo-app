@@ -353,7 +353,12 @@ pub enum Message {
     ThreadDraft(String),
     SendThread,
     React(i64, String),
-    Hover(Option<i64>),
+    /// The pointer entered a message's row.
+    Hover(i64),
+    /// The pointer left a message's row.
+    Unhover(i64),
+    /// The pointer entered (`true`) or left a message's hover toolbar.
+    ToolbarHover(i64, bool),
     /// Edit a message where it is: start, type, save (Enter), cancel (Escape).
     Edit(i64),
     EditAction(text_editor::Action),

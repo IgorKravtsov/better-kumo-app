@@ -227,6 +227,10 @@ impl App {
                 }
             }
             Message::ToggleReactionPicker(id) => {
+                // Opening it drops the toolbar from under the pointer, which sends no exit.
+                if m.chat.reaction_picker.is_none() {
+                    m.chat.unhover();
+                }
                 ReactionPicker::toggle(&mut m.chat.reaction_picker, id);
                 if m.chat.reaction_picker.is_some() {
                     m.chat.composer.emoji_open = false;
@@ -303,7 +307,9 @@ impl App {
                     Message::ChatDone,
                 );
             }
-            Message::Hover(id) => m.chat.hovered_message = id,
+            Message::Hover(id) => m.chat.hover_row(id),
+            Message::Unhover(id) => m.chat.leave_row(id),
+            Message::ToolbarHover(id, over) => m.chat.hover_toolbar(id, over),
             Message::Edit(id) => {
                 let row = m
                     .chat
@@ -316,7 +322,7 @@ impl App {
                     m.chat.edit = Some(crate::composer::InlineEdit::new(id, &row.text, |uid| {
                         engine.as_ref().and_then(|e| e.user_name(uid))
                     }));
-                    m.chat.hovered_message = None;
+                    m.chat.unhover();
                     return iced::widget::operation::focus(m.chat.ids.edit.clone());
                 }
             }
@@ -359,7 +365,10 @@ impl App {
                 );
             }
             Message::CancelEdit => m.chat.edit = None,
-            Message::AskDelete(id) => m.chat.delete_confirm = Some(id),
+            Message::AskDelete(id) => {
+                m.chat.delete_confirm = Some(id);
+                m.chat.unhover();
+            }
             Message::CancelDelete => m.chat.delete_confirm = None,
             Message::OpenPhoto(url) => {
                 m.photo_open = Some(url);
@@ -367,7 +376,7 @@ impl App {
                 m.photo_window = None;
                 // Nothing under it stays hovered or open: a row's toolbar floats above every
                 // layer, and an open popover would take Escape too.
-                m.chat.hovered_message = None;
+                m.chat.unhover();
                 m.card_hover.on = None;
                 m.close_menus(Instant::now());
                 return self.want_chat_images();

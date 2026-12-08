@@ -786,6 +786,8 @@ impl App {
             | Message::SendThread
             | Message::React(..)
             | Message::Hover(..)
+            | Message::Unhover(..)
+            | Message::ToolbarHover(..)
             | Message::Edit(..)
             | Message::EditAction(..)
             | Message::SaveEdit

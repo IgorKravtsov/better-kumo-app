@@ -28,6 +28,9 @@ pub struct ChatPane {
     /// Files are being dragged over the window.
     pub drop_hover: bool,
     pub hovered_message: Option<i64>,
+    /// The message whose hover toolbar is under the pointer (the row under it then sees the
+    /// pointer leave).
+    pub toolbar_hover: Option<i64>,
     pub thread: Option<Thread>,
     pub thread_panel: Animation<bool>,
     pub reaction_picker: Option<ReactionPicker>,
@@ -52,6 +55,7 @@ impl Default for ChatPane {
             composer: Composer::default(),
             drop_hover: false,
             hovered_message: None,
+            toolbar_hover: None,
             thread: None,
             thread_panel: anim::toggle(false, anim::PANEL),
             reaction_picker: None,
@@ -59,6 +63,36 @@ impl Default for ChatPane {
             delete_confirm: None,
             draft_edits: 0,
         }
+    }
+}
+
+impl ChatPane {
+    pub fn hover_row(&mut self, id: i64) {
+        self.hovered_message = Some(id);
+        self.toolbar_hover = None;
+    }
+
+    /// The toolbar is an overlay, so its enter arrives before the row's exit: that exit must
+    /// not unhover.
+    pub fn leave_row(&mut self, id: i64) {
+        if self.hovered_message == Some(id) && self.toolbar_hover != Some(id) {
+            self.hovered_message = None;
+        }
+    }
+
+    pub fn hover_toolbar(&mut self, id: i64, over: bool) {
+        if over {
+            self.hovered_message = Some(id);
+            self.toolbar_hover = Some(id);
+        } else if self.toolbar_hover == Some(id) {
+            self.unhover();
+        }
+    }
+
+    /// No message is hovered: the toolbar went away under the pointer, which sends no exit.
+    pub fn unhover(&mut self) {
+        self.hovered_message = None;
+        self.toolbar_hover = None;
     }
 }
 
@@ -346,6 +380,44 @@ pub const NARROWEST: f32 = 120.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hover_toolbar_stays_only_under_the_pointer() {
+        let mut m = ChatPane::default();
+        // The toolbar's events come before its row's within one pointer move.
+        m.hover_row(1);
+        m.hover_toolbar(1, true);
+        m.leave_row(1);
+        assert_eq!(m.hovered_message, Some(1), "row onto its toolbar");
+        m.hover_toolbar(1, false);
+        m.hover_row(1);
+        assert_eq!(m.hovered_message, Some(1), "toolbar back onto its row");
+        m.hover_toolbar(1, true);
+        m.leave_row(1);
+        m.hover_toolbar(1, false);
+        m.hover_row(2);
+        assert_eq!(m.hovered_message, Some(2), "toolbar onto the row above");
+        m.hover_toolbar(2, true);
+        m.leave_row(2);
+        m.hover_toolbar(2, false);
+        assert_eq!(m.hovered_message, None, "toolbar off every row");
+        m.hover_row(3);
+        m.leave_row(3);
+        assert_eq!(m.hovered_message, None, "row off every row");
+        m.hover_row(3);
+        m.hover_row(4);
+        m.leave_row(3);
+        assert_eq!(m.hovered_message, Some(4), "row onto the one above");
+        m.leave_row(4);
+        m.hover_row(5);
+        assert_eq!(m.hovered_message, Some(5), "row onto the one below");
+        // The toolbar went away under the pointer (Edit): its row still unhovers later.
+        m.hover_toolbar(5, true);
+        m.unhover();
+        m.hover_row(5);
+        m.leave_row(5);
+        assert_eq!(m.hovered_message, None, "after the toolbar went away");
+    }
 
     #[test]
     fn panels_fit_the_room_the_window_leaves() {
