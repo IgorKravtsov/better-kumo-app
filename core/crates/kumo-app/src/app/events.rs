@@ -172,6 +172,7 @@ impl App {
                 }
                 self.join_call_when_ready();
                 let images = Task::batch([self.want_office_images(), self.sync_ambience()]);
+                let images = Task::batch([images, self.check_privacy()]);
                 if calendar_now {
                     return Task::batch([
                         images,
@@ -183,7 +184,7 @@ impl App {
             Event::CallChanged => {
                 let before: HashSet<String> = self.others_in_call();
                 let was_joined = self.call.phase == kumo_core::call::CallPhase::Joined;
-                self.call = self.backend.calls.view();
+                self.call = self.call_view();
                 let joined = self.call.phase == kumo_core::call::CallPhase::Joined;
                 if was_joined && !joined {
                     self.mic_asking = None;
@@ -224,6 +225,7 @@ impl App {
                     }
                 }
                 self.mark_call_tiles();
+                let opened = self.open_started_share(was_joined);
                 self.update_videos();
                 if close_view {
                     return close;
@@ -233,6 +235,7 @@ impl App {
                     && let Some(secs) = test_mic()
                 {
                     return Task::batch([
+                        opened,
                         Task::done(Message::ToggleMic),
                         Task::perform(
                             crate::os::sleep(std::time::Duration::from_secs(secs)),
@@ -240,10 +243,11 @@ impl App {
                         ),
                     ]);
                 }
+                return opened;
             }
             Event::CallProblem(problem) => {
                 self.notify("Camera".into(), problem, false);
-                self.call = self.backend.calls.view();
+                self.call = self.call_view();
             }
             Event::Space(SpaceUpdate::OpenApp { furniture_id }) => {
                 return self.app_pushed(furniture_id);
@@ -434,6 +438,8 @@ impl App {
                 };
                 let body = if !crate::calls::AVAILABLE {
                     "Watch it in the Kumospace app."
+                } else if self.privacy_hidden.broadcasts {
+                    "Hidden while your status is Away or Focusing."
                 } else if self.settings.watch_broadcasts {
                     "Kumo shows it over the map."
                 } else {

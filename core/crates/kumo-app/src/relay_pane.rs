@@ -1,5 +1,5 @@
-//! Settings → Phones and → AI agents (MCP): the bundled Relay's settings, drawn by Kumo and
-//! calling the Relay in this process.
+//! Settings → Phones, → Recordings (meeting recording) and → AI agents (MCP): the bundled
+//! Relay's settings, drawn by Kumo and calling the Relay in this process.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -639,11 +639,14 @@ impl App {
         }
     }
 
-    /// The agents set up on this computer; read again while the tab shows, since the user
-    /// runs the commands it gives.
+    /// The agents set up on this computer; read again while the tab shows (not on Recordings,
+    /// which needs only the meetings and would pay for the network probe), since the user runs
+    /// the commands it gives.
     fn relay_mcp(&mut self) -> Task<Message> {
+        let recordings = matches!(&self.screen, crate::app::Screen::Main(m)
+            if m.guide.is_none() && m.settings_page == crate::settings_page::Page::Recordings);
         let p = &mut self.relay_pane;
-        if p.demo || p.mcp_loading {
+        if p.demo || p.mcp_loading || recordings {
             return Task::none();
         }
         p.mcp_loading = true;

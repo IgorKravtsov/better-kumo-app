@@ -80,8 +80,85 @@ impl App {
             .collect()
     }
 
+    /// Opens Gallery with a share that has just started in your earshot (see
+    /// [`crate::present::Shares`]), unless you watch one already.
+    pub(super) fn open_started_share(&mut self, was_joined: bool) -> Task<Message> {
+        if self.call.phase != kumo_core::call::CallPhase::Joined {
+            return Task::none();
+        }
+        let all = self
+            .call
+            .tiles
+            .iter()
+            .filter(|t| t.has_screen && !t.is_local)
+            .map(|t| t.key.as_str())
+            .chain(
+                self.call
+                    .beyond
+                    .iter()
+                    .filter(|b| b.has_screen)
+                    .map(|b| b.key.as_str()),
+            );
+        let key = self
+            .shares
+            .update(was_joined, near_shares(&self.call), all, Instant::now());
+        let Some(key) = key.filter(|_| self.settings.open_nearby_screens) else {
+            return Task::none();
+        };
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        if m.present.viewing.is_some() {
+            return Task::none();
+        }
+        m.gallery = true;
+        self.update_present(crate::present::Msg::View(key))
+    }
+
     pub(super) fn deafened(&self) -> bool {
         matches!(&self.screen, Screen::Main(m) if m.office.map.me().is_some_and(|a| a.deafened))
+    }
+
+    /// The call from the call machine, without the cameras and screens others' privacy hides.
+    pub(super) fn call_view(&self) -> kumo_core::call::CallView {
+        let mut view = self.backend.calls.view();
+        self.privacy_hidden.apply(&mut view);
+        view
+    }
+
+    /// Call after the office or the privacy rules changed.
+    pub(super) fn check_privacy(&mut self) -> Task<Message> {
+        // The demo's call is made up: the call machine has none to take again.
+        if crate::demo::dir().is_some() {
+            return Task::none();
+        }
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let mates = m.office.zone_mates();
+        let Some(hidden) = self.settings.others_privacy.hidden(&m.office.map, &mates) else {
+            return Task::none();
+        };
+        if hidden == self.privacy_hidden {
+            return Task::none();
+        }
+        let watching_hidden = m.present.viewing.as_ref().is_some_and(|v| {
+            m.office.map.self_id.as_ref() != Some(&v.presenter) && hidden.hides(&v.presenter)
+        });
+        let broadcasts_changed = hidden.broadcasts != self.privacy_hidden.broadcasts;
+        self.privacy_hidden = hidden;
+        self.call = self.call_view();
+        self.mark_call_tiles();
+        self.update_videos();
+        if broadcasts_changed {
+            self.sync_broadcasts();
+            // A camera presenter is silenced in the call only while their Broadcast plays.
+            self.sync_call();
+        }
+        if watching_hidden {
+            return self.update_present(crate::present::Msg::CloseView);
+        }
+        Task::none()
     }
 
     /// After the office or the call changed: whom to hear, and the connection to report.
@@ -113,7 +190,9 @@ impl App {
 
     /// Watches the Broadcasts there are now (see `crate::broadcast`), and no others.
     pub(super) fn sync_broadcasts(&mut self) {
-        let allowed = crate::calls::AVAILABLE && self.settings.watch_broadcasts;
+        let allowed = crate::calls::AVAILABLE
+            && self.settings.watch_broadcasts
+            && !self.privacy_hidden.broadcasts;
         let wanted = match &mut self.screen {
             Screen::Main(m) => {
                 let wanted = m.broadcast.update(&m.office, allowed, Instant::now());
@@ -256,7 +335,16 @@ impl App {
             return;
         }
         let me = m.office.map.self_id.clone();
-        let (side, layer) = video_size(m.gallery || self.pip.is_some(), m.camera.zoom);
+        let (faces, people) = (m.faces_shown(), m.people_shown());
+        let (side, layer) = if faces || self.pip.is_some() {
+            video_size(true, m.camera.zoom)
+        } else if people {
+            // Sharp on a Retina screen.
+            let (_, tile) = crate::present::people_tiles(m.present.place.people_drawn.get());
+            drawn_video_size(tile * 2.0)
+        } else {
+            video_size(false, m.camera.zoom)
+        };
         for (key, side, pixels) in self.backend.calls.video_frames(
             &self.call,
             me.as_deref(),
@@ -275,7 +363,7 @@ impl App {
                 || call.tiles.iter().any(|t| t.has_camera && &t.key == key)
                 || call.beyond.iter().any(|b| b.has_camera && &b.key == key)
         });
-        let everyone = m.gallery || self.pip.is_some() || self.settings.show_minimap;
+        let everyone = faces || people || self.pip.is_some() || self.settings.show_minimap;
         let near = call
             .tiles
             .iter()
@@ -465,6 +553,18 @@ impl App {
                     && (m.gallery || self.call.phase == kumo_core::call::CallPhase::Joined)
                 {
                     m.gallery = !m.gallery;
+                    let place = &mut m.present.place;
+                    if m.gallery && m.present.viewing.is_some() {
+                        // Gallery shows the share watched in a window over all of Kumo's window.
+                        if place.mode == crate::present::ViewMode::Window {
+                            place.auto = Some(place.mode);
+                            place.mode = crate::present::ViewMode::App;
+                        }
+                    } else if m.gallery
+                        && let Some(key) = near_shares(&self.call).min().map(String::from)
+                    {
+                        return self.update_present(crate::present::Msg::View(key));
+                    }
                 }
             }
             Message::AudioDevices(mics, speakers) => self.audio_devices = (mics, speakers),
@@ -659,6 +759,14 @@ fn demo_start() -> web_time::Instant {
     *START.get_or_init(web_time::Instant::now)
 }
 
+/// Shares in your earshot (census keys), not your own.
+fn near_shares(call: &kumo_core::call::CallView) -> impl Iterator<Item = &str> {
+    call.tiles
+        .iter()
+        .filter(|t| t.has_screen && t.in_call && !t.is_local)
+        .map(|t| t.key.as_str())
+}
+
 /// How big others' cameras are kept, in pixels, and the simulcast layer that gives that much:
 /// as large as they are drawn (on a Retina screen), not one size for all. The smallest layer
 /// (about 320×180) cut to 160 px squares was blown up into blocks in the gallery and close up.
@@ -668,6 +776,11 @@ fn video_size(large: bool, zoom: f32) -> (u32, u8) {
     } else {
         crate::ui::map::avatar_side(zoom) * 2.0
     };
+    drawn_video_size(drawn)
+}
+
+/// The side and simulcast layer for cameras drawn `drawn` pixels wide.
+fn drawn_video_size(drawn: f32) -> (u32, u8) {
     let side = (drawn.ceil() as u32).clamp(crate::calls::THUMB, 720);
     let layer = match side {
         0..=200 => 0,

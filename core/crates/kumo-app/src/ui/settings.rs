@@ -19,7 +19,9 @@ use crate::ui::grab::{grab, resize_grips};
 use crate::ui::motion::{self, reveal};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ui::popup::popup;
-use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle, tip};
+use crate::ui::widgets::{
+    heading, hline, icon_button, icon_label, label, muted, selectable, subtle, tip,
+};
 
 pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
 /// The sidebar's search (`/` puts the cursor in it).
@@ -35,9 +37,12 @@ pub(crate) fn setting_row<'a>(
 ) -> Element<'a, Message> {
     container(
         row![
-            column![label(title).font(theme::MEDIUM), muted(hint)]
-                .spacing(2)
-                .width(Length::Fill),
+            column![
+                selectable(title, theme::TEXT, t().foreground).font(theme::MEDIUM),
+                selectable(hint, theme::TEXT_SM, t().muted),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
             control.into(),
         ]
         .spacing(16)
@@ -60,6 +65,10 @@ pub(crate) fn expanding<'a>(
     column![head, reveal(open, list)].into()
 }
 
+fn section_heading<'a>(title: &'a str) -> iced_selection::Text<'a> {
+    selectable(title, theme::TITLE, t().foreground).font(theme::SEMIBOLD)
+}
+
 pub(crate) fn section<'a>(
     title: &'a str,
     hint: &'a str,
@@ -75,9 +84,13 @@ pub(crate) fn section<'a>(
     }
     column![
         if hint.is_empty() {
-            column![heading(title, theme::TITLE)]
+            column![section_heading(title)]
         } else {
-            column![heading(title, theme::TITLE), muted(hint)].spacing(2)
+            column![
+                section_heading(title),
+                selectable(hint, theme::TEXT_SM, t().muted)
+            ]
+            .spacing(2)
         },
         container(list).width(Length::Fill).style(theme::card),
     ]
@@ -415,7 +428,7 @@ impl canvas::Program<Message> for AvatarPreview<'_> {
         floor.fill_rectangle(
             iced::Point::ORIGIN,
             bounds.size(),
-            theme::alpha(color!(0xd8c3a0), theme::fade()),
+            theme::faded(color!(0xd8c3a0)),
         );
         let d = (AVATAR_SIZE * 0.62 * look.scale).max(16.0);
         let me = iced::Point::new(bounds.width * 0.32, bounds.height * 0.46);
@@ -431,8 +444,8 @@ impl canvas::Program<Message> for AvatarPreview<'_> {
                 &mut labels,
                 other,
                 d,
-                color!(0xdc8250),
-                Color::WHITE,
+                theme::faded(theme::AWAY),
+                theme::faded(Color::WHITE),
                 Icon::Coffee,
             );
         }
@@ -958,8 +971,12 @@ fn avatar_section(app: &App) -> Element<'_, Message> {
     .padding(16);
     column![
         column![
-            heading("Avatars and names", theme::TITLE),
-            muted("How people look on the map. Kumospace is the official app's look."),
+            section_heading("Avatars and names"),
+            selectable(
+                "How people look on the map. Kumospace is the official app's look.",
+                theme::TEXT_SM,
+                t().muted
+            ),
         ]
         .spacing(2),
         container(body).width(Length::Fill).style(theme::card),
@@ -978,19 +995,20 @@ fn appearance_section(app: &App) -> Element<'_, Message> {
     };
     column![
         column![
-            heading(
-                match &app.theme_editor {
-                    Some(d) if d.id.is_some() => "Edit theme",
-                    Some(_) => "New theme",
-                    None => "Theme",
-                },
-                theme::TITLE
-            ),
-            muted(if app.theme_editor.is_some() {
-                "Pick four colours, or type them as hex."
-            } else {
-                "System follows your computer between Kumo Light and Kumo Dark."
+            section_heading(match &app.theme_editor {
+                Some(d) if d.id.is_some() => "Edit theme",
+                Some(_) => "New theme",
+                None => "Theme",
             }),
+            selectable(
+                if app.theme_editor.is_some() {
+                    "Pick four colours, or type them as hex."
+                } else {
+                    "System follows your computer between Kumo Light and Kumo Dark."
+                },
+                theme::TEXT_SM,
+                t().muted
+            ),
         ]
         .spacing(2),
         body,
@@ -1356,13 +1374,14 @@ fn switch<'a>(title: &'a str, hint: &'a str, on: bool, key: SettingKey) -> Eleme
 }
 
 /// Whether Settings offers `page` to you (inviting and the space's own settings take a role;
-/// the browser has no Relay).
-fn offered(page: Page, m: &Main) -> bool {
+/// the browser has no Relay; Others Privacy waits for its secret).
+fn offered(page: Page, app: &App, m: &Main) -> bool {
     let role = m.office.my_role();
     match page {
         Page::Invite => kumo_core::admin::can_invite(role),
         Page::Space => kumo_core::admin::is_admin(role),
         Page::Phones | Page::Agents => cfg!(not(target_arch = "wasm32")),
+        Page::OthersPrivacy => app.settings.others_privacy_unlocked,
         _ => true,
     }
 }
@@ -1426,7 +1445,7 @@ fn sidebar<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         let pages: Vec<Page> = pages
             .iter()
             .copied()
-            .filter(|p| offered(*p, m) && p.matches(query))
+            .filter(|p| offered(*p, app, m) && p.matches(query))
             .collect();
         if pages.is_empty() {
             continue;
@@ -1473,6 +1492,19 @@ fn sidebar<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         .into()
 }
 
+/// Kumospace's cloud recordings (not the Relay's local ones).
+fn kumospace_recordings(m: &Main) -> Element<'_, Message> {
+    section(
+        "Recordings",
+        "What you and others recorded in this space's calls",
+        vec![
+            container(crate::ui::present::recordings_section(m))
+                .padding([10, 12])
+                .into(),
+        ],
+    )
+}
+
 /// The sections on a page.
 fn page_sections<'a>(app: &'a App, m: &'a Main, page: Page) -> Vec<Element<'a, Message>> {
     use crate::ui::account;
@@ -1489,15 +1521,15 @@ fn page_sections<'a>(app: &'a App, m: &'a Main, page: Page) -> Vec<Element<'a, M
         Page::Notifications => vec![notifications_section(app)],
         Page::Sounds => vec![sounds_section(app)],
         Page::Calls => vec![calls_section(app)],
-        Page::Recordings => vec![section(
-            "Recordings",
-            "What you and others recorded in this space's calls",
-            vec![
-                container(crate::ui::present::recordings_section(m))
-                    .padding([10, 12])
-                    .into(),
-            ],
-        )],
+        Page::OthersPrivacy => vec![others_privacy_section(app)],
+        #[cfg(not(target_arch = "wasm32"))]
+        Page::Recordings => {
+            let mut out = vec![kumospace_recordings(m)];
+            out.extend(crate::ui::relay_pane::recording_sections(app));
+            out
+        }
+        #[cfg(target_arch = "wasm32")]
+        Page::Recordings => vec![kumospace_recordings(m)],
         Page::Computer => vec![desktop_section(app)],
         #[cfg(not(target_arch = "wasm32"))]
         Page::Phones | Page::Agents => crate::ui::relay_pane::sections(app, page),
@@ -1521,20 +1553,29 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         for page in crate::settings_page::GROUPS
             .iter()
             .flat_map(|(_, pages)| pages.iter().copied())
-            .filter(|p| offered(*p, m) && p.matches(query))
+            .filter(|p| offered(*p, app, m) && p.matches(query))
         {
             any = true;
             if page.relay() {
-                let hint = if page == Page::Agents {
-                    "Agents using your chat, messages they send, another computer, watch rules"
-                } else {
-                    "Pairing phones, meeting recording, storage, reporting a problem"
+                let (title, hint) = match page {
+                    Page::Agents => (
+                        page.title(),
+                        "Agents using your chat, messages they send, another computer, watch rules",
+                    ),
+                    Page::Recordings => (
+                        "Meeting recording",
+                        "Recording and transcribing meetings on this computer, the transcripts",
+                    ),
+                    _ => (page.title(), "Pairing phones, storage, reporting a problem"),
                 };
+                if page == Page::Recordings {
+                    content = content.push(kumospace_recordings(m));
+                }
                 content = content.push(section(
-                    page.title(),
+                    title,
                     "",
                     vec![setting_row(
-                        page.title(),
+                        title,
                         hint,
                         button(icon_label(Icon::ChevronRight, "Open", t().muted))
                             .padding([6, 10])
@@ -1729,6 +1770,13 @@ pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
             SettingKey::MirrorVideos,
         ),
         switch(
+            "Open screens shared nearby",
+            "When someone in your earshot starts sharing their screen, Gallery opens with \
+             their screen over all of Kumo's window; their faces are a click away.",
+            s.open_nearby_screens,
+            SettingKey::OpenNearbyScreens,
+        ),
+        switch(
             "Closing your screen's window stops sharing",
             "When you share your screen, Kumo shows it to you in a window. Closing \
              that window stops the share; off, the share goes on without it.",
@@ -1779,6 +1827,54 @@ pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
             "This build of Kumo has no calls."
         },
         vec![join, expanding(broadcasts, s.join_calls, devices)],
+    )
+}
+
+fn others_privacy_section(app: &App) -> Element<'_, Message> {
+    let p = &app.settings.others_privacy;
+    section(
+        "Others Privacy",
+        "Whose cameras, shared screens and Broadcasts you see; by default as in the Kumospace app.",
+        vec![
+            switch(
+                "Hide others while you are Away",
+                "While your status is Away, nobody's camera or shared screen shows.",
+                p.hide_when_away,
+                SettingKey::PrivacyAway,
+            ),
+            switch(
+                "Hide others while you are Focusing",
+                "While your status is Focusing, nobody's camera or shared screen shows.",
+                p.hide_when_focusing,
+                SettingKey::PrivacyFocusing,
+            ),
+            switch(
+                "Hide people behind closed doors",
+                "The cameras and shared screens of people in a room with its door closed \
+                 show only to the people in that room.",
+                p.hide_behind_closed_doors,
+                SettingKey::PrivacyDoors,
+            ),
+            switch(
+                "Hide people outside your closed room",
+                "While you are in a room with its door closed, the cameras and shared screens \
+                 of people outside it do not show.",
+                p.hide_outside_closed_room,
+                SettingKey::PrivacyOutside,
+            ),
+            switch(
+                "Hide Broadcasts while you are Away",
+                "While your status is Away, Broadcasts are neither shown nor heard.",
+                p.hide_broadcasts_when_away,
+                SettingKey::PrivacyBroadcastsAway,
+            ),
+            switch(
+                "Hide Broadcasts while you are Focusing",
+                "While your status is Focusing, Broadcasts are neither shown nor heard.",
+                p.hide_broadcasts_when_focusing,
+                SettingKey::PrivacyBroadcastsFocusing,
+            ),
+        ],
     )
 }
 

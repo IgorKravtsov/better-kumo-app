@@ -101,7 +101,7 @@ pub enum Message {
     CloseSharePicker,
     /// Mutes someone's microphone (census key; members and up).
     MuteParticipant(String),
-    /// Settings → Phones (where Meetings are).
+    /// Settings → Recordings (where Meetings are).
     OpenRelaySettings,
     #[cfg(not(target_arch = "wasm32"))]
     RelayPane(Box<crate::relay_pane::Msg>),
@@ -129,6 +129,10 @@ pub enum Message {
     /// Settings, on This computer, scrolled to Updates.
     ShowUpdates,
     CloseSettings,
+    /// The layer Escape closes, and whether the press is a key repeat.
+    EscapeKey(super::keys::Escape, bool),
+    /// A widget's own Escape binding: the same press then closes nothing else.
+    ByEscape(Box<Message>),
     /// The setup guide (`onboarding`), in the settings dialog.
     OpenGuide,
     GuideStep(crate::onboarding::Step),
@@ -148,6 +152,8 @@ pub enum Message {
     SettingsQuery(String),
     /// `/` in Settings: the cursor goes to its search.
     FocusSettingsSearch,
+    /// A letter typed while Settings is open (to find `others_privacy::SECRET`).
+    SettingsTyped(char),
     ToggleMapMenu(MapMenu),
     Key(keyboard::Event),
     Resized(window::Id, iced::Size),
@@ -402,6 +408,25 @@ pub enum SettingKey {
     AmbientSounds,
     Broadcasts,
     StopShareWithView,
+    OpenNearbyScreens,
     SharpenScreens,
     MirrorVideos,
+    PrivacyAway,
+    PrivacyFocusing,
+    PrivacyDoors,
+    PrivacyOutside,
+    PrivacyBroadcastsAway,
+    PrivacyBroadcastsFocusing,
+}
+
+impl Message {
+    /// A widget's own Escape binding: wrapped only for the presses `keys::escape_pressed` sees
+    /// too, as only those clear the flag again.
+    pub fn by_escape(modifiers: keyboard::Modifiers, msg: Message) -> Message {
+        if super::keys::plain_escape(modifiers) {
+            Message::ByEscape(Box::new(msg))
+        } else {
+            msg
+        }
+    }
 }

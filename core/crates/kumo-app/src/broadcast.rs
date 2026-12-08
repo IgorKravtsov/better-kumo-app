@@ -52,8 +52,8 @@ pub struct Watch {
 #[cfg_attr(not(feature = "calls"), allow(dead_code))]
 pub const PEER_PREFIX: &str = "agora:";
 
-/// Which Broadcasts the office says to watch now. `allowed`: Kumo has calls and "Watch
-/// Broadcasts" is on. See [`Hold`] for reconnects.
+/// Which Broadcasts the office says to watch now. `allowed`: Kumo has calls, "Watch Broadcasts"
+/// is on and others' privacy does not hide them. See [`Hold`] for reconnects.
 pub fn wanted(state: &SpaceState, allowed: bool) -> Vec<Wanted> {
     if !allowed || !state.connected {
         return Vec::new();

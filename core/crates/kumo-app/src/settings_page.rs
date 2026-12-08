@@ -148,6 +148,8 @@ pub enum Page {
     Sounds,
     Calls,
     Recordings,
+    /// Hidden until `others_privacy::SECRET` is typed in Settings.
+    OthersPrivacy,
     Computer,
     Phones,
     Agents,
@@ -167,6 +169,7 @@ pub const GROUPS: [(&str, &[Page]); 4] = [
             Page::Sounds,
             Page::Calls,
             Page::Recordings,
+            Page::OthersPrivacy,
         ],
     ),
     ("Space", &[Page::Invite, Page::Space]),
@@ -189,6 +192,7 @@ impl Page {
             Page::Sounds => "Sounds",
             Page::Calls => "Calls",
             Page::Recordings => "Recordings",
+            Page::OthersPrivacy => "Others Privacy",
             Page::Computer => "This computer",
             Page::Phones => "Phones",
             Page::Agents => "AI agents (MCP)",
@@ -208,6 +212,7 @@ impl Page {
             Page::Sounds => Icon::VolumeTwo,
             Page::Calls => Icon::Video,
             Page::Recordings => Icon::Disc,
+            Page::OthersPrivacy => Icon::Eye,
             Page::Computer => Icon::Monitor,
             Page::Phones => Icon::Smartphone,
             Page::Agents => Icon::Bot,
@@ -248,14 +253,21 @@ impl Page {
                 "join calls floor broadcasts mirror videos camera screen share window stop \
                  microphone mic speakers audio devices daily"
             }
-            Page::Recordings => "recordings record video transcript",
+            Page::Recordings => {
+                "recordings record video transcript transcripts meetings meeting recording \
+                 automatically whisper speech model language keep audio compress flac folder"
+            }
+            Page::OthersPrivacy => {
+                "others privacy away focusing closed doors door room cameras camera screens \
+                 screen share peek hide broadcasts outside inside"
+            }
             Page::Computer => {
                 "start at login keep running menu bar tray icon black-and-white monochrome \
                  coloured colored colour color close away when idle updates update launch"
             }
             Page::Phones => {
                 "relay phones and ai agents status better kumo pair qr code scan tailscale \
-                 wi-fi iphone android meetings meeting recording transcripts storage log \
+                 wi-fi iphone android storage meeting audio delete log \
                  report a problem advanced"
             }
             Page::Agents => {
@@ -270,9 +282,10 @@ impl Page {
         }
     }
 
-    /// Whether the page is the bundled Relay's (read from it only while open).
+    /// Whether the page shows the bundled Relay's settings (read from it only while open).
     pub fn relay(self) -> bool {
         matches!(self, Page::Phones | Page::Agents)
+            || (self == Page::Recordings && cfg!(not(target_arch = "wasm32")))
     }
 
     /// Whether the search `query` finds this page (by its title or the settings on it).
@@ -429,6 +442,12 @@ mod tests {
         assert!(Page::Phones.matches("phones and agents"));
         assert!(Page::Agents.matches("phones and agents"));
         assert!(Page::Phones.relay() && Page::Agents.relay() && !Page::Computer.relay());
+        assert!(
+            Page::Recordings.matches("meeting recording") && Page::Recordings.matches("whisper")
+        );
+        assert!(!Page::Phones.matches("transcripts") && Page::Phones.matches("meeting audio"));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(Page::Recordings.relay());
     }
 
     #[test]
@@ -445,6 +464,7 @@ mod tests {
             Page::Sounds,
             Page::Calls,
             Page::Recordings,
+            Page::OthersPrivacy,
             Page::Computer,
             Page::Phones,
             Page::Agents,

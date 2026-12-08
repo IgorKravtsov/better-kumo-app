@@ -554,9 +554,89 @@ impl<Message> Widget<Message, Theme, Renderer> for Fade<'_, Message> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        let a = self.a;
         self.content
             .as_widget_mut()
             .overlay(tree, layout, renderer, viewport, translation)
+            .map(|content| overlay::Element::new(Box::new(FadeOverlay { a, content })))
+    }
+}
+
+/// An overlay (a pick list's menu, a popup) is drawn outside [`Fade::draw`]: without this it
+/// stays opaque while its dialog fades out.
+struct FadeOverlay<'b, Message> {
+    a: f32,
+    content: overlay::Element<'b, Message, Theme, Renderer>,
+}
+
+impl<Message> overlay::Overlay<Message, Theme, Renderer> for FadeOverlay<'_, Message> {
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
+        self.content.as_overlay_mut().layout(renderer, bounds)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        let style = renderer::Style {
+            text_color: theme::alpha(style.text_color, self.a),
+        };
+        theme::with_fade(self.a, || {
+            self.content
+                .as_overlay()
+                .draw(renderer, theme, &style, layout, cursor);
+        });
+    }
+
+    fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
+        self.content
+            .as_overlay_mut()
+            .operate(layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        self.content
+            .as_overlay_mut()
+            .update(event, layout, cursor, renderer, clipboard, shell);
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content
+            .as_overlay()
+            .mouse_interaction(layout, cursor, renderer)
+    }
+
+    fn overlay<'c>(
+        &'c mut self,
+        layout: Layout<'c>,
+        renderer: &Renderer,
+    ) -> Option<overlay::Element<'c, Message, Theme, Renderer>> {
+        let a = self.a;
+        self.content
+            .as_overlay_mut()
+            .overlay(layout, renderer)
+            .map(|content| overlay::Element::new(Box::new(FadeOverlay { a, content })))
+    }
+
+    fn index(&self) -> f32 {
+        self.content.as_overlay().index()
     }
 }
 

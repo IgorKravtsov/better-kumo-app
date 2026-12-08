@@ -37,13 +37,47 @@ pub fn fill<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
         .padding([8, 12])
         .width(Length::Fill)
         .style(theme::popover(1.0));
-    let mut layers = vec![column![bar, screen(app, m, v)].into()];
-    // With the chat open its button goes beside the chat (see `ui::shell`).
-    if !m.present.place.chat {
-        layers.push(chat_toggle(false));
-    }
+    // Sized from the room it gets, not the window.
+    let body = iced::widget::responsive(move |size| {
+        use crate::present::{PEOPLE_MIN, PEOPLE_SHARE};
+        let place = &m.present.place;
+        let picture = iced::widget::stack![screen(app, m, v), people_toggle(m)]
+            .width(Length::Fill)
+            .height(Length::Fill);
+        let most = (size.width * PEOPLE_SHARE).max(PEOPLE_MIN);
+        let width = place.people_width.clamp(PEOPLE_MIN, most);
+        place.people_drawn.set(width);
+        // One shape whether the panel is shown or where, so the picture keeps its state.
+        let slot = |left: bool| -> Element<'a, Message> {
+            // A chat opened over a panel on the left hides it.
+            if place.people && place.people_left == left && !(left && place.chat) {
+                people_panel(app, m, width, most)
+            } else {
+                Space::new().width(0).into()
+            }
+        };
+        let body = row![slot(true), picture, slot(false)];
+        let mut layers: Vec<Element<_>> = vec![body.into()];
+        // With the chat open its button goes beside the chat (see `ui::shell`).
+        if !place.chat {
+            let left = if place.people && place.people_left {
+                width
+            } else {
+                0.0
+            };
+            layers.push(
+                container(chat_toggle(false))
+                    .padding(iced::Padding {
+                        left,
+                        ..iced::Padding::ZERO
+                    })
+                    .into(),
+            );
+        }
+        iced::widget::Stack::with_children(layers).into()
+    });
     Some(
-        container(iced::widget::Stack::with_children(layers))
+        container(column![bar, body])
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_: &Theme| container::Style {
@@ -85,6 +119,122 @@ pub fn chat_toggle<'a>(chat_open: bool) -> Element<'a, Message> {
         .padding(14)
         .align_bottom(Length::Fill)
         .into()
+}
+
+/// The People button at the bottom right of a presentation that fills the window: everyone's
+/// cameras beside it.
+fn people_toggle<'a>(m: &'a Main) -> Element<'a, Message> {
+    let open = m.present.place.people;
+    let people = container(
+        button(
+            row![
+                icon(
+                    Icon::Users,
+                    16.0,
+                    if open { t().primary } else { t().foreground }
+                ),
+                text("People").size(theme::TEXT_SM)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([8, 12])
+        .style(theme::ghost)
+        .on_press(Msg::People.into()),
+    )
+    .padding(3)
+    .style(theme::floating);
+    container(people)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(14)
+        .align_right(Length::Fill)
+        .align_bottom(Length::Fill)
+        .into()
+}
+
+/// Everyone in the call (your earshot), camera or avatar, beside the presentation: `width`
+/// wide, and no wider than `most` when resized.
+fn people_panel<'a>(app: &'a App, m: &'a Main, width: f32, most: f32) -> Element<'a, Message> {
+    let left = m.present.place.people_left;
+    let in_call = app.call.tiles.iter().filter(|t| t.in_call);
+    let tiles = m.present.order(in_call, |t| t.key.as_str());
+    use crate::present::{PEOPLE_EDGE, PEOPLE_GAP, PEOPLE_PAD};
+    let (cols, tile_w) = crate::present::people_tiles(width);
+    let size = Size::new(tile_w, tile_w * 3.0 / 4.0);
+    let (side_icon, side_hint) = if left {
+        (Icon::ArrowRight, "Move to the right")
+    } else {
+        (Icon::ArrowLeft, "Move to the left")
+    };
+    let header = row![
+        icon(Icon::Users, 15.0, t().primary),
+        text(format!(
+            "People · {}",
+            tiles.iter().filter(|t| !t.is_local).count()
+        ))
+        .size(theme::TEXT)
+        .font(theme::MEDIUM)
+        .wrapping(iced::widget::text::Wrapping::None)
+        .width(Length::Fill),
+        crate::ui::widgets::icon_button(side_icon, Some(Msg::PeopleSide.into()), side_hint),
+        crate::ui::widgets::icon_button(Icon::X, Some(Msg::People.into()), "Hide"),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    let body: Element<_> = if tiles.iter().all(|t| t.is_local) {
+        container(muted(
+            if app.call.phase == kumo_core::call::CallPhase::Joined {
+                "Nobody is in your call"
+            } else {
+                "Join the call to see everyone"
+            },
+        ))
+        .center_x(Length::Fill)
+        .padding([20, 0])
+        .into()
+    } else {
+        let rows = tiles.chunks(cols).map(|line| {
+            row(line
+                .iter()
+                .map(|t| crate::ui::office::gallery_tile(app, m, t, size)))
+            .spacing(PEOPLE_GAP)
+            .into()
+        });
+        scrollable(
+            column(rows)
+                .spacing(PEOPLE_GAP)
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .into()
+    };
+    let panel = container(column![header, body].spacing(10))
+        .padding(PEOPLE_PAD)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true);
+    let edge = crate::ui::grab::grab(
+        container(crate::ui::widgets::vline())
+            .width(PEOPLE_EDGE)
+            .height(Length::Fill)
+            .center_x(PEOPLE_EDGE),
+        move |p| Msg::Place(PlaceMsg::PeopleResize(p, width, most)).into(),
+        Msg::Place(PlaceMsg::End).into(),
+        mouse::Interaction::ResizingHorizontally,
+    );
+    let content = if left {
+        row![panel, edge]
+    } else {
+        row![edge, panel]
+    };
+    opaque(
+        container(content)
+            .width(width)
+            .height(Length::Fill)
+            .style(theme::panel),
+    )
 }
 
 /// The picture with the pointers on it, or why there is none yet.
@@ -254,14 +404,14 @@ fn header<'a>(
     header = match m.present.place.mode {
         ViewMode::App => header
             .push(mode(
-                Icon::PictureInPicture,
-                ViewMode::Window,
-                "In a window over the office",
-            ))
-            .push(mode(
                 Icon::Expand,
                 ViewMode::Screen,
                 "Full screen (Esc leaves it)",
+            ))
+            .push(mode(
+                Icon::PictureInPicture,
+                ViewMode::Window,
+                "In a window over the office",
             )),
         ViewMode::Window => header.push(mode(
             Icon::Maximize,
@@ -757,9 +907,9 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         Some(l) if !l.installed() => (
             vec![
                 subtle(l.line(now_ms)).into(),
-                subtle("Install it on the Relay's Meetings page").into(),
+                subtle("Install it in Settings → Recordings").into(),
             ],
-            Some(action("Open Meetings", meetings_page(), false)),
+            Some(action("Open settings", meetings_page(), false)),
         ),
         Some(l) => {
             let mut lines: Vec<Element<_>> = vec![
@@ -806,7 +956,7 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     if p.local.as_ref().is_some_and(|l| l.installed()) {
         list = list.push(
             container(
-                button(text("Meetings settings").size(theme::TEXT_XS))
+                button(text("Recording settings").size(theme::TEXT_XS))
                     .padding(0)
                     .style(theme::link)
                     .on_press(Message::OpenRelaySettings),

@@ -38,12 +38,12 @@ pub fn avatar<'a, M: 'a>(images: &'a Images, url: &str, name: &str, size: f32) -
             }
         }
         None => {
-            let bg = theme::alpha(theme::initials_bg(name), theme::fade());
+            let bg = theme::faded(theme::initials_bg(name));
             container(
                 text(initials(name))
                     .size((size * 0.38).round())
                     .font(theme::SEMIBOLD)
-                    .color(theme::alpha(Color::WHITE, theme::fade())),
+                    .color(theme::faded(Color::WHITE)),
             )
             .width(size)
             .height(size)
@@ -268,6 +268,22 @@ pub fn editor_keys<M>(
         Some((motion, delete)) => Some(Binding::Sequence(vec![Binding::Select(motion), delete])),
         None => Binding::from_key_press(key),
     }
+}
+
+/// Text the mouse can select and ⌘C copies. It takes the press, so never inside a button.
+pub fn selectable<'a>(
+    s: impl text::IntoFragment<'a>,
+    size: f32,
+    color: Color,
+) -> iced_selection::Text<'a> {
+    // Read now, as `color` is, so both fade with the dialog.
+    let selection = theme::alpha(theme::t().primary, 0.35);
+    iced_selection::text(s)
+        .size(size)
+        .style(move |_| iced_selection::text::Style {
+            color: Some(color),
+            selection,
+        })
 }
 
 #[cfg(test)]

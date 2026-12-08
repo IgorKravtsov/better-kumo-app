@@ -261,10 +261,10 @@ fn content<'a>(
                     let set = done(app, s);
                     setting_row(
                         s.title(),
-                        if s == Step::Agents {
-                            "Settings → AI agents (MCP)"
-                        } else {
-                            "Settings → Phones"
+                        match s {
+                            Step::Agents => "Settings → AI agents (MCP)",
+                            Step::Meetings => "Settings → Recordings",
+                            _ => "Settings → Phones",
                         },
                         text(if set { "✓ Set up" } else { "Skipped" })
                             .size(theme::TEXT_SM)

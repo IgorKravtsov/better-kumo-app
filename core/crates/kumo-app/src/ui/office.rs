@@ -266,7 +266,8 @@ fn share_picker<'a>(sources: &'a [crate::calls::ShareSource]) -> Element<'a, Mes
 }
 
 /// A Broadcast or presentation on now, when Kumo does not show it ("Watch Broadcasts" off,
-/// the browser, no Agora channel): its window (`ui::broadcast`) does otherwise.
+/// hidden by others' privacy, the browser, no Agora channel): its window (`ui::broadcast`) does
+/// otherwise.
 fn broadcast_banner<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
     if m.broadcast.visible() {
         return None;
@@ -291,6 +292,8 @@ fn broadcast_banner<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message
                 subtle(
                     if crate::calls::AVAILABLE && !app.settings.watch_broadcasts {
                         "turn on Watch Broadcasts in Settings to see it"
+                    } else if app.privacy_hidden.broadcasts {
+                        "hidden while your status is Away or Focusing"
                     } else {
                         "watch it in the Kumospace app"
                     }
@@ -408,7 +411,9 @@ const GALLERY_TOP: f32 = 64.0;
 const GALLERY_BOTTOM: f32 = 96.0;
 const GALLERY_PAD: f32 = 24.0;
 const GALLERY_GAP: f32 = 10.0;
-const TILE_CHROME: iced::Size = iced::Size::new(12.0, 12.0 + 6.0 + 24.0);
+/// Tiles narrower than this have no Pin, to keep room for the name.
+const NARROW_TILE: f32 = 160.0;
+pub(crate) const TILE_CHROME: iced::Size = iced::Size::new(12.0, 12.0 + 6.0 + 24.0);
 
 fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
     let mut best = (1, iced::Size::ZERO);
@@ -424,7 +429,7 @@ fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
     best
 }
 
-fn gallery_tile<'a>(
+pub(crate) fn gallery_tile<'a>(
     app: &'a App,
     m: &'a Main,
     tile: &'a kumo_core::call::CallTile,
@@ -480,7 +485,9 @@ fn gallery_tile<'a>(
             "View their screen",
         ));
     }
-    let name = name.push(pin);
+    if w >= NARROW_TILE {
+        name = name.push(pin);
+    }
     let speaking = tile.speaking;
     container(column![picture, name].spacing(6).width(w))
         .padding(6)
@@ -1542,6 +1549,25 @@ fn calendar_lines<'a>(
     Some(lines.into())
 }
 
+/// "4:12 PM local time · 7 h ahead".
+fn local_time_line(now: &jiff::Zoned, tz: &jiff::tz::TimeZone) -> String {
+    let theirs = now.with_time_zone(tz.clone());
+    let clock = theirs.strftime("%-I:%M %p");
+    let diff = theirs.offset().seconds() - now.offset().seconds();
+    if diff == 0 {
+        return format!("{clock} local time · same as yours");
+    }
+    let minutes = diff.unsigned_abs() / 60;
+    let (h, min) = (minutes / 60, minutes % 60);
+    let span = match (h, min) {
+        (0, min) => format!("{min} min"),
+        (h, 0) => format!("{h} h"),
+        (h, min) => format!("{h} h {min} min"),
+    };
+    let way = if diff > 0 { "ahead" } else { "behind" };
+    format!("{clock} local time · {span} {way}")
+}
+
 fn person_card<'a>(
     m: &'a Main,
     p: &'a Person,
@@ -1572,9 +1598,18 @@ fn person_card<'a>(
             .unwrap_or_default();
         format!("In a meeting{until}")
     });
+    let mine = m.office.me().is_some_and(|me| me.uid == p.uid);
+    // Not on your own card, nor on you on another device.
+    let local = (!p.is_self && !mine)
+        .then(|| m.account.time_zones.by_uid.get(&p.uid))
+        .flatten()
+        .map(|tz| local_time_line(&jiff::Zoned::now(), tz));
     let mut head = column![].spacing(2);
     if let Some(job) = job {
         head = head.push(label(job));
+    }
+    if let Some(local) = local {
+        head = head.push(muted(local));
     }
     if let Some(meeting) = meeting {
         head = head.push(muted(meeting));
@@ -1598,7 +1633,6 @@ fn person_card<'a>(
         me.is_some() && map.avatars.get(&p.key).and_then(|a| a.following.as_deref()) == me;
     // The web client follows only people on your Floor. You on another device: following
     // yourself only ties this session to that one, so it is offered only to undo.
-    let mine = m.office.me().is_some_and(|me| me.uid == p.uid);
     let same_floor =
         !mine && p.floor_id.is_some() && p.floor_id.as_deref() == map.current_floor_id();
     let act = |glyph: Icon, label: &'static str, msg: Option<Message>| {
@@ -2071,6 +2105,43 @@ pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_time_says_the_clock_and_how_far_it_is() {
+        let tz = |n| jiff::tz::TimeZone::get(n).unwrap();
+        let now = jiff::civil::date(2026, 12, 8)
+            .at(10, 5, 0, 0)
+            .to_zoned(tz("Europe/Kyiv"))
+            .unwrap();
+        assert_eq!(
+            local_time_line(&now, &tz("America/New_York")),
+            "3:05 AM local time · 7 h behind"
+        );
+        assert_eq!(
+            local_time_line(&now, &tz("Asia/Kolkata")),
+            "1:35 PM local time · 3 h 30 min ahead"
+        );
+        assert_eq!(
+            local_time_line(&now, &tz("Europe/Kyiv")),
+            "10:05 AM local time · same as yours"
+        );
+        assert_eq!(
+            local_time_line(&now, &tz("Asia/Kathmandu")),
+            "1:50 PM local time · 3 h 45 min ahead"
+        );
+        assert_eq!(
+            local_time_line(&now, &tz("Europe/London")),
+            "8:05 AM local time · 2 h behind"
+        );
+        let tehran = jiff::civil::date(2026, 12, 8)
+            .at(10, 5, 0, 0)
+            .to_zoned(tz("Asia/Tehran"))
+            .unwrap();
+        assert_eq!(
+            local_time_line(&tehran, &tz("Asia/Dubai")),
+            "10:35 AM local time · 30 min ahead"
+        );
+    }
 
     #[test]
     fn the_gallery_fills_the_office_with_the_largest_tiles() {

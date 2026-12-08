@@ -18,6 +18,7 @@ pub enum Icon {
     RotateCcw,
     RotateCw,
     ArrowLeft,
+    ArrowRight,
     ArrowDownUp,
     ArrowDownAZ,
     ArrowDownZA,
@@ -102,7 +103,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 89] = [
+    const ALL: [Icon; 90] = [
         Icon::Airplay,
         Icon::Armchair,
         Icon::Hammer,
@@ -111,6 +112,7 @@ impl Icon {
         Icon::RotateCcw,
         Icon::RotateCw,
         Icon::ArrowLeft,
+        Icon::ArrowRight,
         Icon::ArrowDownUp,
         Icon::ArrowDownAZ,
         Icon::ArrowDownZA,
@@ -203,6 +205,7 @@ impl Icon {
             Icon::RotateCcw => include_bytes!("../assets/icons/rotate-ccw.svg"),
             Icon::RotateCw => include_bytes!("../assets/icons/rotate-cw.svg"),
             Icon::ArrowLeft => include_bytes!("../assets/icons/arrow-left.svg"),
+            Icon::ArrowRight => include_bytes!("../assets/icons/arrow-right.svg"),
             Icon::ArrowDownUp => include_bytes!("../assets/icons/arrow-down-up.svg"),
             Icon::ArrowDownAZ => include_bytes!("../assets/icons/arrow-down-a-z.svg"),
             Icon::ArrowDownZA => include_bytes!("../assets/icons/arrow-down-z-a.svg"),

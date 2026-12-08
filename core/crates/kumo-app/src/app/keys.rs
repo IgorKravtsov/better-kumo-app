@@ -40,7 +40,7 @@ impl App {
             }
             return Task::none();
         }
-        let free = matches!(&self.screen, Screen::Main(m) if !m.settings_dialog.value() && m.password.is_none() && (m.photo_open.is_none() || m.photo_window.is_some()));
+        let free = matches!(&self.screen, Screen::Main(m) if !m.settings_dialog.value() && m.password.is_none() && (m.photo_open.is_none() || m.photo_window.is_some()) && m.chat.delete_confirm.is_none());
         if free
             && self.settings.keyboard_shortcuts
             && let keyboard::Event::KeyPressed {
@@ -84,22 +84,17 @@ impl App {
                 }
                 // Nothing under the picture reacts: a walk would happen unseen.
                 if m.photo_open.is_some() && m.photo_window.is_none() {
-                    if key == Key::Named(Named::Escape) {
-                        return self.update(Message::ClosePhoto);
+                    return Task::none();
+                }
+                if let Some(id) = m.chat.delete_confirm {
+                    if key == Key::Named(Named::Enter) && !modifiers.shift() {
+                        return self.update(Message::Delete(id));
                     }
                     return Task::none();
                 }
-                // Over the window or the screen: the arrows go from one presentation to another;
-                // Esc closes the chat over it or leaves full screen.
+                // Over the window or the screen: the arrows go from one presentation to another.
                 if m.present.viewing.is_some() && m.present.place.fills() {
-                    use crate::present::{Msg, ViewMode};
                     return match key.as_ref() {
-                        Key::Named(Named::Escape) if m.present.place.mode == ViewMode::Screen => {
-                            self.update(Msg::Mode(ViewMode::App).into())
-                        }
-                        Key::Named(Named::Escape) if m.present.place.chat => {
-                            self.update(Msg::Chat.into())
-                        }
                         Key::Named(Named::ArrowRight) => {
                             self.update(crate::present::Msg::Switch(true).into())
                         }
@@ -108,22 +103,6 @@ impl App {
                         }
                         _ => Task::none(),
                     };
-                }
-                if key == Key::Named(Named::Escape) && m.saved_edit.is_some() {
-                    m.saved_edit = None;
-                    return Task::none();
-                }
-                if key == Key::Named(Named::Escape) {
-                    m.selected_person = None;
-                    m.shown = None;
-                    m.shortcuts_open = false;
-                    m.gallery = false;
-                    m.close_card();
-                    m.close_menus(Instant::now());
-                    m.chat.reaction_picker = None;
-                    m.chat.composer.emoji_open = false;
-                    m.chat.composer.gifs.open = false;
-                    return Task::none();
                 }
                 if let Some(d) = direction(&key)
                     && m.keys_down.insert(d)
@@ -145,6 +124,201 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+/// Topmost first, in the order `ui::shell_layers` draws the layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Escape {
+    Photo,
+    Delete,
+    Password,
+    Shortcuts,
+    Crop,
+    ThemeEditor,
+    Settings,
+    PresentScreen,
+    PresentChat,
+    SavedEdit,
+    StatusNote,
+    Rest,
+}
+
+impl Escape {
+    /// Computed when subscriptions are built, before any widget sees the key; `None` defers to
+    /// a widget that handles Escape itself (the font popup).
+    pub(super) fn of(
+        m: &super::state::Main,
+        font_picker: bool,
+        theme_editor: bool,
+    ) -> Option<Self> {
+        use crate::present::ViewMode;
+        Some(if m.photo_open.is_some() && m.photo_window.is_none() {
+            Self::Photo
+        } else if m.chat.delete_confirm.is_some() {
+            Self::Delete
+        } else if m.password.is_some() {
+            Self::Password
+        } else if m.shortcuts_open {
+            Self::Shortcuts
+        } else if m.account.crop.is_some() {
+            Self::Crop
+        } else if m.settings_dialog.value() {
+            if font_picker {
+                return None;
+            }
+            if theme_editor {
+                Self::ThemeEditor
+            } else {
+                Self::Settings
+            }
+        } else if m.present.viewing.is_some() && m.present.place.fills() {
+            if m.present.place.mode == ViewMode::Screen {
+                Self::PresentScreen
+            } else if m.present.place.chat {
+                Self::PresentChat
+            } else {
+                Self::Rest
+            }
+        } else if m.saved_edit.is_some() {
+            Self::SavedEdit
+        } else if m.status_note.is_some() {
+            Self::StatusNote
+        } else {
+            Self::Rest
+        })
+    }
+
+    /// Drawn over everything else, so a binding of a field under it would act unseen.
+    fn covers(self) -> bool {
+        matches!(
+            self,
+            Self::Photo
+                | Self::Delete
+                | Self::Password
+                | Self::Shortcuts
+                | Self::Crop
+                | Self::ThemeEditor
+                | Self::Settings
+        )
+    }
+
+    fn message(self) -> Option<Message> {
+        use crate::present::{Msg, ViewMode};
+        Some(match self {
+            Self::Crop => Message::Account(crate::account::Msg::CropCancel),
+            Self::ThemeEditor => Message::CancelTheme,
+            Self::Settings => Message::CloseSettings,
+            Self::Photo => Message::ClosePhoto,
+            Self::Password => Message::CancelPassword,
+            Self::Delete => Message::CancelDelete,
+            Self::Shortcuts => Message::ToggleShortcuts,
+            Self::PresentScreen => Msg::Mode(ViewMode::App).into(),
+            Self::PresentChat => Msg::Chat.into(),
+            Self::SavedEdit => Message::SavedEditCancel,
+            Self::StatusNote => Message::StatusNoteClose,
+            Self::Rest => return None,
+        })
+    }
+}
+
+/// Any status: a focused field captures Escape only to unfocus itself, which would cost a
+/// second press. Yields whether the press is a key repeat.
+pub(super) fn escape_pressed(
+    event: iced::Event,
+    _: iced::event::Status,
+    _: iced::window::Id,
+) -> Option<bool> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            modifiers,
+            repeat,
+            ..
+        }) if plain_escape(modifiers) => Some(repeat),
+        _ => None,
+    }
+}
+
+pub(super) fn plain_escape(modifiers: keyboard::Modifiers) -> bool {
+    !modifiers.command() && !modifiers.alt()
+}
+
+impl App {
+    pub(super) fn escape_target(&self) -> Option<Escape> {
+        let Screen::Main(m) = &self.screen else {
+            return None;
+        };
+        // A conversation's own window has its Escape in `on_key`.
+        if self.active_popout.is_some() && self.focused {
+            return None;
+        }
+        // A draft the editor holds while another page or a search is shown is not on screen.
+        let editing_theme = self.theme_editor.is_some()
+            && m.settings_page == crate::settings_page::Page::Appearance
+            && m.settings_query.is_empty();
+        Escape::of(m, self.font_picker.is_some(), editing_theme)
+    }
+
+    /// A widget's own Escape binding, applied before the same press's [`Escape`]. Under a
+    /// layer it would act unseen (cancelling a hidden draft), so it is dropped there.
+    pub(super) fn by_escape(&mut self, msg: Message) -> Task<Message> {
+        if self.active_popout.is_some() && self.focused {
+            return self.update(msg);
+        }
+        // With no target there is no subscription to clear the flag with this press.
+        if self.escape_target().is_none_or(Escape::covers) {
+            return Task::none();
+        }
+        self.escape_taken = true;
+        self.update(msg)
+    }
+
+    pub(super) fn on_escape(&mut self, target: Escape, repeat: bool) -> Task<Message> {
+        // Repeats come here only to clear a flag a binding set on them; held down, Escape would
+        // otherwise close one layer after another.
+        if std::mem::take(&mut self.escape_taken) || repeat {
+            return Task::none();
+        }
+        if let Some(msg) = target.message() {
+            return self.update(msg);
+        }
+        if let Screen::Main(m) = &mut self.screen {
+            m.escape_rest();
+        }
+        Task::none()
+    }
+}
+
+impl super::state::Main {
+    pub(super) fn escape_rest(&mut self) {
+        let m = self;
+        let open = m.selected_person.is_some()
+            || m.shown.is_some()
+            || m.gallery
+            || m.map_card.is_some()
+            || m.map_popover_open()
+            || m.status_open()
+            || m.sort_menu
+            || m.build.sound.is_some()
+            || m.chat.reaction_picker.is_some()
+            || m.chat.composer.emoji_open
+            || m.chat.composer.gifs.open;
+        if open {
+            m.selected_person = None;
+            m.shown = None;
+            m.gallery = false;
+            m.close_card();
+            m.close_menus(Instant::now());
+            m.chat.reaction_picker = None;
+            m.chat.composer.emoji_open = false;
+            m.chat.composer.gifs.open = false;
+        } else if m.build.tool.is_some() {
+            m.build.tool = None;
+        } else if m.build.on {
+            m.build.selected = None;
+            m.build.selected_zone = None;
+        }
     }
 }
 
@@ -170,6 +344,27 @@ pub(super) fn settings_shortcut(
         {
             Some(Message::FocusSettingsSearch)
         }
+        _ => None,
+    }
+}
+
+/// A letter typed while Settings is open, in a text field or not; `to_latin` so a Cyrillic
+/// layout types the secret too.
+pub(super) fn settings_typed(
+    event: iced::Event,
+    _: iced::event::Status,
+    _: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            ..
+        }) if !modifiers.command() && !modifiers.control() && !modifiers.alt() => key
+            .to_latin(physical_key)
+            .filter(char::is_ascii_alphabetic)
+            .map(Message::SettingsTyped),
         _ => None,
     }
 }
@@ -246,6 +441,101 @@ mod tests {
         assert!(matches!(shortcut(&key("2")), Some(Message::ToggleMic)));
         assert!(shortcut(&key("w")).is_none(), "WASD walks");
         assert!(shortcut(&Key::Named(Named::Enter)).is_none());
+    }
+
+    fn main() -> super::super::state::Main {
+        super::super::state::Main::new(
+            crate::settings::SpaceRef {
+                name: "acme".into(),
+                uid: "u1".into(),
+                display_name: "Acme".into(),
+                guest: None,
+            },
+            0.5,
+            None,
+        )
+    }
+
+    #[test]
+    fn escape_closes_the_topmost_first() {
+        use super::super::state::PasswordPrompt;
+        let mut m = main();
+        let of = |m: &_| Escape::of(m, false, false);
+        assert_eq!(of(&m), Some(Escape::Rest));
+        m.status_note = Some(crate::status_note::StatusNote {
+            availability: Availability::Away,
+            draft: String::new(),
+        });
+        assert_eq!(of(&m), Some(Escape::StatusNote));
+        m.saved_edit = Some(crate::status_note::SavedEdit::new(
+            0,
+            &crate::status_note::SavedStatus {
+                message: "Lunch".into(),
+                availability: None,
+            },
+        ));
+        assert_eq!(of(&m), Some(Escape::SavedEdit));
+        m.settings_dialog.go_mut(true, Instant::now());
+        assert_eq!(of(&m), Some(Escape::Settings));
+        assert_eq!(Escape::of(&m, false, true), Some(Escape::ThemeEditor));
+        // The font list's popup closes itself; Settings waits for the next press.
+        assert_eq!(Escape::of(&m, true, false), None);
+        m.account.crop = Some(crate::account::Crop::new(std::sync::Arc::new(
+            image::RgbaImage::new(4, 4),
+        )));
+        assert_eq!(of(&m), Some(Escape::Crop));
+        // Cmd+, can open Settings under these: the dialog on top goes first.
+        m.shortcuts_open = true;
+        assert_eq!(of(&m), Some(Escape::Shortcuts));
+        m.password = Some(PasswordPrompt {
+            floor: "f".into(),
+            draft: String::new(),
+            wrong: false,
+        });
+        assert_eq!(of(&m), Some(Escape::Password));
+        m.chat.delete_confirm = Some(1);
+        assert_eq!(of(&m), Some(Escape::Delete));
+        m.photo_open = Some("u".into());
+        assert_eq!(of(&m), Some(Escape::Photo));
+    }
+
+    #[test]
+    fn only_dialogs_hide_the_fields_under_them() {
+        use Escape::*;
+        for e in [
+            Photo,
+            Delete,
+            Password,
+            Shortcuts,
+            Crop,
+            ThemeEditor,
+            Settings,
+        ] {
+            assert!(e.covers(), "{e:?}");
+        }
+        // The chat over a presentation, and the status menu, keep their fields' own Escape.
+        for e in [PresentScreen, PresentChat, SavedEdit, StatusNote, Rest] {
+            assert!(!e.covers(), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn escape_closes_popovers_then_the_tool_then_the_selection() {
+        let mut m = main();
+        m.build.on = true;
+        m.build.tool = Some(crate::build::Tool::Room {
+            template: "t".into(),
+        });
+        m.build.selected = Some("chair".into());
+        m.gallery = true;
+        m.chat.composer.emoji_open = true;
+        m.escape_rest();
+        assert!(!m.gallery && !m.chat.composer.emoji_open);
+        assert!(m.build.tool.is_some());
+        m.escape_rest();
+        assert!(m.build.tool.is_none() && m.build.selected.is_some());
+        m.escape_rest();
+        assert!(m.build.selected.is_none());
     }
 
     #[test]
