@@ -125,6 +125,8 @@ pub struct Settings {
     pub watch_broadcasts: bool,
     /// Closing the window that shows your own shared screen stops sharing it.
     pub stop_share_with_view: bool,
+    /// A share that starts in your earshot opens Gallery with it over all of Kumo's window.
+    pub open_nearby_screens: bool,
     /// Shared screens are drawn sharpened (`screen_texture::SHARPNESS`).
     pub sharpen_screens: bool,
     /// "Keep both" when the Better Kumo tray app runs: no more asking. While it runs, it keeps
@@ -223,6 +225,7 @@ impl Default for Settings {
             guide_seen: false,
             watch_broadcasts: true,
             stop_share_with_view: true,
+            open_nearby_screens: true,
             sharpen_screens: true,
             keep_better_kumo: false,
             mic_device: None,

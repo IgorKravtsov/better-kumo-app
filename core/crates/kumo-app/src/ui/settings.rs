@@ -1770,6 +1770,13 @@ pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
             SettingKey::MirrorVideos,
         ),
         switch(
+            "Open screens shared nearby",
+            "When someone in your earshot starts sharing their screen, Gallery opens with \
+             their screen over all of Kumo's window; their faces are a click away.",
+            s.open_nearby_screens,
+            SettingKey::OpenNearbyScreens,
+        ),
+        switch(
             "Closing your screen's window stops sharing",
             "When you share your screen, Kumo shows it to you in a window. Closing \
              that window stops the share; off, the share goes on without it.",

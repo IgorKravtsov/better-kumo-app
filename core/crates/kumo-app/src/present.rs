@@ -69,6 +69,10 @@ pub enum Msg {
     Mode(ViewMode),
     /// The chat over a presentation that fills Kumo's window, or not.
     Chat,
+    /// Everyone's cameras in a panel beside a presentation that fills Kumo's window, or not.
+    People,
+    /// Moves that panel to the other side of the presentation.
+    PeopleSide,
     /// Moving or resizing its window.
     Place(PlaceMsg),
     /// The next (`true`) or previous presentation.
@@ -146,6 +150,76 @@ impl Viewing {
             return false;
         }
         now.duration_since(*self.gone_since.get_or_insert(now)) >= SHARE_GONE
+    }
+}
+
+/// How long after joining the call its participants (and their shares) keep arriving; a share
+/// that starts within it does not open by itself.
+const JOIN_SETTLE: Duration = Duration::from_secs(5);
+
+/// The call's shares as last seen, to tell a share that starts from one that only comes into
+/// earshot, comes back after a brief drop, or was there when you joined.
+#[derive(Debug, Default)]
+pub struct Shares {
+    /// Census keys: `None` while shared, else when the share left.
+    seen: std::collections::HashMap<String, Option<Instant>>,
+    joined_at: Option<Instant>,
+}
+
+impl Shares {
+    /// Takes the call's shares at `now` (`near`: in your earshot, `all`: anywhere in the call)
+    /// and gives the first one near you that has just started.
+    pub fn update<'a>(
+        &mut self,
+        was_joined: bool,
+        near: impl Iterator<Item = &'a str>,
+        all: impl Iterator<Item = &'a str>,
+        now: Instant,
+    ) -> Option<String> {
+        if !was_joined {
+            self.joined_at = Some(now);
+        }
+        let settled = self
+            .joined_at
+            .is_some_and(|t| now.duration_since(t) >= JOIN_SETTLE);
+        let started = |key: &str| match self.seen.get(key) {
+            None => true,
+            Some(None) => false,
+            Some(Some(gone)) => now.duration_since(*gone) >= SHARE_GONE,
+        };
+        let new = near
+            .filter(|k| settled && started(k))
+            .min()
+            .map(String::from);
+        let all: std::collections::HashSet<&str> = all.collect();
+        for (key, gone) in self.seen.iter_mut() {
+            if gone.is_none() && !all.contains(key.as_str()) {
+                *gone = Some(now);
+            }
+        }
+        self.seen
+            .retain(|_, gone| gone.is_none_or(|t| now.duration_since(t) < SHARE_GONE));
+        for key in all {
+            self.seen.insert(key.to_string(), None);
+        }
+        new
+    }
+}
+
+impl crate::app::Main {
+    fn share_fills(&self) -> bool {
+        self.present.viewing.is_some() && self.present.place.fills()
+    }
+
+    /// The Gallery's faces are on screen: no share covers them.
+    pub fn faces_shown(&self) -> bool {
+        self.gallery && !self.share_fills()
+    }
+
+    /// The People panel is on screen: open beside a share, and no chat over it.
+    pub fn people_shown(&self) -> bool {
+        let p = &self.present.place;
+        self.share_fills() && p.people && !(p.chat && p.people_left)
     }
 }
 
@@ -295,6 +369,9 @@ pub enum PlaceMsg {
     /// By its title.
     Start(iced::Point),
     Resize(Edges, iced::Point),
+    /// By the people panel's inner edge: where, the panel's width as drawn and the most it
+    /// may take.
+    PeopleResize(iced::Point, f32, f32),
     Move(iced::Point),
     End,
 }
@@ -305,6 +382,28 @@ pub const MIN_VIEW: iced::Size = iced::Size::new(200.0, 130.0);
 pub const COMPACT_WIDTH: f32 = 520.0;
 /// Below this width the pointer's colours and emoji do not fit beside the rest of the header.
 pub const PALETTE_WIDTH: f32 = 860.0;
+
+/// The people panel is no narrower than one small tile.
+pub const PEOPLE_MIN: f32 = 160.0;
+/// It takes at most this share of the room beside the presentation, so the presentation stays.
+pub const PEOPLE_SHARE: f32 = 0.6;
+/// Its width at first.
+pub const PEOPLE_WIDTH: f32 = 260.0;
+pub const PEOPLE_PAD: f32 = 10.0;
+pub const PEOPLE_GAP: f32 = 8.0;
+/// Its inner edge, held to resize it.
+pub const PEOPLE_EDGE: f32 = 6.0;
+/// Tiles narrower than this go one under another.
+const PEOPLE_TILE: f32 = 180.0;
+
+/// The people panel's columns and its tiles' picture width, at `width` wide.
+pub fn people_tiles(width: f32) -> (usize, f32) {
+    let inner = width - 2.0 * PEOPLE_PAD - PEOPLE_EDGE;
+    let cols = (((inner + PEOPLE_GAP) / (PEOPLE_TILE + PEOPLE_GAP)).floor() as usize).max(1);
+    let tile = (inner - PEOPLE_GAP * (cols - 1) as f32) / cols as f32
+        - crate::ui::office::TILE_CHROME.width;
+    (cols, tile.max(0.0))
+}
 
 /// How a presentation is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -320,14 +419,44 @@ pub enum ViewMode {
 
 /// How the presentation is shown and where its window is: kept from one presentation to the
 /// next, as the official app keeps its window.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Place {
     /// As moved or resized, in map coordinates; `None`: over the whole map.
     pub rect: Option<iced::Rectangle>,
     pub mode: ViewMode,
     /// The chat is open over a presentation that fills the window.
     pub chat: bool,
+    /// Everyone's cameras beside a presentation that fills the window.
+    pub people: bool,
+    /// That panel's width, as resized.
+    pub people_width: f32,
+    /// That panel is on the left of the presentation (on its right at first).
+    pub people_left: bool,
+    /// That panel's width as last drawn, which the room beside the presentation may narrow.
+    pub people_drawn: std::cell::Cell<f32>,
+    /// The mode before Gallery opened a share over all of Kumo's window, given back when it
+    /// closes.
+    pub auto: Option<ViewMode>,
     drag: Option<PlaceDrag>,
+    /// The people panel's edge held: where the press was, the width then and the most.
+    people_drag: Option<(f32, f32, f32)>,
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Place {
+            rect: None,
+            mode: ViewMode::default(),
+            chat: false,
+            people: false,
+            people_width: PEOPLE_WIDTH,
+            people_left: false,
+            people_drawn: std::cell::Cell::new(PEOPLE_WIDTH),
+            auto: None,
+            drag: None,
+            people_drag: None,
+        }
+    }
 }
 
 impl Place {
@@ -346,10 +475,13 @@ struct PlaceDrag {
 
 impl Place {
     pub fn dragging(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.people_drag.is_some()
     }
 
     pub fn drag_cursor(&self) -> Option<iced::mouse::Interaction> {
+        if self.people_drag.is_some() {
+            return Some(iced::mouse::Interaction::ResizingHorizontally);
+        }
         let d = self.drag?;
         Some(
             d.resize
@@ -366,6 +498,22 @@ impl Place {
         match msg {
             PlaceMsg::Start(at) => self.drag = Some(start(None, at)),
             PlaceMsg::Resize(edges, at) => self.drag = Some(start(Some(edges), at)),
+            PlaceMsg::PeopleResize(at, drawn, most) => {
+                self.people_drag = Some((at.x, drawn, most.max(PEOPLE_MIN)));
+            }
+            PlaceMsg::Move(p) if self.people_drag.is_some() => {
+                let Some((anchor, from, most)) = self.people_drag else {
+                    return;
+                };
+                // Its inner edge follows the pointer: the left edge of a panel on the right.
+                let dx = p.x - anchor;
+                let width = if self.people_left {
+                    from + dx
+                } else {
+                    from - dx
+                };
+                self.people_width = width.clamp(PEOPLE_MIN, most);
+            }
             PlaceMsg::Move(p) => {
                 let Some(d) = self.drag else { return };
                 let (dx, dy) = (p.x - d.anchor.x, p.y - d.anchor.y);
@@ -403,7 +551,10 @@ impl Place {
                     }
                 });
             }
-            PlaceMsg::End => self.drag = None,
+            PlaceMsg::End => {
+                self.drag = None;
+                self.people_drag = None;
+            }
         }
     }
 
@@ -545,7 +696,12 @@ impl App {
                 }
             }
             Msg::View(key) => {
-                m.gallery = false;
+                // Gallery shows others' shares over all of Kumo's window, whatever the saved mode.
+                let mine = me.as_ref() == Some(&key);
+                if m.gallery && !mine && p.viewing.is_none() && p.place.mode == ViewMode::Window {
+                    p.place.auto = Some(ViewMode::Window);
+                    p.place.mode = ViewMode::App;
+                }
                 // Leaving and joining again would blank the screen and turn your pointer off.
                 if p.viewing.as_ref().is_some_and(|v| v.presenter == key) {
                     return Task::none();
@@ -577,6 +733,9 @@ impl App {
                         task = set_mode(false);
                     }
                     p.place.chat = false;
+                    if let Some(mode) = p.place.auto.take() {
+                        p.place.mode = mode;
+                    }
                     // Your own screen's window closed: the share stops with it, if so set.
                     if me.as_ref() == Some(&v.presenter)
                         && self.settings.stop_share_with_view
@@ -656,6 +815,7 @@ impl App {
                 }
             }
             Msg::Mode(mode) if p.viewing.is_some() => {
+                p.place.auto = None;
                 let was = p.place.mode;
                 p.place.mode = mode;
                 if (was == ViewMode::Screen) != (mode == ViewMode::Screen) {
@@ -664,6 +824,8 @@ impl App {
             }
             Msg::Mode(_) => {}
             Msg::Chat => p.place.chat = !p.place.chat,
+            Msg::People => p.place.people = !p.place.people,
+            Msg::PeopleSide => p.place.people_left = !p.place.people_left,
             Msg::Place(d) => p.place.on(d, m.map_view.get()),
             Msg::Switch(_) => {}
             Msg::PointerUp => {
@@ -1070,6 +1232,100 @@ mod tests {
         assert_eq!(
             (tiny.x, tiny.y, tiny.width, tiny.height),
             (0.0, 0.0, 150.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn only_a_share_that_starts_in_earshot_opens_by_itself() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut shares = Shares::default();
+        let mut update = |joined: bool, near: &[&'static str], all: &[&'static str], s| {
+            shares.update(joined, near.iter().copied(), all.iter().copied(), at(s))
+        };
+        assert_eq!(
+            update(false, &["ann"], &["ann"], 0),
+            None,
+            "there when you joined"
+        );
+        assert_eq!(update(true, &[], &[], 1), None, "the call still settling");
+        assert_eq!(
+            update(true, &["ann"], &["ann"], 2),
+            None,
+            "back within the grace"
+        );
+        assert_eq!(
+            update(true, &["bob"], &["ann", "bob"], 3),
+            None,
+            "the call still settling"
+        );
+        assert_eq!(
+            update(true, &["bob", "cy"], &["ann", "bob", "cy"], 10),
+            Some("cy".into()),
+            "cy starts sharing in your earshot"
+        );
+        assert_eq!(
+            update(true, &["cy"], &["ann", "bob", "cy"], 11),
+            None,
+            "once"
+        );
+        assert_eq!(
+            update(true, &[], &["dee"], 12),
+            None,
+            "dee shares beyond your earshot"
+        );
+        assert_eq!(
+            update(true, &["dee"], &["dee"], 13),
+            None,
+            "walking up to dee's share"
+        );
+        assert_eq!(update(true, &[], &[], 14), None);
+        assert_eq!(update(true, &["dee"], &["dee"], 16), None, "a brief drop");
+        assert_eq!(update(true, &[], &[], 20), None);
+        assert_eq!(
+            update(true, &["dee"], &["dee"], 30),
+            Some("dee".into()),
+            "dee shares again"
+        );
+        assert_eq!(
+            update(false, &["eve"], &["dee", "eve"], 40),
+            None,
+            "a reconnect"
+        );
+    }
+
+    #[test]
+    fn the_people_panel_resizes_by_its_inner_edge_on_either_side() {
+        let map = iced::Size::new(1000.0, 700.0);
+        let mut place = Place::default();
+        assert_eq!(place.people_width, PEOPLE_WIDTH);
+        // On the right: its left edge, dragged left, widens it.
+        let press = |x| PlaceMsg::PeopleResize(iced::Point::new(x, 300.0), PEOPLE_WIDTH, 600.0);
+        place.on(press(700.0), map);
+        assert!(place.dragging());
+        place.on(PlaceMsg::Move(iced::Point::new(600.0, 320.0)), map);
+        assert_eq!(place.people_width, PEOPLE_WIDTH + 100.0);
+        place.on(PlaceMsg::Move(iced::Point::new(5000.0, 320.0)), map);
+        assert_eq!(place.people_width, PEOPLE_MIN, "no narrower than one tile");
+        place.on(PlaceMsg::Move(iced::Point::new(-5000.0, 320.0)), map);
+        assert_eq!(
+            place.people_width, 600.0,
+            "no wider than the most it may take"
+        );
+        place.on(PlaceMsg::End, map);
+        assert!(!place.dragging());
+        assert_eq!(place.rect, None, "the presentation's window stays");
+        // On the left: its right edge, dragged right, widens it.
+        place.people_left = true;
+        place.on(
+            PlaceMsg::PeopleResize(iced::Point::new(600.0, 300.0), 600.0, 600.0),
+            map,
+        );
+        place.on(PlaceMsg::Move(iced::Point::new(550.0, 300.0)), map);
+        place.on(PlaceMsg::End, map);
+        assert_eq!(
+            place.people_width, 550.0,
+            "it narrows as soon as it is dragged in"
         );
     }
 

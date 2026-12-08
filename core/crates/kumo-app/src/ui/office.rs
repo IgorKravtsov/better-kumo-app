@@ -411,7 +411,9 @@ const GALLERY_TOP: f32 = 64.0;
 const GALLERY_BOTTOM: f32 = 96.0;
 const GALLERY_PAD: f32 = 24.0;
 const GALLERY_GAP: f32 = 10.0;
-const TILE_CHROME: iced::Size = iced::Size::new(12.0, 12.0 + 6.0 + 24.0);
+/// Tiles narrower than this have no Pin, to keep room for the name.
+const NARROW_TILE: f32 = 160.0;
+pub(crate) const TILE_CHROME: iced::Size = iced::Size::new(12.0, 12.0 + 6.0 + 24.0);
 
 fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
     let mut best = (1, iced::Size::ZERO);
@@ -427,7 +429,7 @@ fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
     best
 }
 
-fn gallery_tile<'a>(
+pub(crate) fn gallery_tile<'a>(
     app: &'a App,
     m: &'a Main,
     tile: &'a kumo_core::call::CallTile,
@@ -483,7 +485,9 @@ fn gallery_tile<'a>(
             "View their screen",
         ));
     }
-    let name = name.push(pin);
+    if w >= NARROW_TILE {
+        name = name.push(pin);
+    }
     let speaking = tile.speaking;
     container(column![picture, name].spacing(6).width(w))
         .padding(6)

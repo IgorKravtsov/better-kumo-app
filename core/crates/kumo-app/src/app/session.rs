@@ -334,6 +334,8 @@ impl App {
                     crate::present::ViewMode::App
                 };
                 main.present.place.chat = show.contains("chat");
+                main.present.place.people = show.contains("camerapanel");
+                main.present.place.people_left = show.contains("panelleft");
             }
             if show.contains("sharing") {
                 if let Some(t) = self.call.tiles.iter_mut().find(|t| !t.is_local) {

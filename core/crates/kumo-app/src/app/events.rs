@@ -225,6 +225,7 @@ impl App {
                     }
                 }
                 self.mark_call_tiles();
+                let opened = self.open_started_share(was_joined);
                 self.update_videos();
                 if close_view {
                     return close;
@@ -234,6 +235,7 @@ impl App {
                     && let Some(secs) = test_mic()
                 {
                     return Task::batch([
+                        opened,
                         Task::done(Message::ToggleMic),
                         Task::perform(
                             crate::os::sleep(std::time::Duration::from_secs(secs)),
@@ -241,6 +243,7 @@ impl App {
                         ),
                     ]);
                 }
+                return opened;
             }
             Event::CallProblem(problem) => {
                 self.notify("Camera".into(), problem, false);
