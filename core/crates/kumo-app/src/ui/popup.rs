@@ -4,13 +4,16 @@
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Shell, Widget, overlay, renderer};
 use iced::keyboard::{self, key::Named};
 use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector, mouse};
 
 /// Room kept between the panel and the window's edge.
 const MARGIN: f32 = 8.0;
+
+/// Where the anchor was last right-clicked, from its top left corner.
+type ClickedAt = Option<Vector>;
 
 pub struct Popup<'a, Message> {
     anchor: Element<'a, Message>,
@@ -19,6 +22,7 @@ pub struct Popup<'a, Message> {
     width: Option<f32>,
     max_height: f32,
     gap: f32,
+    at_cursor: bool,
 }
 
 /// `anchor` with `panel` (when open) floating under it; `on_dismiss` is published for a click
@@ -35,6 +39,7 @@ pub fn popup<'a, Message>(
         width: None,
         max_height: 320.0,
         gap: 4.0,
+        at_cursor: false,
     }
 }
 
@@ -42,6 +47,13 @@ impl<Message> Popup<'_, Message> {
     /// The panel's width (by default the anchor's).
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// A context menu: the panel opens where the anchor was last right-clicked, not under it.
+    pub fn at_cursor(mut self) -> Self {
+        self.at_cursor = true;
+        self.gap = 2.0;
         self
     }
 
@@ -53,6 +65,14 @@ impl<Message> Popup<'_, Message> {
 }
 
 impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<ClickedAt>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(None::<Vector>)
+    }
+
     fn children(&self) -> Vec<Tree> {
         std::iter::once(&self.anchor)
             .chain(&self.panel)
@@ -61,6 +81,10 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
     }
 
     fn diff(&self, tree: &mut Tree) {
+        // A closed menu forgets its click: rows shifting in a list must not hand it to another.
+        if self.panel.is_none() {
+            *tree.state.downcast_mut::<ClickedAt>() = None;
+        }
         let children: Vec<&Element<'_, Message>> =
             std::iter::once(&self.anchor).chain(&self.panel).collect();
         tree.diff_children(&children);
@@ -108,6 +132,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if self.at_cursor
+            && let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event
+            && let Some(at) = cursor.position_in(layout.bounds())
+        {
+            *tree.state.downcast_mut::<ClickedAt>() = Some(Vector::new(at.x, at.y));
+        }
         self.anchor.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -166,7 +196,12 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        let anchor = layout.bounds() + translation;
+        let mut anchor = layout.bounds() + translation;
+        if self.at_cursor
+            && let Some(at) = *tree.state.downcast_ref::<ClickedAt>()
+        {
+            anchor = Rectangle::new(anchor.position() + at, Size::ZERO);
+        }
         let (first, rest) = tree.children.split_first_mut()?;
         match (&mut self.panel, rest.first_mut()) {
             (Some(panel), Some(panel_tree)) => Some(overlay::Element::new(Box::new(Panel {
@@ -177,6 +212,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
                 width: self.width.unwrap_or(anchor.width),
                 max_height: self.max_height,
                 gap: self.gap,
+                at_cursor: self.at_cursor,
             }))),
             _ => {
                 self.anchor
@@ -195,6 +231,7 @@ struct Panel<'a, 'b, Message> {
     width: f32,
     max_height: f32,
     gap: f32,
+    at_cursor: bool,
 }
 
 /// Where the panel goes: under the anchor, or over it when there is more room there; inside
@@ -270,6 +307,16 @@ impl<Message: Clone> overlay::Overlay<Message, Theme, Renderer> for Panel<'_, '_
                 if !cursor.is_over(bounds) && !cursor.is_over(self.anchor) =>
             {
                 shell.publish(self.on_dismiss.clone());
+                // As a system context menu: a left click that closes it does nothing else, a
+                // right click opens the menu there instead.
+                if self.at_cursor
+                    && !matches!(
+                        event,
+                        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+                    )
+                {
+                    shell.capture_event();
+                }
                 return;
             }
             Event::Keyboard(keyboard::Event::KeyPressed {

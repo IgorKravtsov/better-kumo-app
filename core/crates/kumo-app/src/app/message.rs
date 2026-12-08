@@ -285,6 +285,20 @@ pub enum Message {
     DockPopout,
     /// A right click on a conversation in the sidebar opens its menu (`None` closes it).
     RowMenu(Option<String>),
+    /// A right click on an attachment in a message opens its menu (`None` closes it).
+    AttachmentMenu(Option<String>),
+    /// Copy or Download, from an attachment's menu.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Attachment(crate::attachment::Action, crate::attachment::File),
+    /// What Copy or Download did.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    AttachmentDone(
+        crate::attachment::Action,
+        Result<crate::attachment::Done, String>,
+    ),
+    /// A downloaded file, shown in Finder (a click on its toast).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    RevealFile(std::path::PathBuf),
     /// A conversation's draft is thrown away (its menu in the sidebar).
     DiscardDraft(String),
     /// Typing stopped in a composer: its draft is saved, if this is its latest edit.
@@ -297,6 +311,8 @@ pub enum Message {
     MentionMove(i32),
     MentionDismiss,
     ToggleEmoji,
+    /// A click in the composer's text area, around the field.
+    FocusComposer,
     /// The Broadcast window's − (false) or + (true).
     BroadcastZoom(bool),
     /// The next frame of the GIFs on screen.

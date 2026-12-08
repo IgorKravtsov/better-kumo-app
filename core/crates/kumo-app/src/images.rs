@@ -790,6 +790,40 @@ impl Loader {
         }
     }
 
+    /// A chat attachment's bytes, whole, for its menu's Copy and Download (a picture already
+    /// downloaded comes from the cache).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn attachment(self, url: String) -> Result<Vec<u8>, String> {
+        if let Some(bytes) = crate::demo::picture(&url) {
+            return Ok(bytes);
+        }
+        if !fetchable(&url) {
+            return Err("not an https link to a public host".into());
+        }
+        if let Some(bytes) = cache_read(&self.raw_path(&url)).await
+            && !bytes.is_empty()
+        {
+            return Ok(bytes);
+        }
+        // Without the link: it carries the session's file key, and errors are shown.
+        let quiet = |e: reqwest::Error| e.without_url().to_string();
+        let http = self.client_for(&url).ok_or(NO_MEDIA_CLIENT)?;
+        let response = http.get(&url).send().await.map_err(quiet)?;
+        if !response.status().is_success() {
+            return Err(format!("HTTP {}", response.status()));
+        }
+        if response
+            .content_length()
+            .is_some_and(|n| n > MAX_ATTACHMENT_BYTES as u64)
+        {
+            return Err("the file is too big".into());
+        }
+        kumo_core::http::body_up_to(response, MAX_ATTACHMENT_BYTES)
+            .await
+            .map_err(quiet)?
+            .ok_or_else(|| "the file is too big".into())
+    }
+
     fn raw_path(&self, url: &str) -> PathBuf {
         self.dir.join(format!("{:016x}", fnv1a(&cache_key(url))))
     }
@@ -832,6 +866,9 @@ fn prepared_name(url: &str, shape: Shape) -> String {
 
 /// An image file read at most.
 const MAX_IMAGE_BYTES: usize = 32 << 20;
+/// The largest attachment Copy and Download keep in memory.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_ATTACHMENT_BYTES: usize = 512 << 20;
 
 /// Whether `url` may be fetched: any member can put an image link in a message, and it is
 /// fetched as soon as the message shows, so only https to a named or public host (a name that

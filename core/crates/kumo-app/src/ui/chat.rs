@@ -235,7 +235,7 @@ fn conversation<'a>(
                 && msg.created_at - p.created_at < GROUP_MS
                 && same_day(p.created_at, msg.created_at)
         });
-        list = list.push(message(app, m, pane, msg, grouped, true, covered));
+        list = list.push(message(app, m, pane, msg, grouped, true, covered, false));
         if let Some(t) = pane.thread.as_ref().filter(|t| t.is_inline(msg.id)) {
             list = list.push(inline_thread(app, m, pane, t, covered));
         }
@@ -671,106 +671,100 @@ fn composer_card<'a>(
     } else {
         "Enter to send, Shift+Enter for a new line".to_string()
     };
-    let mut content = column![].spacing(4);
+    // A click anywhere above the rule focuses the field.
+    let mut writing = column![].spacing(6);
     if !pane.composer.files.is_empty() {
-        content = content.push(attachment_chips(pane));
+        writing =
+            writing.push(mouse_area(attachment_chips(pane)).interaction(mouse::Interaction::Idle));
     }
-    content = content.push(input).push(
-        row![
-            row![
-                tip(
-                    button(
-                        container(icon(
-                            Icon::Paperclip,
-                            14.0,
-                            if pane.drop_hover {
-                                theme::t().primary_hover
-                            } else {
-                                theme::t().muted
-                            }
-                        ))
-                        .center_x(26)
-                        .center_y(26)
-                    )
-                    .padding(0)
-                    .style(theme::ghost)
-                    .on_press(Message::AttachFiles),
-                    "Attach photos, videos or files",
-                    iced::widget::tooltip::Position::Top,
-                ),
-                subtle(hint),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-            tip(
-                button(
-                    container(
-                        text("GIF")
-                            .size(theme::TEXT_XS)
-                            .font(theme::SEMIBOLD)
-                            .color(if pane.composer.gifs.open {
-                                theme::t().primary_hover
-                            } else {
-                                theme::t().muted
-                            })
-                    )
-                    .center_x(30)
-                    .center_y(30)
-                )
+    writing = writing.push(input);
+    let writing = mouse_area(
+        container(writing)
+            .width(Length::Fill)
+            .padding(iced::Padding {
+                top: 10.0,
+                bottom: 8.0,
+                left: 12.0,
+                right: 12.0,
+            }),
+    )
+    .on_press(Message::FocusComposer)
+    .interaction(mouse::Interaction::Text);
+    let tool = |content: Element<'a, Message>, on: Message, label: &'a str| {
+        tip(
+            button(container(content).center_x(30).center_y(30))
                 .padding(0)
                 .style(theme::ghost)
-                .on_press(Message::ToggleGifs),
-                "GIF",
-                iced::widget::tooltip::Position::Top,
-            ),
-            tip(
-                button(
-                    container(icon(
-                        Icon::Smile,
-                        16.0,
-                        if pane.composer.emoji_open {
-                            theme::t().primary_hover
-                        } else {
-                            theme::t().muted
-                        }
-                    ))
-                    .center_x(30)
-                    .center_y(30)
-                )
-                .padding(0)
-                .style(theme::ghost)
-                .on_press(Message::ToggleEmoji),
-                "Emoji",
-                iced::widget::tooltip::Position::Top,
-            ),
-            button(
-                container(icon(
-                    Icon::SendHorizontal,
-                    15.0,
-                    if can_send {
-                        theme::t().on_primary
-                    } else {
-                        theme::t().subtle
-                    }
-                ))
-                .center_x(30)
-                .center_y(30)
-            )
-            .padding(0)
-            .style(theme::send)
-            .on_press_maybe(can_send.then_some(Message::Send)),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center),
-    );
-    let card = container(content)
-        .padding([10, 12])
-        .style(if pane.drop_hover {
-            theme::composer_drop
+                .on_press(on),
+            label,
+            iced::widget::tooltip::Position::Top,
+        )
+    };
+    let lit = |on: bool| {
+        if on {
+            theme::t().primary_hover
         } else {
-            theme::composer
-        });
+            theme::t().muted
+        }
+    };
+    let toolbar = row![
+        tool(
+            icon(Icon::Paperclip, 16.0, lit(pane.drop_hover)).into(),
+            Message::AttachFiles,
+            "Attach photos, videos or files",
+        ),
+        container(
+            text(hint)
+                .size(theme::TEXT_XS)
+                .color(theme::t().subtle)
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding([0, 6])
+        .width(Length::Fill)
+        .clip(true),
+        tool(
+            text("GIF")
+                .size(theme::TEXT_XS)
+                .font(theme::SEMIBOLD)
+                .color(lit(pane.composer.gifs.open))
+                .into(),
+            Message::ToggleGifs,
+            "GIF",
+        ),
+        tool(
+            icon(Icon::Smile, 16.0, lit(pane.composer.emoji_open)).into(),
+            Message::ToggleEmoji,
+            "Emoji",
+        ),
+        button(
+            container(icon(
+                Icon::SendHorizontal,
+                15.0,
+                if can_send {
+                    theme::t().on_primary
+                } else {
+                    theme::t().subtle
+                }
+            ))
+            .center_x(30)
+            .center_y(30)
+        )
+        .padding(0)
+        .style(theme::send)
+        .on_press_maybe(can_send.then_some(Message::Send)),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    let content = column![
+        writing,
+        hline(),
+        container(toolbar).padding([6, 8]).width(Length::Fill),
+    ];
+    let card = container(content).clip(true).style(if pane.drop_hover {
+        theme::composer_drop
+    } else {
+        theme::composer
+    });
     container(card)
         .center_x(Length::Fill)
         .padding(iced::Padding {
@@ -844,7 +838,7 @@ fn inline_thread<'a>(
         let grouped = prev.is_some_and(|p| {
             p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
         });
-        list = list.push(message(app, m, pane, msg, grouped, false, covered));
+        list = list.push(message(app, m, pane, msg, grouped, false, covered, false));
         prev = Some(msg);
     }
     // A conversation's own window has no side panel.
@@ -1010,7 +1004,7 @@ pub fn thread_panel<'a>(
     let parent = pane.messages.iter().find(|r| r.id == t.parent_id);
     let mut list = column![].spacing(0).padding([8, 4]);
     if let Some(p) = parent {
-        list = list.push(message(app, m, pane, p, false, false, covered));
+        list = list.push(message(app, m, pane, p, false, false, covered, true));
         let n = t.messages.len();
         list = list.push(
             row![
@@ -1031,7 +1025,7 @@ pub fn thread_panel<'a>(
         let grouped = prev.is_some_and(|p| {
             p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
         });
-        list = list.push(message(app, m, pane, msg, grouped, false, covered));
+        list = list.push(message(app, m, pane, msg, grouped, false, covered, false));
         prev = Some(msg);
     }
     let replies = scrollable(list)
@@ -1164,6 +1158,59 @@ fn file_card<'a>(name: &str, kind: &str, url: String) -> Element<'a, Message> {
         "Download",
         Position::Top,
     )
+}
+
+/// Which attachment's menu is open: the same file can show twice (a thread's parent in its
+/// panel, a GIF posted again), and only the one clicked opens.
+pub(crate) fn menu_key(pane: &ChatPane, message: i64, echo: bool, slot: usize) -> String {
+    format!("{:?}:{echo}:{message}:{slot}", pane.window)
+}
+
+/// An attachment whose right click opens its menu, where it was clicked: Copy and Download.
+fn with_menu<'a>(
+    m: &'a Main,
+    key: String,
+    attachment: impl Into<Element<'a, Message>>,
+    file: crate::attachment::File,
+) -> Element<'a, Message> {
+    use crate::attachment::Action;
+    if cfg!(target_arch = "wasm32") {
+        // Nothing in the browser build writes files or puts files on the clipboard.
+        return attachment.into();
+    }
+    let open = m.attachment_menu.as_deref() == Some(key.as_str());
+    let anchor = mouse_area(attachment).on_right_press(Message::AttachmentMenu(Some(key)));
+    let panel = open.then(|| {
+        let item = |glyph: Icon, label: &'static str, action: Action| -> Element<'a, Message> {
+            button(
+                row![
+                    icon(glyph, 14.0, theme::t().muted),
+                    text(label).size(theme::TEXT_SM).width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([6, 8])
+            .style(theme::row(false))
+            .on_press(Message::Attachment(action, file.clone()))
+            .into()
+        };
+        container(
+            column![
+                item(Icon::Copy, "Copy", Action::Copy),
+                item(Icon::Download, "Download", Action::Download),
+            ]
+            .spacing(2),
+        )
+        .padding(4)
+        .style(theme::popover(1.0))
+        .into()
+    });
+    crate::ui::popup::popup(anchor, panel, Message::AttachmentMenu(None))
+        .width(170.0)
+        .at_cursor()
+        .into()
 }
 
 /// Where a picture will show while it loads, with its file name.
@@ -1318,6 +1365,7 @@ fn moving(pane: &ChatPane, msg: &MessageRow) -> bool {
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn message<'a>(
     app: &'a App,
     m: &'a Main,
@@ -1326,6 +1374,8 @@ fn message<'a>(
     grouped: bool,
     in_channel: bool,
     covered: bool,
+    // The thread panel's copy of its parent: its attachments' menus are its own.
+    echo: bool,
 ) -> Element<'a, Message> {
     let mine = msg.sender_id == m.self_id;
     let mut body = column![].spacing(4).width(Length::Fill);
@@ -1374,20 +1424,29 @@ fn message<'a>(
         );
     }
     let engine = app.backend.chat();
+    let menu_key = |slot: usize| menu_key(pane, msg.id, echo, slot);
+    let file = |url: &str| crate::attachment::File {
+        url: url.to_string(),
+        name: msg.file_name.clone(),
+        mime: msg.file_type.clone(),
+    };
     if let Some(url) = image_url(msg) {
         let url = engine
             .as_ref()
             .map_or(url.clone(), |e| e.authorized_file_url(&url));
         if is_pdf(msg) {
+            let mut pdf = column![].spacing(4);
             if let Some(p) = photo(&app.images, &url, false) {
-                body = body.push(p);
+                pdf = pdf.push(p);
             }
-            body = body.push(file_card(&msg.file_name, &msg.file_type, url));
+            pdf = pdf.push(file_card(&msg.file_name, &msg.file_type, url.clone()));
+            body = body.push(with_menu(m, menu_key(0), pdf, file(&url)));
         } else if let Some(p) = photo(&app.images, &url, moving(pane, msg)) {
-            body = body.push(p);
+            body = body.push(with_menu(m, menu_key(0), p, file(&url)));
         } else if app.images.failed(&url, PHOTO) {
             // A picture Kumo cannot show (a format it does not read): the file, to download.
-            body = body.push(file_card(&msg.file_name, &msg.file_type, url));
+            let card = file_card(&msg.file_name, &msg.file_type, url.clone());
+            body = body.push(with_menu(m, menu_key(0), card, file(&url)));
         } else {
             body = body.push(photo_placeholder(&msg.file_name));
         }
@@ -1396,16 +1455,23 @@ fn message<'a>(
             .as_ref()
             .map_or(url.clone(), |e| e.authorized_file_url(&url));
         // The preview alone, as the official app shows a video: no file name.
-        body = body.push(crate::video_preview::view(&app.images, &url, msg));
+        let preview = crate::video_preview::view(&app.images, &url, msg);
+        body = body.push(with_menu(m, menu_key(0), preview, file(&url)));
     } else if !msg.file_url.is_empty() {
         let url = engine.as_ref().map_or(msg.file_url.clone(), |e| {
             e.authorized_file_url(&msg.file_url)
         });
-        body = body.push(file_card(&msg.file_name, &msg.file_type, url));
+        let card = file_card(&msg.file_name, &msg.file_type, url.clone());
+        body = body.push(with_menu(m, menu_key(0), card, file(&url)));
     }
-    for url in markdown::parse(&msg.text).images {
+    for (i, url) in markdown::parse(&msg.text).images.into_iter().enumerate() {
         if let Some(p) = photo(&app.images, &url, moving(pane, msg)) {
-            body = body.push(p);
+            let linked = crate::attachment::File {
+                name: crate::attachment::name_in_link(&url),
+                url,
+                mime: String::new(),
+            };
+            body = body.push(with_menu(m, menu_key(i + 1), p, linked));
         }
     }
     let reactions: Vec<_> = msg

@@ -50,6 +50,7 @@ fn for_pane(message: &Message) -> bool {
             | Message::GifsFound(..)
             | Message::SendGif(..)
             | Message::ToggleEmoji
+            | Message::FocusComposer
             | Message::EmojiQuery(..)
             | Message::EmojiGroup(..)
             | Message::InsertEmoji(..)

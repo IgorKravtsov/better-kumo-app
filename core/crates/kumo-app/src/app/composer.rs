@@ -201,6 +201,9 @@ impl App {
                     return iced::widget::operation::focus(m.chat.ids.composer.clone());
                 }
             }
+            Message::FocusComposer => {
+                return iced::widget::operation::focus(m.chat.ids.composer.clone());
+            }
             Message::EmojiQuery(q) => m.chat.composer.emoji_query = q,
             Message::EmojiGroup(g) => {
                 m.chat.composer.emoji_group = g;

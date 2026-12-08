@@ -329,6 +329,8 @@ pub struct Main {
     pub drafts: crate::drafts::Drafts,
     /// The conversation whose menu (right click in the sidebar) is open.
     pub row_menu: Option<String>,
+    /// The chat attachment whose menu (right click) is open (see `ui::chat::menu_key`).
+    pub attachment_menu: Option<String>,
     /// The panel whose edge is being dragged.
     pub resizing: Option<Pane>,
     pub typing: HashMap<String, Vec<String>>,
@@ -430,6 +432,7 @@ impl Main {
             popouts: Vec::new(),
             drafts: crate::drafts::Drafts::load(drafts),
             row_menu: None,
+            attachment_menu: None,
             status_banner: None,
             banner_open: false,
             resizing: None,
@@ -650,6 +653,7 @@ impl Main {
         self.map_menu = None;
         self.sort_menu = false;
         self.row_menu = None;
+        self.attachment_menu = None;
         self.chat.delete_confirm = None;
         self.build.sound = None;
         self.share_picker = None;
