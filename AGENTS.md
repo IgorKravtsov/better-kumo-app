@@ -4,8 +4,8 @@
 
 A release pull request must:
 
-- be titled `[Release] X.Y.Z` (e.g. `[Release] 0.2.17`). `[Release]` turns off the AI code review for it; CI still
-  builds everything.
+- be titled `[Release] X.Y.Z` (e.g. `[Release] 0.2.17`). `[Release]` turns off the AI code review for it; CI skips
+  every job, since a version bump touches no build (see below).
 - carry the label `autosquash` (`gh pr create --label autosquash` or `gh pr edit <n> --add-label autosquash`). The
   Autosquash workflow turns on GitHub's auto-merge: GitHub squash-merges it as `Release X.Y.Z (#N)` once the required
   checks pass. Do not merge it by hand.
@@ -20,9 +20,11 @@ open the pull request as above. After the merge, Autosquash tags the merge commi
 `scripts/changed-targets.py BASE` says which builds a change touches (`android=false`, …): a target's own paths,
 the directories of the crates it links with their workspace dependencies, the Cargo files, the workflows; a version
 bump alone touches nothing. CI skips the jobs a pull request (or a push to `main`) does not touch, and a skipped job
-passes its required check. A release puts the previous release's Android `.apk` and iPhone `.ipa` on the new one,
-under their own names, when nothing they are built from changed since that release; Google Play and the SideStore
-source then stay as they are. When a new app or job reads files the script does not list, add them to its `TARGETS`.
+passes its required check. A release puts the previous published x.y.z release's Android `.apk` and iPhone `.ipa` on
+the new one, under their own names, when nothing they are built from changed since that release
+(`scripts/reuse-release-build.sh`); Google Play then stays as it is. The script cannot see a new Rust, NDK or Xcode or
+a new signing key: the repository variable `RELEASE_REBUILD` set to `true` makes the release build them again. When a
+new app or job reads files the script does not list, add them to its `TARGETS`.
 
 ## Merging
 

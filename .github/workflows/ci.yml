@@ -6,12 +6,12 @@ on:
   pull_request:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A push to main is compared with the one before it, so its run is never cancelled or replaced while queued.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:
-  # Which builds this change touches (scripts/changed-targets.py); the others are skipped, and a skipped job
-  # passes a required check. Should this job fail, every build runs.
+  # A job skipped by `if:` still passes its required check; if this job fails, every build runs.
   changes:
     runs-on: ubuntu-24.04
     outputs:
@@ -27,12 +27,11 @@ jobs:
         with:
           fetch-depth: 0
       - id: targets
-        # A pull request: against its base branch. A push: against the commit before it.
         run: scripts/changed-targets.py "${{ github.event.pull_request.base.sha || github.event.before }}" >> "$GITHUB_OUTPUT"
 
   core:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.core == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.core != 'false') }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -53,7 +52,7 @@ jobs:
 
   windows:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.windows == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.windows != 'false') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -75,7 +74,7 @@ jobs:
   kumo-app:
     name: Better Kumo Desktop (${{ matrix.os }})
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.kumo-app == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.kumo-app != 'false') }}
     # The native client is cross-platform; the core job above builds it on macOS only.
     strategy:
       fail-fast: false
@@ -132,7 +131,7 @@ jobs:
 
   web:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web != 'false') }}
     # Kumo in the browser (wasm32): the same kumo-app, so it cannot rot unnoticed.
     runs-on: ubuntu-24.04
     steps:
@@ -175,7 +174,7 @@ jobs:
 
   watcher:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.watcher == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.watcher != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -187,7 +186,7 @@ jobs:
 
   android:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.android == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.android != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -212,7 +211,7 @@ jobs:
 
   ios:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ios != 'false') }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7

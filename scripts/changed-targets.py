@@ -13,30 +13,34 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
-CARGO = ["core/Cargo.toml", "core/Cargo.lock", "core/.cargo/"]
+# core/vendor/: crates patched in by path, not workspace members, so not in `cargo metadata`.
+CARGO = ["core/Cargo.toml", "core/Cargo.lock", "core/.cargo/", "core/vendor/"]
 ALWAYS = [".github/workflows/", "scripts/changed-targets.py"]
 
-# crates: the workspace packages the target builds; paths: everything else it reads (prefixes).
+# A path ending in / matches a directory; any other matches one file.
 TARGETS = {
     "core": {"crates": [], "paths": ["core/", "packaging/", "scripts/check-libs.sh"]},
     "windows": {
         "crates": ["kumo-desktop", "kumo-mcp"],
-        "paths": ["packaging/", "scripts/build-desktop-windows.sh"],
+        "paths": ["packaging/", "LICENSE", "scripts/build-desktop-windows.sh"],
     },
     "kumo-app": {
         "crates": ["kumo-app", "kumo-mcp"],
         "paths": [
             "packaging/",
+            "LICENSE",
             "scripts/build-kumo-windows.sh",
             "scripts/build-kumo-linux.sh",
             "scripts/check-kumo-linux.sh",
             "scripts/install-kumo-linux-build-deps.sh",
         ],
     },
+    # The crates of the web job's `cargo clippy -p …` in ci.yml.
     "web": {
         "crates": ["kumo-core", "kumo-app", "native-web-rt", "sendbird-chat", "firebase-auth-client", "giphy-client"],
-        "paths": ["packaging/kumo/", "scripts/build-kumo-web.sh"],
+        "paths": ["packaging/", "scripts/build-kumo-web.sh"],
     },
     "watcher": {"crates": [], "paths": ["apps/watcher/"]},
     "android": {
@@ -59,21 +63,8 @@ def show(rev, path):
     return r.stdout if r.returncode == 0 else None
 
 
-def workspace_version(text):
-    """[workspace.package] version in core/Cargo.toml, as scripts/bump-version.sh reads it."""
-    section = False
-    for line in text.splitlines():
-        if re.match(r"\s*\[", line):
-            section = re.match(r"\s*\[\s*workspace\.package\s*\]", line) is not None
-        elif section:
-            m = re.match(r'\s*version\s*=\s*"([^"]*)"', line)
-            if m:
-                return m.group(1)
-    return None
-
-
 def crate_dirs():
-    """Each workspace package's directory (repo-relative, with a trailing /) and its workspace dependencies."""
+    """Directories are repo-relative, with a trailing /."""
     meta = json.loads(
         subprocess.run(
             ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path", "core/Cargo.toml"],
@@ -82,11 +73,14 @@ def crate_dirs():
             text=True,
         ).stdout
     )
-    root = git("rev-parse", "--show-toplevel").strip() + "/"
+    # resolve(): cargo and git may spell the checkout differently (/tmp vs /private/tmp); outside it, ValueError.
+    root = Path(git("rev-parse", "--show-toplevel").strip()).resolve()
     dirs, deps = {}, {}
     for p in meta["packages"]:
-        dirs[p["name"]] = p["manifest_path"][len(root) :].rsplit("/", 1)[0] + "/"
+        dirs[p["name"]] = Path(p["manifest_path"]).resolve().parent.relative_to(root).as_posix() + "/"
         deps[p["name"]] = [d["name"] for d in p["dependencies"] if d.get("path")]
+    # Path dependencies outside the workspace (core/vendor/) are covered by CARGO.
+    deps = {n: [d for d in ds if d in dirs] for n, ds in deps.items()}
     return dirs, deps
 
 
@@ -104,25 +98,53 @@ def target_paths(name, dirs, deps):
     return paths
 
 
-def changed_files(base):
-    """Files that differ between base and HEAD, without those whose only change is the version bump."""
-    files = [f for f in git("diff", "--name-only", "--no-renames", base, "HEAD").splitlines() if f]
+# The version fields scripts/bump-version.sh writes; only these may differ, and only from the old to the new version.
+BUMPED = {
+    "core/Cargo.lock": r'(\nname = "(?:{members})"\nversion = ){v}\n',
+    "apps/ios/project.yml": r"(MARKETING_VERSION: ){v}",
+    "apps/android/app/build.gradle.kts": r'(kumowatch\.versionName"\)\.orElse\(){v}',
+}
+
+
+def workspace_version(text):
+    section = False
+    for line in text.splitlines():
+        if re.match(r"\s*\[", line):
+            section = re.match(r"\s*\[\s*workspace\.package\s*\]", line) is not None
+        elif section and (m := re.match(r'\s*version\s*=\s*"([^"]*)"', line)):
+            return m.group(1)
+    return None
+
+
+def normalise(path, text, v, members):
+    quoted = re.escape(f'"{v}"')
+    if path == "core/Cargo.toml":
+        out, section = [], False
+        for line in text.splitlines(keepends=True):
+            if re.match(r"\s*\[", line):
+                section = re.match(r"\s*\[\s*workspace\.package\s*\]", line) is not None
+            elif section:
+                line = re.sub(r"^(\s*version\s*=\s*)" + quoted, r'\1"@VERSION@"', line)
+            out.append(line)
+        return "".join(out)
+    names = "|".join(re.escape(m) for m in members)
+    tail = "\n" if path == "core/Cargo.lock" else ""
+    return re.sub(BUMPED[path].format(members=names, v=quoted), r'\1"@VERSION@"' + tail, text)
+
+
+def changed_files(base, members):
+    files = [f for f in git("diff", "--name-only", "--no-renames", "-z", base, "HEAD").split("\0") if f]
     old_v = workspace_version((show(base, "core/Cargo.toml") or b"").decode())
     new_v = workspace_version((show("HEAD", "core/Cargo.toml") or b"").decode())
     if not old_v or not new_v or old_v == new_v:
         return files
-    def bumped(path, content, v):
-        quoted = re.escape(f'"{v}"'.encode())
-        if path.endswith("Cargo.lock"):
-            # Only the workspace's own packages: they have no `source =` line, other crates may share the version.
-            return re.sub(rb"(\nversion = )" + quoted + rb"\n(?!source)", rb'\1"@VERSION@"\n', content)
-        return re.sub(quoted, b'"@VERSION@"', content)
-
     out = []
     for f in files:
-        old, new = show(base, f), show("HEAD", f)
-        if old is None or new is None or bumped(f, old, old_v) != bumped(f, new, new_v):
-            out.append(f)
+        if f in BUMPED or f == "core/Cargo.toml":
+            old, new = show(base, f), show("HEAD", f)
+            if old is not None and new is not None and normalise(f, old.decode(), old_v, members) == normalise(f, new.decode(), new_v, members):
+                continue
+        out.append(f)
     return out
 
 
@@ -136,16 +158,16 @@ def main():
     try:
         if not base or set(base) == {"0"}:
             raise ValueError("no base")
-        files = changed_files(base)
         dirs, deps = crate_dirs()
-    except (subprocess.CalledProcessError, OSError, ValueError) as e:
+        files = changed_files(base, dirs)
+        paths = {n: target_paths(n, dirs, deps) for n in names}
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
         print(f"Building everything: {getattr(e, 'stderr', None) or e}".strip(), file=sys.stderr)
         for n in names:
             print(f"{n}=true")
         return
     for n in names:
-        paths = target_paths(n, dirs, deps)
-        hits = [f for f in files if any(f == p or (p.endswith("/") and f.startswith(p)) for p in paths)]
+        hits = [f for f in files if any(f == p or (p.endswith("/") and f.startswith(p)) for p in paths[n])]
         print(f"{n}={'true' if hits else 'false'}")
         print(f"{n}: {', '.join(hits[:5]) + (' …' if len(hits) > 5 else '') if hits else 'unchanged'}", file=sys.stderr)
 
