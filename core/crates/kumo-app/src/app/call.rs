@@ -349,6 +349,7 @@ impl App {
             &self.call,
             me.as_deref(),
             side,
+            self.settings.own_camera.max_side(),
             self.settings.mirror_videos,
         ) {
             m.videos.insert(
@@ -573,6 +574,10 @@ impl App {
                     .calls
                     .use_devices(&self.backend, Some(&name), None);
                 self.settings.mic_device = Some(name);
+                self.settings.save(&self.backend.data_dir);
+            }
+            Message::OwnCamera(quality) => {
+                self.settings.own_camera = quality;
                 self.settings.save(&self.backend.data_dir);
             }
             Message::SpeakerDevice(name) => {

@@ -103,17 +103,19 @@ impl Calls {
 
     /// New video frames since the last call, by census key: the people whose camera is on in
     /// `view`, and `me` with your own camera.
-    /// Others' pictures are squares of `side` pixels (or their frame's height, if smaller).
+    /// Pictures are squares of `side` pixels (or their frame's height, if smaller); yours at
+    /// most `own_max` (Settings → Calls → Your own camera).
     pub fn video_frames(
         &self,
         view: &CallView,
         me: Option<&str>,
         side: u32,
+        own_max: u32,
         mirrored: bool,
     ) -> Vec<(String, u32, Vec<u8>)> {
         #[cfg(not(feature = "calls"))]
         {
-            let _ = (view, me, side, mirrored);
+            let _ = (view, me, side, own_max, mirrored);
             Vec::new()
         }
         #[cfg(feature = "calls")]
@@ -164,7 +166,9 @@ impl Calls {
                 }
             }
             if let (Some(me), Ok(capture)) = (me, self.camera.lock())
-                && let Some((side, mut px)) = capture.as_ref().and_then(|c| c.take_thumb())
+                && let Some((side, mut px)) = capture
+                    .as_ref()
+                    .and_then(|c| c.take_thumb(side.min(own_max)))
             {
                 if mirrored {
                     mirror(side, &mut px);

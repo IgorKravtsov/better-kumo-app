@@ -2,7 +2,7 @@
 //! the camera with `nokhwa` and pushes RGBA frames into the call's camera track while it is on.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
 use nokhwa::Camera;
@@ -85,8 +85,10 @@ fn start_thread(f: Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>> 
 
 pub struct Capture {
     running: Arc<AtomicBool>,
-    /// Your own picture for your avatar, newest only; taken by the UI.
+    /// Your own picture, newest only; taken by the UI.
     thumb: Thumb,
+    /// The side `take_thumb` last asked for.
+    side: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -99,11 +101,12 @@ impl Capture {
     ) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let thumb = Thumb::default();
-        let (flag, latest) = (running.clone(), thumb.clone());
+        let side = Arc::new(AtomicU32::new(crate::calls::THUMB));
+        let (flag, latest, wanted) = (running.clone(), thumb.clone(), side.clone());
         let on_error = Arc::new(on_error);
         let report = on_error.clone();
         let thread = match THREADS.spawn(move || {
-            if let Err(e) = run(&engine, &flag, &latest)
+            if let Err(e) = run(&engine, &flag, &latest, &wanted)
                 && flag.load(Ordering::SeqCst)
             {
                 report(e);
@@ -118,12 +121,14 @@ impl Capture {
         Self {
             running,
             thumb,
+            side,
             thread,
         }
     }
 
-    /// The newest picture of you since the last take, if any.
-    pub fn take_thumb(&self) -> Option<(u32, Vec<u8>)> {
+    /// The newest picture of you since the last take, if any; later ones are cut to `side`.
+    pub fn take_thumb(&self, side: u32) -> Option<(u32, Vec<u8>)> {
+        self.side.store(side, Ordering::Relaxed);
         self.thumb.lock().ok()?.take()
     }
 }
@@ -151,7 +156,12 @@ fn open() -> Result<Camera, String> {
         .map_err(|e| format!("No camera: {e}"))
 }
 
-fn run(engine: &WebRtcEngine, running: &AtomicBool, thumb: &Thumb) -> Result<(), String> {
+fn run(
+    engine: &WebRtcEngine,
+    running: &AtomicBool,
+    thumb: &Thumb,
+    side: &AtomicU32,
+) -> Result<(), String> {
     permission()?;
     if !running.load(Ordering::SeqCst) {
         return Ok(());
@@ -176,7 +186,7 @@ fn run(engine: &WebRtcEngine, running: &AtomicBool, thumb: &Thumb) -> Result<(),
             image.width(),
             image.height(),
             image.as_raw(),
-            crate::calls::THUMB,
+            side.load(Ordering::Relaxed),
         ) && let Ok(mut slot) = thumb.lock()
         {
             *slot = Some(t);
