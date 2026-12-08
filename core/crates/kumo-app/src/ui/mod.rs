@@ -520,18 +520,36 @@ fn toasts(app: &App) -> Element<'_, Message> {
     })))
     .spacing(8)
     .align_x(alignment::Horizontal::Right);
+    // Nudges stay until closed and may pile up past the window's height: the stack scrolls. Its
+    // padding sits inside the clip, for the cards' shadows; the scrollbar floats over the right
+    // one rather than pushing the column left when it appears.
+    let list = iced::widget::scrollable(container(list).padding(Padding {
+        top: 8.0,
+        right: 10.0,
+        bottom: 24.0,
+        left: 32.0,
+    }))
+    .direction(iced::widget::scrollable::Direction::Vertical(
+        iced::widget::scrollable::Scrollbar::new()
+            .width(4)
+            .scroller_width(4),
+    ))
+    .style(theme::scrollbar);
+    let list = column(cards::close_nudges(app).map(|b| container(b).padding([0, 10]).into()))
+        .push(list)
+        .align_x(alignment::Horizontal::Right);
     container(list)
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(alignment::Horizontal::Right)
         .align_y(alignment::Vertical::Top)
         .padding(Padding {
-            top: 64.0,
+            top: 56.0,
             // Left of the map's button column (12 margin, 38 buttons, 8 gap) in the office.
             right: if matches!(app.screen, crate::app::Screen::Main(_)) {
-                74.0
+                64.0
             } else {
-                16.0
+                6.0
             },
             ..Padding::ZERO
         })

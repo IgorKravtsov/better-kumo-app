@@ -1,5 +1,5 @@
 //! Message cards at the top right (see `crate::cards`): who wrote, where, a preview, and
-//! Reply / Go to.
+//! Reply / Go to; a nudge's card has Message / Go to.
 
 use iced::keyboard::{Key, key::Named};
 use iced::widget::text_editor::{self, Binding, KeyPress};
@@ -33,12 +33,24 @@ pub fn view(app: &App) -> Vec<Element<'_, Message>> {
         .filter(|card| card.open() || card.anim.is_animating(now))
         .map(|card| {
             let p = anim::progress(&card.anim, now);
-            let go_to = can_go_to(&m.office, &card.note.sender_id);
+            let go_to = can_go_to(&m.office, &card.note.person_key(&m.office));
             float(card_view(app, card, go_to, p))
                 .translate(move |_, _| Vector::new((1.0 - p) * 16.0, 0.0))
                 .into()
         })
         .collect()
+}
+
+/// Only with two or more nudges open: one is closed with its own ×.
+pub fn close_nudges(app: &App) -> Option<Element<'_, Message>> {
+    let nudges = app.cards.nudges();
+    (nudges > 1).then(|| {
+        button(text(format!("Close {nudges} nudges")).size(theme::TEXT_SM))
+            .padding([4, 10])
+            .style(theme::outline)
+            .on_press(Message::Card(Msg::DismissNudges))
+            .into()
+    })
 }
 
 fn card_view<'a>(app: &'a App, card: &'a Card, go_to: bool, p: f32) -> Element<'a, Message> {
@@ -80,22 +92,36 @@ fn card_view<'a>(app: &'a App, card: &'a Card, go_to: bool, p: f32) -> Element<'
     ]
     .spacing(2)
     .width(Length::Fill);
-    // The sender and the preview open the conversation.
+    // The sender and the preview open the conversation (a nudge's: Message).
     let top = mouse_area(
         row![
             avatar(&app.images, &note.avatar_url, &note.sender_name, AVATAR),
             body
         ]
         .spacing(10),
-    )
-    .on_press(Message::Card(Msg::Open(id)))
-    .interaction(iced::mouse::Interaction::Pointer);
+    );
+    let opens = !matches!(&note.target, crate::cards::Target::Nudge { uid } if uid.is_empty());
+    let top = if opens {
+        top.on_press(Message::Card(Msg::Open(id)))
+            .interaction(iced::mouse::Interaction::Pointer)
+    } else {
+        top
+    };
 
     let mut content = column![top].spacing(10);
     match &card.reply {
         Some(draft) => content = content.push(reply_field(id, draft, note, p)),
         None => {
             let mut actions = row![].spacing(6);
+            if let crate::cards::Target::Nudge { uid } = &note.target
+                && !uid.is_empty()
+            {
+                actions = actions.push(action(
+                    Icon::MessageCircle,
+                    "Message".into(),
+                    Msg::Message(id),
+                ));
+            }
             if can_reply(&note.target) {
                 actions = actions.push(action(Icon::Reply, "Reply".into(), Msg::Reply(id)));
             }

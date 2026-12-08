@@ -1,6 +1,7 @@
 //! Message cards: the official app's notification at the top right when someone writes to you,
-//! with the sender, a one-line preview, Reply and Go to. The state machine lives here, apart
-//! from the view, so it can be tested without a window.
+//! with the sender, a one-line preview, Reply and Go to; and a card for each nudge, with Message
+//! and Go to, that stays until you close it. The state machine lives here, apart from the view,
+//! so it can be tested without a window.
 
 use std::time::Duration;
 
@@ -12,8 +13,11 @@ use web_time::Instant;
 
 use crate::anim;
 
-/// At most this many cards at once; the oldest leaves for a new one.
+/// At most this many message cards at once; the oldest leaves for a new one. Nudges do not
+/// count: each stays until closed.
 pub const MAX: usize = 3;
+/// A flood of nudges (a script, a server bug) stops piling up here: the oldest leaves.
+pub const MAX_NUDGES: usize = 200;
 const PREVIEW_CHARS: usize = 160;
 
 /// Where a card's message was written, and where Reply sends.
@@ -33,6 +37,39 @@ pub enum Target {
         /// Who wrote it (census key): a Nearby reply needs them still in earshot.
         sender: String,
     },
+    /// Someone nudged you: Message opens the direct conversation with `uid` (their chat user
+    /// id); Go to walks to them (`Note::person_key`).
+    Nudge { uid: String },
+}
+
+impl Target {
+    pub fn is_nudge(&self) -> bool {
+        matches!(self, Target::Nudge { .. })
+    }
+}
+
+impl Note {
+    /// Who nudged: the chat user id, which outlives a census key (a new one after a re-join).
+    fn nudger(&self) -> Option<&str> {
+        match &self.target {
+            Target::Nudge { uid } if !uid.is_empty() => Some(uid),
+            Target::Nudge { .. } => Some(&self.sender_id),
+            _ => None,
+        }
+    }
+
+    /// The census key to walk to now: the nudger's current one when they re-joined since.
+    pub fn person_key(&self, office: &kumo_core::space::SpaceState) -> String {
+        match &self.target {
+            // The key from the nudge is usually still theirs; the scan is for after a re-join.
+            Target::Nudge { uid } if !uid.is_empty() => office
+                .person(&self.sender_id)
+                .filter(|p| p.uid == *uid)
+                .or_else(|| office.person_by_uid(uid))
+                .map_or_else(|| self.sender_id.clone(), |p| p.key.clone()),
+            _ => self.sender_id.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,8 +99,12 @@ impl Card {
         self.anim.value()
     }
 
+    fn counts_toward_max(&self) -> bool {
+        self.open() && !self.note.target.is_nudge()
+    }
+
     fn held(&self) -> bool {
-        self.hovered || self.reply.is_some()
+        self.hovered || self.reply.is_some() || self.note.target.is_nudge()
     }
 }
 
@@ -80,6 +121,10 @@ pub enum Msg {
     /// Escape in the reply field.
     Cancel(u64),
     GoTo(u64),
+    /// A nudge's Message: the direct conversation with whoever nudged you.
+    Message(u64),
+    /// Closes every nudge card.
+    DismissNudges,
 }
 
 /// Whether "Go to" can walk to the sender: they are on a Floor of this office (not you).
@@ -90,14 +135,15 @@ pub fn can_go_to(office: &kumo_core::space::SpaceState, sender_id: &str) -> bool
             .is_some()
 }
 
-/// Floor chat has no thread or channel to answer in privately, so a private line gets no Reply.
+/// Floor chat has no thread or channel to answer in privately, so a private line gets no Reply;
+/// a nudge has Message instead.
 pub fn can_reply(target: &Target) -> bool {
     !matches!(
         target,
         Target::Floor {
             chat: SessionChat::Private,
             ..
-        }
+        } | Target::Nudge { .. }
     )
 }
 
@@ -116,12 +162,13 @@ pub struct Cards {
 
 impl Cards {
     /// Shows a card on top. A new message in a conversation that already has a card replaces
-    /// that card's text, unless a reply is being typed in it.
+    /// that card's text, unless a reply is being typed in it. Every nudge gets a card of its own.
     pub fn push(&mut self, note: Note, now: Instant) -> u64 {
-        if let Some(i) = self
-            .list
-            .iter()
-            .position(|c| c.open() && c.reply.is_none() && c.note.target == note.target)
+        if !note.target.is_nudge()
+            && let Some(i) = self
+                .list
+                .iter()
+                .position(|c| c.open() && c.reply.is_none() && c.note.target == note.target)
         {
             let mut card = self.list.remove(i);
             card.note = note;
@@ -142,14 +189,24 @@ impl Cards {
                 reply: None,
             },
         );
-        let mut open = self.list.iter().filter(|c| c.open()).count();
+        let mut open = self.list.iter().filter(|c| c.counts_toward_max()).count();
         for card in self.list.iter_mut().rev() {
             if open <= MAX {
                 break;
             }
-            if card.open() && card.reply.is_none() {
+            if card.counts_toward_max() && card.reply.is_none() {
                 card.anim.go_mut(false, now);
                 open -= 1;
+            }
+        }
+        let mut nudges = self.nudges();
+        for card in self.list.iter_mut().rev() {
+            if nudges <= MAX_NUDGES {
+                break;
+            }
+            if card.open() && card.note.target.is_nudge() {
+                card.anim.go_mut(false, now);
+                nudges -= 1;
             }
         }
         self.next
@@ -165,6 +222,14 @@ impl Cards {
 
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
+    }
+
+    /// Whether the tick must keep running: a card is leaving, or (`timed`) a message card can
+    /// time out.
+    pub fn expiring(&self, timed: bool) -> bool {
+        self.list
+            .iter()
+            .any(|c| !c.open() || (timed && !c.note.target.is_nudge()))
     }
 
     /// Cards left alone for `ttl` start to leave.
@@ -210,6 +275,29 @@ impl Cards {
             card.reply = None;
             card.anim.go_mut(false, now);
         }
+    }
+
+    /// Closes the nudge cards: all of them, or the ones from the same person as card `like`.
+    pub fn dismiss_nudges(&mut self, like: Option<u64>, now: Instant) {
+        let who = like.and_then(|id| Some(self.get(id)?.note.nudger()?.to_owned()));
+        if like.is_some() && who.is_none() {
+            return;
+        }
+        for card in &mut self.list {
+            if card.open()
+                && card.note.target.is_nudge()
+                && who.as_deref().is_none_or(|w| card.note.nudger() == Some(w))
+            {
+                card.anim.go_mut(false, now);
+            }
+        }
+    }
+
+    pub fn nudges(&self) -> usize {
+        self.list
+            .iter()
+            .filter(|c| c.open() && c.note.target.is_nudge())
+            .count()
     }
 
     /// One reply at a time: the field closes on any other card, so at most one card is held
@@ -586,6 +674,87 @@ mod tests {
         );
         assert!(!cards.get(thread).unwrap().open());
         assert!(cards.get(other).unwrap().open());
+    }
+
+    fn nudge(sender: &str) -> Note {
+        Note {
+            target: Target::Nudge {
+                uid: format!("uid-{sender}"),
+            },
+            sender_id: sender.into(),
+            sender_name: "Avery".into(),
+            avatar_url: String::new(),
+            place: None,
+            preview: "Nudged you".into(),
+        }
+    }
+
+    #[test]
+    fn every_nudge_gets_a_card_that_stays_until_closed() {
+        let t0 = Instant::now();
+        let mut cards = Cards::default();
+        let ids: Vec<u64> = (0..10).map(|_| cards.push(nudge("amy"), t0)).collect();
+        // Messages after them do not push them out.
+        for i in 0..5 {
+            cards.push(note(&format!("c{i}"), "x"), t0);
+        }
+        assert_eq!(cards.nudges(), 10);
+        assert_eq!(open_ids(&cards).len(), 10 + MAX);
+        assert!(cards.expiring(true), "messages still open");
+        // Pushed out by the time, the messages finish leaving; the nudges keep no tick going.
+        cards.tick(t0 + TTL, Some(TTL));
+        cards.sweep(t0 + TTL + Duration::from_secs(1));
+        assert!(!cards.expiring(true));
+        let late = t0 + Duration::from_secs(24 * 60 * 60);
+        cards.tick(late, Some(TTL));
+        assert_eq!(
+            open_ids(&cards),
+            ids.iter().rev().copied().collect::<Vec<_>>()
+        );
+        cards.dismiss(ids[0], late);
+        assert_eq!(cards.nudges(), 9);
+    }
+
+    #[test]
+    fn nudges_close_per_person_or_all_at_once() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        cards.push(nudge("amy"), now);
+        // Amy again after a re-join: a new census key, the same chat user.
+        let amy = cards.push(
+            Note {
+                sender_id: "amy-rejoined".into(),
+                ..nudge("amy")
+            },
+            now,
+        );
+        let ben = cards.push(nudge("ben"), now);
+        let msg = cards.push(note("dm", "x"), now);
+        cards.dismiss_nudges(Some(amy), now);
+        assert_eq!(open_ids(&cards), vec![msg, ben]);
+        cards.dismiss_nudges(None, now);
+        assert_eq!(open_ids(&cards), vec![msg]);
+        assert!(!can_reply(&nudge("amy").target));
+    }
+
+    #[test]
+    fn nudges_pile_up_to_a_bound_and_keep_a_reply_open() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        let replying = cards.push(note("dm", "x"), now);
+        cards.start_reply(replying);
+        let first = cards.push(nudge("amy"), now);
+        for i in 0..MAX_NUDGES {
+            cards.push(nudge("amy"), now);
+            cards.push(note(&format!("c{i}"), "x"), now);
+        }
+        assert_eq!(cards.nudges(), MAX_NUDGES);
+        assert!(!cards.get(first).unwrap().open(), "the oldest nudge left");
+        assert!(cards.get(replying).unwrap().open());
+        assert_eq!(
+            cards.list.iter().filter(|c| c.counts_toward_max()).count(),
+            MAX
+        );
     }
 
     #[test]

@@ -101,7 +101,7 @@ impl App {
                 .toasts
                 .iter()
                 .any(|t| timed || !t.lasting || !t.anim.value())
-            || self.cards.list.iter().any(|c| timed || !c.open())
+            || self.cards.expiring(timed)
     }
 
     pub(super) fn tick(&mut self) {
