@@ -403,6 +403,7 @@ pub enum SettingKey {
     AmbientSounds,
     Broadcasts,
     StopShareWithView,
+    OpenNearbyScreens,
     SharpenScreens,
     MirrorVideos,
     PrivacyAway,

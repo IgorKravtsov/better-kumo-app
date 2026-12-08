@@ -159,6 +159,7 @@ pub struct App {
     /// Census keys of the people in the call with their microphone off (yours included).
     pub mic_off: Vec<String>,
     pub presenting: Vec<String>,
+    pub shares: crate::present::Shares,
     /// The connection quality last told to the office (`setNetworkThreshold`).
     network_sent: Option<kumo_core::call::NetworkQuality>,
     /// Kumo's window, once open: the tray and links show it.
@@ -256,6 +257,7 @@ impl App {
             speaking: Vec::new(),
             mic_off: Vec::new(),
             presenting: Vec::new(),
+            shares: Default::default(),
             network_sent: None,
             window: None,
             pip: None,
@@ -386,7 +388,8 @@ impl App {
             crate::quiet();
         }
         let wanted = self.wants_video();
-        let large = matches!(&self.screen, Screen::Main(m) if m.gallery) || self.pip.is_some();
+        let large = matches!(&self.screen, Screen::Main(m) if m.faces_shown() || m.people_shown())
+            || self.pip.is_some();
         let shown = [wanted, wanted && large];
         let before = std::mem::replace(&mut self.video_shown, shown);
         if before.iter().zip(shown).any(|(was, is)| *was && !is) {
