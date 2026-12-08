@@ -182,7 +182,12 @@ fn reply_keys(id: u64, key: KeyPress, selected: bool) -> Option<Binding<Message>
             Named::Enter if !key.modifiers.command() && !key.modifiers.alt() => {
                 return Some(Binding::Custom(Message::Card(Msg::Send(id))));
             }
-            Named::Escape => return Some(Binding::Custom(Message::Card(Msg::Cancel(id)))),
+            Named::Escape => {
+                return Some(Binding::Custom(Message::by_escape(
+                    key.modifiers,
+                    Message::Card(Msg::Cancel(id)),
+                )));
+            }
             _ => {}
         }
     }

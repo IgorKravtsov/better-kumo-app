@@ -366,6 +366,11 @@ pub fn alpha(c: Color, a: f32) -> Color {
     Color { a: c.a * a, ..c }
 }
 
+/// Literal colours need this to leave with a fading dialog (tokens fade via [`t`]).
+pub fn faded(c: Color) -> Color {
+    alpha(c, fade())
+}
+
 pub fn availability(a: &str) -> Color {
     match a {
         "available" => color!(0x22c55e),
@@ -588,7 +593,7 @@ fn base(bg: Option<Color>, fg: Color, line: Option<Color>, radius: f32) -> butto
 /// Blue, with T3's 1 px inner highlight approximated by a lighter border.
 pub fn primary(_: &Theme, status: button::Status) -> button::Style {
     let tk = t();
-    let hi = Color::from_rgba(1.0, 1.0, 1.0, 0.12);
+    let hi = faded(Color::from_rgba(1.0, 1.0, 1.0, 0.12));
     match status {
         button::Status::Disabled => base(
             Some(alpha(tk.primary, 0.4)),
@@ -605,8 +610,8 @@ pub fn primary(_: &Theme, status: button::Status) -> button::Style {
 /// A filled button for what cannot be undone (deleting): the theme's destructive colour.
 pub fn danger(_: &Theme, status: button::Status) -> button::Style {
     let tk = t();
-    let hi = Color::from_rgba(1.0, 1.0, 1.0, 0.12);
-    let white = Color::WHITE;
+    let hi = faded(Color::from_rgba(1.0, 1.0, 1.0, 0.12));
+    let white = faded(Color::WHITE);
     match status {
         button::Status::Disabled => base(
             Some(alpha(tk.destructive, 0.4)),
@@ -696,7 +701,11 @@ pub fn segment(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
         let tk = t();
         let (bg, fg, line) = match (selected, status) {
             (true, _) => (
-                Some(if tk.dark { tint(0.09) } else { Color::WHITE }),
+                Some(if tk.dark {
+                    tint(0.09)
+                } else {
+                    faded(Color::WHITE)
+                }),
                 tk.foreground,
                 Some(if tk.dark { tint(0.06) } else { tk.border }),
             ),
@@ -876,7 +885,7 @@ pub fn toggle(_: &Theme, status: toggler::Status) -> toggler::Style {
         background: if on { tk.primary } else { tint(0.14) }.into(),
         background_border_width: 0.0,
         background_border_color: Color::TRANSPARENT,
-        foreground: Color::WHITE.into(),
+        foreground: faded(Color::WHITE).into(),
         foreground_border_width: 0.0,
         foreground_border_color: Color::TRANSPARENT,
         text_color: None,
@@ -892,9 +901,9 @@ pub fn switch(on: f32, hover: f32, enabled: bool) -> (Color, Color) {
     let lit = mix(tk.primary, tk.primary_hover, hover);
     let track = mix(off, lit, on);
     if enabled {
-        (track, Color::WHITE)
+        (track, faded(Color::WHITE))
     } else {
-        (alpha(track, 0.5), alpha(Color::WHITE, 0.7))
+        (alpha(track, 0.5), faded(alpha(Color::WHITE, 0.7)))
     }
 }
 

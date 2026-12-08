@@ -1828,7 +1828,10 @@ pub fn draw_avatar(
 ) {
     let top_left = Point::new(center.x - d / 2.0, center.y - d / 2.0);
     match avatar_image(images, url, d) {
-        Some(image) => frame.draw_image(Rectangle::new(top_left, Size::new(d, d)), image),
+        Some(mut image) => {
+            image.opacity *= theme::fade();
+            frame.draw_image(Rectangle::new(top_left, Size::new(d, d)), image);
+        }
         None => {
             frame.fill(
                 &Path::rounded_rectangle(
@@ -1836,7 +1839,7 @@ pub fn draw_avatar(
                     Size::new(d, d),
                     (d * crate::look::get().corner).into(),
                 ),
-                theme::initials_bg(name),
+                theme::faded(theme::initials_bg(name)),
             );
             frame.fill_text(Text {
                 content: name
@@ -1845,7 +1848,7 @@ pub fn draw_avatar(
                     .map(|c| c.to_uppercase().to_string())
                     .unwrap_or_else(|| "?".into()),
                 position: center,
-                color: Color::WHITE,
+                color: theme::faded(Color::WHITE),
                 size: text_size(d * 0.46),
                 font: theme::MEDIUM,
                 align_x: alignment::Horizontal::Center.into(),
@@ -1869,7 +1872,7 @@ pub fn name_plate(
     d: f32,
     look: &crate::look::Look,
 ) -> Rectangle {
-    faded_name_plate(frame, name, "", center, d, look, 1.0, false)
+    faded_name_plate(frame, name, "", center, d, look, theme::fade(), false)
 }
 
 /// The narrowest a plate gets when zoomed far out, where the avatar is tiny but the name
@@ -2208,10 +2211,10 @@ pub fn status_badge(frame: &mut Frame, center: Point, d: f32, bg: Color, fg: Col
     for (grow, a) in [(2.0, 0.08), (1.0, 0.12)] {
         frame.fill(
             &Path::circle(Point::new(at.x, at.y + 2.0 * s), r + grow * s),
-            Color::BLACK.scale_alpha(a),
+            theme::faded(Color::BLACK.scale_alpha(a)),
         );
     }
-    frame.fill(&Path::circle(at, r), Color::WHITE);
+    frame.fill(&Path::circle(at, r), theme::faded(Color::WHITE));
     frame.fill(&Path::circle(at, r - 2.0 * s), bg);
     // Lucide draws within 20 of its 24 grid; this makes it as big as the official 32 px icon.
     let icon = 34.0 * s;

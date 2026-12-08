@@ -288,7 +288,9 @@ fn composer_keys(
             }
             Named::ArrowUp if suggesting => return custom(Message::MentionMove(-1)),
             Named::ArrowDown if suggesting => return custom(Message::MentionMove(1)),
-            Named::Escape if suggesting => return custom(Message::MentionDismiss),
+            Named::Escape if suggesting => {
+                return custom(Message::by_escape(key.modifiers, Message::MentionDismiss));
+            }
             Named::Enter if shift => return Some(Binding::Enter),
             Named::Enter if !key.modifiers.command() && !key.modifiers.alt() => {
                 return custom(Message::Send);
@@ -311,7 +313,12 @@ fn edit_keys(key: KeyPress, selected: bool) -> Option<Binding<Message>> {
         return None;
     }
     match key.key.as_ref() {
-        Key::Named(Named::Escape) => return Some(Binding::Custom(Message::CancelEdit)),
+        Key::Named(Named::Escape) => {
+            return Some(Binding::Custom(Message::by_escape(
+                key.modifiers,
+                Message::CancelEdit,
+            )));
+        }
         Key::Named(Named::Enter) if key.modifiers.shift() => return Some(Binding::Enter),
         Key::Named(Named::Enter) if !key.modifiers.command() && !key.modifiers.alt() => {
             return Some(Binding::Custom(Message::SaveEdit));

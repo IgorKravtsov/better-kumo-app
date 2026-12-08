@@ -224,7 +224,7 @@ fn phones<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                 container(svg(c.qr.clone()).width(180).height(180))
                     .padding(8)
                     .style(|_| container::Style {
-                        background: Some(iced::Color::WHITE.into()),
+                        background: Some(theme::faded(iced::Color::WHITE).into()),
                         border: iced::Border {
                             radius: 8.0.into(),
                             ..Default::default()

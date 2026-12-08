@@ -415,7 +415,7 @@ impl canvas::Program<Message> for AvatarPreview<'_> {
         floor.fill_rectangle(
             iced::Point::ORIGIN,
             bounds.size(),
-            theme::alpha(color!(0xd8c3a0), theme::fade()),
+            theme::faded(color!(0xd8c3a0)),
         );
         let d = (AVATAR_SIZE * 0.62 * look.scale).max(16.0);
         let me = iced::Point::new(bounds.width * 0.32, bounds.height * 0.46);
@@ -431,8 +431,8 @@ impl canvas::Program<Message> for AvatarPreview<'_> {
                 &mut labels,
                 other,
                 d,
-                color!(0xdc8250),
-                Color::WHITE,
+                theme::faded(theme::AWAY),
+                theme::faded(Color::WHITE),
                 Icon::Coffee,
             );
         }
