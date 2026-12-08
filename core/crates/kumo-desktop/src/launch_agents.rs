@@ -1,5 +1,5 @@
-//! Only bootout and bootstrap move a LaunchAgent to an updated program: the app is signed ad hoc, and
-//! `kickstart -k` keeps the old signature's requirement (`OS_REASON_CODESIGNING`).
+//! Only bootout and bootstrap move a LaunchAgent to an updated program: from a version signed ad hoc (before
+//! 0.3.5, or a local build), `kickstart -k` keeps the old signature's requirement (`OS_REASON_CODESIGNING`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

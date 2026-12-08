@@ -28,6 +28,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+      - name: Signing identity
+        shell: bash
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: scripts/import-macos-signing-identity.sh
       - name: Build
         shell: bash # pipefail: a failed build stops the loop instead of reaching mv with no zip
         run: |
@@ -42,6 +48,10 @@ jobs:
           done
           mv out/* dist/
           ls -la dist/*.zip
+      - name: Remove signing identity
+        if: always()
+        shell: bash
+        run: scripts/import-macos-signing-identity.sh --remove
       - uses: actions/upload-artifact@v7
         with:
           name: macos
@@ -148,6 +158,12 @@ jobs:
         with:
           workspaces: core
           key: kumo
+      - name: Signing identity
+        shell: bash
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: scripts/import-macos-signing-identity.sh
       - name: Build
         shell: bash # pipefail: a failed build stops the loop instead of reaching mv with no zip
         run: |
@@ -159,6 +175,10 @@ jobs:
           done
           mv out/* dist/
           ls -la dist/*.zip
+      - name: Remove signing identity
+        if: always()
+        shell: bash
+        run: scripts/import-macos-signing-identity.sh --remove
       - uses: actions/upload-artifact@v7
         with:
           name: kumo-macos
@@ -243,6 +263,13 @@ jobs:
         with:
           workspaces: core
           key: transcriber
+      - name: Signing identity
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: scripts/import-macos-signing-identity.sh
       - name: Version matches the tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -257,11 +284,18 @@ jobs:
           name="better-kumo-transcriber-${{ matrix.platform }}-${v}${{ matrix.ext }}"
           mkdir -p dist
           cp "core/target/release/better-kumo-transcriber${{ matrix.ext }}" "dist/$name"
-          if [ "$RUNNER_OS" = macOS ]; then codesign --force --sign - "dist/$name"; fi
+          # One identifier for every version: the file name carries the version.
+          if [ "$RUNNER_OS" = macOS ]; then
+            codesign --force --sign "${KUMO_CODESIGN_IDENTITY:--}" --identifier com.kravtsov.kumowatch.transcriber "dist/$name"
+          fi
           "dist/$name" --version
           cd dist
           if command -v sha256sum > /dev/null; then sha256sum "$name" > "$name.sha256"; else shasum -a 256 "$name" > "$name.sha256"; fi
           cat "$name.sha256"
+      - name: Remove signing identity
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: scripts/import-macos-signing-identity.sh --remove
       - uses: actions/upload-artifact@v7
         with:
           name: transcriber-${{ matrix.platform }}
