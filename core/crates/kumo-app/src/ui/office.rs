@@ -2030,8 +2030,11 @@ pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
         .into()
 }
 
+/// Its key is drawn from Settings, not from this table.
+const PEOPLE_SHORTCUT: &str = "Show or hide People beside a shared screen (Settings → Office)";
+
 /// The shortcuts Kumo has, laid out like the official app's "Keyboard shortcuts" window.
-pub const SHORTCUTS: [(&str, &str); 19] = [
+pub const SHORTCUTS: [(&str, &str); 20] = [
     ("W A S D / arrows", "Walk"),
     ("+ / −", "Zoom in / out"),
     ("Scroll / two fingers", "Move the map"),
@@ -2042,6 +2045,7 @@ pub const SHORTCUTS: [(&str, &str); 19] = [
     ("C", "Show or hide Chat"),
     ("F", "Find people"),
     ("G", "Show or hide the call's Gallery"),
+    ("P", PEOPLE_SHORTCUT),
     (":", "Reactions"),
     ("1", "Turn the camera on or off"),
     ("2", "Turn the microphone on or off"),
@@ -2054,15 +2058,17 @@ pub const SHORTCUTS: [(&str, &str); 19] = [
 ];
 
 pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
-    let key = |k: &'static str| {
-        container(text(k).size(theme::TEXT_SM).font(theme::MEDIUM))
+    let key = |k: &str| {
+        container(text(k.to_string()).size(theme::TEXT_SM).font(theme::MEDIUM))
             .padding([2, 8])
             .style(theme::card)
     };
-    let rows = column(SHORTCUTS.iter().map(|(k, what)| {
+    let people = app.settings.people_key.to_ascii_uppercase().to_string();
+    let rows = column(SHORTCUTS.iter().map(|&(k, what)| {
+        let k = if what == PEOPLE_SHORTCUT { &people } else { k };
         row![
             container(key(k)).width(150),
-            text(*what).size(theme::TEXT).width(Length::Fill),
+            text(what).size(theme::TEXT).width(Length::Fill),
         ]
         .align_y(Alignment::Center)
         .into()

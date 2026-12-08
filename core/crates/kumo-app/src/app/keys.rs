@@ -47,17 +47,28 @@ impl App {
                 key,
                 modifiers,
                 physical_key,
+                repeat,
                 ..
             } = &event
             && !modifiers.command()
             && !modifiers.alt()
+        {
+            if matches!(&self.screen, Screen::Main(m) if people_key(m, self.settings.people_key, key, *physical_key))
+            {
+                // Held down, it would flicker the panel or fall through to the letter's shortcut.
+                return if *repeat {
+                    Task::none()
+                } else {
+                    self.update(crate::present::Msg::People.into())
+                };
+            }
             // By the key's place too, so the letters work in a Cyrillic layout.
-            && let Some(msg) = shortcut(key).or_else(|| {
+            if let Some(msg) = shortcut(key).or_else(|| {
                 key.to_latin(*physical_key)
                     .and_then(|c| shortcut(&Key::Character(c.to_string().into())))
-            })
-        {
-            return self.update(msg);
+            }) {
+                return self.update(msg);
+            }
         }
         let Screen::Main(m) = &mut self.screen else {
             return Task::none();
@@ -127,6 +138,47 @@ impl App {
     }
 }
 
+/// Checked before `shortcut()`: while a presentation fills, its letter beats that letter's
+/// shortcut, which acts on what the presentation hides.
+fn people_key(
+    m: &super::state::Main,
+    people_key: char,
+    key: &Key,
+    physical_key: keyboard::key::Physical,
+) -> bool {
+    m.present.viewing.is_some()
+        && m.present.place.fills()
+        && key
+            .to_latin(physical_key)
+            .is_some_and(|c| c.eq_ignore_ascii_case(&people_key))
+}
+
+/// While Settings → Office waits for People's key: a letter no field took, so typing in the
+/// search never rebinds it.
+pub(super) fn people_key_typed(
+    event: iced::Event,
+    status: iced::event::Status,
+    _: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            ..
+        }) if status == iced::event::Status::Ignored
+            && !modifiers.command()
+            && !modifiers.control()
+            && !modifiers.alt() =>
+        {
+            key.to_latin(physical_key)
+                .filter(char::is_ascii_alphabetic)
+                .map(Message::SetPeopleKey)
+        }
+        _ => None,
+    }
+}
+
 /// Topmost first, in the order `ui::shell_layers` draws the layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Escape {
@@ -136,6 +188,7 @@ pub enum Escape {
     Shortcuts,
     Crop,
     QuickReaction,
+    Rebind,
     ThemeEditor,
     Settings,
     PresentScreen,
@@ -152,6 +205,7 @@ impl Escape {
         m: &super::state::Main,
         font_picker: bool,
         quick_reaction: bool,
+        rebinding: bool,
         theme_editor: bool,
     ) -> Option<Self> {
         use crate::present::ViewMode;
@@ -171,6 +225,8 @@ impl Escape {
             }
             if quick_reaction {
                 Self::QuickReaction
+            } else if rebinding {
+                Self::Rebind
             } else if theme_editor {
                 Self::ThemeEditor
             } else {
@@ -203,6 +259,7 @@ impl Escape {
                 | Self::Shortcuts
                 | Self::Crop
                 | Self::QuickReaction
+                | Self::Rebind
                 | Self::ThemeEditor
                 | Self::Settings
         )
@@ -213,6 +270,7 @@ impl Escape {
         Some(match self {
             Self::Crop => Message::Account(crate::account::Msg::CropCancel),
             Self::QuickReaction => Message::EditQuickReaction(None),
+            Self::Rebind => Message::RebindPeople(false),
             Self::ThemeEditor => Message::CancelTheme,
             Self::Settings => Message::CloseSettings,
             Self::Photo => Message::ClosePhoto,
@@ -267,6 +325,7 @@ impl App {
             m,
             self.font_picker.is_some(),
             self.quick_reaction_edit.is_some(),
+            self.rebinding_people,
             editing_theme,
         )
     }
@@ -468,10 +527,39 @@ mod tests {
     }
 
     #[test]
+    fn people_key_works_only_over_a_presentation_that_fills() {
+        use crate::present::{ViewMode, Viewing};
+        use keyboard::key::{Code, Physical};
+        let people = |m: &_, k: &str, place: Code, bound: char| {
+            people_key(m, bound, &Key::Character(k.into()), Physical::Code(place))
+        };
+        let mut m = main();
+        assert!(!people(&m, "p", Code::KeyP, 'p'), "nothing shared");
+        m.present.viewing = Some(Viewing {
+            presenter: "amy".into(),
+            frame: None,
+            pointer_on: false,
+            drawing: false,
+            hover: None,
+            gone_since: None,
+        });
+        assert!(people(&m, "p", Code::KeyP, 'p'));
+        assert!(people(&m, "P", Code::KeyP, 'p'), "Shift or Caps Lock");
+        assert!(people(&m, "з", Code::KeyP, 'p'), "the Russian layout");
+        assert!(!people(&m, "m", Code::KeyM, 'p'));
+        assert!(people(&m, "m", Code::KeyM, 'm'), "bound to M");
+        m.present.place.mode = ViewMode::Window;
+        assert!(
+            !people(&m, "p", Code::KeyP, 'p'),
+            "a window has its own button"
+        );
+    }
+
+    #[test]
     fn escape_closes_the_topmost_first() {
         use super::super::state::PasswordPrompt;
         let mut m = main();
-        let of = |m: &_| Escape::of(m, false, false, false);
+        let of = |m: &_| Escape::of(m, false, false, false, false);
         assert_eq!(of(&m), Some(Escape::Rest));
         m.status_note = Some(crate::status_note::StatusNote {
             availability: Availability::Away,
@@ -489,15 +577,19 @@ mod tests {
         m.settings_dialog.go_mut(true, Instant::now());
         assert_eq!(of(&m), Some(Escape::Settings));
         assert_eq!(
-            Escape::of(&m, false, false, true),
+            Escape::of(&m, false, false, false, true),
             Some(Escape::ThemeEditor)
         );
         assert_eq!(
-            Escape::of(&m, false, true, false),
+            Escape::of(&m, false, true, false, false),
             Some(Escape::QuickReaction)
         );
+        assert_eq!(
+            Escape::of(&m, false, false, true, false),
+            Some(Escape::Rebind)
+        );
         // The font list's popup closes itself; Settings waits for the next press.
-        assert_eq!(Escape::of(&m, true, false, false), None);
+        assert_eq!(Escape::of(&m, true, false, false, false), None);
         m.account.crop = Some(crate::account::Crop::new(std::sync::Arc::new(
             image::RgbaImage::new(4, 4),
         )));
@@ -527,6 +619,7 @@ mod tests {
             Shortcuts,
             Crop,
             QuickReaction,
+            Rebind,
             ThemeEditor,
             Settings,
         ] {

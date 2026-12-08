@@ -161,6 +161,8 @@ pub enum Message {
     FocusSettingsSearch,
     /// A letter typed while Settings is open (to find `others_privacy::SECRET`).
     SettingsTyped(char),
+    RebindPeople(bool),
+    SetPeopleKey(char),
     ToggleMapMenu(MapMenu),
     Key(keyboard::Event),
     Resized(window::Id, iced::Size),

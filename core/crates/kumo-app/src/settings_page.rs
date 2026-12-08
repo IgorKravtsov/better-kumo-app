@@ -242,7 +242,8 @@ impl Page {
             }
             Page::Office => {
                 "names on the map room names double-click to walk click map minimap \
-                 backdrop background where you are floor room keyboard shortcuts keys"
+                 backdrop background where you are floor room keyboard shortcuts keys \
+                 people shared screen presentation cameras"
             }
             Page::Chat => "quick reactions emoji react hover message actions",
             Page::Notifications => {
