@@ -144,6 +144,7 @@ pub struct Pipeline {
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     texture: Option<(wgpu::Texture, u32, u32)>,
+    texture_format: wgpu::TextureFormat,
     bind: Option<wgpu::BindGroup>,
     frame_id: u64,
     drawable: bool,
@@ -168,7 +169,7 @@ impl Pipeline {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                format: self.texture_format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
@@ -215,6 +216,15 @@ impl Pipeline {
             );
         }
         self.frame_id = f.id;
+    }
+}
+
+/// sRGB only when the render target is, so the frame's bytes reach the screen unchanged.
+fn texture_format(target: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    if target.is_srgb() {
+        wgpu::TextureFormat::Rgba8UnormSrgb
+    } else {
+        wgpu::TextureFormat::Rgba8Unorm
     }
 }
 
@@ -354,6 +364,7 @@ impl shader::Pipeline for Pipeline {
             sampler,
             uniform,
             texture: None,
+            texture_format: texture_format(format),
             bind: None,
             frame_id: 0,
             drawable: false,
@@ -386,6 +397,15 @@ mod tests {
         );
         assert_eq!((r.width, r.height), (800.0, 450.0));
         assert_eq!((r.x, r.y), (10.0, 225.0));
+    }
+
+    #[test]
+    fn the_texture_is_srgb_only_on_an_srgb_target() {
+        use wgpu::TextureFormat::*;
+        assert_eq!(texture_format(Bgra8Unorm), Rgba8Unorm);
+        assert_eq!(texture_format(Bgra8UnormSrgb), Rgba8UnormSrgb);
+        assert_eq!(texture_format(Rgba8Unorm), Rgba8Unorm);
+        assert_eq!(texture_format(Rgba8UnormSrgb), Rgba8UnormSrgb);
     }
 
     #[test]
