@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds Kumo.app (the native Kumospace client) and zips it: dist/Better-Kumo-Desktop-macOS-<arch>-<version>-<build>.zip.
-# The bundle id is also in core/crates/kumo-app/src/notify.rs and packaging/homebrew/better-kumo-desktop.rb.
+# The bundle id is also in packaging/homebrew/better-kumo-desktop.rb.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

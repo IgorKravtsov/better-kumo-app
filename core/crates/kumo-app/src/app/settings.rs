@@ -207,6 +207,10 @@ impl App {
                 self.system_dark = !matches!(mode, iced::theme::Mode::Light);
                 self.apply_theme();
             }
+            Message::NotificationsDenied(true) => self.notice(
+                "System notifications are off",
+                "Allow Kumo in System Settings \u{2192} Notifications.",
+            ),
             Message::NoticeSeconds(seconds) => {
                 self.settings.notice_seconds = seconds;
                 self.settings.save(&self.backend.data_dir);
@@ -224,6 +228,7 @@ impl App {
                     SettingKey::Mentions => &mut s.notify_mentions,
                     SettingKey::Nudges => &mut s.notify_nudges,
                     SettingKey::FloorEntries => &mut s.notify_floor_entries,
+                    SettingKey::SystemNotifications => &mut s.system_notifications,
                     SettingKey::Names => &mut s.show_names,
                     SettingKey::RoomNames => &mut s.show_rooms,
                     SettingKey::Calls => &mut s.join_calls,
@@ -264,6 +269,10 @@ impl App {
                 };
                 *flag = !*flag;
                 s.save(&self.backend.data_dir);
+                if key == SettingKey::SystemNotifications && self.settings.system_notifications {
+                    crate::notify::ask_permission();
+                    return Task::perform(crate::notify::denied(), Message::NotificationsDenied);
+                }
                 if key == SettingKey::Broadcasts {
                     self.sync_broadcasts();
                 }

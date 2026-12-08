@@ -94,7 +94,7 @@ impl App {
 
     /// A toast or card will leave on its own: only then does the tick need to run.
     pub(super) fn notices_expire(&self) -> bool {
-        let timed = self.settings.notice_ttl().is_some();
+        let timed = self.lasting_ttl().is_some();
         // A closed one may outlive the last frame (the frame clock lags): the tick sweeps it.
         !self.floor_notices.is_empty()
             || self
@@ -104,9 +104,14 @@ impl App {
             || self.cards.expiring(timed)
     }
 
+    /// Unseen while Kumo is not in front: their time starts on its return (`Focused`).
+    fn lasting_ttl(&self) -> Option<Duration> {
+        self.settings.notice_ttl().filter(|_| self.main_focused())
+    }
+
     pub(super) fn tick(&mut self) {
         let now = Instant::now();
-        let ttl = self.settings.notice_ttl();
+        let ttl = self.lasting_ttl();
         for t in self.toasts.iter_mut().chain(&mut self.floor_notices) {
             let ttl = if t.lasting { ttl } else { Some(SHORT_TTL) };
             if t.anim.value() && ttl.is_some_and(|ttl| now - t.at >= ttl) {

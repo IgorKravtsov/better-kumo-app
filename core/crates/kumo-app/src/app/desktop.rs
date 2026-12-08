@@ -269,6 +269,10 @@ impl App {
                 }
                 #[cfg(target_os = "macos")]
                 crate::macos::after_launch();
+                // macOS asks now, not at the first message, whose notification it would drop.
+                if self.settings.system_notifications && !self.backend.is_demo() {
+                    crate::notify::ask_permission();
+                }
                 let size = window::size(id).map(move |s| Message::Resized(id, s));
                 // Its content view, to see when it is out of sight (`sleep_window`).
                 let view = window::run(id, |w| {
@@ -409,6 +413,12 @@ impl App {
             Message::Focused(_) => {
                 self.focused = true;
                 self.active_popout = None;
+                // Their time starts once they can be seen.
+                let now = web_time::Instant::now();
+                self.cards.restart(now);
+                for t in self.toasts.iter_mut().filter(|t| t.lasting) {
+                    t.at = now;
+                }
             }
             Message::OpenUrl(url) => {
                 crate::web_link::open(&url);
