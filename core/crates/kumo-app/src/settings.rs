@@ -462,10 +462,12 @@ mod tests {
         .unwrap();
         let loaded = Settings::load(&dir);
         assert!(loaded.others_privacy_unlocked);
-        assert!(!loaded.others_privacy.hide_when_away);
-        assert!(
-            loaded.others_privacy.hide_when_focusing
-                && loaded.others_privacy.hide_behind_closed_doors
+        assert_eq!(
+            loaded.others_privacy,
+            crate::others_privacy::OthersPrivacy {
+                hide_when_away: false,
+                ..Default::default()
+            }
         );
         let _ = fs::remove_dir_all(&dir);
     }

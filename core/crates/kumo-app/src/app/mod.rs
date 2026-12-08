@@ -147,7 +147,7 @@ pub struct App {
     /// The Floor's call (see `calls`), after `privacy_hidden`.
     pub call: kumo_core::call::CallView,
     /// Whose cameras and screens are hidden now (see `others_privacy`).
-    privacy_hidden: crate::others_privacy::Hidden,
+    pub privacy_hidden: crate::others_privacy::Hidden,
     /// Microphones and speakers, read when Settings opens with calls on.
     pub audio_devices: (Vec<String>, Vec<String>),
     pub sound_devices: Vec<crate::sound::OutputDevice>,

@@ -1,8 +1,8 @@
 //! Others' privacy: whose cameras and shared screens you do not see, as in the Kumospace app.
-//! While you are Away or Focusing you see nobody's; and nobody's behind a closed Door of a room
-//! you are not in. Each rule can be turned off on a hidden Settings page ("Others Privacy"),
-//! shown once [`SECRET`] is typed in Settings. Your status counts once the office echoes it.
-//! Broadcasts are not hidden: they are for the whole office.
+//! While you are Away or Focusing you see nobody's; a closed Door hides the people on its other side,
+//! from outside and from inside. Each rule can be turned off on a hidden Settings page ("Others
+//! Privacy"), shown once [`SECRET`] is typed in Settings. Your status counts once the office echoes it.
+//! Broadcasts are for the whole office: by default only Focusing hides them (picture and sound).
 
 use std::collections::BTreeSet;
 
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 /// Typed anywhere in Settings, it shows the Others Privacy page.
 pub const SECRET: &str = "hesoyam";
 
-/// The rules; all on by default, as the Kumospace app behaves.
+/// The rules, by default as the Kumospace app behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OthersPrivacy {
@@ -24,6 +24,12 @@ pub struct OthersPrivacy {
     pub hide_when_focusing: bool,
     /// No camera or screen of someone in a room with its Door closed, unless you are in it too.
     pub hide_behind_closed_doors: bool,
+    /// In a room with its Door closed: no camera or screen of anyone outside it.
+    pub hide_outside_closed_room: bool,
+    /// Away: no Broadcast.
+    pub hide_broadcasts_when_away: bool,
+    /// Focusing: no Broadcast.
+    pub hide_broadcasts_when_focusing: bool,
 }
 
 impl Default for OthersPrivacy {
@@ -32,6 +38,9 @@ impl Default for OthersPrivacy {
             hide_when_away: true,
             hide_when_focusing: true,
             hide_behind_closed_doors: true,
+            hide_outside_closed_room: true,
+            hide_broadcasts_when_away: false,
+            hide_broadcasts_when_focusing: true,
         }
     }
 }
@@ -43,21 +52,46 @@ pub struct Hidden {
     pub everyone: bool,
     /// These people's (census keys).
     pub keys: BTreeSet<String>,
+    /// Everyone's but these people's: you are in a closed room with them.
+    pub all_but: Option<BTreeSet<String>>,
+    /// Broadcasts too: their channels are left.
+    pub broadcasts: bool,
 }
 
 impl OthersPrivacy {
     /// `None` while your own avatar is unknown (a reconnect): keep what was hidden before.
-    pub fn hidden(&self, map: &FloorMap) -> Option<Hidden> {
+    /// `mates`: the census's people in your room, as the call's tiles are; the map can lag.
+    pub fn hidden(&self, map: &FloorMap, mates: &[String]) -> Option<Hidden> {
         let me = map.me()?;
-        let everyone = match me.availability.parse::<Availability>() {
-            Ok(Availability::Away) => self.hide_when_away,
-            Ok(Availability::Focusing) => self.hide_when_focusing,
-            _ => false,
+        let (everyone, broadcasts) = match me.availability.parse::<Availability>() {
+            Ok(Availability::Away) => (self.hide_when_away, self.hide_broadcasts_when_away),
+            Ok(Availability::Focusing) => {
+                (self.hide_when_focusing, self.hide_broadcasts_when_focusing)
+            }
+            _ => (false, false),
         };
         if everyone {
             return Some(Hidden {
                 everyone,
-                keys: BTreeSet::new(),
+                broadcasts,
+                ..Hidden::default()
+            });
+        }
+        let my_zone = me.zone_id.as_deref();
+        if self.hide_outside_closed_room
+            && let Some(zone) = my_zone.filter(|z| map.zones.get(*z).is_some_and(|z| !z.open))
+        {
+            let inside = map
+                .avatars
+                .values()
+                .filter(|a| a.zone_id.as_deref() == Some(zone))
+                .map(|a| a.id.clone())
+                .chain(mates.iter().cloned())
+                .collect();
+            return Some(Hidden {
+                all_but: Some(inside),
+                broadcasts,
+                ..Hidden::default()
             });
         }
         let mut keys = BTreeSet::new();
@@ -66,23 +100,27 @@ impl OthersPrivacy {
                 let Some(zone) = a.zone_id.as_deref() else {
                     continue;
                 };
-                if me.zone_id.as_deref() != Some(zone)
-                    && map.zones.get(zone).is_some_and(|z| !z.open)
-                {
+                if my_zone != Some(zone) && map.zones.get(zone).is_some_and(|z| !z.open) {
                     keys.insert(a.id.clone());
                 }
             }
         }
         Some(Hidden {
-            everyone: false,
             keys,
+            broadcasts,
+            ..Hidden::default()
         })
     }
 }
 
 impl Hidden {
     pub fn hides(&self, key: &str) -> bool {
-        self.everyone || self.keys.contains(key)
+        self.everyone
+            || self.keys.contains(key)
+            || self
+                .all_but
+                .as_ref()
+                .is_some_and(|inside| !inside.contains(key))
     }
 
     /// Your own tile is never touched.
@@ -191,7 +229,7 @@ mod tests {
     }
 
     fn hide(rules: &OthersPrivacy, map: FloorMap) -> Hidden {
-        rules.hidden(&map).expect("your avatar is known")
+        rules.hidden(&map, &[]).expect("your avatar is known")
     }
 
     fn keys(h: &Hidden) -> Vec<&str> {
@@ -215,7 +253,28 @@ mod tests {
     }
 
     #[test]
-    fn closed_doors_hide_the_people_behind_them_unless_you_are_inside() {
+    fn broadcasts_hide_while_focusing_but_not_while_away_by_default() {
+        let rules = OthersPrivacy::default();
+        assert!(hide(&rules, map("focusing", None, &[])).broadcasts);
+        assert!(!hide(&rules, map("away", None, &[])).broadcasts);
+        assert!(!hide(&rules, map("available", None, &[])).broadcasts);
+        let flipped = OthersPrivacy {
+            hide_broadcasts_when_away: true,
+            hide_broadcasts_when_focusing: false,
+            ..rules
+        };
+        assert!(hide(&flipped, map("away", None, &[])).broadcasts);
+        assert!(!hide(&flipped, map("focusing", None, &[])).broadcasts);
+        let cameras_shown = OthersPrivacy {
+            hide_when_away: false,
+            ..flipped
+        };
+        let away = hide(&cameras_shown, map("away", None, &[]));
+        assert!(away.broadcasts && !away.everyone, "each rule on its own");
+    }
+
+    #[test]
+    fn closed_doors_hide_the_people_behind_them() {
         let rules = OthersPrivacy::default();
         let others = [
             ("in-shut", Some("shut")),
@@ -229,11 +288,6 @@ mod tests {
         assert_eq!(
             keys(&hide(&rules, map("available", Some("open"), &others))),
             ["in-shut"]
-        );
-        assert!(
-            hide(&rules, map("available", Some("shut"), &others))
-                .keys
-                .is_empty()
         );
         let off = OthersPrivacy {
             hide_behind_closed_doors: false,
@@ -252,10 +306,42 @@ mod tests {
     }
 
     #[test]
+    fn inside_a_closed_room_you_see_only_the_people_in_it() {
+        let rules = OthersPrivacy::default();
+        let others = [
+            ("mate", Some("shut")),
+            ("in-open", Some("open")),
+            ("out", None),
+        ];
+        let h = hide(&rules, map("available", Some("shut"), &others));
+        assert!(!h.hides("mate") && !h.hides("me"));
+        assert!(h.hides("in-open") && h.hides("out"));
+        assert!(
+            h.hides("on-another-floor"),
+            "unknown to the map: outside too"
+        );
+        let just_in = rules
+            .hidden(&map("available", Some("shut"), &others), &["late".into()])
+            .unwrap();
+        assert!(
+            !just_in.hides("late"),
+            "in the room for the census, not yet on the map"
+        );
+        let off = OthersPrivacy {
+            hide_outside_closed_room: false,
+            ..rules
+        };
+        assert_eq!(
+            hide(&off, map("available", Some("shut"), &others)),
+            Hidden::default()
+        );
+    }
+
+    #[test]
     fn nothing_is_decided_while_your_avatar_is_unknown() {
         let mut m = map("away", None, &[("a", Some("shut"))]);
         m.self_id = None;
-        assert_eq!(OthersPrivacy::default().hidden(&m), None);
+        assert_eq!(OthersPrivacy::default().hidden(&m, &[]), None);
     }
 
     #[test]
@@ -275,6 +361,7 @@ mod tests {
         Hidden {
             everyone: false,
             keys: ["a".to_string(), "c".to_string()].into(),
+            ..Hidden::default()
         }
         .apply(&mut some);
         let shown = |v: &CallView| -> Vec<(String, bool, bool)> {
@@ -299,7 +386,7 @@ mod tests {
         );
         Hidden {
             everyone: true,
-            keys: BTreeSet::new(),
+            ..Hidden::default()
         }
         .apply(&mut view);
         assert_eq!(

@@ -435,6 +435,8 @@ impl App {
                 };
                 let body = if !crate::calls::AVAILABLE {
                     "Watch it in the Kumospace app."
+                } else if self.privacy_hidden.broadcasts {
+                    "Hidden while your status is Away or Focusing."
                 } else if self.settings.watch_broadcasts {
                     "Kumo shows it over the map."
                 } else {

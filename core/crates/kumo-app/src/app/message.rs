@@ -387,4 +387,7 @@ pub enum SettingKey {
     PrivacyAway,
     PrivacyFocusing,
     PrivacyDoors,
+    PrivacyOutside,
+    PrivacyBroadcastsAway,
+    PrivacyBroadcastsFocusing,
 }

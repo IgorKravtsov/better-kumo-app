@@ -100,7 +100,8 @@ impl App {
         let Screen::Main(m) = &self.screen else {
             return Task::none();
         };
-        let Some(hidden) = self.settings.others_privacy.hidden(&m.office.map) else {
+        let mates = m.office.zone_mates();
+        let Some(hidden) = self.settings.others_privacy.hidden(&m.office.map, &mates) else {
             return Task::none();
         };
         if hidden == self.privacy_hidden {
@@ -109,10 +110,16 @@ impl App {
         let watching_hidden = m.present.viewing.as_ref().is_some_and(|v| {
             m.office.map.self_id.as_ref() != Some(&v.presenter) && hidden.hides(&v.presenter)
         });
+        let broadcasts_changed = hidden.broadcasts != self.privacy_hidden.broadcasts;
         self.privacy_hidden = hidden;
         self.call = self.call_view();
         self.mark_call_tiles();
         self.update_videos();
+        if broadcasts_changed {
+            self.sync_broadcasts();
+            // A camera presenter is silenced in the call only while their Broadcast plays.
+            self.sync_call();
+        }
         if watching_hidden {
             return self.update_present(crate::present::Msg::CloseView);
         }
@@ -148,7 +155,9 @@ impl App {
 
     /// Watches the Broadcasts there are now (see `crate::broadcast`), and no others.
     pub(super) fn sync_broadcasts(&mut self) {
-        let allowed = crate::calls::AVAILABLE && self.settings.watch_broadcasts;
+        let allowed = crate::calls::AVAILABLE
+            && self.settings.watch_broadcasts
+            && !self.privacy_hidden.broadcasts;
         let wanted = match &mut self.screen {
             Screen::Main(m) => {
                 let wanted = m.broadcast.update(&m.office, allowed, Instant::now());

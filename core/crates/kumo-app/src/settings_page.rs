@@ -256,7 +256,7 @@ impl Page {
             Page::Recordings => "recordings record video transcript",
             Page::OthersPrivacy => {
                 "others privacy away focusing closed doors door room cameras camera screens \
-                 screen share peek hide"
+                 screen share peek hide broadcasts outside inside"
             }
             Page::Computer => {
                 "start at login keep running menu bar tray icon black-and-white monochrome \

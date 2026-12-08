@@ -1752,7 +1752,7 @@ fn others_privacy_section(app: &App) -> Element<'_, Message> {
     let p = &app.settings.others_privacy;
     section(
         "Others Privacy",
-        "Whose cameras and shared screens you see, as in the Kumospace app by default.",
+        "Whose cameras, shared screens and Broadcasts you see; by default as in the Kumospace app.",
         vec![
             switch(
                 "Hide others while you are Away",
@@ -1772,6 +1772,25 @@ fn others_privacy_section(app: &App) -> Element<'_, Message> {
                  show only to the people in that room.",
                 p.hide_behind_closed_doors,
                 SettingKey::PrivacyDoors,
+            ),
+            switch(
+                "Hide people outside your closed room",
+                "While you are in a room with its door closed, the cameras and shared screens \
+                 of people outside it do not show.",
+                p.hide_outside_closed_room,
+                SettingKey::PrivacyOutside,
+            ),
+            switch(
+                "Hide Broadcasts while you are Away",
+                "While your status is Away, Broadcasts are neither shown nor heard.",
+                p.hide_broadcasts_when_away,
+                SettingKey::PrivacyBroadcastsAway,
+            ),
+            switch(
+                "Hide Broadcasts while you are Focusing",
+                "While your status is Focusing, Broadcasts are neither shown nor heard.",
+                p.hide_broadcasts_when_focusing,
+                SettingKey::PrivacyBroadcastsFocusing,
             ),
         ],
     )

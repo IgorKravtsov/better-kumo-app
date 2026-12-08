@@ -209,6 +209,13 @@ impl App {
                     SettingKey::PrivacyAway => &mut s.others_privacy.hide_when_away,
                     SettingKey::PrivacyFocusing => &mut s.others_privacy.hide_when_focusing,
                     SettingKey::PrivacyDoors => &mut s.others_privacy.hide_behind_closed_doors,
+                    SettingKey::PrivacyOutside => &mut s.others_privacy.hide_outside_closed_room,
+                    SettingKey::PrivacyBroadcastsAway => {
+                        &mut s.others_privacy.hide_broadcasts_when_away
+                    }
+                    SettingKey::PrivacyBroadcastsFocusing => {
+                        &mut s.others_privacy.hide_broadcasts_when_focusing
+                    }
                 };
                 *flag = !*flag;
                 s.save(&self.backend.data_dir);
@@ -236,6 +243,9 @@ impl App {
                     SettingKey::PrivacyAway
                         | SettingKey::PrivacyFocusing
                         | SettingKey::PrivacyDoors
+                        | SettingKey::PrivacyOutside
+                        | SettingKey::PrivacyBroadcastsAway
+                        | SettingKey::PrivacyBroadcastsFocusing
                 ) {
                     return self.check_privacy();
                 }
