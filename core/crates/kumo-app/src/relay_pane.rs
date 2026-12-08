@@ -1,5 +1,5 @@
-//! Settings → Phones and agents: the bundled Relay's settings, drawn by Kumo and calling the
-//! Relay in this process.
+//! Settings → Phones and → AI agents (MCP): the bundled Relay's settings, drawn by Kumo and
+//! calling the Relay in this process.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -1215,7 +1215,7 @@ impl App {
     }
 }
 
-/// Phones and agents as a screenshot shows them, with nothing read from a Relay.
+/// The Relay's pages as a screenshot shows them, with nothing read from a Relay.
 pub fn demo() -> RelayPane {
     use kumo_meetings::{Activity, MeetingState, ModuleState};
     use kumo_relay::mcp_setup::{AgentSetup, RemoteSetup, SaveCommands};

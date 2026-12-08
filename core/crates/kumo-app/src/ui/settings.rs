@@ -27,8 +27,6 @@ pub const SETTINGS_SEARCH: iced::widget::Id = iced::widget::Id::new("settings-se
 const SIDEBAR_WIDTH: f32 = 220.0;
 const EDGE: f32 = crate::settings_page::GRIP;
 const CORNER: f32 = 14.0;
-#[cfg(not(target_arch = "wasm32"))]
-const RELAY_SCROLL: iced::widget::Id = iced::widget::Id::new("settings-relay");
 
 pub(crate) fn setting_row<'a>(
     title: &'a str,
@@ -1325,16 +1323,21 @@ fn offered(page: Page, m: &Main) -> bool {
     match page {
         Page::Invite => kumo_core::admin::can_invite(role),
         Page::Space => kumo_core::admin::is_admin(role),
-        Page::Advanced => cfg!(not(target_arch = "wasm32")),
+        Page::Phones | Page::Agents => cfg!(not(target_arch = "wasm32")),
         _ => true,
     }
 }
 
-/// The page shown: Phones and agents while the Relay's tab is open, else the one picked.
+/// The page shown: while the Relay's tab is open, the Relay page picked (else Phones); otherwise
+/// the one picked.
 fn current(app: &App, m: &Main) -> Page {
     #[cfg(not(target_arch = "wasm32"))]
     if app.relay_pane.tab == crate::relay_pane::Tab::Relay {
-        return Page::Advanced;
+        return if m.settings_page.relay() {
+            m.settings_page
+        } else {
+            Page::Phones
+        };
     }
     let _ = app;
     m.settings_page
@@ -1458,9 +1461,9 @@ fn page_sections<'a>(app: &'a App, m: &'a Main, page: Page) -> Vec<Element<'a, M
         )],
         Page::Computer => vec![desktop_section(app)],
         #[cfg(not(target_arch = "wasm32"))]
-        Page::Advanced => crate::ui::relay_pane::sections(app),
+        Page::Phones | Page::Agents => crate::ui::relay_pane::sections(app, page),
         #[cfg(target_arch = "wasm32")]
-        Page::Advanced => vec![],
+        Page::Phones | Page::Agents => vec![],
         Page::Account => vec![account_section(app, m)],
     }
 }
@@ -1473,8 +1476,8 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             content = content.push(s);
         }
     } else {
-        // Every page the search finds, one after the other; Phones and agents is read only
-        // when opened, so it shows as a way there.
+        // Every page the search finds, one after the other; the Relay's pages are read only
+        // when opened, so they show as a way there.
         let mut any = false;
         for page in crate::settings_page::GROUPS
             .iter()
@@ -1482,17 +1485,22 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             .filter(|p| offered(*p, m) && p.matches(query))
         {
             any = true;
-            if page == Page::Advanced {
+            if page.relay() {
+                let hint = if page == Page::Agents {
+                    "Agents using your chat, messages they send, another computer, watch rules"
+                } else {
+                    "Pairing phones, meeting recording, storage, reporting a problem"
+                };
                 content = content.push(section(
                     page.title(),
                     "",
                     vec![setting_row(
                         page.title(),
-                        "Phones, meeting recording, AI agents, storage",
+                        hint,
                         button(icon_label(Icon::ChevronRight, "Open", t().muted))
                             .padding([6, 10])
                             .style(theme::outline)
-                            .on_press(Message::SettingsPage(Page::Advanced)),
+                            .on_press(Message::SettingsPage(page)),
                     )],
                 ));
                 continue;
@@ -1509,14 +1517,6 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         }
     }
     let content = content.push(Space::new().height(24));
-    #[cfg(not(target_arch = "wasm32"))]
-    let id = if current(app, m) == Page::Advanced && query.trim().is_empty() {
-        RELAY_SCROLL
-    } else {
-        SETTINGS_SCROLL
-    };
-    #[cfg(target_arch = "wasm32")]
-    let id = SETTINGS_SCROLL;
     row![
         sidebar(app, m),
         container(Space::new())
@@ -1527,7 +1527,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 ..container::Style::default()
             }),
         scrollable(container(content).padding([20, 20]))
-            .id(id)
+            .id(SETTINGS_SCROLL)
             .height(Length::Fill)
             .width(Length::Fill)
             .style(theme::scrollbar),

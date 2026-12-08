@@ -100,7 +100,7 @@ pub enum Message {
     CloseSharePicker,
     /// Mutes someone's microphone (census key; members and up).
     MuteParticipant(String),
-    /// Settings → Phones and agents.
+    /// Settings → Phones (where Meetings are).
     OpenRelaySettings,
     #[cfg(not(target_arch = "wasm32"))]
     RelayPane(Box<crate::relay_pane::Msg>),
