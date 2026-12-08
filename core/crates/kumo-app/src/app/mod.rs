@@ -644,6 +644,7 @@ impl App {
             | Message::ToggleGallery
             | Message::MicDevice(..)
             | Message::SpeakerDevice(..)
+            | Message::OwnCamera(..)
             | Message::AudioDevices(..)
             | Message::ToggleScreenShare
             | Message::ShareScreen(..)

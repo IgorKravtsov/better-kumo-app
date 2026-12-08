@@ -89,6 +89,7 @@ pub enum Message {
     ToggleGallery,
     MicDevice(String),
     SpeakerDevice(String),
+    OwnCamera(crate::settings::OwnCamera),
     /// The microphones and speakers, read off the UI thread when Settings opens.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     AudioDevices(Vec<String>, Vec<String>),

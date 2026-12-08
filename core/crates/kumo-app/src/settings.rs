@@ -104,6 +104,8 @@ pub struct Settings {
     pub show_place: bool,
     /// Cameras (yours and everyone's) show as in a mirror, as the official app's default.
     pub mirror_videos: bool,
+    #[serde(deserialize_with = "lenient_own_camera")]
+    pub own_camera: OwnCamera,
     pub zoom: f32,
     /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
     pub theme: String,
@@ -226,6 +228,11 @@ fn lenient_people_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<char, D:
     })
 }
 
+/// A value from a later version (after a downgrade) or a hand edit must not reset every setting.
+fn lenient_own_camera<'de, D: serde::Deserializer<'de>>(d: D) -> Result<OwnCamera, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -259,6 +266,7 @@ impl Default for Settings {
             backdrop: Backdrop::default(),
             show_place: false,
             mirror_videos: true,
+            own_camera: OwnCamera::default(),
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
@@ -322,6 +330,37 @@ impl ScreenQuality {
             Self::P1080 => "1080p",
             Self::P720 => "720p",
         }
+    }
+}
+
+/// How large your own camera is kept for showing; what others see does not change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OwnCamera {
+    #[default]
+    Low,
+    Medium,
+    High,
+}
+
+impl OwnCamera {
+    pub const ALL: [OwnCamera; 3] = [Self::Low, Self::Medium, Self::High];
+
+    pub fn max_side(self) -> u32 {
+        match self {
+            Self::Low => crate::calls::THUMB,
+            Self::Medium => 360,
+            Self::High => 720,
+        }
+    }
+}
+
+impl std::fmt::Display for OwnCamera {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+        })
     }
 }
 
@@ -512,6 +551,30 @@ mod tests {
         assert!(!again.join_calls);
         let mut fresh = Settings::default();
         assert!(!fresh.turn_calls_on_once() && fresh.join_calls);
+    }
+
+    #[test]
+    fn low_is_the_old_own_camera_and_none_is_beyond_what_is_drawn() {
+        assert_eq!(OwnCamera::Low.max_side(), crate::calls::THUMB);
+        assert!(
+            OwnCamera::ALL
+                .iter()
+                .all(|q| (crate::calls::THUMB..=720).contains(&q.max_side()))
+        );
+    }
+
+    #[test]
+    fn an_unknown_own_camera_falls_back_to_low_and_keeps_the_rest() {
+        let own = |json: &str| {
+            let text = format!(r#"{{"own_camera": {json}, "show_rooms": true}}"#);
+            let s: Settings = serde_json::from_str(&text).expect("settings load");
+            (s.own_camera, s.show_rooms)
+        };
+        assert_eq!(own(r#""High""#), (OwnCamera::High, true));
+        assert_eq!(own(r#""Ultra""#), (OwnCamera::Low, true));
+        assert_eq!(own("7"), (OwnCamera::Low, true));
+        let old: Settings = serde_json::from_str("{}").expect("old settings");
+        assert_eq!(old.own_camera, OwnCamera::Low);
     }
 
     #[test]

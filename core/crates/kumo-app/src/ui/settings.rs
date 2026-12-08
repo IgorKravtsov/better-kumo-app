@@ -1866,6 +1866,20 @@ pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
             s.mirror_videos,
             SettingKey::MirrorVideos,
         ),
+        setting_row(
+            "Your own camera",
+            "How sharp you see yourself in Faces and other large views. Higher takes more \
+             processor and memory while your camera is on. What others see does not change.",
+            pick_list(
+                crate::settings::OwnCamera::ALL,
+                Some(s.own_camera),
+                Message::OwnCamera,
+            )
+            .text_size(theme::TEXT)
+            .width(220)
+            .style(theme::pick)
+            .menu_style(theme::pick_menu),
+        ),
         switch(
             "Open screens shared nearby",
             "When someone in your earshot starts sharing their screen, Gallery opens with \
