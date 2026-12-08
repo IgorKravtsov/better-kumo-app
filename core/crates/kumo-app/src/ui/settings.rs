@@ -605,66 +605,110 @@ pub(crate) fn desktop_section(app: &App) -> Element<'_, Message> {
     section("This computer", "", rows)
 }
 
-/// Kumo's version, what the updater knows and the one thing to do about it.
-fn update_row(app: &App) -> Element<'_, Message> {
-    use crate::updater::{RELEASES, UpdateState as U, VERSION, Way};
-    let action = |label: String, msg: Option<Message>, primary: bool| -> Element<'_, Message> {
-        button(text(label).size(theme::TEXT).font(theme::MEDIUM))
-            .padding([6, 12])
+/// The update button the Updates row and the update bar share; None while nothing can be pressed.
+fn update_button<'a>(
+    app: &App,
+    check: &str,
+    install: impl FnOnce(&str) -> String,
+    small: bool,
+) -> Option<Element<'a, Message>> {
+    use crate::updater::{RELEASES, UpdateState as U, Way};
+    let (label, msg, primary) = match (&app.update, &app.update_way) {
+        (_, Way::Never) | (U::Restarting(_), _) => return None,
+        (U::Available(v), Way::InApp) => (install(v), Some(Message::UpdateInstall), true),
+        (U::Available(_), Way::Command(cmd)) => (
+            "Copy command".into(),
+            Some(Message::CopyText(cmd.to_string())),
+            true,
+        ),
+        (U::Available(_), Way::Download) => (
+            "Download".into(),
+            Some(Message::OpenUrl(RELEASES.to_string())),
+            true,
+        ),
+        (U::Checking, _) => ("Checking…".into(), None, false),
+        (U::Downloading { .. }, _) => ("Updating…".into(), None, true),
+        (U::Failed(_) | U::UpToDate | U::Unknown, _) => {
+            (check.to_string(), Some(Message::UpdateCheck(true)), false)
+        }
+    };
+    let (size, padding) = if small {
+        (theme::TEXT_SM, [5, 10])
+    } else {
+        (theme::TEXT, [6, 12])
+    };
+    Some(
+        button(text(label).size(size).font(theme::MEDIUM))
+            .padding(padding)
             .style(if primary {
                 theme::primary
             } else {
                 theme::outline
             })
             .on_press_maybe(msg)
-            .into()
-    };
+            .into(),
+    )
+}
+
+/// Kumo's version, what the updater knows and the one thing to do about it.
+fn update_row(app: &App) -> Element<'_, Message> {
+    use crate::updater::{UpdateState as U, VERSION, Way};
     const APP: &str = crate::APP_SHORT;
-    let check = || action("Check now".into(), Some(Message::UpdateCheck(true)), false);
-    let (hint, control): (String, Element<'_, Message>) = match (&app.update, &app.update_way) {
-        (_, Way::Never) => (
-            format!("{APP} {VERSION}, built from source: update with git pull."),
-            Space::new().width(0).into(),
+    let hint = match (&app.update, &app.update_way) {
+        (_, Way::Never) => format!("{APP} {VERSION}, built from source: update with git pull."),
+        (U::Available(v), Way::InApp) => format!(
+            "{APP} {v} is available (you have {VERSION}). It checks its signature, installs it and restarts."
         ),
-        (U::Available(v), Way::InApp) => (
-            format!(
-                "{APP} {v} is available (you have {VERSION}). It checks its signature, installs it and restarts."
-            ),
-            action(format!("Update to {v}"), Some(Message::UpdateInstall), true),
-        ),
-        (U::Available(v), Way::Command(cmd)) => (
-            format!("{APP} {v} is available (you have {VERSION}). Update it in a terminal: {cmd}"),
-            action(
-                "Copy command".into(),
-                Some(Message::CopyText(cmd.to_string())),
-                true,
-            ),
-        ),
-        (U::Available(v), Way::Download) => (
-            format!("{APP} {v} is available (you have {VERSION})."),
-            action(
-                "Download".into(),
-                Some(Message::OpenUrl(RELEASES.to_string())),
-                true,
-            ),
-        ),
-        (U::Checking, _) => (
-            format!("{APP} {VERSION}. Checking for updates…"),
-            action("Check now".into(), None, false),
-        ),
-        (U::Downloading { version, percent }, _) => (
-            format!("Downloading {APP} {version}… {percent}%"),
-            action("Updating…".into(), None, true),
-        ),
-        (U::Restarting(v), _) => (
-            format!("{APP} {v} is installed; restarting…"),
-            Space::new().width(0).into(),
-        ),
-        (U::Failed(e), _) => (format!("{APP} {VERSION}. The update failed: {e}."), check()),
-        (U::UpToDate, _) => (format!("{APP} {VERSION} is the latest version."), check()),
-        (U::Unknown, _) => (format!("{APP} {VERSION}."), check()),
+        (U::Available(v), Way::Command(cmd)) => {
+            format!("{APP} {v} is available (you have {VERSION}). Update it in a terminal: {cmd}")
+        }
+        (U::Available(v), Way::Download) => format!("{APP} {v} is available (you have {VERSION})."),
+        (U::Checking, _) => format!("{APP} {VERSION}. Checking for updates…"),
+        (U::Downloading { version, percent }, _) => {
+            format!("Downloading {APP} {version}… {percent}%")
+        }
+        (U::Restarting(v), _) => format!("{APP} {v} is installed; restarting…"),
+        (U::Failed(e), _) => format!("{APP} {VERSION}. The update failed: {e}."),
+        (U::UpToDate, _) => format!("{APP} {VERSION} is the latest version."),
+        (U::Unknown, _) => format!("{APP} {VERSION}."),
     };
+    let control = update_button(app, "Check now", |v| format!("Update to {v}"), false)
+        .unwrap_or_else(|| Space::new().width(0).into());
     setting_row("Updates", hint, control)
+}
+
+/// Every Settings page's update corner; none where Kumo cannot update itself (built from
+/// source, the browser).
+fn update_bar(app: &App) -> Option<Element<'_, Message>> {
+    use crate::updater::{UpdateState as U, VERSION, Way};
+    if app.update_way == Way::Never {
+        return None;
+    }
+    let control = update_button(app, "Check for updates", |_| "Update now".into(), true)
+        .unwrap_or_else(|| Space::new().width(0).into());
+    let status = match &app.update {
+        U::Available(v) => format!("{v} is available (you have {VERSION})"),
+        U::Checking => format!("{VERSION} · checking…"),
+        U::Downloading { version, percent } => format!("Downloading {version}… {percent}%"),
+        U::Restarting(v) => format!("{v} is installed; restarting…"),
+        U::Failed(_) => format!("{VERSION} · the update failed"),
+        U::UpToDate => format!("{VERSION} is the latest version"),
+        U::Unknown => VERSION.to_string(),
+    };
+    Some(
+        container(
+            row![
+                muted(format!("{} {status}", crate::APP_SHORT))
+                    .width(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Right),
+                control,
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .padding([12, 20])
+        .into(),
+    )
 }
 
 /// The browser cannot list its fonts: the built-in ones only.
@@ -1517,6 +1561,16 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         }
     }
     let content = content.push(Space::new().height(24));
+    let mut main = column![
+        scrollable(container(content).padding([20, 20]))
+            .id(SETTINGS_SCROLL)
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .style(theme::scrollbar),
+    ];
+    if let Some(bar) = update_bar(app) {
+        main = main.push(hline()).push(bar);
+    }
     row![
         sidebar(app, m),
         container(Space::new())
@@ -1526,11 +1580,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 background: Some(t().border.into()),
                 ..container::Style::default()
             }),
-        scrollable(container(content).padding([20, 20]))
-            .id(SETTINGS_SCROLL)
-            .height(Length::Fill)
-            .width(Length::Fill)
-            .style(theme::scrollbar),
+        main.width(Length::Fill).height(Length::Fill),
     ]
     .height(Length::Fill)
     .into()
