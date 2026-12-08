@@ -129,6 +129,18 @@ jobs:
             KUMO_DATA_DIR=/tmp/kumo xvfb-run -a -s "-screen 0 1600x1000x24" bash -c "kumo & sleep 8; kill -0 \$!" \
               || { echo "Kumo did not keep running"; exit 1; }'
 
+  # The required check for both runs above: skipped, a matrix job reports under its unexpanded
+  # name (`Better Kumo Desktop (${{ matrix.os }})`), which a ruleset cannot require. It runs when
+  # they do and is skipped (which passes) when the change does not touch the app.
+  desktop:
+    needs: [changes, kumo-app]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.kumo-app != 'false') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "Better Kumo Desktop: ${{ needs.kumo-app.result }}"
+          [ "${{ needs.kumo-app.result }}" = success ] || [ "${{ needs.kumo-app.result }}" = skipped ]
+
   web:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web != 'false') }}
