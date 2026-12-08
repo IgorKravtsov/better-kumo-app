@@ -990,8 +990,8 @@ impl App {
             if m.saved_drag.is_some() {
                 subs.push(iced::event::listen_with(saved_drag_end_events));
             }
-            // No widget's own Escape message may change the target: the re-track would drop
-            // this stream with the press still in it.
+            // No `by_escape` message may change the target: the re-track would drop this stream
+            // with the press still in it (a context menu's dismiss does, and wants it dropped).
             if let Some(target) = self.escape_target() {
                 subs.push(
                     iced::event::listen_with(keys::escape_pressed)
