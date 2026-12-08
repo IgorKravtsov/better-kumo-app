@@ -189,7 +189,7 @@ impl App {
                         parent_id,
                     } => {
                         let window = self.popouts_of(&channel_url).first().copied();
-                        let open = self.update_main(Message::OpenChannel(channel_url));
+                        let open = self.open_channel(channel_url, parent_id.is_none());
                         return match parent_id {
                             // Its own window has no side panel: the thread opens in place.
                             Some(p) if let Some(id) = window => {
