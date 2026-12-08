@@ -253,7 +253,10 @@ impl Page {
                 "join calls floor broadcasts mirror videos camera screen share window stop \
                  microphone mic speakers audio devices daily"
             }
-            Page::Recordings => "recordings record video transcript",
+            Page::Recordings => {
+                "recordings record video transcript transcripts meetings meeting recording \
+                 automatically whisper speech model language keep audio compress flac folder"
+            }
             Page::OthersPrivacy => {
                 "others privacy away focusing closed doors door room cameras camera screens \
                  screen share peek hide broadcasts outside inside"
@@ -264,7 +267,7 @@ impl Page {
             }
             Page::Phones => {
                 "relay phones and ai agents status better kumo pair qr code scan tailscale \
-                 wi-fi iphone android meetings meeting recording transcripts storage log \
+                 wi-fi iphone android storage meeting audio delete log \
                  report a problem advanced"
             }
             Page::Agents => {
@@ -279,9 +282,10 @@ impl Page {
         }
     }
 
-    /// Whether the page is the bundled Relay's (read from it only while open).
+    /// Whether the page shows the bundled Relay's settings (read from it only while open).
     pub fn relay(self) -> bool {
         matches!(self, Page::Phones | Page::Agents)
+            || (self == Page::Recordings && cfg!(not(target_arch = "wasm32")))
     }
 
     /// Whether the search `query` finds this page (by its title or the settings on it).
@@ -438,6 +442,12 @@ mod tests {
         assert!(Page::Phones.matches("phones and agents"));
         assert!(Page::Agents.matches("phones and agents"));
         assert!(Page::Phones.relay() && Page::Agents.relay() && !Page::Computer.relay());
+        assert!(
+            Page::Recordings.matches("meeting recording") && Page::Recordings.matches("whisper")
+        );
+        assert!(!Page::Phones.matches("transcripts") && Page::Phones.matches("meeting audio"));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(Page::Recordings.relay());
     }
 
     #[test]

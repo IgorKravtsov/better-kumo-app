@@ -118,7 +118,7 @@ impl App {
             Message::FinishGuide => return self.update_panels(Message::CloseSettings),
             Message::SettingsPage(page) => {
                 m.settings_query.clear();
-                m.settings_page = page;
+                let was = std::mem::replace(&mut m.settings_page, page);
                 let top = iced::widget::operation::scroll_to(
                     crate::ui::settings::SETTINGS_SCROLL,
                     iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
@@ -130,7 +130,11 @@ impl App {
                     if self.relay_pane.tab != tab {
                         return Task::batch([top, self.on_relay_pane(Msg::Tab(tab))]);
                     }
+                    if tab == Tab::Relay && was != page {
+                        return Task::batch([top, self.relay_tab_shown()]);
+                    }
                 }
+                let _ = was;
                 return top;
             }
             // Closing, the dialog is still drawn as it fades; opening, it is scaled, so the press
@@ -193,7 +197,12 @@ impl App {
                 if m.guide.take().is_some() {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
-                        self.relay_pane.tab = crate::relay_pane::Tab::Kumo;
+                        use crate::relay_pane::Tab;
+                        self.relay_pane.tab = if m.settings_page.relay() {
+                            Tab::Relay
+                        } else {
+                            Tab::Kumo
+                        };
                     }
                     if !self.settings.guide_seen {
                         self.settings.guide_seen = true;
@@ -475,7 +484,7 @@ fn owner(m: &super::Main) -> kumo_core::ws::Availability {
 
 impl App {
     /// The guide moved to `step`: its top shows, and the Relay is read while a step shows its
-    /// settings (as Settings reads it on Phones and agents).
+    /// settings (as Settings reads it on Phones, Recordings and AI agents).
     fn guide_shows(&mut self, step: crate::onboarding::Step) -> Task<Message> {
         let top = iced::widget::operation::scroll_to(
             crate::ui::settings::SETTINGS_SCROLL,

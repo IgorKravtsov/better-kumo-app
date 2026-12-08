@@ -757,9 +757,9 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         Some(l) if !l.installed() => (
             vec![
                 subtle(l.line(now_ms)).into(),
-                subtle("Install it on the Relay's Meetings page").into(),
+                subtle("Install it in Settings → Recordings").into(),
             ],
-            Some(action("Open Meetings", meetings_page(), false)),
+            Some(action("Open settings", meetings_page(), false)),
         ),
         Some(l) => {
             let mut lines: Vec<Element<_>> = vec![
@@ -806,7 +806,7 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     if p.local.as_ref().is_some_and(|l| l.installed()) {
         list = list.push(
             container(
-                button(text("Meetings settings").size(theme::TEXT_XS))
+                button(text("Recording settings").size(theme::TEXT_XS))
                     .padding(0)
                     .style(theme::link)
                     .on_press(Message::OpenRelaySettings),

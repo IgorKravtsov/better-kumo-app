@@ -1,5 +1,5 @@
-//! Settings → Phones and → AI agents (MCP) (see `relay_pane`): the bundled Relay's settings,
-//! drawn as the rest of Settings is.
+//! Settings → Phones, → Recordings and → AI agents (MCP) (see `relay_pane`): the bundled
+//! Relay's settings, drawn as the rest of Settings is.
 
 use iced::widget::{
     Space, button, checkbox, column, container, pick_list, row, scrollable, svg, text, text_editor,
@@ -16,7 +16,7 @@ use crate::settings_page::Page;
 use crate::theme::{self, t};
 use crate::ui::motion;
 use crate::ui::settings::{section, setting_row};
-use crate::ui::widgets::{label, muted};
+use crate::ui::widgets::{label, muted, selectable};
 use kumo_core::events::EventKind;
 use kumo_meetings::{MeetingState, ModuleState};
 
@@ -36,11 +36,11 @@ fn small_button<'a>(
 fn note_line<'a>(note: &'a Note) -> Option<Element<'a, Message>> {
     let (s, error) = note.as_ref()?;
     Some(
-        container(text(s).size(theme::TEXT_SM).color(if *error {
-            t().destructive
-        } else {
-            t().muted
-        }))
+        container(selectable(
+            s.as_str(),
+            theme::TEXT_SM,
+            if *error { t().destructive } else { t().muted },
+        ))
         .padding([8, 16])
         .into(),
     )
@@ -107,7 +107,9 @@ fn block<'a>(items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
         .into()
 }
 
-fn status(app: &App, agents_page: bool) -> Element<'_, Message> {
+/// The Relay's status, for the Settings page `page` (Phones, Recordings or AI agents).
+fn status(app: &App, page: Page) -> Element<'_, Message> {
+    let agents_page = page == Page::Agents;
     let b = &app.backend.bundled;
     let running = b.status();
     let (state, detail) = match (&running, b.error()) {
@@ -137,7 +139,7 @@ fn status(app: &App, agents_page: bool) -> Element<'_, Message> {
         (None, Some(e)) => ("Not running".to_string(), e),
         (None, None) if app.better_kumo_conflict || app.better_kumo_running => (
             "Better Kumo is running".to_string(),
-            "Quit Better Kumo to move phones and agents to Kumo.".to_string(),
+            "Quit Better Kumo to move phones, meetings and agents to Kumo.".to_string(),
         ),
         (None, None) => ("Starting…".to_string(), String::new()),
     };
@@ -156,6 +158,9 @@ fn status(app: &App, agents_page: bool) -> Element<'_, Message> {
             "The tray app is running and holds the phone connection.",
             small_button("Quit Better Kumo", theme::primary).on_press(Message::QuitBetterKumo),
         ));
+    }
+    if page == Page::Recordings {
+        return section("Built-in Relay", "Meeting recording runs in it.", rows);
     }
     section(
         "Phones and AI agents",
@@ -1110,7 +1115,7 @@ fn report(p: &RelayPane) -> Element<'_, Message> {
 pub fn sections(app: &App, page: Page) -> Vec<Element<'_, Message>> {
     let agents_page = page == Page::Agents;
     let p = &app.relay_pane;
-    let mut out = vec![status(app, agents_page)];
+    let mut out = vec![status(app, page)];
     let Some(s) = &p.snapshot else {
         if let Some(e) = &p.load_error {
             out.push(muted(e.as_str()).into());
@@ -1122,13 +1127,16 @@ pub fn sections(app: &App, page: Page) -> Vec<Element<'_, Message>> {
     if agents_page {
         out.extend([agents(p, s), ai_note(p, s), remote(p), watch(p, s)]);
     } else {
-        out.extend([
-            phones(p, s),
-            meetings(p, s),
-            recordings(p, s),
-            storage(p, s),
-            report(p),
-        ]);
+        out.extend([phones(p, s), storage(p, s), report(p)]);
+    }
+    out
+}
+
+/// The Relay's sections on Settings → Recordings.
+pub fn recording_sections(app: &App) -> Vec<Element<'_, Message>> {
+    let mut out = guide_sections(app, crate::onboarding::Step::Meetings);
+    if let Some(s) = &app.relay_pane.snapshot {
+        out.push(recordings(&app.relay_pane, s));
     }
     out
 }
@@ -1140,7 +1148,14 @@ pub fn guide_sections(app: &App, step: crate::onboarding::Step) -> Vec<Element<'
     let p = &app.relay_pane;
     let mut out = Vec::new();
     if app.backend.bundled.status().is_none() {
-        out.push(status(app, step == Step::Agents));
+        out.push(status(
+            app,
+            match step {
+                Step::Agents => Page::Agents,
+                Step::Meetings => Page::Recordings,
+                _ => Page::Phones,
+            },
+        ));
     }
     let Some(s) = &p.snapshot else {
         out.push(match &p.load_error {
