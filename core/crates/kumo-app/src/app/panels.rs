@@ -108,11 +108,7 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     use crate::relay_pane::{Msg, Tab};
-                    let tab = if page == crate::settings_page::Page::Advanced {
-                        Tab::Relay
-                    } else {
-                        Tab::Kumo
-                    };
+                    let tab = if page.relay() { Tab::Relay } else { Tab::Kumo };
                     if self.relay_pane.tab != tab {
                         return Task::batch([top, self.on_relay_pane(Msg::Tab(tab))]);
                     }

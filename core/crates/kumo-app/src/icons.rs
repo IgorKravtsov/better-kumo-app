@@ -93,6 +93,7 @@ pub enum Icon {
     Palette,
     CircleUser,
     Smartphone,
+    Bot,
     Disc,
     BuildingTwo,
     UserPlus,
@@ -101,7 +102,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 88] = [
+    const ALL: [Icon; 89] = [
         Icon::Airplay,
         Icon::Armchair,
         Icon::Hammer,
@@ -185,6 +186,7 @@ impl Icon {
         Icon::Palette,
         Icon::CircleUser,
         Icon::Smartphone,
+        Icon::Bot,
         Icon::Disc,
         Icon::BuildingTwo,
         Icon::UserPlus,
@@ -278,6 +280,7 @@ impl Icon {
             Icon::Palette => include_bytes!("../assets/icons/palette.svg"),
             Icon::CircleUser => include_bytes!("../assets/icons/circle-user.svg"),
             Icon::Smartphone => include_bytes!("../assets/icons/smartphone.svg"),
+            Icon::Bot => include_bytes!("../assets/icons/bot.svg"),
             Icon::Disc => include_bytes!("../assets/icons/disc.svg"),
             Icon::BuildingTwo => include_bytes!("../assets/icons/building-2.svg"),
             Icon::UserPlus => include_bytes!("../assets/icons/user-plus.svg"),

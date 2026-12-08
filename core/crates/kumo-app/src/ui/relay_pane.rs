@@ -1,5 +1,5 @@
-//! Settings → Phones and agents (see `relay_pane`): the bundled Relay's settings, drawn as
-//! the rest of Settings is.
+//! Settings → Phones and → AI agents (MCP) (see `relay_pane`): the bundled Relay's settings,
+//! drawn as the rest of Settings is.
 
 use iced::widget::{
     Space, button, checkbox, column, container, pick_list, row, scrollable, svg, text, text_editor,
@@ -12,6 +12,7 @@ use crate::relay_pane::{
     Choice, LANGUAGES, MODELS, Msg, Note, Os, Pairing, PlaceChoice, RelayPane, Search, Snapshot,
     describe, kind_name, watch_prompt, who_name,
 };
+use crate::settings_page::Page;
 use crate::theme::{self, t};
 use crate::ui::motion;
 use crate::ui::settings::{section, setting_row};
@@ -106,10 +107,19 @@ fn block<'a>(items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
         .into()
 }
 
-fn status(app: &App) -> Element<'_, Message> {
+fn status(app: &App, agents_page: bool) -> Element<'_, Message> {
     let b = &app.backend.bundled;
     let running = b.status();
     let (state, detail) = match (&running, b.error()) {
+        (Some(st), _) if agents_page => (
+            "Running in Kumo".to_string(),
+            if st.chat_online {
+                "Chat online"
+            } else {
+                "Chat connecting"
+            }
+            .to_string(),
+        ),
         (Some(st), _) => (
             "Running in Kumo".to_string(),
             format!(
@@ -1096,9 +1106,11 @@ fn report(p: &RelayPane) -> Element<'_, Message> {
     )
 }
 
-pub fn sections(app: &App) -> Vec<Element<'_, Message>> {
+/// The Relay's sections on the Settings page `page` (Phones or AI agents).
+pub fn sections(app: &App, page: Page) -> Vec<Element<'_, Message>> {
+    let agents_page = page == Page::Agents;
     let p = &app.relay_pane;
-    let mut out = vec![status(app)];
+    let mut out = vec![status(app, agents_page)];
     let Some(s) = &p.snapshot else {
         if let Some(e) = &p.load_error {
             out.push(muted(e.as_str()).into());
@@ -1107,16 +1119,16 @@ pub fn sections(app: &App) -> Vec<Element<'_, Message>> {
         }
         return out;
     };
-    out.extend([
-        phones(p, s),
-        meetings(p, s),
-        recordings(p, s),
-        agents(p, s),
-        ai_note(p, s),
-        remote(p),
-        watch(p, s),
-        storage(p, s),
-        report(p),
-    ]);
+    if agents_page {
+        out.extend([agents(p, s), ai_note(p, s), remote(p), watch(p, s)]);
+    } else {
+        out.extend([
+            phones(p, s),
+            meetings(p, s),
+            recordings(p, s),
+            storage(p, s),
+            report(p),
+        ]);
+    }
     out
 }
