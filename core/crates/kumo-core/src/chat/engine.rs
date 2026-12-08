@@ -19,7 +19,7 @@ use crate::platform::now_ms;
 use crate::sendbird::{DeletedItem, FileUpload, MessageQuery, SbEvent, SbMessage};
 
 const PAGE: u32 = 50;
-pub const DELETED_TEXT: &str = "This message has been deleted.";
+pub use super::model::DELETED_TEXT;
 const CATCH_UP_PAGE: u32 = 100;
 const CATCH_UP_MAX_PAGES: usize = 5;
 const PREFETCH_CHANNELS: usize = 40;
