@@ -141,7 +141,7 @@ impl App {
             .iter()
             .find(|p| p.pane.open.as_deref() == Some(&url))
         {
-            return window::gain_focus(p.id);
+            return raise(p, true);
         }
         let docked = m.chat.open.as_deref() == Some(url.as_str());
         let mut pane = if docked {
@@ -182,7 +182,9 @@ impl App {
             })
             .unwrap_or_else(Task::none);
         Task::batch([
-            open.discard(),
+            // Chained: a focus sent before the window exists reaches no composer.
+            open.discard()
+                .chain(iced::widget::operation::focus(ids.composer.clone())),
             load.map(move |m| Message::Window(id, Box::new(m))),
             crate::ui::chat::to_newest(&ids),
         ])
@@ -292,7 +294,7 @@ impl App {
             window::close(id),
             self.want_chat_images(),
             crate::ui::chat::to_newest(&ids),
-            main,
+            main.chain(iced::widget::operation::focus(ids.composer.clone())),
         ])
     }
 
@@ -307,5 +309,19 @@ impl App {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+}
+
+/// Brings conversation window `p` forward, with the cursor in its message box when `focus` and
+/// nothing half-typed there (a thread reply, an edit) would lose it.
+pub(super) fn raise(p: &Popout, focus: bool) -> Task<Message> {
+    let raise = window::gain_focus(p.id);
+    if focus && p.pane.thread.is_none() && p.pane.edit.is_none() {
+        Task::batch([
+            raise,
+            iced::widget::operation::focus(p.pane.ids.composer.clone()),
+        ])
+    } else {
+        raise
     }
 }

@@ -31,6 +31,61 @@ impl App {
         }
     }
 
+    /// Opens conversation `url` beside the map, or brings its own window forward. With `focus`, the
+    /// cursor goes to its message box; without, the caller is about to put it somewhere else (a
+    /// thread's reply), and a second focus could land after its own.
+    pub(super) fn open_channel(&mut self, url: String, focus: bool) -> Task<Message> {
+        let backend = self.backend.clone();
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        self.cards.seen(
+            &crate::cards::Target::Chat {
+                channel_url: url.clone(),
+                parent_id: None,
+            },
+            Instant::now(),
+        );
+        m.row_menu = None;
+        if let Some(p) = m
+            .popouts
+            .iter()
+            .find(|p| p.pane.open.as_deref() == Some(url.as_str()))
+        {
+            return super::popout::raise(p, focus);
+        }
+        close_photo(m, &mut self.images);
+        if let Some(old) = m.chat.open.replace(url.clone()) {
+            backend.with_chat(|c| c.close(&old));
+            m.drafts.stash(&old, &mut m.chat.composer);
+        }
+        let now = Instant::now();
+        m.conversation.go_mut(true, now);
+        if !m.chat_panel.value() {
+            m.chat_panel.go_mut(true, now);
+        }
+        m.chat.thread = None;
+        m.chat.thread_panel = anim::toggle(false, anim::PANEL);
+        m.chat.reaction_picker = None;
+        m.chat.edit = None;
+        m.chat.composer.clear();
+        if let Some(draft) = m.drafts.take(&url) {
+            draft.restore(&mut m.chat.composer);
+        }
+        m.chat.reading_older = false;
+        m.chat.message_limit = MESSAGE_PAGE;
+        // Not into a composer under a dialog: what is typed would go there unseen.
+        let focus = focus && !m.modal_open();
+        let ids = m.chat.ids.clone();
+        backend.with_chat(|c| c.open(&url));
+        self.reload_messages();
+        let mut tasks = vec![self.want_chat_images(), ui::chat::to_newest(&ids)];
+        if focus {
+            tasks.push(iced::widget::operation::focus(ids.composer));
+        }
+        Task::batch(tasks)
+    }
+
     pub(super) fn update_chat(&mut self, message: Message) -> Task<Message> {
         let backend = self.backend.clone();
         let Screen::Main(m) = &mut self.screen else {
@@ -53,47 +108,7 @@ impl App {
             }
             Message::DirectOpened(Err(e)) => self.toast("Could not open the conversation", e),
             Message::ChatQuery(q) => m.chat_query = q,
-            Message::OpenChannel(url) => {
-                self.cards.seen(
-                    &crate::cards::Target::Chat {
-                        channel_url: url.clone(),
-                        parent_id: None,
-                    },
-                    Instant::now(),
-                );
-                m.row_menu = None;
-                if let Some(p) = m
-                    .popouts
-                    .iter()
-                    .find(|p| p.pane.open.as_deref() == Some(url.as_str()))
-                {
-                    return iced::window::gain_focus(p.id);
-                }
-                close_photo(m, &mut self.images);
-                if let Some(old) = m.chat.open.replace(url.clone()) {
-                    backend.with_chat(|c| c.close(&old));
-                    m.drafts.stash(&old, &mut m.chat.composer);
-                }
-                let now = Instant::now();
-                m.conversation.go_mut(true, now);
-                if !m.chat_panel.value() {
-                    m.chat_panel.go_mut(true, now);
-                }
-                m.chat.thread = None;
-                m.chat.thread_panel = anim::toggle(false, anim::PANEL);
-                m.chat.reaction_picker = None;
-                m.chat.edit = None;
-                m.chat.composer.clear();
-                if let Some(draft) = m.drafts.take(&url) {
-                    draft.restore(&mut m.chat.composer);
-                }
-                m.chat.reading_older = false;
-                m.chat.message_limit = MESSAGE_PAGE;
-                let ids = m.chat.ids.clone();
-                backend.with_chat(|c| c.open(&url));
-                self.reload_messages();
-                return Task::batch([self.want_chat_images(), ui::chat::to_newest(&ids)]);
-            }
+            Message::OpenChannel(url) => return self.open_channel(url, true),
             Message::ChatScrolled { thread, older } => match &mut m.chat.thread {
                 Some(t) if thread => t.reading_older = older,
                 _ if !thread => m.chat.reading_older = older,

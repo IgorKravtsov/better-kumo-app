@@ -50,11 +50,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     stack![content, toasts(app)].into()
 }
 
-/// A panel that slides in by growing from zero to `width`, clipped while it moves.
-fn drawer<'a>(content: Element<'a, Message>, width: f32, t: f32) -> Option<Element<'a, Message>> {
-    (t > 0.001).then(|| {
+/// A panel that slides in by growing from zero to `width`, clipped while it moves. Once `opening`,
+/// it is in the tree from the first frame, so a focus sent with the opening reaches its fields.
+fn drawer<'a>(
+    content: Element<'a, Message>,
+    width: f32,
+    t: f32,
+    opening: bool,
+) -> Option<Element<'a, Message>> {
+    (t > 0.001 || opening).then(|| {
+        // Never 0 wide: a row leaves out a child of width 0 (`Size::is_void`), fields and all.
         container(content)
-            .width(width * t)
+            .width((width * t).max(0.01))
             .height(Length::Fill)
             .clip(true)
             .into()
@@ -102,6 +109,7 @@ fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Me
         .into(),
         sidebar_width + HANDLE,
         chat_t,
+        m.chat_panel.value(),
     ) {
         screen.push(d);
     }
@@ -129,6 +137,7 @@ fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Me
             .into(),
             chat_width + HANDLE,
             conversation_t,
+            m.chat_panel.value() && m.conversation.value(),
         )
     {
         screen.push(d);
@@ -149,6 +158,7 @@ fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Me
             .into(),
             thread_width + HANDLE,
             thread_t,
+            m.chat_panel.value() && m.conversation.value() && m.chat.thread_panel.value(),
         )
     {
         screen.push(d);
@@ -416,7 +426,7 @@ fn scrim<'a>(a: f32, close: Option<Message>) -> Element<'a, Message> {
 
 /// Where the settings dialog can be: the window less the row `modal` leaves at the bottom.
 pub fn settings_area(window: Option<iced::Size>) -> Option<(f32, f32)> {
-    window.map(|w| (w.width, (w.height - 1.0).max(0.0)))
+    window.map(|w| (w.width, (w.height - 1.0).max(0.01)))
 }
 
 /// A full-window overlay drawn above everything. iced merges consecutive layers with the same
@@ -554,4 +564,20 @@ fn toasts(app: &App) -> Element<'_, Message> {
             ..Padding::ZERO
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Element, drawer};
+
+    #[test]
+    fn an_opening_drawer_is_in_the_tree_from_its_first_frame() {
+        let empty = || iced::widget::Space::new().into();
+        let opening = drawer(empty(), 300.0, 0.0, true).expect("in the tree");
+        // A row keeps it (it leaves out a child of width 0).
+        let row: Element<_> = iced::widget::row([opening]).into();
+        assert_eq!(iced::advanced::widget::Tree::new(&row).children.len(), 1);
+        assert!(drawer(empty(), 300.0, 0.0, false).is_none());
+        assert!(drawer(empty(), 300.0, 0.5, false).is_some());
+    }
 }
