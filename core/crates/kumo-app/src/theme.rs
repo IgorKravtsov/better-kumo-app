@@ -681,6 +681,25 @@ pub fn row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
+/// A sidebar conversation's row: `row`, tinted with the accent while it has unread messages.
+pub fn conversation_row(
+    selected: bool,
+    unread: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        if selected || !unread {
+            return row(selected)(theme, status);
+        }
+        let tk = t();
+        let a = match status {
+            button::Status::Hovered | button::Status::Pressed => 0.26,
+            _ => 0.18,
+        };
+        let a = if tk.dark { a } else { a * 0.6 };
+        base(Some(Color { a, ..tk.primary }), tk.foreground, None, RADIUS)
+    }
+}
+
 /// A small rounded choice (the status menu's "Save as").
 pub fn chip(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {

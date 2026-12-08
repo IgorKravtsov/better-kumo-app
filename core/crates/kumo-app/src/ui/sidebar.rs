@@ -366,7 +366,7 @@ fn sort_menu<'a>(sort: SidebarSort) -> Element<'a, Message> {
 }
 
 /// A conversation's row; `availability` adds a status dot to the avatar, `offline` fades the
-/// avatar and name (not the unread badge).
+/// avatar and name unless it has unread messages, so who wrote stands out.
 fn conversation<'a>(
     app: &'a App,
     m: &'a Main,
@@ -381,7 +381,11 @@ fn conversation<'a>(
         .any(|p| p.pane.open.as_deref() == Some(c.url.as_str()));
     let draft = m.drafts.get(&c.url);
     let menu_open = m.row_menu.as_deref() == Some(c.url.as_str());
-    let a = if offline { theme::OFFLINE_OPACITY } else { 1.0 };
+    let a = if offline && c.unread == 0 {
+        theme::OFFLINE_OPACITY
+    } else {
+        1.0
+    };
     let (lead, name) = theme::with_fade(a, || lead_and_name(app, m, c, availability, selected));
     let mut r = row![fade(a, lead), fade(a, name)]
         .spacing(10)
@@ -406,7 +410,7 @@ fn conversation<'a>(
     let row_button = button(r)
         .width(Length::Fill)
         .padding([6, 10])
-        .style(theme::row(selected || menu_open))
+        .style(theme::conversation_row(selected || menu_open, c.unread > 0))
         // A second press on the open conversation closes it again.
         .on_press(if selected {
             Message::CloseConversation
@@ -499,7 +503,7 @@ fn lead_and_name<'a>(
     };
     let name = text(&c.title)
         .size(theme::TEXT)
-        .font(if unread { theme::MEDIUM } else { theme::FONT })
+        .font(if unread { theme::SEMIBOLD } else { theme::FONT })
         .color(if unread || selected {
             theme::t().foreground
         } else {
