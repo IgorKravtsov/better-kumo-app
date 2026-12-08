@@ -31,6 +31,8 @@ fn for_pane(message: &Message) -> bool {
             | Message::SendThread
             | Message::React(..)
             | Message::Hover(..)
+            | Message::Unhover(..)
+            | Message::ToolbarHover(..)
             | Message::Edit(..)
             | Message::EditAction(..)
             | Message::SaveEdit
@@ -109,7 +111,7 @@ impl App {
             Message::OpenPhoto(url) => {
                 self.with_pane(id, |app| {
                     if let Screen::Main(m) = &mut app.screen {
-                        m.chat.hovered_message = None;
+                        m.chat.unhover();
                     }
                 });
                 let task = self.handle(Message::OpenPhoto(url));
@@ -161,7 +163,7 @@ impl App {
             t.mode = crate::chat_state::ThreadMode::Inline;
         }
         pane.thread_panel = crate::anim::toggle(false, crate::anim::PANEL);
-        pane.hovered_message = None;
+        pane.unhover();
         pane.drop_hover = false;
         self.backend.with_chat(|c| c.open_also(&url));
         let (id, open) = window::open(window::Settings {

@@ -78,7 +78,7 @@ impl App {
             Message::OpenSettings => {
                 super::chat::close_photo(m, &mut self.images);
                 // Nothing under the dialog stays hovered.
-                m.chat.hovered_message = None;
+                m.chat.unhover();
                 m.card_hover.on = None;
                 m.close_status_menu(Instant::now());
                 m.settings_dialog.go_mut(true, Instant::now());

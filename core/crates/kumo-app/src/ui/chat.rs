@@ -12,7 +12,7 @@ use iced::widget::{
     Id, Space, button, column, container, float, image, mouse_area, opaque, row, scrollable, stack,
     text, text_editor as editor, text_input,
 };
-use iced::{Alignment, Element, Font, Length, Vector, font};
+use iced::{Alignment, Element, Font, Length, Vector, font, mouse};
 use kumo_core::chat::emoji::{self, EmojiGroup};
 use kumo_core::chat::markdown::{self, Inline};
 use kumo_core::chat::{ChannelCategory, ChannelRow, MessageRow, MessageState};
@@ -1479,20 +1479,26 @@ fn message<'a>(
     } else {
         content
     };
-    let content = mouse_area(content).on_enter(Message::Hover(Some(msg.id)));
+    let content = mouse_area(content)
+        .on_enter(Message::Hover(msg.id))
+        .on_exit(Message::Unhover(msg.id));
     if !hovered || covered {
         return content.into();
     }
-    // The actions float over the row's top right corner, lifted onto its top edge (kept inside
-    // the list's viewport): the row's text never moves.
-    let toolbar = float(toolbar(
+    // Idle, not None: the rows under its gaps (the one above, too) must not see the pointer.
+    let toolbar = mouse_area(toolbar(
         msg,
         mine,
         in_channel,
         picking,
         pane.window.is_none(),
     ))
-    .translate(|bounds, viewport| {
+    .interaction(mouse::Interaction::Idle)
+    .on_enter(Message::ToolbarHover(msg.id, true))
+    .on_exit(Message::ToolbarHover(msg.id, false));
+    // The actions float over the row's top right corner, lifted onto its top edge (kept inside
+    // the list's viewport): the row's text never moves.
+    let toolbar = float(toolbar).translate(|bounds, viewport| {
         Vector::new(0.0, (viewport.y - bounds.y).clamp(-TOOLBAR_LIFT, -0.5))
     });
     stack![

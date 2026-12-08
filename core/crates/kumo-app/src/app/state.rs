@@ -609,16 +609,14 @@ impl Main {
             || (self.photo_open.is_some() && self.photo_window.is_none())
     }
 
-    /// Something covers a conversation: in the main window its dialogs, in a conversation's
-    /// own window only what opened there.
+    /// Something covers a conversation: its delete dialog, and in the main window its dialogs,
+    /// in a conversation's own window only what opened there.
     pub fn pane_covered(&self, pane: &ChatPane) -> bool {
-        match pane.window {
-            Some(id) => {
-                pane.delete_confirm.is_some()
-                    || (self.photo_open.is_some() && self.photo_window == Some(id))
+        pane.delete_confirm.is_some()
+            || match pane.window {
+                Some(id) => self.photo_open.is_some() && self.photo_window == Some(id),
+                None => self.modal_open(),
             }
-            None => self.modal_open(),
-        }
     }
 
     pub fn status_open(&self) -> bool {
