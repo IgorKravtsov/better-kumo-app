@@ -60,9 +60,11 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 if show.contains("relay") {
                     self.relay_pane = crate::relay_pane::demo();
-                    // `relay,agents`: Settings → AI agents (MCP) instead of Phones.
+                    // `relay,agents` / `relay,meetings`: that Relay page instead of Phones.
                     if show.contains("agents") {
                         main.settings_page = crate::settings_page::Page::Agents;
+                    } else if show.contains("meetings") {
+                        main.settings_page = crate::settings_page::Page::Recordings;
                     }
                 }
             }

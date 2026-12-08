@@ -54,7 +54,7 @@ impl Step {
     }
 
     /// The step reads the built-in Relay (Better Kumo's phones, meetings and agents), which
-    /// Settings shows on its Phones and AI agents pages.
+    /// Settings shows on its Phones, Recordings and AI agents pages.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn uses_relay(self) -> bool {
         matches!(self, Step::Phone | Step::Meetings | Step::Agents)

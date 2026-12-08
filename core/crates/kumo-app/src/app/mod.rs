@@ -203,7 +203,7 @@ pub struct App {
     /// without reading the process list on each draw.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub better_kumo_running: bool,
-    /// Settings → Phones and Settings → AI agents (MCP).
+    /// Settings → Phones, → Recordings (meeting recording) and → AI agents (MCP).
     #[cfg(not(target_arch = "wasm32"))]
     pub relay_pane: crate::relay_pane::RelayPane,
 }
@@ -541,11 +541,12 @@ impl App {
                 {
                     let open = matches!(&self.screen, Screen::Main(m) if m.settings_dialog.value());
                     if open {
-                        return self
-                            .update(Message::SettingsPage(crate::settings_page::Page::Phones));
+                        return self.update(Message::SettingsPage(
+                            crate::settings_page::Page::Recordings,
+                        ));
                     }
                     if let Screen::Main(m) = &mut self.screen {
-                        m.settings_page = crate::settings_page::Page::Phones;
+                        m.settings_page = crate::settings_page::Page::Recordings;
                     }
                     // Opening Settings on this tab reads it.
                     self.relay_pane.tab = crate::relay_pane::Tab::Relay;

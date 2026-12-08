@@ -123,8 +123,8 @@ phones; `kumo-app` is UI and glue.
   Kumospace's API; the list and downloads are in Settings. The dock's Record opens a choice: that Kumospace
   recording, or a local one by the bundled Relay's meetings service (Better Kumo's recorder and Whisper
   transcription), started and stopped in-process (`Relay::start_meeting_now`/`stop_meeting_now`, as its
-  Settings → Meetings does) with its phase, time and automatic recording shown; without the meetings module it
-  links to the Relay's Meetings page. Calls are on by default (`join_calls`), as the official app is always in the Floor's
+  Settings → Recordings does) with its phase, time and automatic recording shown; without the meetings module it
+  links to Settings → Recordings, where the Relay's meeting recording is. Calls are on by default (`join_calls`), as the official app is always in the Floor's
   call with the microphone and camera off; installs that had saved them off are turned on once
   (`calls_on_by_default`, the user's decision), and switching them off afterwards sticks. With them off, Present and Record offer to join the call in one click ("Colleagues will see you in the call").
   Camera simulcast sends Kumospace's three layers, checked against mediasoup-client and libwebrtc offline.

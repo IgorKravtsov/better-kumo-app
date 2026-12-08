@@ -19,7 +19,9 @@ use crate::ui::grab::{grab, resize_grips};
 use crate::ui::motion::{self, reveal};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ui::popup::popup;
-use crate::ui::widgets::{heading, hline, icon_button, icon_label, label, muted, subtle, tip};
+use crate::ui::widgets::{
+    heading, hline, icon_button, icon_label, label, muted, selectable, subtle, tip,
+};
 
 pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
 /// The sidebar's search (`/` puts the cursor in it).
@@ -35,9 +37,12 @@ pub(crate) fn setting_row<'a>(
 ) -> Element<'a, Message> {
     container(
         row![
-            column![label(title).font(theme::MEDIUM), muted(hint)]
-                .spacing(2)
-                .width(Length::Fill),
+            column![
+                selectable(title, theme::TEXT, t().foreground).font(theme::MEDIUM),
+                selectable(hint, theme::TEXT_SM, t().muted),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
             control.into(),
         ]
         .spacing(16)
@@ -60,6 +65,10 @@ pub(crate) fn expanding<'a>(
     column![head, reveal(open, list)].into()
 }
 
+fn section_heading<'a>(title: &'a str) -> iced_selection::Text<'a> {
+    selectable(title, theme::TITLE, t().foreground).font(theme::SEMIBOLD)
+}
+
 pub(crate) fn section<'a>(
     title: &'a str,
     hint: &'a str,
@@ -75,9 +84,13 @@ pub(crate) fn section<'a>(
     }
     column![
         if hint.is_empty() {
-            column![heading(title, theme::TITLE)]
+            column![section_heading(title)]
         } else {
-            column![heading(title, theme::TITLE), muted(hint)].spacing(2)
+            column![
+                section_heading(title),
+                selectable(hint, theme::TEXT_SM, t().muted)
+            ]
+            .spacing(2)
         },
         container(list).width(Length::Fill).style(theme::card),
     ]
@@ -958,8 +971,12 @@ fn avatar_section(app: &App) -> Element<'_, Message> {
     .padding(16);
     column![
         column![
-            heading("Avatars and names", theme::TITLE),
-            muted("How people look on the map. Kumospace is the official app's look."),
+            section_heading("Avatars and names"),
+            selectable(
+                "How people look on the map. Kumospace is the official app's look.",
+                theme::TEXT_SM,
+                t().muted
+            ),
         ]
         .spacing(2),
         container(body).width(Length::Fill).style(theme::card),
@@ -978,19 +995,20 @@ fn appearance_section(app: &App) -> Element<'_, Message> {
     };
     column![
         column![
-            heading(
-                match &app.theme_editor {
-                    Some(d) if d.id.is_some() => "Edit theme",
-                    Some(_) => "New theme",
-                    None => "Theme",
-                },
-                theme::TITLE
-            ),
-            muted(if app.theme_editor.is_some() {
-                "Pick four colours, or type them as hex."
-            } else {
-                "System follows your computer between Kumo Light and Kumo Dark."
+            section_heading(match &app.theme_editor {
+                Some(d) if d.id.is_some() => "Edit theme",
+                Some(_) => "New theme",
+                None => "Theme",
             }),
+            selectable(
+                if app.theme_editor.is_some() {
+                    "Pick four colours, or type them as hex."
+                } else {
+                    "System follows your computer between Kumo Light and Kumo Dark."
+                },
+                theme::TEXT_SM,
+                t().muted
+            ),
         ]
         .spacing(2),
         body,
@@ -1474,6 +1492,19 @@ fn sidebar<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         .into()
 }
 
+/// Kumospace's cloud recordings (not the Relay's local ones).
+fn kumospace_recordings(m: &Main) -> Element<'_, Message> {
+    section(
+        "Recordings",
+        "What you and others recorded in this space's calls",
+        vec![
+            container(crate::ui::present::recordings_section(m))
+                .padding([10, 12])
+                .into(),
+        ],
+    )
+}
+
 /// The sections on a page.
 fn page_sections<'a>(app: &'a App, m: &'a Main, page: Page) -> Vec<Element<'a, Message>> {
     use crate::ui::account;
@@ -1491,15 +1522,14 @@ fn page_sections<'a>(app: &'a App, m: &'a Main, page: Page) -> Vec<Element<'a, M
         Page::Sounds => vec![sounds_section(app)],
         Page::Calls => vec![calls_section(app)],
         Page::OthersPrivacy => vec![others_privacy_section(app)],
-        Page::Recordings => vec![section(
-            "Recordings",
-            "What you and others recorded in this space's calls",
-            vec![
-                container(crate::ui::present::recordings_section(m))
-                    .padding([10, 12])
-                    .into(),
-            ],
-        )],
+        #[cfg(not(target_arch = "wasm32"))]
+        Page::Recordings => {
+            let mut out = vec![kumospace_recordings(m)];
+            out.extend(crate::ui::relay_pane::recording_sections(app));
+            out
+        }
+        #[cfg(target_arch = "wasm32")]
+        Page::Recordings => vec![kumospace_recordings(m)],
         Page::Computer => vec![desktop_section(app)],
         #[cfg(not(target_arch = "wasm32"))]
         Page::Phones | Page::Agents => crate::ui::relay_pane::sections(app, page),
@@ -1527,16 +1557,25 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         {
             any = true;
             if page.relay() {
-                let hint = if page == Page::Agents {
-                    "Agents using your chat, messages they send, another computer, watch rules"
-                } else {
-                    "Pairing phones, meeting recording, storage, reporting a problem"
+                let (title, hint) = match page {
+                    Page::Agents => (
+                        page.title(),
+                        "Agents using your chat, messages they send, another computer, watch rules",
+                    ),
+                    Page::Recordings => (
+                        "Meeting recording",
+                        "Recording and transcribing meetings on this computer, the transcripts",
+                    ),
+                    _ => (page.title(), "Pairing phones, storage, reporting a problem"),
                 };
+                if page == Page::Recordings {
+                    content = content.push(kumospace_recordings(m));
+                }
                 content = content.push(section(
-                    page.title(),
+                    title,
                     "",
                     vec![setting_row(
-                        page.title(),
+                        title,
                         hint,
                         button(icon_label(Icon::ChevronRight, "Open", t().muted))
                             .padding([6, 10])

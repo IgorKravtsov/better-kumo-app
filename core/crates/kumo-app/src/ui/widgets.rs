@@ -270,6 +270,22 @@ pub fn editor_keys<M>(
     }
 }
 
+/// Text the mouse can select and ⌘C copies. It takes the press, so never inside a button.
+pub fn selectable<'a>(
+    s: impl text::IntoFragment<'a>,
+    size: f32,
+    color: Color,
+) -> iced_selection::Text<'a> {
+    // Read now, as `color` is, so both fade with the dialog.
+    let selection = theme::alpha(theme::t().primary, 0.35);
+    iced_selection::text(s)
+        .size(size)
+        .style(move |_| iced_selection::text::Style {
+            color: Some(color),
+            selection,
+        })
+}
+
 #[cfg(test)]
 mod editor_tests {
     use iced::keyboard::{Key, Modifiers, key::Named, key::Physical};
