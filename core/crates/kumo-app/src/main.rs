@@ -43,6 +43,7 @@ mod meetings;
 #[cfg(not(target_arch = "wasm32"))]
 mod memory;
 mod notify;
+mod onboarding;
 mod os;
 mod paths;
 mod pick;

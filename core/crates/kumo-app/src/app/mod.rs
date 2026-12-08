@@ -678,6 +678,9 @@ impl App {
             | Message::OpenSettings
             | Message::ShowUpdates
             | Message::CloseSettings
+            | Message::OpenGuide
+            | Message::GuideStep(..)
+            | Message::FinishGuide
             | Message::SettingsPage(..)
             | Message::SettingsGrab(..)
             | Message::SettingsDrag(..)

@@ -541,7 +541,7 @@ fn hex_row<'a>(
 }
 
 /// Settings → This computer: start at login, the tray, idle, updates.
-fn desktop_section(app: &App) -> Element<'_, Message> {
+pub(crate) fn desktop_section(app: &App) -> Element<'_, Message> {
     let s = &app.settings;
     let switch = |title: &'static str, hint: &'static str, on: bool, msg: Message| {
         setting_row(
@@ -965,7 +965,14 @@ fn appearance_section(app: &App) -> Element<'_, Message> {
 pub fn dialog<'a>(app: &'a App, m: &'a Main, size: Option<(f32, f32)>) -> Element<'a, Message> {
     let title = container(
         row![
-            heading("Settings", 18.0),
+            heading(
+                if m.guide.is_some() {
+                    "Set up Kumo"
+                } else {
+                    "Settings"
+                },
+                18.0,
+            ),
             Space::new().width(Length::Fill),
             icon_button(Icon::X, Some(Message::CloseSettings), "Close"),
         ]
@@ -973,7 +980,11 @@ pub fn dialog<'a>(app: &'a App, m: &'a Main, size: Option<(f32, f32)>) -> Elemen
     )
     .padding([12, 16]);
     let body = |title: Element<'a, Message>, (w, h): (f32, f32)| {
-        container(column![title, hline(), view(app, m)])
+        let page = match m.guide {
+            Some(guide) => crate::ui::guide::view(app, m, guide),
+            None => view(app, m),
+        };
+        container(column![title, hline(), page])
             .width(Length::Fixed(w))
             .height(Length::Fixed(h))
             .style(theme::popover(1.0))
@@ -1525,7 +1536,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     .into()
 }
 
-fn notifications_section(app: &App) -> Element<'_, Message> {
+pub(crate) fn notifications_section(app: &App) -> Element<'_, Message> {
     let s = &app.settings;
     section(
         "Notifications",
@@ -1606,7 +1617,7 @@ fn office_section(app: &App) -> Element<'_, Message> {
     )
 }
 
-fn calls_section(app: &App) -> Element<'_, Message> {
+pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
     let s = &app.settings;
     let join = switch(
         "Join calls on the Floor",
@@ -1702,6 +1713,14 @@ fn account_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                         .padding([6, 10])
                         .style(theme::outline)
                         .on_press(Message::SignOut),
+                ),
+                setting_row(
+                    "Setup guide",
+                    "Calls, notifications, your phone, meetings, AI agents and this computer, step by step",
+                    button(icon_label(Icon::ChevronRight, "Open", t().muted))
+                        .padding([6, 10])
+                        .style(theme::outline)
+                        .on_press(Message::OpenGuide),
                 ),
                 setting_row(
                     "Space",

@@ -98,6 +98,20 @@ impl App {
                 }
                 return Task::batch([self.check_better_kumo(), devices]);
             }
+            Message::OpenGuide => {
+                m.guide = Some(crate::onboarding::Guide::default());
+                m.settings_query.clear();
+                let open = self.update_panels(Message::OpenSettings);
+                return Task::batch([open, self.guide_shows(crate::onboarding::Step::Welcome)]);
+            }
+            Message::GuideStep(step) => {
+                let Some(guide) = &mut m.guide else {
+                    return Task::none();
+                };
+                guide.step = step;
+                return self.guide_shows(step);
+            }
+            Message::FinishGuide => return self.update_panels(Message::CloseSettings),
             Message::SettingsPage(page) => {
                 m.settings_query.clear();
                 m.settings_page = page;
@@ -159,6 +173,17 @@ impl App {
                 return iced::widget::operation::focus(crate::ui::settings::SETTINGS_SEARCH);
             }
             Message::CloseSettings => {
+                // Closed or finished, the guide does not open by itself again.
+                if m.guide.take().is_some() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.relay_pane.tab = crate::relay_pane::Tab::Kumo;
+                    }
+                    if !self.settings.guide_seen {
+                        self.settings.guide_seen = true;
+                        self.settings.save(&backend.data_dir);
+                    }
+                }
                 m.settings_grab = None;
                 m.settings_query.clear();
                 m.settings_dialog.go_mut(false, Instant::now());
@@ -429,4 +454,29 @@ fn owner(m: &super::Main) -> kumo_core::ws::Availability {
         me.map_or("", |p| p.availability.as_str()),
         me.is_some_and(|p| p.idle),
     )
+}
+
+impl App {
+    /// The guide moved to `step`: its top shows, and the Relay is read while a step shows its
+    /// settings (as Settings reads it on Phones and agents).
+    fn guide_shows(&mut self, step: crate::onboarding::Step) -> Task<Message> {
+        let top = iced::widget::operation::scroll_to(
+            crate::ui::settings::SETTINGS_SCROLL,
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::relay_pane::{Msg, Tab};
+            let tab = if step.uses_relay() {
+                Tab::Relay
+            } else {
+                Tab::Kumo
+            };
+            if self.relay_pane.tab != tab {
+                return Task::batch([top, self.on_relay_pane(Msg::Tab(tab))]);
+            }
+        }
+        let _ = step;
+        top
+    }
 }

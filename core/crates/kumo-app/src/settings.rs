@@ -152,6 +152,15 @@ pub struct Settings {
     /// Where the settings dialog was moved and how big it was made; none: the default size in
     /// the middle of the window.
     pub settings_frame: Option<crate::settings_page::Frame>,
+    /// The setup guide (`onboarding`) was finished or closed. False for a new install, so it
+    /// opens with the first space; files saved before the guide existed read true: people
+    /// already using Kumo never see it unasked.
+    #[serde(default = "yes")]
+    pub guide_seen: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -192,6 +201,7 @@ impl Default for Settings {
             saved_statuses_collapsed: false,
             join_calls: true,
             calls_on_by_default: true,
+            guide_seen: false,
             watch_broadcasts: true,
             stop_share_with_view: true,
             sharpen_screens: true,
@@ -474,6 +484,11 @@ mod tests {
         assert_eq!(loaded.away_when_idle_minutes, 10);
         assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);
         assert!(loaded.recent_reactions.is_empty());
+        assert!(
+            loaded.guide_seen,
+            "a file from before the setup guide: its user never sees it unasked"
+        );
+        assert!(!Settings::default().guide_seen, "a new install sees it");
         let _ = fs::remove_dir_all(dir);
     }
 

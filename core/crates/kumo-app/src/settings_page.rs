@@ -263,7 +263,10 @@ impl Page {
                  chat messages sent by ai note another computer remote tailscale watch rules \
                  advanced"
             }
-            Page::Account => "signed in sign out email space switch version data",
+            Page::Account => {
+                "signed in sign out email space switch version data setup guide welcome \
+                 onboarding"
+            }
         }
     }
 
