@@ -3,6 +3,7 @@
 //! Settings and Privacy, and letting people in. The wire formats live in `kumo_core::{profile,
 //! calendar, admin}`; this is the app's state and behaviour around them.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,6 +49,8 @@ pub enum Msg {
     PhotoSaved(Result<String, String>),
     CalendarTick,
     CalendarLoaded(Result<Option<Vec<Value>>, String>),
+    /// The space they were asked for, and the answer.
+    TimeZonesLoaded(String, Result<HashMap<String, jiff::tz::TimeZone>, String>),
     SpaceName(String),
     SpaceAbout(String),
     SpacePrivacy(Privacy),
@@ -312,7 +315,18 @@ pub struct Account {
     pub photo: Option<Handle>,
     pub admin: AdminDraft,
     pub calendar: CalendarState,
+    pub time_zones: TimeZones,
 }
+
+/// Members' time zones by Firebase uid, for the local time on their cards.
+#[derive(Default)]
+pub struct TimeZones {
+    pub by_uid: HashMap<String, jiff::tz::TimeZone>,
+    fetched: Option<Instant>,
+}
+
+/// How often members' time zones are fetched again (they change when someone travels).
+const TIME_ZONES_REFRESH: Duration = Duration::from_secs(30 * 60);
 
 impl Account {
     /// Fills the forms from the office when Settings opens (keeping unsaved edits).
@@ -436,6 +450,19 @@ impl App {
                 self.toast("Could not upload the photo", e);
             }
             Msg::CalendarTick => {
+                let z = &mut a.time_zones;
+                // Not for guests: `userRoles` is assumed (unverified) to refuse them.
+                let zones = if m.space.guest.is_none()
+                    && z.fetched.is_none_or(|t| t.elapsed() >= TIME_ZONES_REFRESH)
+                {
+                    z.fetched = Some(Instant::now());
+                    let space = m.space.name.clone();
+                    Task::perform(backend.member_time_zones(space.clone()), move |r| {
+                        Msg::TimeZonesLoaded(space.clone(), r).into()
+                    })
+                } else {
+                    Task::none()
+                };
                 let c = &mut a.calendar;
                 let stale = c
                     .fetched
@@ -443,12 +470,20 @@ impl App {
                 if stale && !c.loading {
                     c.loading = true;
                     c.fetched = Some(Instant::now());
-                    return Task::perform(backend.calendar_today(), |r| {
-                        Msg::CalendarLoaded(r).into()
-                    });
+                    let calendar =
+                        Task::perform(backend.calendar_today(), |r| Msg::CalendarLoaded(r).into());
+                    return Task::batch([zones, calendar]);
                 }
                 self.calendar_step();
+                return zones;
             }
+            // An answer for the space left behind is dropped.
+            Msg::TimeZonesLoaded(space, _) if space != m.space.name => {}
+            Msg::TimeZonesLoaded(_, result) => match result {
+                Ok(zones) => a.time_zones.by_uid = zones,
+                // Kept; the next refresh tries again.
+                Err(e) => eprintln!("time zones: {e}"),
+            },
             Msg::CalendarLoaded(result) => {
                 let c = &mut a.calendar;
                 c.loading = false;

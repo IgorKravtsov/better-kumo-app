@@ -6,6 +6,8 @@
 //! - **Phone number, job title, about you**: `PUT /v1/users/me/profile/{space}` with all three;
 //!   the Office shares profiles as `userProfiles` (`{firebaseUid: profile}`) and
 //!   `updateUserProfile` (`{firebaseUid, ...profile}`).
+//! - **Time zones** (read only): `userRoles` items carry `spaceMetadata.timeZone`, the
+//!   `timeZone` each member's client last connected with.
 //! - **Photo**: a 320 × 320 JPEG cropped square, uploaded with the Firebase Storage SDK to
 //!   `avatars/{uid}/default.jpg` in `kumospace.appspot.com`; its download URL becomes the
 //!   Firebase account's `photoURL` (`accounts:update`). Kumo then sends `updateUser
@@ -154,9 +156,38 @@ pub async fn upload_avatar(
     download_url(STORAGE_BUCKET, &serde_json::from_str(&text)?)
 }
 
+/// Members' time zones by uid, from `userRoles`' `spaceMetadata.timeZone` (sometimes still
+/// URL-encoded); unknown names are dropped.
+pub fn member_time_zones(roles: &[Value]) -> std::collections::HashMap<String, jiff::tz::TimeZone> {
+    roles
+        .iter()
+        .filter_map(|r| {
+            let uid = r["userId"].as_str()?;
+            let raw = r["spaceMetadata"]["timeZone"].as_str()?;
+            let name = crate::chat::markdown::percent_decode(raw);
+            Some((uid.to_string(), jiff::tz::TimeZone::get(name.trim()).ok()?))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_member_time_zones() {
+        let roles = [
+            json!({"userId": "a", "spaceMetadata": {"timeZone": "America%2FNew_York"}}),
+            json!({"userId": "b", "spaceMetadata": {"timeZone": "Asia/Calcutta"}}),
+            json!({"userId": "c", "spaceMetadata": {"timeZone": "Mars/Base"}}),
+            json!({"userId": "d", "spaceMetadata": {}}),
+            json!({"userId": "e"}),
+        ];
+        let zones = member_time_zones(&roles);
+        assert_eq!(zones.len(), 2);
+        assert_eq!(zones["a"].iana_name(), Some("America/New_York"));
+        assert_eq!(zones["b"].iana_name(), Some("Asia/Calcutta"));
+    }
 
     #[test]
     fn profile_body_has_every_field() {

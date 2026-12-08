@@ -558,6 +558,29 @@ impl Backend {
         })
     }
 
+    /// `userRoles`' `spaceMetadata.timeZone`, by uid. Paged apart from the chat directory, which
+    /// keeps its own store and refreshes on every channel sync.
+    pub fn member_time_zones(
+        &self,
+        space: String,
+    ) -> impl Future<Output = Result<std::collections::HashMap<String, jiff::tz::TimeZone>, String>>
+    + MaybeSend
+    + 'static
+    + use<> {
+        let api = self.api.clone();
+        let demo = self
+            .is_demo()
+            .then(|| self.space_snapshot_quiet())
+            .flatten();
+        self.run(async move {
+            if let Some(state) = demo {
+                return Ok(crate::demo::time_zones(&state));
+            }
+            let roles = api.user_roles(&space).await.map_err(|e| e.to_string())?;
+            Ok(kumo_core::profile::member_time_zones(&roles))
+        })
+    }
+
     pub fn invite(
         &self,
         space: String,
