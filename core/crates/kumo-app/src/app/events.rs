@@ -312,9 +312,8 @@ impl App {
                 }
                 match data["notificationType"].as_str() {
                     Some("nudge") if self.settings.notify_nudges => {
-                        // Unlike `notify`, the card is made in the background too: it waits there.
                         self.nudge_card(&data, &who);
-                        crate::notify::show(&format!("{who} nudged you"), "");
+                        self.system_notification(&format!("{who} nudged you"), "");
                     }
                     Some("doorKnock") => {
                         if let Screen::Main(m) = &mut self.screen {
@@ -375,50 +374,48 @@ impl App {
                     SessionChat::Nearby => format!("{sender} nearby"),
                     SessionChat::Private => format!("{sender} (private)"),
                 };
-                if self.main_focused() || self.backend.is_demo() {
-                    let (avatar_url, space, floor) = match &self.screen {
-                        Screen::Main(m) => (
-                            m.office
-                                .person(&sender_id)
-                                .map(|p| p.avatar_url.clone())
-                                .unwrap_or_default(),
-                            m.space.name.clone(),
-                            m.office.map.current_floor_id().map(str::to_owned),
-                        ),
-                        _ => Default::default(),
-                    };
-                    let place = match chat {
-                        SessionChat::Public => "Public Chat",
-                        SessionChat::Nearby => "Nearby",
-                        SessionChat::Private => "Private",
-                    };
-                    // Office avatars are loaded already.
-                    let note = crate::cards::Note {
-                        target: crate::cards::Target::Floor {
-                            chat,
-                            space,
-                            floor,
-                            sender: sender_id.clone(),
-                        },
-                        sender_id,
-                        sender_name: sender,
-                        avatar_url,
-                        place: Some(place.into()),
-                        preview: crate::cards::preview(&text, None, |_| None),
-                    };
-                    self.cards.push(note, Instant::now());
-                } else {
-                    crate::notify::show(&title, &text);
+                if self.posts_to_system() {
+                    // One per Floor chat: a busy Public Chat would fill Notification Center.
+                    crate::notify::show_replacing(&title, &text, &format!("kumo-floor-{chat:?}"));
                 }
+                let (avatar_url, space, floor) = match &self.screen {
+                    Screen::Main(m) => (
+                        m.office
+                            .person(&sender_id)
+                            .map(|p| p.avatar_url.clone())
+                            .unwrap_or_default(),
+                        m.space.name.clone(),
+                        m.office.map.current_floor_id().map(str::to_owned),
+                    ),
+                    _ => Default::default(),
+                };
+                let place = match chat {
+                    SessionChat::Public => "Public Chat",
+                    SessionChat::Nearby => "Nearby",
+                    SessionChat::Private => "Private",
+                };
+                // Office avatars are loaded already.
+                let note = crate::cards::Note {
+                    target: crate::cards::Target::Floor {
+                        chat,
+                        space,
+                        floor,
+                        sender: sender_id.clone(),
+                    },
+                    sender_id,
+                    sender_name: sender,
+                    avatar_url,
+                    place: Some(place.into()),
+                    preview: crate::cards::preview(&text, None, |_| None),
+                };
+                self.cards.push(note, Instant::now());
             }
             SpaceUpdate::FloorEntry { message } => {
                 // As in the official app: no chime on a busy Floor.
                 let few = matches!(&self.screen, Screen::Main(m) if m.office.map.avatars_here().count() < 30);
                 self.chime(Sound::Enter, self.settings.sound_enter && few);
                 if self.settings.notify_floor_entries {
-                    if !self.main_focused() && !self.backend.is_demo() {
-                        crate::notify::show(&message, "");
-                    }
+                    self.system_notification(&message, "");
                     // A presentation over the window, a Floor still loading or Settings hides the dock.
                     let dock_shown = matches!(&self.screen, Screen::Main(m)
                         if m.floor_ready
@@ -526,6 +523,7 @@ impl App {
                                 },
                                 now,
                             );
+                            crate::notify::withdraw_conversation(&c.url);
                         }
                     }
                     m.channels = channels;

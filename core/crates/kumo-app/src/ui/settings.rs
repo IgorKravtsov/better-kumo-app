@@ -1629,9 +1629,15 @@ pub(crate) fn notifications_section(app: &App) -> Element<'_, Message> {
     let s = &app.settings;
     section(
         "Notifications",
-        "System notifications while Kumo is in the background, toasts while you use it.",
+        "Cards in Kumo that wait for you, even when they come in while it is in the background.",
         vec![
             notice_time_row(s.notice_seconds),
+            switch(
+                "System notifications",
+                "Also in the system\u{2019}s notifications while Kumo is in the background",
+                s.system_notifications,
+                SettingKey::SystemNotifications,
+            ),
             switch(
                 "Direct messages",
                 "DMs and group DMs",

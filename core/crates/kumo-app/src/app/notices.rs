@@ -79,16 +79,31 @@ impl App {
         }
     }
 
+    /// Alerts go to the system only while Kumo is not in front.
+    pub(crate) fn posts_to_system(&self) -> bool {
+        posts_to_system(
+            self.main_focused(),
+            self.backend.is_demo(),
+            self.settings.system_notifications,
+        )
+    }
+
+    pub(crate) fn system_notification(&self, title: &str, body: &str) {
+        if self.posts_to_system() {
+            crate::notify::show(title, body);
+        }
+    }
+
+    /// `toast`: a notice in Kumo too, which waits there while Kumo is in the background.
     pub(crate) fn notify(&mut self, title: String, body: String, toast: bool) {
-        if !self.main_focused() {
-            crate::notify::show(&title, &body);
-        } else if toast {
+        self.system_notification(&title, &body);
+        if toast {
             self.notice(title, body);
         }
     }
 
-    /// Someone wrote to you: a card at the top right while Kumo is in front, a system
-    /// notification (a click opens the conversation) while it is not.
+    /// Someone wrote to you: a card that waits at the top right, plus a system notification
+    /// (a click opens the conversation).
     pub(super) fn message_card(&mut self, msg: &kumo_core::chat::IncomingMessage) -> Task<Message> {
         use kumo_core::chat::ChannelCategory;
         let Screen::Main(m) = &self.screen else {
@@ -114,14 +129,13 @@ impl App {
         let file = row.as_ref().filter(|r| r.kind == "FILE");
         let preview = crate::cards::preview(text, file, name_of);
         let direct = msg.category == ChannelCategory::Direct;
-        if !self.main_focused() && !self.backend.is_demo() {
+        if self.posts_to_system() {
             let title = if direct {
                 msg.sender_name.clone()
             } else {
                 format!("{} in {}", msg.sender_name, msg.channel_title)
             };
             crate::notify::show_conversation(&title, &preview, &msg.channel_url);
-            return Task::none();
         }
         let avatar_url = [
             row.as_ref().map(|r| r.sender_avatar.clone()),
@@ -375,5 +389,23 @@ impl App {
         let t = self.toasts.iter_mut().find(|t| t.id == id)?;
         t.anim.go_mut(false, now);
         t.action.take()
+    }
+}
+
+/// The demo's people are made up: nothing of theirs reaches the system.
+fn posts_to_system(main_focused: bool, demo: bool, allowed: bool) -> bool {
+    !main_focused && !demo && allowed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::posts_to_system;
+
+    #[test]
+    fn only_the_background_of_a_real_space_posts_to_the_system_when_allowed() {
+        assert!(posts_to_system(false, false, true));
+        assert!(!posts_to_system(true, false, true), "Kumo in front");
+        assert!(!posts_to_system(false, true, true), "the demo");
+        assert!(!posts_to_system(false, false, false), "turned off");
     }
 }

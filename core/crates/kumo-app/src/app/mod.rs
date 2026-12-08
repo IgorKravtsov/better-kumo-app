@@ -631,7 +631,8 @@ impl App {
             | Message::CancelTheme
             | Message::SystemTheme(..)
             | Message::ToggleSetting(..)
-            | Message::NoticeSeconds(..)) => self.on_settings_msg(msg),
+            | Message::NoticeSeconds(..)
+            | Message::NotificationsDenied(..)) => self.on_settings_msg(msg),
             msg @ (Message::ToggleMic
             | Message::MicAllowed(..)
             | Message::MicOff

@@ -49,6 +49,8 @@ pub struct Settings {
     pub notify_mentions: bool,
     pub notify_nudges: bool,
     pub notify_floor_entries: bool,
+    /// Alerts also go to the system's notifications while Kumo is in the background.
+    pub system_notifications: bool,
     /// Seconds a message card or toast stays on screen when left alone; 0 (the default): until
     /// you close it.
     pub notice_seconds: u32,
@@ -241,6 +243,7 @@ impl Default for Settings {
             notify_mentions: true,
             notify_nudges: true,
             notify_floor_entries: false,
+            system_notifications: true,
             notice_seconds: 0,
             sounds: true,
             sound_direct: true,
@@ -694,6 +697,10 @@ mod tests {
         assert!(loaded.monochrome_tray_icon);
         assert_eq!(loaded.away_when_idle_minutes, 10);
         assert_eq!(loaded.notice_seconds, 0, "notices stay until closed");
+        assert!(
+            loaded.system_notifications,
+            "system notifications on, as before the switch"
+        );
         assert_eq!(loaded.notice_ttl(), None);
         assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);
         assert!(loaded.recent_reactions.is_empty());

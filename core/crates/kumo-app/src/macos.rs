@@ -94,6 +94,7 @@ fn install(selector: Sel, class: u32, id: u32) {
 /// Before the event loop starts.
 pub fn before_launch() {
     install(sel!(getUrl:withReply:), GET_URL, GET_URL);
+    crate::notify::before_launch();
 }
 
 /// Once the app runs (AppKit has installed its own handlers by then); later calls do nothing.

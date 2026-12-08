@@ -46,6 +46,7 @@ impl App {
             },
             Instant::now(),
         );
+        crate::notify::withdraw_conversation(&url);
         m.row_menu = None;
         if let Some(p) = m
             .popouts
