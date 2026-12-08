@@ -147,6 +147,8 @@ pub struct Settings {
     /// The newest reactions first (see `kumo_core::chat::emoji::remember`): the reaction
     /// picker's "Recently used".
     pub recent_reactions: Vec<String>,
+    /// The reactions a message's hover actions offer with one click (Settings → Chat).
+    pub quick_reactions: Vec<String>,
     /// The sidebar's groups you closed.
     pub sidebar_collapsed: SidebarCollapsed,
     /// The resolution your screen is shared at.
@@ -173,10 +175,38 @@ fn yes() -> bool {
     true
 }
 
+/// The quick reactions until others are chosen.
+pub const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
+
 /// The choices for [`Settings::notice_seconds`].
 pub const NOTICE_SECONDS: [u32; 5] = [0, 5, 10, 30, 60];
 
 impl Settings {
+    /// Puts `emoji` in `slot`; one already in another slot trades places with it, so none
+    /// shows twice.
+    pub fn set_quick_reaction(&mut self, slot: usize, emoji: String) {
+        let mut quick = self.quick_reactions();
+        if slot >= quick.len() {
+            return;
+        }
+        match quick.iter().position(|q| *q == emoji) {
+            Some(other) => quick.swap(slot, other),
+            None => quick[slot] = emoji,
+        }
+        self.quick_reactions = quick.to_vec();
+    }
+
+    /// The [`QUICK_REACTIONS`]' slots, each the chosen emoji or else the default one.
+    pub fn quick_reactions(&self) -> [String; QUICK_REACTIONS.len()] {
+        std::array::from_fn(|i| {
+            self.quick_reactions
+                .get(i)
+                .filter(|e| !e.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| QUICK_REACTIONS[i].to_string())
+        })
+    }
+
     /// How long a notice stays when left alone; `None`: until it is closed.
     pub fn notice_ttl(&self) -> Option<Duration> {
         (self.notice_seconds > 0).then(|| Duration::from_secs(self.notice_seconds.into()))
@@ -236,6 +266,7 @@ impl Default for Settings {
             chat_width: crate::chat_state::DEFAULT_WIDTH,
             thread_width: crate::chat_state::DEFAULT_WIDTH,
             recent_reactions: Vec::new(),
+            quick_reactions: QUICK_REACTIONS.map(String::from).to_vec(),
             sidebar_collapsed: SidebarCollapsed::default(),
             sidebar_sort: SidebarSort::default(),
             sidebar_width: crate::theme::SIDEBAR_WIDTH,
@@ -491,6 +522,43 @@ mod tests {
     }
 
     #[test]
+    fn quick_reactions_fill_missing_slots_with_defaults() {
+        let s = Settings {
+            quick_reactions: vec!["🦀".into(), " ".into()],
+            ..Settings::default()
+        };
+        assert_eq!(
+            s.quick_reactions(),
+            ["🦀", "❤️", "😂", "🎉"].map(String::from)
+        );
+        let s = Settings {
+            quick_reactions: ["a", "b", "c", "d", "e"].map(String::from).to_vec(),
+            ..Settings::default()
+        };
+        assert_eq!(s.quick_reactions(), ["a", "b", "c", "d"].map(String::from));
+    }
+
+    #[test]
+    fn a_quick_reaction_already_shown_trades_places() {
+        let mut s = Settings::default();
+        s.set_quick_reaction(0, "🦀".into());
+        assert_eq!(
+            s.quick_reactions(),
+            ["🦀", "❤️", "😂", "🎉"].map(String::from)
+        );
+        s.set_quick_reaction(3, "🦀".into());
+        assert_eq!(
+            s.quick_reactions(),
+            ["🎉", "❤️", "😂", "🦀"].map(String::from)
+        );
+        s.set_quick_reaction(9, "🔥".into());
+        assert_eq!(
+            s.quick_reactions(),
+            ["🎉", "❤️", "😂", "🦀"].map(String::from)
+        );
+    }
+
+    #[test]
     fn round_trips_and_tolerates_missing_fields() {
         let dir = std::env::temp_dir().join(format!("kumo-settings-{}", std::process::id()));
         let s = Settings {
@@ -536,6 +604,7 @@ mod tests {
         assert_eq!(loaded.notice_ttl(), None);
         assert_eq!(loaded.chat_width, crate::chat_state::DEFAULT_WIDTH);
         assert!(loaded.recent_reactions.is_empty());
+        assert_eq!(loaded.quick_reactions(), QUICK_REACTIONS.map(String::from));
         assert!(
             loaded.guide_seen,
             "a file from before the setup guide: its user never sees it unasked"

@@ -46,7 +46,6 @@ const PHOTO_BOX: (u32, u32) = (480, 360);
 pub const GIF_PREVIEW: Shape = Shape::Animated { w: 200, h: 200 };
 /// Bounds the viewer's copy, and with it memory and the GPU texture.
 pub const PHOTO_FULL: Shape = Shape::Animated { w: 3840, h: 2400 };
-const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 /// Messages from the same person within this many ms share one header.
 const GROUP_MS: i64 = 5 * 60 * 1000;
 const BODY: f32 = 14.0;
@@ -898,23 +897,48 @@ fn inline_thread<'a>(
     .into()
 }
 
-/// Reacting with any emoji: a search and the emoji groups, "Recently used" first.
+/// [`any_emoji_picker`] reacting to one message.
 fn reaction_picker<'a>(app: &'a App, p: &'a ReactionPicker) -> Element<'a, Message> {
-    let recent = &app.settings.recent_reactions;
-    let list = p.emojis(recent, &EMOJI_GROUPS);
+    let id = p.message_id;
+    any_emoji_picker(
+        &app.settings.recent_reactions,
+        &p.query,
+        p.group,
+        "Search emoji to react",
+        None,
+        move |e| Message::React(id, e),
+        Message::ReactionQuery,
+        Message::ReactionGroup,
+        Message::ToggleReactionPicker(id),
+    )
+}
+
+/// Picking an emoji: a search and the emoji groups, "Recently used" first.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn any_emoji_picker<'a>(
+    recent: &'a [String],
+    query: &'a str,
+    group: usize,
+    placeholder: &'a str,
+    search_id: Option<iced::widget::Id>,
+    on_pick: impl Fn(String) -> Message + 'a,
+    on_query: fn(String) -> Message,
+    on_group: fn(usize) -> Message,
+    close: Message,
+) -> Element<'a, Message> {
+    let list = crate::chat_state::shown_emojis(query, group, recent, &EMOJI_GROUPS);
     let tabs = ReactionPicker::tabs(recent, &EMOJI_GROUPS);
     let tabs = row(tabs.into_iter().enumerate().map(|(i, (name, glyph))| {
         tip(
             button(text(glyph).size(15).font(theme::EMOJI))
                 .padding([3, 6])
-                .style(theme::row(i == p.group && p.query.is_empty()))
-                .on_press(Message::ReactionGroup(i)),
+                .style(theme::row(i == group && query.is_empty()))
+                .on_press(on_group(i)),
             name,
             Position::Top,
         )
     }))
     .spacing(2);
-    let id = p.message_id;
     let grid = column(list.chunks(EMOJI_COLUMNS).map(|chunk| {
         row(chunk.iter().map(|e| {
             button(
@@ -924,7 +948,7 @@ fn reaction_picker<'a>(app: &'a App, p: &'a ReactionPicker) -> Element<'a, Messa
             )
             .padding(0)
             .style(theme::ghost)
-            .on_press(Message::React(id, e.clone()))
+            .on_press(on_pick(e.clone()))
             .into()
         }))
         .spacing(2)
@@ -948,13 +972,15 @@ fn reaction_picker<'a>(app: &'a App, p: &'a ReactionPicker) -> Element<'a, Messa
     container(
         column![
             row![
-                text_input("Search emoji to react", &p.query)
-                    .on_input(Message::ReactionQuery)
+                search_id
+                    .into_iter()
+                    .fold(text_input(placeholder, query), |input, id| input.id(id))
+                    .on_input(on_query)
                     .size(theme::TEXT)
                     .padding([6, 10])
                     .style(theme::input)
                     .width(Length::Fixed(260.0)),
-                icon_button(Icon::X, Some(Message::ToggleReactionPicker(id)), "Close"),
+                icon_button(Icon::X, Some(close), "Close"),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -1487,6 +1513,7 @@ fn message<'a>(
     }
     // Idle, not None: the rows under its gaps (the one above, too) must not see the pointer.
     let toolbar = mouse_area(toolbar(
+        app.settings.quick_reactions(),
         msg,
         mine,
         in_channel,
@@ -1516,21 +1543,22 @@ fn message<'a>(
 /// How far the hover toolbar rises above its row.
 const TOOLBAR_LIFT: f32 = 14.0;
 
-/// A message's hover actions: the quick reactions, any emoji, the thread, copying its text, edit
-/// and delete.
+/// A message's hover actions: the quick reactions (Settings → Chat), any emoji, the thread,
+/// copying its text, edit and delete.
 fn toolbar<'a>(
+    quick: [String; crate::settings::QUICK_REACTIONS.len()],
     msg: &MessageRow,
     mine: bool,
     in_channel: bool,
     picking: bool,
     side_panel: bool,
 ) -> Element<'a, Message> {
-    let mut tools = row(QUICK_REACTIONS.iter().map(|e| {
+    let mut tools = row(quick.into_iter().map(|e| {
         tip(
-            button(text(*e).size(14).font(theme::EMOJI))
+            button(text(e.clone()).size(14).font(theme::EMOJI))
                 .padding([3, 6])
                 .style(theme::ghost)
-                .on_press(Message::React(msg.id, (*e).to_string())),
+                .on_press(Message::React(msg.id, e)),
             "React",
             Position::Top,
         )

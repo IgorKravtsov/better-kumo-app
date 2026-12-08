@@ -284,23 +284,46 @@ impl ReactionPicker {
         );
         tabs
     }
+}
 
-    /// The emoji on show: the search's, else the chosen tab's.
-    pub fn emojis(&self, recent: &[String], groups: &[emoji::EmojiGroup]) -> Vec<String> {
-        if !self.query.trim().is_empty() {
-            return emoji::search(&self.query, SEARCH_LIMIT)
-                .into_iter()
-                .map(str::to_string)
-                .collect();
+/// The emoji a picker shows: the search's, else tab `tab`'s (see [`ReactionPicker::tabs`]).
+pub fn shown_emojis(
+    query: &str,
+    tab: usize,
+    recent: &[String],
+    groups: &[emoji::EmojiGroup],
+) -> Vec<String> {
+    if !query.trim().is_empty() {
+        return emoji::search(query, SEARCH_LIMIT)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    }
+    if !recent.is_empty() {
+        if tab == 0 {
+            return recent.to_vec();
         }
-        let tab = self.group;
-        if !recent.is_empty() {
-            if tab == 0 {
-                return recent.to_vec();
-            }
-            return group_emojis(groups, tab - 1);
-        }
-        group_emojis(groups, tab)
+        return group_emojis(groups, tab - 1);
+    }
+    group_emojis(groups, tab)
+}
+
+/// Settings → Chat: the quick reaction being chosen, and its picker's search and tab.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QuickReactionEdit {
+    pub slot: usize,
+    pub query: String,
+    pub group: usize,
+}
+
+impl QuickReactionEdit {
+    /// Opens the picker for `slot` with a fresh search, or closes it when it is open for it.
+    pub fn toggle(edit: &mut Option<Self>, slot: Option<usize>) {
+        let same = slot.is_some() && edit.as_ref().map(|e| e.slot) == slot;
+        *edit = slot.filter(|_| !same).map(|slot| Self {
+            slot,
+            ..Self::default()
+        });
     }
 }
 
@@ -511,18 +534,44 @@ mod tests {
             message_id: 1,
             ..Default::default()
         };
-        assert_eq!(p.emojis(&[], &groups)[0], groups[0].emojis[0]);
+        assert_eq!(
+            shown_emojis(&p.query, p.group, &[], &groups)[0],
+            groups[0].emojis[0]
+        );
         let recent = vec!["🦀".to_string(), "👍".to_string()];
-        assert_eq!(p.emojis(&recent, &groups), recent);
+        assert_eq!(shown_emojis(&p.query, p.group, &recent, &groups), recent);
         assert_eq!(
             ReactionPicker::tabs(&recent, &groups).len(),
             groups.len() + 1
         );
         p.group = 1;
-        assert_eq!(p.emojis(&recent, &groups)[0], groups[0].emojis[0]);
+        assert_eq!(
+            shown_emojis(&p.query, p.group, &recent, &groups)[0],
+            groups[0].emojis[0]
+        );
         p.query = "thumbs up".into();
-        assert!(p.emojis(&recent, &groups).contains(&"👍".to_string()));
+        assert!(shown_emojis(&p.query, p.group, &recent, &groups).contains(&"👍".to_string()));
         p.query = "zzzznothing".into();
-        assert!(p.emojis(&recent, &groups).is_empty());
+        assert!(shown_emojis(&p.query, p.group, &recent, &groups).is_empty());
+    }
+
+    #[test]
+    fn quick_reaction_edit_toggles_per_slot_with_a_fresh_search() {
+        let mut edit = None;
+        QuickReactionEdit::toggle(&mut edit, Some(1));
+        assert_eq!(edit.as_ref().map(|e| e.slot), Some(1));
+        edit.as_mut().unwrap().query = "cat".into();
+        QuickReactionEdit::toggle(&mut edit, Some(2));
+        assert_eq!(
+            edit,
+            Some(QuickReactionEdit {
+                slot: 2,
+                ..Default::default()
+            })
+        );
+        QuickReactionEdit::toggle(&mut edit, Some(2));
+        assert_eq!(edit, None);
+        QuickReactionEdit::toggle(&mut edit, None);
+        assert_eq!(edit, None);
     }
 }

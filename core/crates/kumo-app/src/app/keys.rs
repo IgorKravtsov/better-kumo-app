@@ -135,6 +135,7 @@ pub enum Escape {
     Password,
     Shortcuts,
     Crop,
+    QuickReaction,
     ThemeEditor,
     Settings,
     PresentScreen,
@@ -150,6 +151,7 @@ impl Escape {
     pub(super) fn of(
         m: &super::state::Main,
         font_picker: bool,
+        quick_reaction: bool,
         theme_editor: bool,
     ) -> Option<Self> {
         use crate::present::ViewMode;
@@ -167,7 +169,9 @@ impl Escape {
             if font_picker {
                 return None;
             }
-            if theme_editor {
+            if quick_reaction {
+                Self::QuickReaction
+            } else if theme_editor {
                 Self::ThemeEditor
             } else {
                 Self::Settings
@@ -198,6 +202,7 @@ impl Escape {
                 | Self::Password
                 | Self::Shortcuts
                 | Self::Crop
+                | Self::QuickReaction
                 | Self::ThemeEditor
                 | Self::Settings
         )
@@ -207,6 +212,7 @@ impl Escape {
         use crate::present::{Msg, ViewMode};
         Some(match self {
             Self::Crop => Message::Account(crate::account::Msg::CropCancel),
+            Self::QuickReaction => Message::EditQuickReaction(None),
             Self::ThemeEditor => Message::CancelTheme,
             Self::Settings => Message::CloseSettings,
             Self::Photo => Message::ClosePhoto,
@@ -257,7 +263,12 @@ impl App {
         let editing_theme = self.theme_editor.is_some()
             && m.settings_page == crate::settings_page::Page::Appearance
             && m.settings_query.is_empty();
-        Escape::of(m, self.font_picker.is_some(), editing_theme)
+        Escape::of(
+            m,
+            self.font_picker.is_some(),
+            self.quick_reaction_edit.is_some(),
+            editing_theme,
+        )
     }
 
     /// A widget's own Escape binding, applied before the same press's [`Escape`]. Under a
@@ -460,7 +471,7 @@ mod tests {
     fn escape_closes_the_topmost_first() {
         use super::super::state::PasswordPrompt;
         let mut m = main();
-        let of = |m: &_| Escape::of(m, false, false);
+        let of = |m: &_| Escape::of(m, false, false, false);
         assert_eq!(of(&m), Some(Escape::Rest));
         m.status_note = Some(crate::status_note::StatusNote {
             availability: Availability::Away,
@@ -477,9 +488,16 @@ mod tests {
         assert_eq!(of(&m), Some(Escape::SavedEdit));
         m.settings_dialog.go_mut(true, Instant::now());
         assert_eq!(of(&m), Some(Escape::Settings));
-        assert_eq!(Escape::of(&m, false, true), Some(Escape::ThemeEditor));
+        assert_eq!(
+            Escape::of(&m, false, false, true),
+            Some(Escape::ThemeEditor)
+        );
+        assert_eq!(
+            Escape::of(&m, false, true, false),
+            Some(Escape::QuickReaction)
+        );
         // The font list's popup closes itself; Settings waits for the next press.
-        assert_eq!(Escape::of(&m, true, false), None);
+        assert_eq!(Escape::of(&m, true, false, false), None);
         m.account.crop = Some(crate::account::Crop::new(std::sync::Arc::new(
             image::RgbaImage::new(4, 4),
         )));
@@ -508,6 +526,7 @@ mod tests {
             Password,
             Shortcuts,
             Crop,
+            QuickReaction,
             ThemeEditor,
             Settings,
         ] {
