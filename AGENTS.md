@@ -15,6 +15,15 @@ the version in `core/Cargo.toml`, `core/Cargo.lock`, `apps/ios/project.yml` and 
 open the pull request as above. After the merge, Autosquash tags the merge commit `vX.Y.Z` and starts
 `.github/workflows/release.yml`, which builds and publishes; do not push the tag yourself.
 
+## What CI and the release build
+
+`scripts/changed-targets.py BASE` says which builds a change touches (`android=false`, …): a target's own paths,
+the directories of the crates it links with their workspace dependencies, the Cargo files, the workflows; a version
+bump alone touches nothing. CI skips the jobs a pull request (or a push to `main`) does not touch, and a skipped job
+passes its required check. A release puts the previous release's Android `.apk` and iPhone `.ipa` on the new one,
+under their own names, when nothing they are built from changed since that release; Google Play and the SideStore
+source then stay as they are. When a new app or job reads files the script does not list, add them to its `TARGETS`.
+
 ## Merging
 
 A ruleset on `main` requires the CI checks `core`, `windows`, `watcher`, `android` and `ios`. Merge a pull request

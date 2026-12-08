@@ -270,25 +270,51 @@ jobs:
   android:
     name: Better Kumo for Android
     runs-on: ubuntu-24.04
+    outputs:
+      reused: ${{ steps.reuse.outputs.reused }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Nothing the Android app is built from changed since the previous release (scripts/changed-targets.py; a version
+      # bump does not count): that release's file goes on this one as it is, under its own name and version.
+      - name: Reuse the previous release's build
+        id: reuse
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${GITHUB_SHA}^" 2>/dev/null)" || { echo "No earlier release: building"; exit 0; }
+          [ "$(scripts/changed-targets.py "$prev" android)" = "android=false" ] || { echo "The Android app changed since $prev: building"; exit 0; }
+          mkdir -p dist
+          gh release download "$prev" --repo "${{ github.repository }}" --pattern 'Better-Kumo-Android-*.apk' --dir dist \
+            && [ "$(ls dist/Better-Kumo-Android-*.apk | wc -l)" -eq 1 ] \
+            || { echo "$prev has no single Better-Kumo-Android-*.apk: building"; rm -f dist/Better-Kumo-Android-*.apk; exit 0; }
+          echo "The Android app did not change since $prev: reusing $(ls dist/Better-Kumo-Android-*.apk)"
+          echo "reused=$prev" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v6
+        if: steps.reuse.outputs.reused == ''
         with:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v4
+        if: steps.reuse.outputs.reused == ''
         with:
           packages: "platforms;android-37.0 build-tools;36.1.0 ndk;27.1.12297006"
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.reuse.outputs.reused == ''
         with:
           targets: aarch64-linux-android
       - uses: taiki-e/install-action@v2
+        if: steps.reuse.outputs.reused == ''
         with:
           tool: cargo-ndk
       - uses: Swatinem/rust-cache@v2
+        if: steps.reuse.outputs.reused == ''
         with:
           workspaces: core
       - name: Signing key
+        if: steps.reuse.outputs.reused == ''
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -301,9 +327,11 @@ jobs:
           chmod 600 "$conf"/*
       # Gradle gives up on the first network error while it downloads plugins and libraries; try that part again.
       - name: Download Gradle dependencies
+        if: steps.reuse.outputs.reused == ''
         working-directory: apps/android
         run: for i in 1 2 3; do ./gradlew -q :app:dependencies > /dev/null && exit 0; sleep $((i * 20)); done; exit 1
       - name: Build
+        if: steps.reuse.outputs.reused == ''
         run: |
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/27.1.12297006" KUMO_VERSION="${VERSION#v}"
           scripts/build-android-release.sh
@@ -318,6 +346,7 @@ jobs:
           path: dist/Better-Kumo-Android-*.apk
       # Google Play takes the bundle; it stays off the release page (the google-play job below uploads it).
       - uses: actions/upload-artifact@v7
+        if: steps.reuse.outputs.reused == ''
         with:
           name: android-play
           path: play/Better-Kumo-Android-*.aab
@@ -327,19 +356,41 @@ jobs:
     runs-on: macos-latest
     permissions:
       contents: read
+    outputs:
+      reused: ${{ steps.reuse.outputs.reused }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Nothing the iPhone app is built from changed since the previous release (scripts/changed-targets.py; a version
+      # bump does not count): that release's file goes on this one as it is, under its own name and version.
+      - name: Reuse the previous release's build
+        id: reuse
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${GITHUB_SHA}^" 2>/dev/null)" || { echo "No earlier release: building"; exit 0; }
+          [ "$(scripts/changed-targets.py "$prev" ios)" = "ios=false" ] || { echo "The iPhone app changed since $prev: building"; exit 0; }
+          mkdir -p dist
+          gh release download "$prev" --repo "${{ github.repository }}" --pattern 'Better-Kumo-iOS-*.ipa' --dir dist \
+            && [ "$(ls dist/Better-Kumo-iOS-*.ipa | wc -l)" -eq 1 ] \
+            || { echo "$prev has no single Better-Kumo-iOS-*.ipa: building"; rm -f dist/Better-Kumo-iOS-*.ipa; exit 0; }
+          echo "The iPhone app did not change since $prev: reusing $(ls dist/Better-Kumo-iOS-*.ipa)"
+          echo "reused=$prev" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.reuse.outputs.reused == ''
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
+        if: steps.reuse.outputs.reused == ''
         with:
           workspaces: core
       - run: brew install xcodegen
+        if: steps.reuse.outputs.reused == ''
       - name: Build
+        if: steps.reuse.outputs.reused == ''
         run: |
           # iOS needs a numeric version: a tag like v1.2.3-rc.1 builds the app as 1.2.3, the file keeps the full name.
           v="${VERSION#v}"
@@ -394,6 +445,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v${VERSION#v}"
+          # A phone app that did not change is the previous release's file, with that release's version in its name.
+          apk="$(cd install && ls Better-Kumo-Android-*.apk)"
+          ipa="$(cd install && ls Better-Kumo-iOS-*.ipa)"
+          [ "$apk" = "Better-Kumo-Android-${tag#v}.apk" ] || apk_note=" (unchanged in this release)"
+          [ "$ipa" = "Better-Kumo-iOS-${tag#v}.ipa" ] || ipa_note=" (unchanged in this release)"
           # One prerelease holds the service files of every version, so it never becomes "latest".
           # They go up first: the apps look for them as soon as the release below appears.
           gh release view release-files --repo "${{ github.repository }}" > /dev/null 2>&1 \
@@ -407,8 +463,8 @@ jobs:
           - **Windows** (10/11, x64): \`Better-Kumo-Windows-x64-${tag#v}-Setup.exe\`. Run it; no administrator rights needed, it updates an earlier install in place. SmartScreen may ask: More info → Run anyway. Portable alternative: \`Better-Kumo-Windows-x64-${tag#v}.zip\`, unzip to a folder that stays and run \`Better Kumo.exe\`.
           - **Linux** (x64, GTK desktop with a tray): \`sudo apt install better-kumo\` from the APT repository (see the install guide), or \`better-kumo_${tag#v}_amd64.deb\`, or \`Better-Kumo-Linux-x64-${tag#v}-webkit.tar.gz\` (needs \`libgtk-3-0\`, \`libayatana-appindicator3-1\`, \`libxdo3\`, \`libwebkit2gtk-4.1-0\`). A tarball install of a version without the Setup guide does not update itself to this one: install \`libwebkit2gtk-4.1-0\`, then this tarball by hand once.
           - **Homebrew** (macOS): \`brew tap igorkravtsov/tap && brew trust igorkravtsov/tap && brew install --cask better-kumo\`.
-          - **Android** (8.0+, arm64): \`Better-Kumo-Android-${tag#v}.apk\`. Open it on the phone and allow installing from this source.
-          - **iPhone** (iOS 17+): \`Better-Kumo-iOS-${tag#v}.ipa\` through SideStore with a free Apple ID; add the source https://igorkravtsov.github.io/better-kumo-app/sidestore/apps.json in SideStore → Sources to get updates there. Or build it yourself with \`scripts/build-ios-device.sh\` (see docs/install.md).
+          - **Android** (8.0+, arm64): \`${apk}\`${apk_note:-}. Open it on the phone and allow installing from this source.
+          - **iPhone** (iOS 17+): \`${ipa}\`${ipa_note:-} through SideStore with a free Apple ID; add the source https://igorkravtsov.github.io/better-kumo-app/sidestore/apps.json in SideStore → Sources to get updates there. Or build it yourself with \`scripts/build-ios-device.sh\` (see docs/install.md).
           - **Updating**: if your Better Kumo menu has **Update to … and restart**, use it; Better Kumo checks the update's signature before installing it.
           - **Meetings module**: optional, Better Kumo downloads it from Settings → Meetings.
 
@@ -486,7 +542,9 @@ jobs:
 
   sidestore:
     name: SideStore source
-    needs: release
+    needs: [release, ios]
+    # A reused iPhone build: the source already offers it, from the release it was built for.
+    if: needs.ios.outputs.reused == ''
     # apt pushes to gh-pages too; both retry, and a newer feed is never replaced by an older one.
     runs-on: ubuntu-24.04
     steps:
@@ -698,7 +756,9 @@ jobs:
 
   google-play:
     name: Google Play
-    needs: release
+    needs: [release, android]
+    # A reused Android build: Google Play already has it.
+    if: needs.android.outputs.reused == ''
     runs-on: ubuntu-24.04
     # Off until the repository has the secret GOOGLE_PLAY_SERVICE_ACCOUNT_JSON (docs/google-play.md).
     env:
