@@ -175,6 +175,8 @@ pub struct Toast {
     pub at: Instant,
     /// Slides and fades in; out again before it is removed.
     pub anim: Animation<bool>,
+    /// Run when the toast is clicked.
+    pub action: Option<super::Message>,
 }
 
 /// Collapsible groups of the sidebar's conversation list.
@@ -357,7 +359,7 @@ impl Main {
     pub(super) fn new(space: SpaceRef, zoom: f32) -> Self {
         Self {
             space,
-            chat_panel: anim::toggle(true, anim::PANEL),
+            chat_panel: anim::toggle(false, anim::PANEL),
             conversation: anim::toggle(false, anim::PANEL),
             settings_dialog: anim::toggle(false, anim::QUICK),
             settings_page: crate::settings_page::Page::default(),

@@ -198,7 +198,8 @@ fn shell_layers<'a>(
     }
     // The dialog and its backdrop fade and scale in and out as one piece.
     let settings_t = anim::gentle(&m.settings_dialog, now);
-    if settings_t > 0.001 {
+    // Drawn from the opening update on, so operations sent with it find its scrollable.
+    if m.settings_dialog.value() || settings_t > 0.001 {
         let frame = settings_area(app.window_size)
             .map(|area| crate::settings_page::Frame::resolve(app.settings.settings_frame, area));
         let size = frame.map(|f| (f.width, f.height));

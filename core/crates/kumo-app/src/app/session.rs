@@ -39,6 +39,8 @@ impl App {
                 main.camera.zoom = zoom;
             }
             main.channels = crate::demo::channels();
+            // The demo's screenshots and tour show the chat.
+            main.chat_panel = anim::toggle(true, anim::PANEL);
             if let Some(url) = crate::os::env("KUMO_DEMO_OPEN") {
                 main.conversation = anim::toggle(true, anim::PANEL);
                 main.messages = crate::demo::messages(&url);

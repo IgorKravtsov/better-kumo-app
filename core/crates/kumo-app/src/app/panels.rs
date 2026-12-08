@@ -58,6 +58,17 @@ impl App {
                 m.conversation.go_mut(false, Instant::now());
                 m.thread_panel.go_mut(false, Instant::now());
             }
+            Message::ShowUpdates => {
+                let page =
+                    self.update_panels(Message::SettingsPage(crate::settings_page::Page::Computer));
+                let open = self.update_panels(Message::OpenSettings);
+                // Updates is the page's last row; chained so the page's scroll to the top runs first.
+                let end = iced::widget::operation::snap_to(
+                    crate::ui::settings::SETTINGS_SCROLL,
+                    iced::widget::scrollable::RelativeOffset::END,
+                );
+                return Task::batch([open, page.chain(end)]);
+            }
             // Cmd+, while it is open: already there (opening again would drop unsaved edits).
             Message::OpenSettings if m.settings_dialog.value() => {}
             Message::OpenSettings => {
