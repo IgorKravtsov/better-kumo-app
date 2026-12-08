@@ -26,6 +26,12 @@ the new one, under their own names, when nothing they are built from changed sin
 a new signing key: the repository variable `RELEASE_REBUILD` set to `true` makes the release build them again. When a
 new app or job reads files the script does not list, add them to its `TARGETS`.
 
+## Pull requests
+
+Every pull request an agent opens into `main` carries the label `autosquash` from the start
+(`gh pr create --label autosquash`; for one opened without it, `gh pr edit <n> --add-label autosquash`), so it merges
+by itself once CI passes. Leave it off only when the user asks for the pull request to wait (a draft, a review first).
+
 ## Merging
 
 A ruleset on `main` requires the CI checks `core`, `windows`, `watcher`, `android` and `ios`. Merge a pull request
