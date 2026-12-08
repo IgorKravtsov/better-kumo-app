@@ -421,15 +421,15 @@ fn conversation<'a>(
     let row_button = mouse_area(row_button).on_right_press(Message::RowMenu(
         (!menu_open && has_menu).then(|| c.url.clone()),
     ));
-    if !menu_open {
-        return row_button.into();
-    }
-    column![row_button, row_menu(c, draft.is_some(), in_window)]
-        .spacing(2)
+    // The menu floats over the list where the row was right-clicked, so opening it moves nothing.
+    let panel = menu_open.then(|| row_menu(c, draft.is_some(), in_window));
+    crate::ui::popup::popup(row_button, panel, Message::RowMenu(None))
+        .width(200.0)
+        .at_cursor()
         .into()
 }
 
-/// A conversation's menu, under its row: open it in a window of its own, throw its draft away.
+/// A conversation's context menu: open it in a window of its own, throw its draft away.
 fn row_menu<'a>(c: &'a ChannelRow, draft: bool, in_window: bool) -> Element<'a, Message> {
     let item = |glyph: Icon, label: &'a str, msg: Message| -> Element<'a, Message> {
         button(
@@ -451,9 +451,9 @@ fn row_menu<'a>(c: &'a ChannelRow, draft: bool, in_window: bool) -> Element<'a, 
         items.push(item(
             Icon::PictureInPictureTwo,
             if in_window {
-                "Show its window"
+                "Show chat window"
             } else {
-                "Open in new window"
+                "Open chat in new window"
             },
             Message::PopOut(c.url.clone()),
         ));
