@@ -130,10 +130,11 @@ jobs:
               || { echo "Kumo did not keep running"; exit 1; }'
 
   # The required check for both runs above: skipped, a matrix job reports under its unexpanded
-  # name (`Better Kumo Desktop (${{ matrix.os }})`), which a ruleset cannot require.
+  # name (`Better Kumo Desktop (${{ matrix.os }})`), which a ruleset cannot require. It runs when
+  # they do and is skipped (which passes) when the change does not touch the app.
   desktop:
-    needs: kumo-app
-    if: ${{ !cancelled() }}
+    needs: [changes, kumo-app]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.kumo-app != 'false') }}
     runs-on: ubuntu-24.04
     steps:
       - run: |
