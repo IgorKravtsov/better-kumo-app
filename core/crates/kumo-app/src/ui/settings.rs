@@ -1356,13 +1356,14 @@ fn switch<'a>(title: &'a str, hint: &'a str, on: bool, key: SettingKey) -> Eleme
 }
 
 /// Whether Settings offers `page` to you (inviting and the space's own settings take a role;
-/// the browser has no Relay).
-fn offered(page: Page, m: &Main) -> bool {
+/// the browser has no Relay; Others Privacy waits for its secret).
+fn offered(page: Page, app: &App, m: &Main) -> bool {
     let role = m.office.my_role();
     match page {
         Page::Invite => kumo_core::admin::can_invite(role),
         Page::Space => kumo_core::admin::is_admin(role),
         Page::Phones | Page::Agents => cfg!(not(target_arch = "wasm32")),
+        Page::OthersPrivacy => app.settings.others_privacy_unlocked,
         _ => true,
     }
 }
@@ -1426,7 +1427,7 @@ fn sidebar<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         let pages: Vec<Page> = pages
             .iter()
             .copied()
-            .filter(|p| offered(*p, m) && p.matches(query))
+            .filter(|p| offered(*p, app, m) && p.matches(query))
             .collect();
         if pages.is_empty() {
             continue;
@@ -1489,6 +1490,7 @@ fn page_sections<'a>(app: &'a App, m: &'a Main, page: Page) -> Vec<Element<'a, M
         Page::Notifications => vec![notifications_section(app)],
         Page::Sounds => vec![sounds_section(app)],
         Page::Calls => vec![calls_section(app)],
+        Page::OthersPrivacy => vec![others_privacy_section(app)],
         Page::Recordings => vec![section(
             "Recordings",
             "What you and others recorded in this space's calls",
@@ -1521,7 +1523,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         for page in crate::settings_page::GROUPS
             .iter()
             .flat_map(|(_, pages)| pages.iter().copied())
-            .filter(|p| offered(*p, m) && p.matches(query))
+            .filter(|p| offered(*p, app, m) && p.matches(query))
         {
             any = true;
             if page.relay() {
@@ -1779,6 +1781,54 @@ pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
             "This build of Kumo has no calls."
         },
         vec![join, expanding(broadcasts, s.join_calls, devices)],
+    )
+}
+
+fn others_privacy_section(app: &App) -> Element<'_, Message> {
+    let p = &app.settings.others_privacy;
+    section(
+        "Others Privacy",
+        "Whose cameras, shared screens and Broadcasts you see; by default as in the Kumospace app.",
+        vec![
+            switch(
+                "Hide others while you are Away",
+                "While your status is Away, nobody's camera or shared screen shows.",
+                p.hide_when_away,
+                SettingKey::PrivacyAway,
+            ),
+            switch(
+                "Hide others while you are Focusing",
+                "While your status is Focusing, nobody's camera or shared screen shows.",
+                p.hide_when_focusing,
+                SettingKey::PrivacyFocusing,
+            ),
+            switch(
+                "Hide people behind closed doors",
+                "The cameras and shared screens of people in a room with its door closed \
+                 show only to the people in that room.",
+                p.hide_behind_closed_doors,
+                SettingKey::PrivacyDoors,
+            ),
+            switch(
+                "Hide people outside your closed room",
+                "While you are in a room with its door closed, the cameras and shared screens \
+                 of people outside it do not show.",
+                p.hide_outside_closed_room,
+                SettingKey::PrivacyOutside,
+            ),
+            switch(
+                "Hide Broadcasts while you are Away",
+                "While your status is Away, Broadcasts are neither shown nor heard.",
+                p.hide_broadcasts_when_away,
+                SettingKey::PrivacyBroadcastsAway,
+            ),
+            switch(
+                "Hide Broadcasts while you are Focusing",
+                "While your status is Focusing, Broadcasts are neither shown nor heard.",
+                p.hide_broadcasts_when_focusing,
+                SettingKey::PrivacyBroadcastsFocusing,
+            ),
+        ],
     )
 }
 

@@ -172,6 +172,18 @@ impl App {
                 }
             }
             Message::SettingsQuery(query) => m.settings_query = query,
+            Message::SettingsTyped(c)
+                if m.settings_dialog.value() && m.guide.is_none() && m.secret_typed.push(c) =>
+            {
+                if !self.settings.others_privacy_unlocked {
+                    self.settings.others_privacy_unlocked = true;
+                    self.settings.save(&backend.data_dir);
+                }
+                return self.update_panels(Message::SettingsPage(
+                    crate::settings_page::Page::OthersPrivacy,
+                ));
+            }
+            Message::SettingsTyped(_) => {}
             Message::FocusSettingsSearch if !m.settings_dialog.value() => {}
             Message::FocusSettingsSearch => {
                 return iced::widget::operation::focus(crate::ui::settings::SETTINGS_SEARCH);
@@ -190,6 +202,7 @@ impl App {
                 }
                 m.settings_grab = None;
                 m.settings_query.clear();
+                m.secret_typed = Default::default();
                 m.settings_dialog.go_mut(false, Instant::now());
                 #[cfg(not(target_arch = "wasm32"))]
                 self.relay_pane.closed();

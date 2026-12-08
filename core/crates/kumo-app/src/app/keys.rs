@@ -348,6 +348,27 @@ pub(super) fn settings_shortcut(
     }
 }
 
+/// A letter typed while Settings is open, in a text field or not; `to_latin` so a Cyrillic
+/// layout types the secret too.
+pub(super) fn settings_typed(
+    event: iced::Event,
+    _: iced::event::Status,
+    _: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            ..
+        }) if !modifiers.command() && !modifiers.control() && !modifiers.alt() => key
+            .to_latin(physical_key)
+            .filter(char::is_ascii_alphabetic)
+            .map(Message::SettingsTyped),
+        _ => None,
+    }
+}
+
 fn opens_settings(
     key: &Key,
     physical_key: keyboard::key::Physical,

@@ -161,6 +161,10 @@ pub struct Settings {
     /// already using Kumo never see it unasked.
     #[serde(default = "yes")]
     pub guide_seen: bool,
+    /// Whose cameras and screens you do not see (see `others_privacy`).
+    pub others_privacy: crate::others_privacy::OthersPrivacy,
+    /// Its Settings page is shown: `others_privacy::SECRET` was typed in Settings.
+    pub others_privacy_unlocked: bool,
 }
 
 fn yes() -> bool {
@@ -235,6 +239,8 @@ impl Default for Settings {
             settings_frame: None,
             screen_quality: ScreenQuality::default(),
             avatar: crate::look::AvatarLook::official(),
+            others_privacy: Default::default(),
+            others_privacy_unlocked: false,
         }
     }
 }
@@ -461,6 +467,27 @@ mod tests {
     }
 
     #[test]
+    fn others_privacy_keeps_its_defaults_for_missing_keys() {
+        let dir = std::env::temp_dir().join(format!("kumo-privacy-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            Settings::path(&dir),
+            r#"{"others_privacy": {"hide_when_away": false}, "others_privacy_unlocked": true}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(&dir);
+        assert!(loaded.others_privacy_unlocked);
+        assert_eq!(
+            loaded.others_privacy,
+            crate::others_privacy::OthersPrivacy {
+                hide_when_away: false,
+                ..Default::default()
+            }
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn round_trips_and_tolerates_missing_fields() {
         let dir = std::env::temp_dir().join(format!("kumo-settings-{}", std::process::id()));
         let s = Settings {
@@ -483,6 +510,11 @@ mod tests {
         assert!(loaded.notify_messages);
         assert!(loaded.double_click_to_walk && loaded.keyboard_shortcuts);
         assert!(!loaded.show_minimap);
+        assert_eq!(
+            loaded.others_privacy,
+            crate::others_privacy::OthersPrivacy::default()
+        );
+        assert!(!loaded.others_privacy_unlocked);
         assert_eq!(loaded.backdrop, Backdrop::default());
         assert!(!loaded.show_place, "the place card is hidden by default");
         assert!(loaded.sounds && loaded.sound_knocks);

@@ -147,8 +147,10 @@ pub struct App {
     /// Better Kumo quits.
     relay_yielded: bool,
     pub start_at_login: bool,
-    /// The Floor's call as the call machine sees it (see `calls`).
+    /// The Floor's call (see `calls`), after `privacy_hidden`.
     pub call: kumo_core::call::CallView,
+    /// Whose cameras and screens are hidden now (see `others_privacy`).
+    pub privacy_hidden: crate::others_privacy::Hidden,
     /// Microphones and speakers, read when Settings opens with calls on.
     pub audio_devices: (Vec<String>, Vec<String>),
     pub sound_devices: Vec<crate::sound::OutputDevice>,
@@ -236,6 +238,7 @@ impl App {
             mic_asking: None,
             mic_asks: 0,
             camera_wish: None,
+            privacy_hidden: Default::default(),
             cards: crate::cards::Cards::default(),
             focused: true,
             system_dark: true,
@@ -740,6 +743,7 @@ impl App {
             | Message::SettingsResetFrame
             | Message::SettingsQuery(..)
             | Message::FocusSettingsSearch
+            | Message::SettingsTyped(..)
             | Message::ToggleMapMenu(..)
             | Message::StatusNote(..)
             | Message::SetStatus(..)
@@ -867,6 +871,9 @@ impl App {
         if let Screen::Main(m) = &self.screen {
             subs.push(keyboard::listen().map(Message::Key));
             subs.push(iced::event::listen_with(keys::settings_shortcut));
+            if m.settings_dialog.value() {
+                subs.push(iced::event::listen_with(keys::settings_typed));
+            }
             let frames = m.animating(now) || m.last_frame.is_none();
             if frames {
                 subs.push(window::frames().map(Message::Frame));
