@@ -370,6 +370,27 @@ fn at(minutes: i64) -> String {
     (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(minutes)).to_string()
 }
 
+/// `member_time_zones`' demo answer.
+pub fn time_zones(state: &SpaceState) -> std::collections::HashMap<String, jiff::tz::TimeZone> {
+    const ZONES: [&str; 4] = [
+        "America/New_York",
+        "Europe/London",
+        "Asia/Kolkata",
+        "America/Los_Angeles",
+    ];
+    let mut uids: Vec<&str> = state
+        .people
+        .values()
+        .filter(|p| !p.is_self)
+        .map(|p| p.uid.as_str())
+        .collect();
+    uids.sort_unstable();
+    uids.into_iter()
+        .zip(ZONES.iter().cycle())
+        .filter_map(|(uid, z)| Some((uid.to_string(), jiff::tz::TimeZone::get(z).ok()?)))
+        .collect()
+}
+
 /// Made-up profile, calendar and admin data, so those screens show something offline: you are
 /// an admin, a guest waits at the door, people have job titles and meetings.
 fn account_extras(state: &mut SpaceState) {

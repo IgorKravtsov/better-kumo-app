@@ -1025,9 +1025,12 @@ async fn until<T>(
             std::future::pending::<()>().await;
         }
     };
+    // A stop already asked for wins over work that is ready too (say the job lock just freed):
+    // unbiased, `select!` picks between them at random.
     tokio::select! {
-        done = work => done,
+        biased;
         () = stopped => Err(Stopped.into()),
+        done = work => done,
     }
 }
 
