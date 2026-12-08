@@ -118,6 +118,7 @@ impl App {
             Message::FinishGuide => return self.update_panels(Message::CloseSettings),
             Message::SettingsPage(page) => {
                 m.settings_query.clear();
+                self.quick_reaction_edit = None;
                 let was = std::mem::replace(&mut m.settings_page, page);
                 let top = iced::widget::operation::scroll_to(
                     crate::ui::settings::SETTINGS_SCROLL,
@@ -175,7 +176,10 @@ impl App {
                     self.settings.save(&backend.data_dir);
                 }
             }
-            Message::SettingsQuery(query) => m.settings_query = query,
+            Message::SettingsQuery(query) => {
+                m.settings_query = query;
+                self.quick_reaction_edit = None;
+            }
             Message::SettingsTyped(c)
                 if m.settings_dialog.value() && m.guide.is_none() && m.secret_typed.push(c) =>
             {
@@ -193,6 +197,7 @@ impl App {
                 return iced::widget::operation::focus(crate::ui::settings::SETTINGS_SEARCH);
             }
             Message::CloseSettings => {
+                self.quick_reaction_edit = None;
                 // Closed or finished, the guide does not open by itself again.
                 if m.guide.take().is_some() {
                     #[cfg(not(target_arch = "wasm32"))]

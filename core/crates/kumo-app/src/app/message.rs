@@ -114,6 +114,13 @@ pub enum Message {
     FontPicker(bool),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     FontQuery(String),
+    /// Settings → Chat: choose the quick reaction in this slot, or stop choosing (`None`).
+    EditQuickReaction(Option<usize>),
+    QuickReactionQuery(String),
+    QuickReactionGroup(usize),
+    /// Saved at once; closes the picker.
+    SetQuickReaction(usize, String),
+    ResetQuickReactions,
     NewTheme,
     EditTheme(String),
     DeleteTheme(String),

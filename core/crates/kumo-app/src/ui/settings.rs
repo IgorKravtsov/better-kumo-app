@@ -26,6 +26,8 @@ use crate::ui::widgets::{
 pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
 /// The sidebar's search (`/` puts the cursor in it).
 pub const SETTINGS_SEARCH: iced::widget::Id = iced::widget::Id::new("settings-search");
+/// The quick reaction picker's search (focused when it opens).
+pub const QUICK_REACTION_SEARCH: iced::widget::Id = iced::widget::Id::new("quick-reaction-search");
 const SIDEBAR_WIDTH: f32 = 220.0;
 const EDGE: f32 = crate::settings_page::GRIP;
 const CORNER: f32 = 14.0;
@@ -1518,6 +1520,7 @@ fn page_sections<'a>(app: &'a App, m: &'a Main, page: Page) -> Vec<Element<'a, M
         Page::Appearance => vec![appearance_section(app)],
         Page::Avatars => vec![avatar_section(app)],
         Page::Office => vec![office_section(app)],
+        Page::Chat => vec![chat_section(app)],
         Page::Notifications => vec![notifications_section(app)],
         Page::Sounds => vec![sounds_section(app)],
         Page::Calls => vec![calls_section(app)],
@@ -1695,6 +1698,62 @@ fn segments<'a>(
     .padding(2)
     .style(theme::track)
     .into()
+}
+
+fn chat_section(app: &App) -> Element<'_, Message> {
+    let editing = app.quick_reaction_edit.as_ref();
+    let slots = row(app
+        .settings
+        .quick_reactions()
+        .into_iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let on = editing.is_some_and(|ed| ed.slot == i);
+            tip(
+                button(
+                    container(text(e).size(18).font(theme::EMOJI))
+                        .center_x(26)
+                        .center_y(26),
+                )
+                .padding(2)
+                .style(if on { theme::outline } else { theme::ghost })
+                .on_press(Message::EditQuickReaction(Some(i))),
+                "Change",
+                tooltip::Position::Top,
+            )
+        }))
+    .spacing(4)
+    .align_y(Alignment::Center);
+    let control = row![
+        slots,
+        small_icon(Icon::RotateCcw, Message::ResetQuickReactions, "Reset"),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let head = setting_row(
+        "Quick reactions",
+        "Offered when the pointer is over a message; click one to change it",
+        control,
+    );
+    // Not in a `reveal`: one opening ignores focus, and the search must get it.
+    let picker = editing.map(|ed| {
+        let slot = ed.slot;
+        container(crate::ui::chat::any_emoji_picker(
+            &app.settings.recent_reactions,
+            &ed.query,
+            ed.group,
+            "Search emoji",
+            Some(QUICK_REACTION_SEARCH),
+            move |e| Message::SetQuickReaction(slot, e),
+            Message::QuickReactionQuery,
+            Message::QuickReactionGroup,
+            Message::EditQuickReaction(None),
+        ))
+        .align_right(Length::Fill)
+        .padding([8, 16])
+        .into()
+    });
+    section("Chat", "", std::iter::once(head).chain(picker).collect())
 }
 
 fn office_section(app: &App) -> Element<'_, Message> {

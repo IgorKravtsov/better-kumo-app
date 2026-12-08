@@ -144,6 +144,7 @@ pub enum Page {
     Appearance,
     Avatars,
     Office,
+    Chat,
     Notifications,
     Sounds,
     Calls,
@@ -165,6 +166,7 @@ pub const GROUPS: [(&str, &[Page]); 4] = [
     (
         "Communication",
         &[
+            Page::Chat,
             Page::Notifications,
             Page::Sounds,
             Page::Calls,
@@ -188,6 +190,7 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Avatars => "Avatars and names",
             Page::Office => "Office",
+            Page::Chat => "Chat",
             Page::Notifications => "Notifications",
             Page::Sounds => "Sounds",
             Page::Calls => "Calls",
@@ -208,6 +211,7 @@ impl Page {
             Page::Appearance => Icon::Palette,
             Page::Avatars => Icon::CircleUser,
             Page::Office => Icon::Map,
+            Page::Chat => Icon::MessageSquareText,
             Page::Notifications => Icon::Bell,
             Page::Sounds => Icon::VolumeTwo,
             Page::Calls => Icon::Video,
@@ -240,6 +244,7 @@ impl Page {
                 "names on the map room names double-click to walk click map minimap \
                  backdrop background where you are floor room keyboard shortcuts keys"
             }
+            Page::Chat => "quick reactions emoji react hover message actions",
             Page::Notifications => {
                 "direct messages dms group mentions @here @channel nudges knocks people \
                  joining your floor toasts system notifications"

@@ -77,6 +77,36 @@ impl App {
                     *q = query;
                 }
             }
+            Message::EditQuickReaction(slot) => {
+                crate::chat_state::QuickReactionEdit::toggle(&mut self.quick_reaction_edit, slot);
+                if self.quick_reaction_edit.is_some() {
+                    return iced::widget::operation::focus(
+                        crate::ui::settings::QUICK_REACTION_SEARCH,
+                    );
+                }
+            }
+            Message::QuickReactionQuery(q) => {
+                if let Some(e) = &mut self.quick_reaction_edit {
+                    e.query = q;
+                }
+            }
+            Message::QuickReactionGroup(g) => {
+                if let Some(e) = &mut self.quick_reaction_edit {
+                    e.group = g;
+                    e.query.clear();
+                }
+            }
+            Message::SetQuickReaction(slot, emoji) => {
+                self.settings.set_quick_reaction(slot, emoji);
+                self.settings.save(&self.backend.data_dir);
+                self.quick_reaction_edit = None;
+            }
+            Message::ResetQuickReactions => {
+                self.settings.quick_reactions =
+                    crate::settings::QUICK_REACTIONS.map(String::from).to_vec();
+                self.settings.save(&self.backend.data_dir);
+                self.quick_reaction_edit = None;
+            }
             Message::LookSettled(n) => {
                 if n.is_none_or(|n| n == self.look_edits) {
                     return self.settle_look();

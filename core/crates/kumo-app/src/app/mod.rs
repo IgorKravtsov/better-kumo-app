@@ -141,6 +141,8 @@ pub struct App {
     look_unsettled: bool,
     /// The name font list is open, with what is typed in its search field.
     pub font_picker: Option<String>,
+    /// Settings → Chat: a quick reaction being chosen.
+    pub quick_reaction_edit: Option<crate::chat_state::QuickReactionEdit>,
     /// Better Kumo is running: Kumo asks before starting its own copy of the Relay.
     pub better_kumo_conflict: bool,
     /// Kumo's Relay stopped (or never started) because Better Kumo runs; it starts once
@@ -248,6 +250,7 @@ impl App {
             look_edits: 0,
             look_unsettled: false,
             font_picker: None,
+            quick_reaction_edit: None,
             better_kumo_conflict: false,
             relay_yielded: false,
             start_at_login: crate::bundled::start_at_login(),
@@ -608,6 +611,11 @@ impl App {
             | Message::LookSettled(..)
             | Message::FontPicker(..)
             | Message::FontQuery(..)
+            | Message::EditQuickReaction(..)
+            | Message::QuickReactionQuery(..)
+            | Message::QuickReactionGroup(..)
+            | Message::SetQuickReaction(..)
+            | Message::ResetQuickReactions
             | Message::SelectTheme(..)
             | Message::NewTheme
             | Message::EditTheme(..)

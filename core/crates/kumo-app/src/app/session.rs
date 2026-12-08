@@ -126,7 +126,7 @@ impl App {
                     }
                 }
             }
-            if show.contains("react")
+            if show.split(',').any(|w| w == "react")
                 && let Some(id) = main.chat.messages.last().map(|last| last.id)
             {
                 main.chat.hover_row(id);
@@ -246,9 +246,8 @@ impl App {
                 main.account.crop = Some(crate::account::Crop::new(std::sync::Arc::new(img)));
                 main.settings_dialog.go_mut(true, now);
             }
-            // Settings on Avatars, on This computer (tray, idle, updates), on Sounds, with
-            // `KUMO_DEMO_SEARCH=<words>` in its search, or scrolled by `KUMO_DEMO_SCROLL=<px>`,
-            // for screenshots.
+            // Settings on a page by its word, with `KUMO_DEMO_SEARCH=<words>` in its search, or
+            // scrolled by `KUMO_DEMO_SCROLL=<px>`, for screenshots.
             use crate::settings_page::Page;
             for (word, page) in [
                 ("avatars", Page::Avatars),
@@ -260,6 +259,17 @@ impl App {
                     main.settings_page = page;
                     main.settings_dialog.go_mut(true, now);
                 }
+            }
+            // Whole words: `chat` and `react` are other words' parts.
+            if show.split(',').any(|w| w == "chatpage") {
+                main.settings_page = Page::Chat;
+                main.settings_dialog.go_mut(true, now);
+            }
+            // `quickreact`: Settings → Chat with the first slot's picker open.
+            if show.split(',').any(|w| w == "quickreact") {
+                main.settings_page = Page::Chat;
+                main.settings_dialog.go_mut(true, now);
+                self.quick_reaction_edit = Some(Default::default());
             }
             if let Some(query) = crate::os::env("KUMO_DEMO_SEARCH") {
                 main.settings_query = query;
