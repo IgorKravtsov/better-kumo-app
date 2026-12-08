@@ -149,7 +149,8 @@ pub enum Page {
     Calls,
     Recordings,
     Computer,
-    Advanced,
+    Phones,
+    Agents,
     Account,
 }
 
@@ -169,7 +170,10 @@ pub const GROUPS: [(&str, &[Page]); 4] = [
         ],
     ),
     ("Space", &[Page::Invite, Page::Space]),
-    ("", &[Page::Computer, Page::Advanced, Page::Account]),
+    (
+        "",
+        &[Page::Computer, Page::Phones, Page::Agents, Page::Account],
+    ),
 ];
 
 impl Page {
@@ -186,7 +190,8 @@ impl Page {
             Page::Calls => "Calls",
             Page::Recordings => "Recordings",
             Page::Computer => "This computer",
-            Page::Advanced => "Phones and agents",
+            Page::Phones => "Phones",
+            Page::Agents => "AI agents (MCP)",
             Page::Account => "Account",
         }
     }
@@ -204,7 +209,8 @@ impl Page {
             Page::Calls => Icon::Video,
             Page::Recordings => Icon::Disc,
             Page::Computer => Icon::Monitor,
-            Page::Advanced => Icon::Smartphone,
+            Page::Phones => Icon::Smartphone,
+            Page::Agents => Icon::Bot,
             Page::Account => Icon::ShieldCheck,
         }
     }
@@ -247,13 +253,23 @@ impl Page {
                 "start at login keep running menu bar tray icon black-and-white monochrome \
                  coloured colored colour color close away when idle updates update launch"
             }
-            Page::Advanced => {
-                "relay phones pair iphone android meetings meeting recording transcripts ai \
-                 agents mcp another computer remote watch rules storage report a problem \
+            Page::Phones => {
+                "relay phones and ai agents status better kumo pair qr code scan tailscale \
+                 wi-fi iphone android meetings meeting recording transcripts storage log \
+                 report a problem advanced"
+            }
+            Page::Agents => {
+                "relay phones and ai agents status better kumo mcp kumo-mcp claude code codex \
+                 chat messages sent by ai note another computer remote tailscale watch rules \
                  advanced"
             }
             Page::Account => "signed in sign out email space switch version data",
         }
+    }
+
+    /// Whether the page is the bundled Relay's (read from it only while open).
+    pub fn relay(self) -> bool {
+        matches!(self, Page::Phones | Page::Agents)
     }
 
     /// Whether the search `query` finds this page (by its title or the settings on it).
@@ -402,6 +418,14 @@ mod tests {
         );
         assert!(!Page::Calls.matches("mic campfire"));
         assert!(Page::Account.matches(""));
+        assert!(Page::Phones.matches("pair"));
+        assert!(!Page::Phones.matches("mcp"));
+        assert!(Page::Agents.matches("mcp"));
+        assert!(!Page::Agents.matches("iphone"));
+        assert!(Page::Phones.matches("qr"));
+        assert!(Page::Phones.matches("phones and agents"));
+        assert!(Page::Agents.matches("phones and agents"));
+        assert!(Page::Phones.relay() && Page::Agents.relay() && !Page::Computer.relay());
     }
 
     #[test]
@@ -419,7 +443,8 @@ mod tests {
             Page::Calls,
             Page::Recordings,
             Page::Computer,
-            Page::Advanced,
+            Page::Phones,
+            Page::Agents,
             Page::Account,
         ] {
             assert_eq!(listed.iter().filter(|p| **p == page).count(), 1, "{page:?}");
