@@ -67,7 +67,10 @@ impl App {
                     .iter()
                     .find(|p| p.pane.open.as_deref() == Some(url.as_str()))
                 {
-                    return iced::window::gain_focus(p.id);
+                    return Task::batch([
+                        iced::window::gain_focus(p.id),
+                        iced::widget::operation::focus(p.pane.ids.composer.clone()),
+                    ]);
                 }
                 close_photo(m, &mut self.images);
                 if let Some(old) = m.chat.open.replace(url.clone()) {
@@ -92,7 +95,12 @@ impl App {
                 let ids = m.chat.ids.clone();
                 backend.with_chat(|c| c.open(&url));
                 self.reload_messages();
-                return Task::batch([self.want_chat_images(), ui::chat::to_newest(&ids)]);
+                // Ready to type, however the conversation was opened.
+                return Task::batch([
+                    self.want_chat_images(),
+                    ui::chat::to_newest(&ids),
+                    iced::widget::operation::focus(ids.composer),
+                ]);
             }
             Message::ChatScrolled { thread, older } => match &mut m.chat.thread {
                 Some(t) if thread => t.reading_older = older,

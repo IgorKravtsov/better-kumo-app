@@ -141,7 +141,10 @@ impl App {
             .iter()
             .find(|p| p.pane.open.as_deref() == Some(&url))
         {
-            return window::gain_focus(p.id);
+            return Task::batch([
+                window::gain_focus(p.id),
+                iced::widget::operation::focus(p.pane.ids.composer.clone()),
+            ]);
         }
         let docked = m.chat.open.as_deref() == Some(url.as_str());
         let mut pane = if docked {
@@ -182,7 +185,9 @@ impl App {
             })
             .unwrap_or_else(Task::none);
         Task::batch([
-            open.discard(),
+            // Ready to type once the window is there.
+            open.discard()
+                .chain(iced::widget::operation::focus(ids.composer.clone())),
             load.map(move |m| Message::Window(id, Box::new(m))),
             crate::ui::chat::to_newest(&ids),
         ])

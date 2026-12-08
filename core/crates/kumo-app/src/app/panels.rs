@@ -57,6 +57,10 @@ impl App {
             Message::ToggleChat => {
                 let open = !m.chat_panel.value();
                 m.chat_panel.go_mut(open, Instant::now());
+                // Shown again with a conversation open: ready to type in it.
+                if open && m.conversation.value() && m.chat.open.is_some() {
+                    return iced::widget::operation::focus(m.chat.ids.composer.clone());
+                }
             }
             Message::CloseConversation => {
                 m.conversation.go_mut(false, Instant::now());
