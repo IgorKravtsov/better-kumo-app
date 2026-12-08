@@ -18,7 +18,7 @@ use kumo_core::chat::markdown::{self, Inline};
 use kumo_core::chat::{ChannelCategory, ChannelRow, MessageRow, MessageState};
 
 use crate::app::{App, Main, Message, Thread};
-use crate::chat_state::{ReactionPicker, ThreadMode};
+use crate::chat_state::{ChatPane, PaneIds, Popout, ReactionPicker, ThreadMode};
 use crate::composer::{self, Candidate};
 use crate::icons::{Icon, icon};
 use crate::images::{Images, Loaded, Shape};
@@ -28,17 +28,13 @@ use crate::ui::widgets::{
     avatar, clock, day, hline, icon_button, muted, same_day, subtle, tip, title,
 };
 
-pub const MESSAGES: Id = Id::new("messages");
-pub const COMPOSER: Id = Id::new("composer");
-/// The thread's reply box, inline or in the side panel (only one shows at a time).
-pub const THREAD_REPLY: Id = Id::new("thread-reply");
-/// The editor of a message being edited in its place.
-pub const EDIT_INPUT: Id = Id::new("edit-message");
-
-/// Scrolls the messages to the newest. They are anchored to the bottom, where iced counts the
-/// offset from: its `snap_to_end` would go to the oldest.
-pub fn to_newest<T>() -> iced::Task<T> {
-    iced::widget::operation::snap_to(MESSAGES, iced::widget::scrollable::RelativeOffset::START)
+/// Scrolls a conversation's messages to the newest. They are anchored to the bottom, where iced
+/// counts the offset from: its `snap_to_end` would go to the oldest.
+pub fn to_newest<T>(ids: &PaneIds) -> iced::Task<T> {
+    iced::widget::operation::snap_to(
+        ids.messages.clone(),
+        iced::widget::scrollable::RelativeOffset::START,
+    )
 }
 /// Chat pictures; GIFs move.
 pub const PHOTO: Shape = Shape::Animated {
@@ -81,8 +77,35 @@ fn is_pdf(m: &MessageRow) -> bool {
         && (m.file_type == "application/pdf" || m.file_name.to_ascii_lowercase().ends_with(".pdf"))
 }
 
-pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
-    let url = m.open.as_deref().unwrap_or_default();
+/// A conversation's own window (see `app::popout`): the conversation, a thread opened in place,
+/// and its dialogs over it.
+pub fn window<'a>(app: &'a App, m: &'a Main, p: &'a Popout) -> Element<'a, Message> {
+    let pane = &p.pane;
+    let body = container(view(app, m, pane, Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::panel);
+    let mut layers: Vec<Element<'a, Message>> = vec![body.into()];
+    layers.extend(crate::ui::delete_layer(pane));
+    if m.photo_window == Some(p.id)
+        && let Some(url) = &m.photo_open
+    {
+        layers.push(crate::ui::modal(photo_viewer(app, url)));
+    }
+    stack(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+/// A conversation: docked beside the map, or filling a window of its own.
+pub fn view<'a>(
+    app: &'a App,
+    m: &'a Main,
+    pane: &'a ChatPane,
+    width: Length,
+) -> Element<'a, Message> {
+    let window = pane.window.is_some();
+    let url = pane.open.as_deref().unwrap_or_default();
     let channel = m.channels.iter().find(|c| c.url == url);
     let lead: Element<_> = match channel.map(ChannelRow::category) {
         Some(ChannelCategory::Channel) | None => icon(Icon::Hash, 16.0, theme::t().subtle).into(),
@@ -108,13 +131,31 @@ pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
             Some(lead),
             channel.map_or("", |c| c.title.as_str()),
             subtitle,
-            vec![icon_button(
-                Icon::X,
-                Some(Message::CloseConversation),
-                "Close"
-            )]
+            if window {
+                // The window's own close button closes it.
+                vec![icon_button(
+                    Icon::PanelRight,
+                    Some(Message::DockPopout),
+                    "Back to the main window",
+                )]
+            } else {
+                let mut actions = Vec::new();
+                if crate::chat_state::POPOUTS {
+                    actions.push(icon_button(
+                        Icon::PictureInPictureTwo,
+                        Some(Message::PopOut(url.to_string())),
+                        "Open in a new window",
+                    ));
+                }
+                actions.push(icon_button(
+                    Icon::X,
+                    Some(Message::CloseConversation),
+                    "Close",
+                ));
+                actions
+            }
         ),
-        conversation(app, m, channel)
+        conversation(app, m, pane, channel)
     ]
     .width(width)
     .height(Length::Fill)
@@ -124,9 +165,10 @@ pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
 fn conversation<'a>(
     app: &'a App,
     m: &'a Main,
+    pane: &'a ChatPane,
     channel: Option<&'a ChannelRow>,
 ) -> Element<'a, Message> {
-    let url = m.open.as_deref().unwrap_or_default();
+    let url = pane.open.as_deref().unwrap_or_default();
     let typing = m
         .typing
         .get(url)
@@ -138,7 +180,7 @@ fn conversation<'a>(
     let suggestions = if frozen {
         Vec::new()
     } else {
-        m.suggestions(&app.backend)
+        m.suggestions(pane, &app.backend)
     };
     let composer: Element<_> = if frozen {
         container(muted("This chat is closed."))
@@ -146,21 +188,21 @@ fn conversation<'a>(
             .padding(16)
             .into()
     } else {
-        composer_card(m, title, typing, suggestions.len())
+        composer_card(pane, title, typing, suggestions.len())
     };
     // The reaction and emoji pickers, GIFs and mention suggestions float over the messages.
-    let popover: Option<Element<_>> = if let Some(p) = m
+    let popover: Option<Element<_>> = if let Some(p) = pane
         .reaction_picker
         .as_ref()
-        .filter(|p| !in_thread_panel(m, p.message_id))
+        .filter(|p| !in_thread_panel(pane, p.message_id))
     {
         Some(reaction_picker(app, p))
     } else if !suggestions.is_empty() {
-        Some(mention_list(app, &suggestions, m.composer.highlight))
-    } else if m.composer.emoji_open && !frozen {
-        Some(emoji_picker(m))
-    } else if m.composer.gifs.open && !frozen {
-        Some(gif_picker(app, m))
+        Some(mention_list(app, &suggestions, pane.composer.highlight))
+    } else if pane.composer.emoji_open && !frozen {
+        Some(emoji_picker(pane))
+    } else if pane.composer.gifs.open && !frozen {
+        Some(gif_picker(app, pane))
     } else {
         None
     };
@@ -170,7 +212,7 @@ fn conversation<'a>(
     list = list.push(
         container(
             button(
-                text(if m.loading_older {
+                text(if pane.loading_older {
                     "Loading…"
                 } else {
                     "Load earlier messages"
@@ -185,7 +227,7 @@ fn conversation<'a>(
         .padding([16, 0]),
     );
     let mut prev: Option<&MessageRow> = None;
-    for msg in &m.messages {
+    for msg in &pane.messages {
         if prev.is_none_or(|p| !same_day(p.created_at, msg.created_at)) {
             list = list.push(day_separator(msg.created_at));
         }
@@ -194,16 +236,16 @@ fn conversation<'a>(
                 && msg.created_at - p.created_at < GROUP_MS
                 && same_day(p.created_at, msg.created_at)
         });
-        list = list.push(message(app, m, msg, grouped, true, covered));
-        if let Some(t) = m.thread.as_ref().filter(|t| t.is_inline(msg.id)) {
-            list = list.push(inline_thread(app, m, t, covered));
+        list = list.push(message(app, m, pane, msg, grouped, true, covered));
+        if let Some(t) = pane.thread.as_ref().filter(|t| t.is_inline(msg.id)) {
+            list = list.push(inline_thread(app, m, pane, t, covered));
         }
         prev = Some(msg);
     }
     list = list.push(Space::new().height(12));
 
     let messages = scrollable(container(list).padding([0, 8]))
-        .id(MESSAGES)
+        .id(pane.ids.messages.clone())
         .anchor_bottom()
         .on_scroll(|v| Message::ChatScrolled {
             thread: false,
@@ -280,7 +322,7 @@ fn edit_keys(key: KeyPress, selected: bool) -> Option<Binding<Message>> {
 }
 
 /// A message's text turned into its editor, where it stands in the conversation.
-fn inline_editor<'a>(e: &'a composer::InlineEdit) -> Element<'a, Message> {
+fn inline_editor<'a>(e: &'a composer::InlineEdit, id: Id) -> Element<'a, Message> {
     let link = |label: &'a str, msg: Message| {
         button(text(label).size(theme::TEXT_XS).font(theme::MEDIUM))
             .padding(0)
@@ -290,7 +332,7 @@ fn inline_editor<'a>(e: &'a composer::InlineEdit) -> Element<'a, Message> {
     column![
         container(
             editor(&e.editor)
-                .id(EDIT_INPUT)
+                .id(id)
                 .on_action(Message::EditAction)
                 .key_binding({
                     let selected = e.editor.selection().is_some();
@@ -362,8 +404,8 @@ fn mention_list<'a>(app: &'a App, found: &[Candidate], highlight: usize) -> Elem
 static EMOJI_GROUPS: LazyLock<Vec<EmojiGroup>> = LazyLock::new(emoji::groups);
 const EMOJI_COLUMNS: usize = 10;
 
-fn emoji_picker<'a>(m: &'a Main) -> Element<'a, Message> {
-    let c = &m.composer;
+fn emoji_picker<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
+    let c = &pane.composer;
     let group = c.emoji_group.min(EMOJI_GROUPS.len().saturating_sub(1));
     let list: Vec<&'static str> = if c.emoji_query.trim().is_empty() {
         EMOJI_GROUPS
@@ -458,8 +500,8 @@ const GIF_LIST_HEIGHT: f32 = 300.0;
 /// Giphy's trending GIFs or a search; a click sends one. Two columns, each GIF placed in the
 /// shorter one, as the official picker lays them out. Only the previews scrolled into sight
 /// move: their places are known here, and the list reports how far it is scrolled.
-fn gif_picker<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let g = &m.composer.gifs;
+fn gif_picker<'a>(app: &'a App, pane: &'a ChatPane) -> Element<'a, Message> {
+    let g = &pane.composer.gifs;
     let mut columns: Vec<(f32, iced::widget::Column<'a, Message>)> = (0..GIF_COLUMNS)
         .map(|_| (0.0, column![].spacing(6)))
         .collect();
@@ -571,8 +613,8 @@ fn gif_picker<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     .into()
 }
 
-fn attachment_chips<'a>(m: &'a Main) -> Element<'a, Message> {
-    row(m.composer.files.iter().enumerate().map(|(i, f)| {
+fn attachment_chips<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
+    row(pane.composer.files.iter().enumerate().map(|(i, f)| {
         container(
             row![
                 icon(Icon::File, 13.0, theme::t().muted),
@@ -597,26 +639,26 @@ fn attachment_chips<'a>(m: &'a Main) -> Element<'a, Message> {
 }
 
 fn composer_card<'a>(
-    m: &'a Main,
+    pane: &'a ChatPane,
     title: &'a str,
     typing: String,
     suggestions: usize,
 ) -> Element<'a, Message> {
-    let can_send = !m.composer.is_empty();
-    let highlight = m.composer.highlight.min(suggestions.saturating_sub(1));
-    let input = editor(&m.composer.editor)
-        .id(COMPOSER)
+    let can_send = !pane.composer.is_empty();
+    let highlight = pane.composer.highlight.min(suggestions.saturating_sub(1));
+    let input = editor(&pane.composer.editor)
+        .id(pane.ids.composer.clone())
         .placeholder(format!("Message {title}"))
         .on_action(Message::Compose)
         .key_binding({
-            let selected = m.composer.editor.selection().is_some();
+            let selected = pane.composer.editor.selection().is_some();
             move |key| composer_keys(key, suggestions > 0, highlight, selected)
         })
         .size(BODY)
         .padding([6, 2])
         .max_height(180.0)
         .style(theme::bare_editor);
-    let hint = if m.drop_hover {
+    let hint = if pane.drop_hover {
         "Drop to attach".to_string()
     } else if !typing.is_empty() {
         typing
@@ -624,8 +666,8 @@ fn composer_card<'a>(
         "Enter to send, Shift+Enter for a new line".to_string()
     };
     let mut content = column![].spacing(4);
-    if !m.composer.files.is_empty() {
-        content = content.push(attachment_chips(m));
+    if !pane.composer.files.is_empty() {
+        content = content.push(attachment_chips(pane));
     }
     content = content.push(input).push(
         row![
@@ -635,7 +677,7 @@ fn composer_card<'a>(
                         container(icon(
                             Icon::Paperclip,
                             14.0,
-                            if m.drop_hover {
+                            if pane.drop_hover {
                                 theme::t().primary_hover
                             } else {
                                 theme::t().muted
@@ -661,7 +703,7 @@ fn composer_card<'a>(
                         text("GIF")
                             .size(theme::TEXT_XS)
                             .font(theme::SEMIBOLD)
-                            .color(if m.composer.gifs.open {
+                            .color(if pane.composer.gifs.open {
                                 theme::t().primary_hover
                             } else {
                                 theme::t().muted
@@ -681,7 +723,7 @@ fn composer_card<'a>(
                     container(icon(
                         Icon::Smile,
                         16.0,
-                        if m.composer.emoji_open {
+                        if pane.composer.emoji_open {
                             theme::t().primary_hover
                         } else {
                             theme::t().muted
@@ -716,11 +758,13 @@ fn composer_card<'a>(
         .spacing(4)
         .align_y(Alignment::Center),
     );
-    let card = container(content).padding([10, 12]).style(if m.drop_hover {
-        theme::composer_drop
-    } else {
-        theme::composer
-    });
+    let card = container(content)
+        .padding([10, 12])
+        .style(if pane.drop_hover {
+            theme::composer_drop
+        } else {
+            theme::composer
+        });
     container(card)
         .center_x(Length::Fill)
         .padding(iced::Padding {
@@ -744,16 +788,17 @@ fn day_separator<'a>(ms: i64) -> Element<'a, Message> {
 }
 
 /// The reaction picker shows in the thread panel when its message is there.
-fn in_thread_panel(m: &Main, id: i64) -> bool {
-    m.thread.as_ref().is_some_and(|t| {
+fn in_thread_panel(pane: &ChatPane, id: i64) -> bool {
+    pane.thread.as_ref().is_some_and(|t| {
         t.mode == ThreadMode::Panel && (t.parent_id == id || t.messages.iter().any(|r| r.id == id))
     })
 }
 
-fn thread_reply<'a>(t: &'a Thread) -> Element<'a, Message> {
+/// The thread's reply box, inline or in the side panel (only one shows at a time).
+fn thread_reply<'a>(t: &'a Thread, id: Id) -> Element<'a, Message> {
     container(
         text_input("Reply in thread…", &t.draft)
-            .id(THREAD_REPLY)
+            .id(id)
             .on_input(Message::ThreadDraft)
             .on_submit(Message::SendThread)
             .size(BODY)
@@ -783,6 +828,7 @@ fn text_action<'a>(glyph: Icon, label: &'a str, msg: Message) -> Element<'a, Mes
 fn inline_thread<'a>(
     app: &'a App,
     m: &'a Main,
+    pane: &'a ChatPane,
     t: &'a Thread,
     covered: bool,
 ) -> Element<'a, Message> {
@@ -792,25 +838,36 @@ fn inline_thread<'a>(
         let grouped = prev.is_some_and(|p| {
             p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
         });
-        list = list.push(message(app, m, msg, grouped, false, covered));
+        list = list.push(message(app, m, pane, msg, grouped, false, covered));
         prev = Some(msg);
     }
-    let actions = row![
+    // A conversation's own window has no side panel.
+    let panel = (pane.window.is_none()).then(|| {
         text_action(
             Icon::PanelRight,
             "Open in side panel",
-            Message::OpenThreadPanel(t.parent_id)
-        ),
-        text_action(Icon::ChevronDown, "Hide replies", Message::CloseThread),
-    ]
-    .spacing(16)
-    .align_y(Alignment::Center);
+            Message::OpenThreadPanel(t.parent_id),
+        )
+    });
+    let actions = row![]
+        .push(panel)
+        .push(text_action(
+            Icon::ChevronDown,
+            "Hide replies",
+            Message::CloseThread,
+        ))
+        .spacing(16)
+        .align_y(Alignment::Center);
     // Indented under the message's text, on a faint band that marks where the thread ends.
     container(
         container(
-            column![list, thread_reply(t), container(actions).padding([0, 4])]
-                .spacing(8)
-                .padding([6, 4]),
+            column![
+                list,
+                thread_reply(t, pane.ids.thread_reply.clone()),
+                container(actions).padding([0, 4])
+            ]
+            .spacing(8)
+            .padding([6, 4]),
         )
         .padding(iced::Padding {
             left: 6.0,
@@ -908,18 +965,19 @@ fn reaction_picker<'a>(app: &'a App, p: &'a ReactionPicker) -> Element<'a, Messa
 pub fn thread_panel<'a>(
     app: &'a App,
     m: &'a Main,
+    pane: &'a ChatPane,
     t: &'a Thread,
     width: f32,
 ) -> Element<'a, Message> {
-    let picker = m
+    let picker = pane
         .reaction_picker
         .as_ref()
-        .filter(|p| in_thread_panel(m, p.message_id));
+        .filter(|p| in_thread_panel(pane, p.message_id));
     let covered = picker.is_some();
-    let parent = m.messages.iter().find(|r| r.id == t.parent_id);
+    let parent = pane.messages.iter().find(|r| r.id == t.parent_id);
     let mut list = column![].spacing(0).padding([8, 4]);
     if let Some(p) = parent {
-        list = list.push(message(app, m, p, false, false, covered));
+        list = list.push(message(app, m, pane, p, false, false, covered));
         let n = t.messages.len();
         list = list.push(
             row![
@@ -940,7 +998,7 @@ pub fn thread_panel<'a>(
         let grouped = prev.is_some_and(|p| {
             p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
         });
-        list = list.push(message(app, m, msg, grouped, false, covered));
+        list = list.push(message(app, m, pane, msg, grouped, false, covered));
         prev = Some(msg);
     }
     let replies = scrollable(list)
@@ -982,7 +1040,7 @@ pub fn thread_panel<'a>(
             .align_y(iced::alignment::Vertical::Center),
             hline(),
             body,
-            container(thread_reply(t)).padding(12),
+            container(thread_reply(t, pane.ids.thread_reply.clone())).padding(12),
         ]
         .width(width),
     )
@@ -1207,7 +1265,7 @@ fn reading_older(v: iced::widget::scrollable::Viewport) -> bool {
     v.absolute_offset().y > NEWEST_EDGE
 }
 
-fn moving(m: &Main, msg: &MessageRow) -> bool {
+fn moving(pane: &ChatPane, msg: &MessageRow) -> bool {
     let newest = |rows: &[MessageRow], older: bool| {
         !older
             && rows
@@ -1217,10 +1275,10 @@ fn moving(m: &Main, msg: &MessageRow) -> bool {
                 .any(|r| std::ptr::eq(r, msg))
     };
     // An inline thread scrolls with the conversation it sits in; the side panel has its own.
-    newest(&m.messages, m.reading_older)
-        || m.thread.as_ref().is_some_and(|t| {
+    newest(&pane.messages, pane.reading_older)
+        || pane.thread.as_ref().is_some_and(|t| {
             let older = match t.mode {
-                crate::chat_state::ThreadMode::Inline => m.reading_older,
+                crate::chat_state::ThreadMode::Inline => pane.reading_older,
                 crate::chat_state::ThreadMode::Panel => t.reading_older,
             };
             newest(&t.messages, older)
@@ -1230,6 +1288,7 @@ fn moving(m: &Main, msg: &MessageRow) -> bool {
 fn message<'a>(
     app: &'a App,
     m: &'a Main,
+    pane: &'a ChatPane,
     msg: &'a MessageRow,
     grouped: bool,
     in_channel: bool,
@@ -1259,10 +1318,10 @@ fn message<'a>(
         }
         body = body.push(head);
     }
-    let editing = m.edit.as_ref().filter(|e| e.id == msg.id);
+    let editing = pane.edit.as_ref().filter(|e| e.id == msg.id);
     let caption = composer::caption(&msg.text, &msg.file_url, &msg.file_name);
     if let Some(e) = editing {
-        body = body.push(inline_editor(e));
+        body = body.push(inline_editor(e, pane.ids.edit.clone()));
     } else if !caption.trim().is_empty() {
         let color = if msg.state == MessageState::Sent {
             theme::t().foreground
@@ -1291,7 +1350,7 @@ fn message<'a>(
                 body = body.push(p);
             }
             body = body.push(file_card(&msg.file_name, &msg.file_type, url));
-        } else if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
+        } else if let Some(p) = photo(&app.images, &url, moving(pane, msg)) {
             body = body.push(p);
         } else if app.images.failed(&url, PHOTO) {
             // A picture Kumo cannot show (a format it does not read): the file, to download.
@@ -1312,7 +1371,7 @@ fn message<'a>(
         body = body.push(file_card(&msg.file_name, &msg.file_type, url));
     }
     for url in markdown::parse(&msg.text).images {
-        if let Some(p) = photo(&app.images, &url, moving(m, msg)) {
+        if let Some(p) = photo(&app.images, &url, moving(pane, msg)) {
             body = body.push(p);
         }
     }
@@ -1352,7 +1411,7 @@ fn message<'a>(
         .vertical_spacing(4);
         body = body.push(chips);
     }
-    let expanded = m.thread.as_ref().is_some_and(|t| t.is_inline(msg.id));
+    let expanded = pane.thread.as_ref().is_some_and(|t| t.is_inline(msg.id));
     if in_channel && msg.reply_count > 0 {
         let label = match (expanded, msg.reply_count) {
             (true, _) => "Hide replies".to_string(),
@@ -1383,7 +1442,7 @@ fn message<'a>(
     }
 
     let left: Element<_> = if grouped {
-        container(if m.hovered_message == Some(msg.id) {
+        container(if pane.hovered_message == Some(msg.id) {
             Element::from(subtle(clock(msg.created_at)).size(10))
         } else {
             Space::new().into()
@@ -1396,15 +1455,15 @@ fn message<'a>(
         avatar(&app.images, &msg.sender_avatar, &msg.sender_name, 32.0)
     };
     let line = row![left, body].spacing(12);
-    let picking = m
+    let picking = pane
         .reaction_picker
         .as_ref()
         .is_some_and(|p| p.message_id == msg.id);
     // Nothing under a dialog is hovered; a message being edited has its own controls.
-    let hovered = (m.hovered_message == Some(msg.id) || picking)
+    let hovered = (pane.hovered_message == Some(msg.id) || picking)
         && msg.state == MessageState::Sent
         && editing.is_none()
-        && !m.modal_open();
+        && !m.pane_covered(pane);
     let content = container(line)
         .padding([if grouped { 2 } else { 8 }, 10])
         .width(Length::Fill);
@@ -1419,7 +1478,14 @@ fn message<'a>(
     }
     // The actions float over the row's top right corner, lifted onto its top edge (kept inside
     // the list's viewport): the row's text never moves.
-    let toolbar = float(toolbar(msg, mine, in_channel, picking)).translate(|bounds, viewport| {
+    let toolbar = float(toolbar(
+        msg,
+        mine,
+        in_channel,
+        picking,
+        pane.window.is_none(),
+    ))
+    .translate(|bounds, viewport| {
         Vector::new(0.0, (viewport.y - bounds.y).clamp(-TOOLBAR_LIFT, -0.5))
     });
     stack![
@@ -1444,6 +1510,7 @@ fn toolbar<'a>(
     mine: bool,
     in_channel: bool,
     picking: bool,
+    side_panel: bool,
 ) -> Element<'a, Message> {
     let mut tools = row(QUICK_REACTIONS.iter().map(|e| {
         tip(
@@ -1472,13 +1539,15 @@ fn toolbar<'a>(
             false,
             false,
         ));
-        tools = tools.push(tool(
-            Icon::PanelRight,
-            "Open thread in side panel",
-            Message::OpenThreadPanel(msg.id),
-            false,
-            false,
-        ));
+        if side_panel {
+            tools = tools.push(tool(
+                Icon::PanelRight,
+                "Open thread in side panel",
+                Message::OpenThreadPanel(msg.id),
+                false,
+                false,
+            ));
+        }
     }
     if !msg.text.trim().is_empty() {
         tools = tools.push(tool(

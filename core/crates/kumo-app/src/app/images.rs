@@ -84,23 +84,25 @@ impl App {
                 keys.push(ui::map::list_avatar_key(&self.images, &member.profile_url));
             }
         }
-        if !m.composer.gifs.open {
+        let panes = || std::iter::once(&m.chat).chain(m.popouts.iter().map(|p| &p.pane));
+        if !panes().any(|p| p.composer.gifs.open) {
             self.images.drop_shape(ui::chat::GIF_PREVIEW);
         }
         // The viewer closed by the screen going (another space, signed out).
         if m.photo_open.is_none() {
             self.images.drop_shape(ui::chat::PHOTO_FULL);
         }
-        if m.composer.gifs.open {
-            keys.extend(m.composer.gifs.found.iter().map(|g| ImageKey {
+        for g in panes().filter(|p| p.composer.gifs.open) {
+            keys.extend(g.composer.gifs.found.iter().map(|g| ImageKey {
                 url: g.preview_url.clone(),
                 shape: ui::chat::GIF_PREVIEW,
             }));
         }
-        let rows = m
-            .messages
-            .iter()
-            .chain(m.thread.iter().flat_map(|t| t.messages.iter()));
+        let rows = panes().flat_map(|p| {
+            p.messages
+                .iter()
+                .chain(p.thread.iter().flat_map(|t| t.messages.iter()))
+        });
         for msg in rows {
             keys.push(ui::map::list_avatar_key(&self.images, &msg.sender_avatar));
             if let Some(url) = ui::chat::image_url(msg) {

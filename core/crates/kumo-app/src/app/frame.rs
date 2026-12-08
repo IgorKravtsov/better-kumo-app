@@ -26,19 +26,22 @@ impl App {
         let Screen::Main(m) = &mut self.screen else {
             return;
         };
-        if !m.thread_panel.value()
-            && !m.thread_panel.is_animating(now)
-            && m.thread
+        if !m.chat.thread_panel.value()
+            && !m.chat.thread_panel.is_animating(now)
+            && m.chat
+                .thread
                 .as_ref()
                 .is_some_and(|t| t.mode == ThreadMode::Panel)
         {
-            m.thread = None;
+            m.chat.thread = None;
         }
         if !m.conversation.value()
             && !m.conversation.is_animating(now)
-            && let Some(url) = m.open.take()
+            && let Some(url) = m.chat.open.take()
         {
             self.backend.with_chat(|c| c.close(&url));
+            m.drafts.stash(&url, &mut m.chat.composer);
+            m.chat.composer.clear();
         }
         // Whole refreshes since the last frame (one for the first after a pause: a camera glide
         // that starts after a while does not leap).

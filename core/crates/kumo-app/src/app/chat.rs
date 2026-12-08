@@ -15,14 +15,16 @@ impl App {
         let Screen::Main(m) = &mut self.screen else {
             return;
         };
-        let Some(url) = m.open.clone() else { return };
-        let limit = m.message_limit;
-        m.messages = match backend.with_chat(|c| c.messages(&url, limit).unwrap_or_default()) {
+        let Some(url) = m.chat.open.clone() else {
+            return;
+        };
+        let limit = m.chat.message_limit;
+        m.chat.messages = match backend.with_chat(|c| c.messages(&url, limit).unwrap_or_default()) {
             Some(rows) => rows,
             None if crate::demo::dir().is_some() => crate::demo::messages(&url),
             None => Vec::new(),
         };
-        if let Some(t) = &mut m.thread {
+        if let Some(t) = &mut m.chat.thread {
             t.messages = backend
                 .with_chat(|c| c.thread(&url, t.parent_id).unwrap_or_default())
                 .unwrap_or_default();
@@ -52,7 +54,6 @@ impl App {
             Message::DirectOpened(Err(e)) => self.toast("Could not open the conversation", e),
             Message::ChatQuery(q) => m.chat_query = q,
             Message::OpenChannel(url) => {
-                close_photo(m, &mut self.images);
                 self.cards.seen(
                     &crate::cards::Target::Chat {
                         channel_url: url.clone(),
@@ -60,41 +61,55 @@ impl App {
                     },
                     Instant::now(),
                 );
-                if let Some(old) = m.open.replace(url.clone()) {
+                m.row_menu = None;
+                if let Some(p) = m
+                    .popouts
+                    .iter()
+                    .find(|p| p.pane.open.as_deref() == Some(url.as_str()))
+                {
+                    return iced::window::gain_focus(p.id);
+                }
+                close_photo(m, &mut self.images);
+                if let Some(old) = m.chat.open.replace(url.clone()) {
                     backend.with_chat(|c| c.close(&old));
+                    m.drafts.stash(&old, &mut m.chat.composer);
                 }
                 let now = Instant::now();
                 m.conversation.go_mut(true, now);
                 if !m.chat_panel.value() {
                     m.chat_panel.go_mut(true, now);
                 }
-                m.thread = None;
-                m.thread_panel = anim::toggle(false, anim::PANEL);
-                m.reaction_picker = None;
-                m.edit = None;
-                m.composer.clear();
-                m.reading_older = false;
-                m.message_limit = MESSAGE_PAGE;
+                m.chat.thread = None;
+                m.chat.thread_panel = anim::toggle(false, anim::PANEL);
+                m.chat.reaction_picker = None;
+                m.chat.edit = None;
+                m.chat.composer.clear();
+                if let Some(draft) = m.drafts.take(&url) {
+                    draft.restore(&mut m.chat.composer);
+                }
+                m.chat.reading_older = false;
+                m.chat.message_limit = MESSAGE_PAGE;
+                let ids = m.chat.ids.clone();
                 backend.with_chat(|c| c.open(&url));
                 self.reload_messages();
-                return Task::batch([self.want_chat_images(), ui::chat::to_newest()]);
+                return Task::batch([self.want_chat_images(), ui::chat::to_newest(&ids)]);
             }
-            Message::ChatScrolled { thread, older } => match &mut m.thread {
+            Message::ChatScrolled { thread, older } => match &mut m.chat.thread {
                 Some(t) if thread => t.reading_older = older,
-                _ if !thread => m.reading_older = older,
+                _ if !thread => m.chat.reading_older = older,
                 _ => {}
             },
             Message::ChatDone(Err(e)) => self.toast("Message not sent", e),
             Message::ChatDone(Ok(())) => {}
             Message::LoadOlder => {
-                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                let (Some(url), Some(engine)) = (m.chat.open.clone(), backend.chat()) else {
                     return Task::none();
                 };
-                if m.loading_older {
+                if m.chat.loading_older {
                     return Task::none();
                 }
-                m.loading_older = true;
-                let oldest = m.messages.first().map_or(i64::MAX, |r| r.created_at);
+                m.chat.loading_older = true;
+                let oldest = m.chat.messages.first().map_or(i64::MAX, |r| r.created_at);
                 return Task::perform(
                     backend.run(async move {
                         engine
@@ -107,8 +122,8 @@ impl App {
                 );
             }
             Message::OlderLoaded(result) => {
-                m.loading_older = false;
-                m.message_limit += MESSAGE_PAGE;
+                m.chat.loading_older = false;
+                m.chat.message_limit += MESSAGE_PAGE;
                 if let Err(e) = result {
                     self.toast("Could not load older messages", e);
                 }
@@ -116,29 +131,29 @@ impl App {
                 return self.want_chat_images();
             }
             Message::OpenThread(parent_id) | Message::OpenThreadPanel(parent_id) => {
-                let Some(url) = m.open.clone() else {
+                let Some(url) = m.chat.open.clone() else {
                     return Task::none();
                 };
                 let panel = matches!(message, Message::OpenThreadPanel(_));
                 let change = if panel {
-                    crate::chat_state::open_panel(&mut m.thread, parent_id)
+                    crate::chat_state::open_panel(&mut m.chat.thread, parent_id)
                 } else {
-                    crate::chat_state::toggle_inline(&mut m.thread, parent_id)
+                    crate::chat_state::toggle_inline(&mut m.chat.thread, parent_id)
                 };
                 if panel {
-                    m.thread_panel.go_mut(true, Instant::now());
+                    m.chat.thread_panel.go_mut(true, Instant::now());
                 } else {
                     // Inline, the panel goes at once: the thread is under its message now.
-                    m.thread_panel = anim::toggle(false, anim::PANEL);
+                    m.chat.thread_panel = anim::toggle(false, anim::PANEL);
                 }
                 if change == ThreadChange::Collapsed {
                     return Task::none();
                 }
-                let focus = iced::widget::operation::focus(ui::chat::THREAD_REPLY);
+                let focus = iced::widget::operation::focus(m.chat.ids.thread_reply.clone());
                 if change == ThreadChange::Moved {
                     return focus;
                 }
-                if let Some(t) = &mut m.thread {
+                if let Some(t) = &mut m.chat.thread {
                     t.messages = backend
                         .with_chat(|c| c.thread(&url, parent_id).unwrap_or_default())
                         .unwrap_or_default();
@@ -163,13 +178,14 @@ impl App {
                 return focus;
             }
             Message::CloseThread => {
-                if m.thread
+                if m.chat
+                    .thread
                     .as_ref()
                     .is_some_and(|t| t.mode == ThreadMode::Inline)
                 {
-                    m.thread = None;
+                    m.chat.thread = None;
                 } else {
-                    m.thread_panel.go_mut(false, Instant::now());
+                    m.chat.thread_panel.go_mut(false, Instant::now());
                 }
             }
             Message::ResizeStart(pane) => m.resizing = Some(pane),
@@ -190,7 +206,7 @@ impl App {
                             sidebar,
                             self.settings.chat_width,
                             self.settings.thread_width,
-                            m.open.is_some(),
+                            m.chat.open.is_some(),
                             true,
                             self.window_width,
                         );
@@ -211,31 +227,31 @@ impl App {
                 }
             }
             Message::ToggleReactionPicker(id) => {
-                ReactionPicker::toggle(&mut m.reaction_picker, id);
-                if m.reaction_picker.is_some() {
-                    m.composer.emoji_open = false;
-                    m.composer.gifs.open = false;
+                ReactionPicker::toggle(&mut m.chat.reaction_picker, id);
+                if m.chat.reaction_picker.is_some() {
+                    m.chat.composer.emoji_open = false;
+                    m.chat.composer.gifs.open = false;
                 }
             }
             Message::ReactionQuery(q) => {
-                if let Some(p) = &mut m.reaction_picker {
+                if let Some(p) = &mut m.chat.reaction_picker {
                     p.query = q;
                 }
             }
             Message::ReactionGroup(g) => {
-                if let Some(p) = &mut m.reaction_picker {
+                if let Some(p) = &mut m.chat.reaction_picker {
                     p.group = g;
                     p.query.clear();
                 }
             }
             Message::ThreadDraft(s) => {
-                if let Some(t) = &mut m.thread {
+                if let Some(t) = &mut m.chat.thread {
                     t.draft = s;
                 }
             }
             Message::SendThread => {
                 let (Some(url), Some(engine), Some(t)) =
-                    (m.open.clone(), backend.chat(), m.thread.as_mut())
+                    (m.chat.open.clone(), backend.chat(), m.chat.thread.as_mut())
                 else {
                     return Task::none();
                 };
@@ -256,12 +272,13 @@ impl App {
                 );
             }
             Message::React(id, key) => {
-                m.reaction_picker = None;
+                m.chat.reaction_picker = None;
                 // A reaction added (not taken back) goes first in "Recently used".
                 let mine = m
+                    .chat
                     .messages
                     .iter()
-                    .chain(m.thread.iter().flat_map(|t| t.messages.iter()))
+                    .chain(m.chat.thread.iter().flat_map(|t| t.messages.iter()))
                     .find(|r| r.id == id)
                     .is_some_and(|r| {
                         r.reactions
@@ -273,7 +290,7 @@ impl App {
                     self.settings.recent_reactions = kumo_core::chat::emoji::remember(recent, &key);
                     self.settings.save(&self.backend.data_dir);
                 }
-                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                let (Some(url), Some(engine)) = (m.chat.open.clone(), backend.chat()) else {
                     return Task::none();
                 };
                 return Task::perform(
@@ -286,43 +303,45 @@ impl App {
                     Message::ChatDone,
                 );
             }
-            Message::Hover(id) => m.hovered_message = id,
+            Message::Hover(id) => m.chat.hovered_message = id,
             Message::Edit(id) => {
                 let row = m
+                    .chat
                     .messages
                     .iter()
-                    .chain(m.thread.iter().flat_map(|t| t.messages.iter()))
+                    .chain(m.chat.thread.iter().flat_map(|t| t.messages.iter()))
                     .find(|r| r.id == id && crate::composer::editable(&r.file_url));
                 if let Some(row) = row {
                     let engine = backend.chat();
-                    m.edit = Some(crate::composer::InlineEdit::new(id, &row.text, |uid| {
+                    m.chat.edit = Some(crate::composer::InlineEdit::new(id, &row.text, |uid| {
                         engine.as_ref().and_then(|e| e.user_name(uid))
                     }));
-                    m.hovered_message = None;
-                    return iced::widget::operation::focus(ui::chat::EDIT_INPUT);
+                    m.chat.hovered_message = None;
+                    return iced::widget::operation::focus(m.chat.ids.edit.clone());
                 }
             }
             Message::EditAction(action) => {
-                if let Some(e) = &mut m.edit {
+                if let Some(e) = &mut m.chat.edit {
                     e.editor.perform(action);
                 }
             }
             Message::SaveEdit => {
-                let Some(e) = m.edit.take() else {
+                let Some(e) = m.chat.edit.take() else {
                     return Task::none();
                 };
                 let text = e.wire_text();
                 let unchanged = m
+                    .chat
                     .messages
                     .iter()
-                    .chain(m.thread.iter().flat_map(|t| t.messages.iter()))
+                    .chain(m.chat.thread.iter().flat_map(|t| t.messages.iter()))
                     .any(|r| r.id == e.id && r.text.trim() == text);
-                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                let (Some(url), Some(engine)) = (m.chat.open.clone(), backend.chat()) else {
                     return Task::none();
                 };
                 if text.is_empty() {
                     // Nothing left to save: keep editing (Delete removes a message).
-                    m.edit = Some(e);
+                    m.chat.edit = Some(e);
                     return Task::none();
                 }
                 if unchanged {
@@ -339,22 +358,24 @@ impl App {
                     Message::ChatDone,
                 );
             }
-            Message::CancelEdit => m.edit = None,
-            Message::AskDelete(id) => m.delete_confirm = Some(id),
-            Message::CancelDelete => m.delete_confirm = None,
+            Message::CancelEdit => m.chat.edit = None,
+            Message::AskDelete(id) => m.chat.delete_confirm = Some(id),
+            Message::CancelDelete => m.chat.delete_confirm = None,
             Message::OpenPhoto(url) => {
                 m.photo_open = Some(url);
+                // In the main window (a conversation's window sets its own after).
+                m.photo_window = None;
                 // Nothing under it stays hovered or open: a row's toolbar floats above every
                 // layer, and an open popover would take Escape too.
-                m.hovered_message = None;
+                m.chat.hovered_message = None;
                 m.card_hover.on = None;
                 m.close_menus(Instant::now());
                 return self.want_chat_images();
             }
             Message::ClosePhoto => close_photo(m, &mut self.images),
             Message::Delete(id) => {
-                m.delete_confirm = None;
-                let (Some(url), Some(engine)) = (m.open.clone(), backend.chat()) else {
+                m.chat.delete_confirm = None;
+                let (Some(url), Some(engine)) = (m.chat.open.clone(), backend.chat()) else {
                     return Task::none();
                 };
                 return Task::perform(
@@ -374,6 +395,7 @@ impl App {
 }
 
 pub(super) fn close_photo(m: &mut super::Main, images: &mut crate::images::Images) {
+    m.photo_window = None;
     if m.photo_open.take().is_some() {
         images.drop_shape(crate::ui::chat::PHOTO_FULL);
     }

@@ -263,6 +263,19 @@ pub enum Message {
     // Chat
     ChatQuery(String),
     OpenChannel(String),
+    /// A message from one of Kumo's windows: a conversation's own window handles it with its
+    /// conversation (see `App::with_pane`), the others as any message.
+    Window(window::Id, Box<Message>),
+    /// Opens a conversation in a window of its own (or brings its window forward).
+    PopOut(String),
+    /// From a conversation's own window: back beside the map, and the window closes.
+    DockPopout,
+    /// A right click on a conversation in the sidebar opens its menu (`None` closes it).
+    RowMenu(Option<String>),
+    /// A conversation's draft is thrown away (its menu in the sidebar).
+    DiscardDraft(String),
+    /// Typing stopped in a composer: its draft is saved, if this is its latest edit.
+    DraftAutosave(u64),
     DirectOpened(Result<String, String>),
     Compose(text_editor::Action),
     /// Picks the n-th `@mention` suggestion.

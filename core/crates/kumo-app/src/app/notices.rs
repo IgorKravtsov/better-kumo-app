@@ -80,7 +80,7 @@ impl App {
     }
 
     pub(crate) fn notify(&mut self, title: String, body: String, toast: bool) {
-        if !self.focused {
+        if !self.main_focused() {
             crate::notify::show(&title, &body);
         } else if toast {
             self.notice(title, body);
@@ -114,7 +114,7 @@ impl App {
         let file = row.as_ref().filter(|r| r.kind == "FILE");
         let preview = crate::cards::preview(text, file, name_of);
         let direct = msg.category == ChannelCategory::Direct;
-        if !self.focused && !self.backend.is_demo() {
+        if !self.main_focused() && !self.backend.is_demo() {
             let title = if direct {
                 msg.sender_name.clone()
             } else {
@@ -183,8 +183,22 @@ impl App {
                         channel_url,
                         parent_id,
                     } => {
+                        let window = self.popouts_of(&channel_url).first().copied();
                         let open = self.update_main(Message::OpenChannel(channel_url));
                         return match parent_id {
+                            // Its own window has no side panel: the thread opens in place.
+                            Some(p) if let Some(id) = window => {
+                                // `OpenThread` toggles: an open thread stays open.
+                                let shown = matches!(&self.screen, Screen::Main(m) if m.popouts.iter().any(|w| w.id == id && w.pane.thread.as_ref().is_some_and(|t| t.is_inline(p))));
+                                if shown {
+                                    open
+                                } else {
+                                    Task::batch([
+                                        open,
+                                        self.on_window_msg(id, Message::OpenThread(p)),
+                                    ])
+                                }
+                            }
                             Some(p) => {
                                 // In the side panel: its parent may be older than the loaded page,
                                 // where an inline thread would have no row to sit under.

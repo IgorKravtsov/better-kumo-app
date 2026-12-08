@@ -13,6 +13,7 @@ mod map;
 mod message;
 mod notices;
 mod panels;
+mod popout;
 mod session;
 mod settings;
 mod sounds;
@@ -39,7 +40,7 @@ pub use state::{
     SessionLine, SideTab, SignIn, Spaces, StatusBanner, ThemeDraft, Thread, Toast,
 };
 
-const MESSAGE_PAGE: u32 = 120;
+use crate::chat_state::MESSAGE_PAGE;
 /// The ring drawn where you click to walk.
 pub const RIPPLE: Duration = Duration::from_millis(400);
 /// `KUMO_WALK_LOG`: prints when a walk was sent and each move the server makes of you (the
@@ -160,6 +161,14 @@ pub struct App {
     window: Option<window::Id>,
     /// The call's pop-out window (the official app's Picture-in-Picture), while open.
     pub pip: Option<window::Id>,
+    /// The conversation window whose message is being handled (see `popout`).
+    pane_window: Option<window::Id>,
+    /// The conversation window that has the keyboard, if one has.
+    active_popout: Option<window::Id>,
+    /// Conversation windows of a space just left, to close (see `leave_main`).
+    closing: Vec<window::Id>,
+    /// Windows closed by Kumo: their late events are not the main window's.
+    closed_windows: std::collections::HashSet<window::Id>,
     /// The main window's width, for panel widths that leave the map some room.
     pub window_width: Option<f32>,
     /// The main window's size, to reopen it as it was and to keep the settings dialog inside it.
@@ -201,6 +210,11 @@ impl App {
         self.focused
     }
 
+    /// The main window has focus: alerts it shows inside are seen, others go to the system.
+    pub(crate) fn main_focused(&self) -> bool {
+        self.focused && self.active_popout.is_none()
+    }
+
     pub fn boot() -> (Self, Task<Message>) {
         let data_dir = crate::paths::data_dir();
         let backend = Backend::new(data_dir.clone()).expect("start the network runtime");
@@ -239,6 +253,10 @@ impl App {
             network_sent: None,
             window: None,
             pip: None,
+            pane_window: None,
+            active_popout: None,
+            closing: Vec::new(),
+            closed_windows: Default::default(),
             window_width: None,
             window_size: None,
             window_opening: false,
@@ -284,6 +302,12 @@ impl App {
         if Some(id) == self.pip {
             return format!("{} · Call", crate::APP_SHORT);
         }
+        if let Screen::Main(m) = &self.screen
+            && let Some(p) = m.popouts.iter().find(|p| p.id == id)
+        {
+            let title = m.channel_of(&p.pane).map_or("Chat", |c| c.title.as_str());
+            return format!("{title} · {}", crate::APP_SHORT);
+        }
         match &self.screen {
             Screen::Main(m) => {
                 let unread = m.unread_total();
@@ -305,6 +329,15 @@ impl App {
     pub fn view(&self, id: window::Id) -> Element<'_, Message> {
         if Some(id) == self.pip {
             return ui::call_bar::view(self);
+        }
+        if let Screen::Main(m) = &self.screen
+            && let Some(p) = m.popouts.iter().find(|p| p.id == id)
+        {
+            return ui::chat::window(self, m, p).map(move |msg| Message::Window(id, Box::new(msg)));
+        }
+        if id != self.window.unwrap_or(id) {
+            // A conversation window of a space just left closes.
+            return iced::widget::Space::new().into();
         }
         crate::frame_trace::time(crate::frame_trace::Span::View, || ui::view(self))
     }
@@ -331,7 +364,11 @@ impl App {
         let tick = Tick::of(&message);
         let before = tick.map(|t| self.tick_state(t));
         let task = crate::frame_trace::time(crate::frame_trace::Span::Update, || {
-            let task = self.handle(message);
+            let mut task = self.handle(message);
+            if !self.closing.is_empty() {
+                let closing = std::mem::take(&mut self.closing);
+                task = Task::batch([task, Task::batch(closing.into_iter().map(window::close))]);
+            }
             self.sync_tray();
             self.sync_banner();
             self.sync_capture_hiding();
@@ -593,6 +630,10 @@ impl App {
             | Message::MuteParticipant(..)) => self.on_call_msg(msg),
             Message::Key(event) => self.on_key(event),
             Message::TogglePip => self.toggle_pip(),
+            Message::Window(id, msg) => self.on_window_msg(id, *msg),
+            Message::PopOut(url) => self.pop_out(url),
+            // Only a conversation's window has it (`on_window_msg`).
+            Message::DockPopout => Task::none(),
             Message::ShowWindow => self.show_window(),
             Message::Frame(now) => {
                 self.check_floor_ready();
@@ -677,6 +718,7 @@ impl App {
             | Message::ToggleSection(..)
             | Message::SortSidebar(..)
             | Message::ToggleSortMenu
+            | Message::RowMenu(..)
             | Message::ToggleStatus(..)
             | Message::ToggleChat
             | Message::CloseConversation
@@ -776,6 +818,8 @@ impl App {
             | Message::FilesPicked(..)
             | Message::FileLoaded(..)
             | Message::RemoveFile(..)
+            | Message::DiscardDraft(..)
+            | Message::DraftAutosave(..)
             | Message::Send) => self.update_composer(msg),
             _ => Task::none(),
         }
@@ -801,12 +845,15 @@ impl App {
                 iced::Event::Window(window::Event::Resized(size)) => {
                     Some(Message::Resized(id, size))
                 }
-                iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered),
+                // Each to the window the files are over.
+                iced::Event::Window(window::Event::FileHovered(_)) => {
+                    Some(Message::Window(id, Box::new(Message::FileHovered)))
+                }
                 iced::Event::Window(window::Event::FilesHoveredLeft) => {
-                    Some(Message::FilesHoveredLeft)
+                    Some(Message::Window(id, Box::new(Message::FilesHoveredLeft)))
                 }
                 iced::Event::Window(window::Event::FileDropped(path)) => {
-                    Some(Message::FileDropped(path))
+                    Some(Message::Window(id, Box::new(Message::FileDropped(path))))
                 }
                 _ => None,
             }),

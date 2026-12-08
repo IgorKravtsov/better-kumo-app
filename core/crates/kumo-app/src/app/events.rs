@@ -215,7 +215,7 @@ impl App {
                 };
                 // As the official app: someone entering or leaving your earshot rings while
                 // Kumo is in the background.
-                if !self.focused && self.call.phase == kumo_core::call::CallPhase::Joined {
+                if !self.main_focused() && self.call.phase == kumo_core::call::CallPhase::Joined {
                     let now = self.others_in_call();
                     if now.difference(&before).next().is_some() {
                         self.chime(Sound::RangeEnter, self.settings.sound_range);
@@ -304,7 +304,7 @@ impl App {
                 match data["notificationType"].as_str() {
                     Some("nudge") if self.settings.notify_nudges => {
                         self.notify(format!("{who} nudged you"), String::new(), true);
-                        if self.focused {
+                        if self.main_focused() {
                             crate::notify::show(&format!("{who} nudged you"), "");
                         }
                     }
@@ -367,7 +367,7 @@ impl App {
                     SessionChat::Nearby => format!("{sender} nearby"),
                     SessionChat::Private => format!("{sender} (private)"),
                 };
-                if self.focused || self.backend.is_demo() {
+                if self.main_focused() || self.backend.is_demo() {
                     let (avatar_url, space, floor) = match &self.screen {
                         Screen::Main(m) => (
                             m.office
@@ -408,7 +408,7 @@ impl App {
                 let few = matches!(&self.screen, Screen::Main(m) if m.office.map.avatars_here().count() < 30);
                 self.chime(Sound::Enter, self.settings.sound_enter && few);
                 if self.settings.notify_floor_entries {
-                    if !self.focused && !self.backend.is_demo() {
+                    if !self.main_focused() && !self.backend.is_demo() {
                         crate::notify::show(&message, "");
                     }
                     // A presentation over the window, a Floor still loading or Settings hides the dock.
@@ -419,7 +419,7 @@ impl App {
                             && !m.settings_dialog.value());
                     if dock_shown {
                         self.floor_notice(message);
-                    } else if self.focused {
+                    } else if self.main_focused() {
                         self.toast(message, "");
                     }
                 }
@@ -528,9 +528,15 @@ impl App {
                 return self.want_chat_images();
             }
             ChatEvent::MessagesChanged { channel_url } => {
-                let is_open = matches!(&self.screen, Screen::Main(m) if m.open.as_deref() == Some(channel_url.as_str()));
+                let is_open = matches!(&self.screen, Screen::Main(m) if m.chat.open.as_deref() == Some(channel_url.as_str()));
+                let windows = self.popouts_of(&channel_url);
                 if is_open {
                     self.reload_messages();
+                }
+                for id in &windows {
+                    self.with_pane(*id, |app| app.reload_messages());
+                }
+                if is_open || !windows.is_empty() {
                     return self.want_chat_images();
                 }
             }
@@ -548,8 +554,12 @@ impl App {
                 }
             }
             ChatEvent::Incoming(msg) => {
+                let in_window = self
+                    .active_popout
+                    .is_some_and(|id| self.popouts_of(&msg.channel_url).contains(&id));
                 let watching = self.focused
-                    && matches!(&self.screen, Screen::Main(m) if m.chat_panel.value() && m.conversation.value() && m.open.as_deref() == Some(msg.channel_url.as_str()));
+                    && (in_window
+                        || matches!(&self.screen, Screen::Main(m) if self.active_popout.is_none() && m.chat_panel.value() && m.conversation.value() && m.chat.open.as_deref() == Some(msg.channel_url.as_str())));
                 let direct = matches!(
                     msg.category,
                     kumo_core::chat::ChannelCategory::Direct
