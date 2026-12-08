@@ -1120,3 +1120,53 @@ pub fn sections(app: &App) -> Vec<Element<'_, Message>> {
     ]);
     out
 }
+
+/// The setup guide's steps that show the Relay's settings: Phones, Meetings or AI agents, after
+/// the Relay's status while it is not running.
+pub fn guide_sections(app: &App, step: crate::onboarding::Step) -> Vec<Element<'_, Message>> {
+    use crate::onboarding::Step;
+    let p = &app.relay_pane;
+    let mut out = Vec::new();
+    if app.backend.bundled.status().is_none() {
+        out.push(status(app));
+    }
+    let Some(s) = &p.snapshot else {
+        out.push(match &p.load_error {
+            Some(e) => muted(e.as_str()).into(),
+            None => muted("Reading…").into(),
+        });
+        return out;
+    };
+    out.push(match step {
+        Step::Phone => phones(p, s),
+        Step::Meetings => meetings(p, s),
+        Step::Agents => agents(p, s),
+        _ => return out,
+    });
+    out
+}
+
+/// Whether a guide step's thing is set up, as far as the last read of the Relay knows: a phone
+/// paired, the meetings module installed, an agent let in.
+pub fn guide_done(app: &App, step: crate::onboarding::Step) -> bool {
+    use crate::onboarding::Step;
+    let Some(s) = &app.relay_pane.snapshot else {
+        return false;
+    };
+    match step {
+        Step::Phone => s.phone_seen || s.phones > 0,
+        Step::Meetings => s
+            .meetings
+            .as_ref()
+            .is_some_and(|m| matches!(m.status.module, ModuleState::Ready { .. })),
+        Step::Agents => {
+            s.agents_on
+                && app
+                    .relay_pane
+                    .mcp
+                    .as_ref()
+                    .is_some_and(|setup| setup.agents.iter().any(|a| a.added))
+        }
+        _ => false,
+    }
+}

@@ -225,6 +225,8 @@ pub struct Main {
     pub settings_grab: Option<crate::settings_page::Drag>,
     /// Settings' search.
     pub settings_query: String,
+    /// The setup guide, drawn in the settings dialog instead of Settings' pages while set.
+    pub guide: Option<crate::onboarding::Guide>,
     pub status_anchor: Anchor,
     pub map_menu: Option<MapMenu>,
     /// The reactions menu's emoji search and group (see `ui::reactions`).
@@ -365,6 +367,7 @@ impl Main {
             settings_page: crate::settings_page::Page::default(),
             settings_grab: None,
             settings_query: String::new(),
+            guide: None,
             status_anchor: Anchor::Sidebar,
             map_menu: None,
             emote_query: String::new(),

@@ -255,6 +255,21 @@ impl App {
             if show.contains("settings") {
                 main.settings_dialog.go_mut(true, now);
             }
+            // The setup guide, on a step by its title: `guide`, `guide-phone`, `guide-done`…
+            for step in crate::onboarding::all() {
+                let word = step.title().to_lowercase().replace(' ', "-");
+                let first = step == crate::onboarding::Step::Welcome;
+                if (first && show.split(',').any(|w| w == "guide"))
+                    || show.contains(&format!("guide-{word}"))
+                {
+                    main.guide = Some(crate::onboarding::Guide { step });
+                    main.settings_dialog.go_mut(true, now);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if step.uses_relay() {
+                        self.relay_pane.tab = crate::relay_pane::Tab::Relay;
+                    }
+                }
+            }
             let scroll = crate::os::env("KUMO_DEMO_SCROLL").and_then(|v| v.parse::<f32>().ok());
             if scroll.is_some() {
                 main.settings_dialog.go_mut(true, now);
@@ -483,6 +498,12 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         self.relay_pane.closed();
         self.screen = Screen::Main(Box::new(main));
+        // A new install: the setup guide opens with its first space.
+        let guide = if self.settings.guide_seen {
+            Task::none()
+        } else {
+            Task::done(Message::OpenGuide)
+        };
         if crate::bundled::better_kumo_running() {
             self.better_kumo_conflict = !self.settings.keep_better_kumo;
             self.relay_yielded = true;
@@ -490,7 +511,7 @@ impl App {
             self.relay_yielded = false;
             self.start_bundled();
         }
-        self.want_chat_images()
+        Task::batch([self.want_chat_images(), guide])
     }
 
     fn sign_in(&mut self, f: impl FnOnce(&mut SignIn)) {

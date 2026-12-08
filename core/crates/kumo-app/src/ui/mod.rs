@@ -7,6 +7,7 @@ pub mod chat;
 pub mod drinks;
 pub mod floor_map;
 pub mod grab;
+pub mod guide;
 pub mod layered;
 pub mod map;
 pub mod motion;

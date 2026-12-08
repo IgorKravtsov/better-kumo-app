@@ -252,7 +252,10 @@ impl Page {
                  agents mcp another computer remote watch rules storage report a problem \
                  advanced"
             }
-            Page::Account => "signed in sign out email space switch version data",
+            Page::Account => {
+                "signed in sign out email space switch version data setup guide welcome \
+                 onboarding"
+            }
         }
     }
 

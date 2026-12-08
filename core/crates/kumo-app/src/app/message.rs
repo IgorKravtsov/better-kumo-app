@@ -128,6 +128,11 @@ pub enum Message {
     /// Settings, on This computer, scrolled to Updates.
     ShowUpdates,
     CloseSettings,
+    /// The setup guide (`onboarding`), in the settings dialog.
+    OpenGuide,
+    GuideStep(crate::onboarding::Step),
+    /// The guide's last Continue: it closes and does not open by itself again.
+    FinishGuide,
     /// A page picked in Settings' sidebar.
     SettingsPage(crate::settings_page::Page),
     /// The settings dialog's title (to move it) or an edge (to resize it) pressed, and where.
