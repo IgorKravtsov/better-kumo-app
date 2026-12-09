@@ -15,6 +15,8 @@
 //! - Audio levels: the microphone's and each remote track's, from libwebrtc's stats.
 
 mod playout;
+#[cfg(target_os = "macos")]
+mod sck_window;
 mod tap;
 
 pub use tap::AudioTap;
@@ -535,8 +537,78 @@ impl WebRtcEngine {
         }
     }
 
+    /// A video source for a shared screen or window, and its track.
+    fn screen_track(&self) -> (NativeVideoSource, MediaStreamTrack) {
+        let source = NativeVideoSource::new(
+            VideoResolution {
+                width: 1920,
+                height: 1080,
+            },
+            true,
+        );
+        let label = format!("screen-{}", self.next_track.fetch_add(1, Ordering::Relaxed));
+        let track =
+            MediaStreamTrack::Video(self.factory.create_video_track(&label, source.clone()));
+        (source, track)
+    }
+
+    /// One window, with ScreenCaptureKit (see `sck_window`).
+    #[cfg(target_os = "macos")]
+    fn open_window(&self, wanted: &ScreenSource) -> Result<LocalTrack> {
+        let (source, track) = self.screen_track();
+        let live = self.screen_live.clone();
+        live.store(false, Ordering::Relaxed);
+        let max_height = self.screen_max_height.clone();
+        let target = source.clone();
+        let window_id = u32::try_from(wanted.id)
+            .map_err(|_| Error::Engine(format!("{} is not a window", wanted.title)))?;
+        let capture = sck_window::WindowCapture::start(
+            window_id,
+            self.screen_max_height.load(Ordering::Relaxed),
+            Box::new(move |width, height, data, stride| {
+                live.store(true, Ordering::Relaxed);
+                capture_rgba(
+                    &target,
+                    width,
+                    height,
+                    data,
+                    stride,
+                    VideoFormatType::ARGB,
+                    max_height.load(Ordering::Relaxed),
+                );
+            }),
+        )
+        .map_err(|e| Error::Engine(format!("{}: {e}", wanted.title)))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        // Holds the capture until the track is closed (`close_source` sets `stop`).
+        std::thread::Builder::new()
+            .name("webrtc-window-capture".into())
+            .spawn(move || {
+                while !stop_flag.load(Ordering::Relaxed) {
+                    capture.repeat_stale();
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                drop(capture);
+            })
+            .map_err(engine_err)?;
+        Ok(LocalTrack {
+            source: LocalSource::Screen,
+            enabled: true,
+            track,
+            video: Some(source),
+            stop: Some(stop),
+        })
+    }
+
     fn open_screen(&self) -> Result<LocalTrack> {
         let choice = self.screen_choice.lock().expect("screen choice").clone();
+        #[cfg(target_os = "macos")]
+        if let ScreenChoice::Source(wanted) = &choice
+            && wanted.window
+        {
+            return self.open_window(wanted);
+        }
         let (mut capturer, picked) = match &choice {
             ScreenChoice::System => {
                 let mut options = DesktopCapturerOptions::new(DesktopCaptureSourceType::Screen);
@@ -556,16 +628,7 @@ impl WebRtcEngine {
                 (capturer, Some(source))
             }
         };
-        let source = NativeVideoSource::new(
-            VideoResolution {
-                width: 1920,
-                height: 1080,
-            },
-            true,
-        );
-        let label = format!("screen-{}", self.next_track.fetch_add(1, Ordering::Relaxed));
-        let track =
-            MediaStreamTrack::Video(self.factory.create_video_track(&label, source.clone()));
+        let (source, track) = self.screen_track();
         let stop = Arc::new(AtomicBool::new(false));
         let (frame_source, stop_flag) = (source.clone(), stop.clone());
         let live = self.screen_live.clone();

@@ -13,6 +13,17 @@ libwebrtc = "0.4.2"
 tokio = { version = "1.54.1", features = ["rt", "macros", "sync", "time"] }
 webrtc-engine = { path = "../webrtc-engine", version = "0.1" }
 
+# Window capture with ScreenCaptureKit (src/sck_window.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMBase", "CMSampleBuffer", "CMTime", "objc2-core-video"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSObject", "NSString", "NSValue"] }
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCShareableContent", "SCStream", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
+
 [dev-dependencies]
 agora-audience = { path = "../agora-audience", version = "0.1" }
 mediasoup-client-port = { path = "../mediasoup-client-port", version = "0.1" }
