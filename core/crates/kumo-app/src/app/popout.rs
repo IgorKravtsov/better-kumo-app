@@ -299,6 +299,34 @@ impl App {
     }
 
     /// The windows showing conversation `url`.
+    /// The conversations in front of the user: the one in the focused window, when it shows one
+    /// (the main window's only while its chat panel is out).
+    pub(super) fn seen_channels(&self) -> Vec<String> {
+        let Screen::Main(m) = &self.screen else {
+            return Vec::new();
+        };
+        if !self.focused {
+            return Vec::new();
+        }
+        let open = match self.active_popout {
+            Some(id) => m
+                .popouts
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.pane.open.clone()),
+            None if m.chat_panel.value() && m.conversation.value() => m.chat.open.clone(),
+            None => None,
+        };
+        open.into_iter().collect()
+    }
+
+    /// Tells the chat engine [`seen_channels`](Self::seen_channels): only those are marked read
+    /// as messages arrive.
+    pub(super) fn sync_seen(&self) {
+        let seen = self.seen_channels();
+        self.backend.with_chat(|c| c.set_seen(seen));
+    }
+
     pub(super) fn popouts_of(&self, url: &str) -> Vec<window::Id> {
         match &self.screen {
             Screen::Main(m) => m

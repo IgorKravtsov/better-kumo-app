@@ -397,6 +397,7 @@ impl App {
             }
             self.sync_tray();
             self.sync_banner();
+            self.sync_seen();
             self.sync_capture_hiding();
             task
         });

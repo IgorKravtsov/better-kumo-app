@@ -622,12 +622,7 @@ impl App {
                 {
                     m.carded.insert(msg.channel_url.clone(), msg.message_id);
                 }
-                let in_window = self
-                    .active_popout
-                    .is_some_and(|id| self.popouts_of(&msg.channel_url).contains(&id));
-                let watching = self.focused
-                    && (in_window
-                        || matches!(&self.screen, Screen::Main(m) if self.active_popout.is_none() && m.chat_panel.value() && m.conversation.value() && m.chat.open.as_deref() == Some(msg.channel_url.as_str())));
+                let watching = self.seen_channels().contains(&msg.channel_url);
                 let direct = matches!(
                     msg.category,
                     kumo_core::chat::ChannelCategory::Direct

@@ -1168,3 +1168,39 @@ async fn live_messages_reach_the_list_and_the_open_conversation_and_a_reply_is_s
         .unwrap();
     assert_eq!((reply.state, reply.parent_id), (MessageState::Sent, 21));
 }
+
+#[tokio::test]
+async fn an_open_conversation_out_of_sight_stays_unread_until_it_is_seen() {
+    let mut h = Harness::new(ChatStore::in_memory().unwrap(), remote_with_dm());
+    h.start_online().await;
+    let socket = h.remote.socket(0);
+
+    // Open, but its window is behind another app (or its panel hidden).
+    h.engine.open(DM);
+    h.engine.set_seen(Vec::new());
+    socket
+        .send(live(
+            r#"MESG{"msg_id":30,"channel_url":"sp_amy_me","message":"hidden","ts":900,"user":{"user_id":"amy","nickname":"Amy"}}"#,
+        ))
+        .await
+        .unwrap();
+    let incoming = h
+        .wait_for(|e| match e {
+            ChatEvent::Incoming(m) => Some(m),
+            _ => None,
+        })
+        .await;
+    assert!(!incoming.channel_is_open);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(h.engine.channels().unwrap()[0].unread, 1);
+
+    // Back in front: read.
+    h.engine.set_seen(vec![DM.into()]);
+    tokio::time::timeout(WAIT, async {
+        while h.engine.channels().unwrap()[0].unread != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the conversation is read once seen");
+}
