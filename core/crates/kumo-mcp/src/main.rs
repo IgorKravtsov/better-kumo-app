@@ -409,7 +409,6 @@ struct HttpOptions {
     listen: String,
     token_path: PathBuf,
     with_app: bool,
-    /// Better Kumo Desktop's server also serving other computers: their address and options.
     remote: Option<(String, ServerOptions)>,
 }
 
@@ -495,6 +494,7 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
             sweeper.uploads().prune();
         }
     });
+    let mut remote_task = None;
     if let Some((listen, server_options)) = options.remote {
         let remote = KumoServer::new(connection.clone(), server_options);
         let sweeper = remote.clone();
@@ -506,7 +506,7 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
             }
         });
         let router = http::router(remote, token.clone(), shutdown.clone());
-        tokio::spawn(serve_remote(listen, router, shutdown.clone()));
+        remote_task = Some(tokio::spawn(serve_remote(listen, router, shutdown.clone())));
     }
     let router = http::router(server, token, shutdown.clone());
     eprintln!(
@@ -523,12 +523,25 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
         }
         stopping.cancel();
     });
+    let remote_abort = remote_task.as_ref().map(|t| t.abort_handle());
+    let both = async move {
+        let local = server.await;
+        if let Some(remote) = remote_task {
+            let _ = remote.await;
+        }
+        local
+    };
     tokio::select! {
-        result = server => result?,
+        result = both => result?,
         _ = async {
             shutdown.cancelled().await;
             tokio::time::sleep(SHUTDOWN_GRACE).await;
-        } => eprintln!("kumo-mcp: closing connections that did not finish in time"),
+        } => {
+            eprintln!("kumo-mcp: closing connections that did not finish in time");
+            if let Some(remote) = remote_abort {
+                remote.abort();
+            }
+        }
     }
     if tokio::time::timeout(SHUTDOWN_GRACE, connection.close())
         .await
@@ -540,8 +553,7 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Keeps trying: at login the network (or Tailscale) may come up after kumo-mcp, and another
-/// server may still hold the port.
+/// At login the network may not be up yet, and an older server may still hold the port.
 async fn serve_remote(listen: String, router: axum::Router, shutdown: CancellationToken) {
     let mut said = false;
     let listener = loop {

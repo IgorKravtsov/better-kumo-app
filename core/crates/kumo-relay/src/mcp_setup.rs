@@ -120,19 +120,46 @@ pub fn current() -> McpSetup {
     }
 }
 
+/// [`current`] for a kumo-mcp that Better Kumo Desktop runs on `bind`: other computers reach it
+/// there, not on the default port and address.
+pub fn current_serving_on(bind: std::net::SocketAddr) -> McpSetup {
+    let mut setup = current();
+    let address = match bind.ip() {
+        ip if ip.is_unspecified() => crate::network::agent_address(),
+        std::net::IpAddr::V4(ip) => {
+            Some((crate::network::classify(ip).unwrap_or("This address"), ip))
+        }
+        std::net::IpAddr::V6(_) => None,
+    };
+    setup.remote = remote_on(
+        &invocation(&setup.binary, cfg!(windows)),
+        address,
+        bind.port(),
+    );
+    setup
+}
+
 fn remote(program: &str, address: Option<(&'static str, std::net::Ipv4Addr)>) -> RemoteSetup {
+    remote_on(program, address, HTTP_PORT)
+}
+
+fn remote_on(
+    program: &str,
+    address: Option<(&'static str, std::net::Ipv4Addr)>,
+    port: u16,
+) -> RemoteSetup {
     let (network, host, listen) = match address {
         Some((label, ip)) => (
             Some(label),
             ip.to_string(),
-            Some(std::net::SocketAddrV4::new(ip, HTTP_PORT)),
+            Some(std::net::SocketAddrV4::new(ip, port)),
         ),
         None => (None, "<this-computer>".into(), None),
     };
-    let url = format!("http://{host}:{HTTP_PORT}/mcp");
+    let url = format!("http://{host}:{port}/mcp");
     RemoteSetup {
         network,
-        serve: format!("{program} serve-http --listen {host}:{HTTP_PORT}"),
+        serve: format!("{program} serve-http --listen {host}:{port}"),
         token: format!("{program} token"),
         rotate: format!("{program} token --rotate"),
         claude: format!(
@@ -491,6 +518,28 @@ mod tests {
         assert_eq!(
             posix_quote(r"C:\kumo\kumo-mcp.exe"),
             r"'C:\kumo\kumo-mcp.exe'"
+        );
+    }
+
+    #[test]
+    fn remote_agents_use_the_port_kumo_serves_on() {
+        let r = remote_on(
+            "kumo-mcp",
+            Some(("This address", std::net::Ipv4Addr::new(10, 1, 2, 3))),
+            9000,
+        );
+        assert_eq!(r.url, "http://10.1.2.3:9000/mcp");
+        assert_eq!(
+            r.listen,
+            Some(std::net::SocketAddrV4::new(
+                std::net::Ipv4Addr::new(10, 1, 2, 3),
+                9000
+            ))
+        );
+        assert!(
+            r.claude.contains("http://10.1.2.3:9000/mcp"),
+            "{}",
+            r.claude
         );
     }
 

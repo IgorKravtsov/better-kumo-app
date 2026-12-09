@@ -690,8 +690,10 @@ data folder. `kumo-mcp` works on its own as before when Kumo is uninstalled, whe
 Better Kumo Desktop** (off by default) has the same server also answer agents on other computers, on an address and
 port you choose (default `0.0.0.0:8788`: every network the computer is on, Tailscale, Wi-Fi and wired alike), with the
 same token; you then need no `kumo-mcp serve-http` in a terminal. It serves them only while the server runs, so with
-Kumo unless you also keep it running after you quit. If the port is taken (an older `serve-http` still running) or the
-network is not up yet at login, it keeps trying every 5 s. Copies of Kumo with their own `KUMO_DATA_DIR` leave the server alone (`KUMO_LOCAL_MCP=1` makes
+Kumo unless you also keep it running after you quit. If it cannot listen yet (the network is not up at login, or another
+program holds that address and port), it keeps trying every 5 s. An older `kumo-mcp serve-http --listen <ip>:8788` may
+keep running beside one on `0.0.0.0:8788` (macOS allows both): agents that use `<ip>` reach the older one until you stop
+it, then this one, with no change on their side; stop the older one to retire it. Copies of Kumo with their own `KUMO_DATA_DIR` leave the server alone (`KUMO_LOCAL_MCP=1` makes
 them run it, `KUMO_LOCAL_MCP=0` turns it off).
 
 **Install.** Better Kumo and Kumo from a release already include it:

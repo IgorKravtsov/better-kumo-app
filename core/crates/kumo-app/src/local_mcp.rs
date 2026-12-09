@@ -31,7 +31,6 @@ pub struct Status {
     /// Not a test copy, and kumo-mcp is installed beside Kumo.
     pub managed: bool,
     pub keep_running: bool,
-    /// Where it also serves agents on other computers.
     pub remote_listen: Option<String>,
     pub server: Option<LocalMcpServer>,
     pub error: Option<String>,
@@ -39,7 +38,6 @@ pub struct Status {
 
 struct State {
     child: Option<Child>,
-    /// The `--remote-listen` the child was started with.
     child_remote: Option<String>,
     /// A supervisor stops once this moves past the value it started with.
     generation: u64,
@@ -53,8 +51,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     error: None,
 });
 
-/// The switches' latest positions. Changes run one at a time and each applies the latest
-/// positions, so a slow older change cannot undo a newer one.
+/// Changes run one at a time and each applies the latest positions, so a slow older change
+/// cannot undo a newer one.
 static DESIRED: Mutex<Desired> = Mutex::new(Desired {
     keep: None,
     remote: None,
@@ -119,8 +117,7 @@ pub fn start() {
         .ok();
 }
 
-/// Applies the latest [`want_keep_running`] and [`want_remote`]. Blocks for up to several
-/// seconds: not on the UI thread.
+/// Not on the UI thread: it can block for several seconds.
 pub fn apply_latest() -> Result<(), String> {
     if !enabled() {
         return Err(
@@ -160,7 +157,7 @@ pub fn want_keep_running(on: bool) {
     DESIRED.lock().unwrap_or_else(|e| e.into_inner()).keep = Some(on);
 }
 
-/// On the UI thread, like [`want_keep_running`]; `None` serves only this computer.
+/// On the UI thread, so clicks count in the order they were made.
 pub fn want_remote(listen: Option<String>) {
     DESIRED.lock().unwrap_or_else(|e| e.into_inner()).remote = Some(listen);
 }
@@ -200,14 +197,18 @@ fn apply(choice: Choice, exiting: bool) -> Result<(), String> {
     } else {
         with_app(&app, &program, remote, exiting)
     };
-    if keep && result.is_err() {
-        let _ = with_app(&app, &program, remote, exiting);
-    }
+    let applied = result.is_ok() || keep && with_app(&app, &program, remote, exiting).is_ok();
+    // Unapplied, the old server may still serve the old address: the switch must not say otherwise.
+    let remote_listen = if applied {
+        remote.map(Into::into)
+    } else {
+        LocalMcp::load(&LocalMcp::default_path()).and_then(|m| m.remote_listen)
+    };
     LocalMcp {
         listen: LOCAL_MCP_LISTEN.into(),
         app,
         keep_running: keep && result.is_ok(),
-        remote_listen: remote.map(Into::into),
+        remote_listen,
     }
     .save(&LocalMcp::default_path())
     .map_err(|e| format!("cannot save kumo-mcp's settings: {e}"))?;

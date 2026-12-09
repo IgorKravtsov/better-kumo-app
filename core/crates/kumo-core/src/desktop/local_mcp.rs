@@ -20,7 +20,6 @@ pub struct LocalMcp {
     pub app: PathBuf,
     #[serde(default)]
     pub keep_running: bool,
-    /// Where the server also serves agents on other computers, if it does.
     #[serde(default)]
     pub remote_listen: Option<String>,
 }

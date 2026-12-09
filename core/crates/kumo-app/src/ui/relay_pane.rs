@@ -772,11 +772,12 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
             "Address: {} (Tailscale). The other computer must be on the same tailnet.",
             r.url
         ),
-        Some(_) => format!(
+        Some("Same Wi-Fi") => format!(
             "Address: {} (Wi-Fi). Only the same network reaches it; turn on Tailscale here to \
              reach it from anywhere.",
             r.url
         ),
+        Some(_) => format!("Address: {}.", r.url),
         None => "This computer has no Wi-Fi or Tailscale address. Connect it, or replace \
                  <this-computer> with its address in the commands."
             .into(),
@@ -880,8 +881,6 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
     section("Agents on another computer", "Optional.", steps)
 }
 
-/// Better Kumo Desktop's own kumo-mcp serves other computers when the user lets it; a terminal
-/// otherwise.
 fn serve_step<'a>(p: &'a RelayPane, serving: bool, serve: &'a str) -> Vec<Element<'a, Message>> {
     let Some(l) = p.local_mcp.as_ref().filter(|l| l.managed) else {
         return vec![
@@ -896,7 +895,7 @@ fn serve_step<'a>(p: &'a RelayPane, serving: bool, serve: &'a str) -> Vec<Elemen
         ];
     };
     let on = l.remote_listen.is_some();
-    vec![
+    let mut items = vec![
         switch(
             "Serve other computers from Better Kumo Desktop",
             "Its kumo-mcp also answers agents on other computers, on the address below, for as \
@@ -919,17 +918,17 @@ fn serve_step<'a>(p: &'a RelayPane, serving: bool, serve: &'a str) -> Vec<Elemen
         .align_y(Alignment::Center)
         .into(),
         muted(if on {
-            "Enter applies a new address. The commands below use this computer's address."
+            "Enter applies a new address."
         } else {
             "Or leave this off and run kumo-mcp in a terminal:"
         })
         .into(),
-        if on {
-            Space::new().into()
-        } else {
-            command(p, serve)
-        },
-    ]
+    ];
+    if !on {
+        items.push(command(p, serve));
+    }
+    items.extend(note_line(&p.remote_note));
+    items
 }
 
 fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
