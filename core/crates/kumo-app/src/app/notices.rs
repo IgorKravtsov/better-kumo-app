@@ -135,7 +135,7 @@ impl App {
             } else {
                 format!("{} in {}", msg.sender_name, msg.channel_title)
             };
-            crate::notify::show_conversation(&title, &preview, &msg.channel_url);
+            crate::notify::show_conversation(&title, &preview, &msg.channel_url, msg.parent_id);
         }
         let avatar_url = [
             row.as_ref().map(|r| r.sender_avatar.clone()),
@@ -286,6 +286,35 @@ impl App {
         self.want_chat_images()
     }
 
+    /// Opens a conversation, and the thread `parent_id` for a reply written in one (a message's
+    /// card or system notification).
+    pub(super) fn open_conversation(
+        &mut self,
+        channel_url: String,
+        parent_id: Option<i64>,
+    ) -> Task<Message> {
+        let window = self.popouts_of(&channel_url).first().copied();
+        let open = self.open_channel(channel_url, parent_id.is_none());
+        match parent_id {
+            // Its own window has no side panel: the thread opens in place.
+            Some(p) if let Some(id) = window => {
+                // `OpenThread` toggles: an open thread stays open.
+                let shown = matches!(&self.screen, Screen::Main(m) if m.popouts.iter().any(|w| w.id == id && w.pane.thread.as_ref().is_some_and(|t| t.is_inline(p))));
+                if shown {
+                    open
+                } else {
+                    Task::batch([open, self.on_window_msg(id, Message::OpenThread(p))])
+                }
+            }
+            Some(p) => {
+                // In the side panel: its parent may be older than the loaded page,
+                // where an inline thread would have no row to sit under.
+                Task::batch([open, self.update_main(Message::OpenThreadPanel(p))])
+            }
+            None => open,
+        }
+    }
+
     fn show_card(&mut self, note: crate::cards::Note) -> Task<Message> {
         self.cards.push(note, Instant::now());
         self.want_chat_images()
@@ -317,31 +346,7 @@ impl App {
                     Target::Chat {
                         channel_url,
                         parent_id,
-                    } => {
-                        let window = self.popouts_of(&channel_url).first().copied();
-                        let open = self.open_channel(channel_url, parent_id.is_none());
-                        return match parent_id {
-                            // Its own window has no side panel: the thread opens in place.
-                            Some(p) if let Some(id) = window => {
-                                // `OpenThread` toggles: an open thread stays open.
-                                let shown = matches!(&self.screen, Screen::Main(m) if m.popouts.iter().any(|w| w.id == id && w.pane.thread.as_ref().is_some_and(|t| t.is_inline(p))));
-                                if shown {
-                                    open
-                                } else {
-                                    Task::batch([
-                                        open,
-                                        self.on_window_msg(id, Message::OpenThread(p)),
-                                    ])
-                                }
-                            }
-                            Some(p) => {
-                                // In the side panel: its parent may be older than the loaded page,
-                                // where an inline thread would have no row to sit under.
-                                Task::batch([open, self.update_main(Message::OpenThreadPanel(p))])
-                            }
-                            None => open,
-                        };
-                    }
+                    } => return self.open_conversation(channel_url, parent_id),
                     Target::Nudge { .. } => {}
                     Target::Floor { chat, .. } => {
                         if let Screen::Main(m) = &mut self.screen {

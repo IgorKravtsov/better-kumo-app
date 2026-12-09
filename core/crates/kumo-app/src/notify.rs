@@ -33,20 +33,36 @@ fn plain(title: &str, body: &str) {
     });
 }
 
-/// A message's notification: a click brings Kumo to the front with the conversation open.
+/// A message's notification: a click brings Kumo to the front with the conversation open, and
+/// the thread for a reply in one.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn show_conversation(title: &str, body: &str, channel_url: &str) {
+pub fn show_conversation(title: &str, body: &str, channel_url: &str, parent_id: Option<i64>) {
+    let link = conversation_link(channel_url, parent_id);
     #[cfg(target_os = "macos")]
     if center::available() {
-        return center::post(title, body, Some(conversation_link(channel_url)));
+        // A thread's notification has an id of its own: withdrawing the conversation's must
+        // find it too.
+        if let Ok(mut posted) = POSTED.lock() {
+            posted
+                .entry(channel_url.to_string())
+                .or_default()
+                .insert(link.clone());
+        }
+        return center::post(title, body, Some(link));
     }
-    conversation_waiting_for_click(title, body, channel_url);
+    conversation_waiting_for_click(title, body, link);
 }
+
+/// The ids of the threads' notifications posted, by conversation.
+#[cfg(target_os = "macos")]
+static POSTED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// Waiting for the click holds a thread until the notification is clicked or cleared, so only
 /// a few wait at once; the rest are plain notifications.
 #[cfg(not(target_arch = "wasm32"))]
-fn conversation_waiting_for_click(title: &str, body: &str, channel_url: &str) {
+fn conversation_waiting_for_click(title: &str, body: &str, link: String) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static WAITING: AtomicUsize = AtomicUsize::new(0);
     const MAX_WAITING: usize = 8;
@@ -57,7 +73,6 @@ fn conversation_waiting_for_click(title: &str, body: &str, channel_url: &str) {
         return plain(title, body);
     }
     let (title, body) = (title.to_string(), body.to_string());
-    let link = conversation_link(channel_url);
     std::thread::spawn(move || {
         let mut n = notify_rust::Notification::new();
         n.summary(&title).body(&body).appname(crate::APP_NAME);
@@ -82,7 +97,15 @@ fn conversation_waiting_for_click(title: &str, body: &str, channel_url: &str) {
 pub fn withdraw_conversation(channel_url: &str) {
     #[cfg(target_os = "macos")]
     if center::available() {
-        center::withdraw(&conversation_link(channel_url));
+        let threads = POSTED
+            .lock()
+            .ok()
+            .and_then(|mut p| p.remove(channel_url))
+            .unwrap_or_default();
+        center::withdraw(&conversation_link(channel_url, None));
+        for id in threads {
+            center::withdraw(&id);
+        }
     }
     let _ = channel_url;
 }
@@ -339,7 +362,7 @@ mod center {
 
 /// In the browser: a plain notification.
 #[cfg(target_arch = "wasm32")]
-pub fn show_conversation(title: &str, body: &str, _channel_url: &str) {
+pub fn show_conversation(title: &str, body: &str, _channel_url: &str, _parent_id: Option<i64>) {
     show(title, body);
 }
 
@@ -350,9 +373,13 @@ pub fn show_replacing(title: &str, body: &str, _key: &str) {
 
 /// The `kumospace://` link that opens a conversation (see `desktop::link_action`).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub fn conversation_link(channel_url: &str) -> String {
+pub fn conversation_link(channel_url: &str, parent_id: Option<i64>) -> String {
     let mut url = url::Url::parse("kumospace://chat/channel").expect("a valid link");
     url.query_pairs_mut().append_pair("channelUrl", channel_url);
+    if let Some(p) = parent_id {
+        url.query_pairs_mut()
+            .append_pair("parentMessageId", &p.to_string());
+    }
     url.into()
 }
 
@@ -367,9 +394,14 @@ mod tests {
     #[test]
     fn a_notification_link_opens_its_conversation() {
         let url = "sendbird_group_channel_1&x=y #2";
-        assert_eq!(
-            crate::desktop::link_action(&super::conversation_link(url)),
-            crate::desktop::LinkAction::OpenChannel(url.into())
-        );
+        for parent_id in [None, Some(42)] {
+            assert_eq!(
+                crate::desktop::link_action(&super::conversation_link(url, parent_id)),
+                crate::desktop::LinkAction::OpenChannel {
+                    url: url.into(),
+                    parent_id
+                }
+            );
+        }
     }
 }
