@@ -13,8 +13,7 @@ use kumo_core::call::{
     AudioLevel, MediaJoin, MediaParticipant, MediaPort, MediaSink, NETWORK_SAMPLE_EVERY,
     NetworkMeter, NetworkQuality, PacketCounts, SPEECH_SAMPLE_EVERY, Speech,
 };
-use tokio::runtime::Handle;
-use tokio::time::MissedTickBehavior;
+use kumo_core::platform::{self, Runtime};
 use web_time::Instant;
 use webrtc_engine::{AudioLevels, MediaEngine, RtpEncodingParameters};
 
@@ -26,11 +25,15 @@ struct Slot {
 }
 
 /// Hears about cloud recordings in the call (the state machine knows nothing of them).
+#[cfg(not(target_arch = "wasm32"))]
 pub type RecordingListener = Arc<dyn Fn(RecordingEvent) + Send + Sync>;
+/// Hears about cloud recordings in the call (the browser's one thread: no `Send`).
+#[cfg(target_arch = "wasm32")]
+pub type RecordingListener = Arc<dyn Fn(RecordingEvent)>;
 
 /// Joins Daily calls natively for the call state machine.
 pub struct DailyMedia<E: MediaEngine> {
-    runtime: Handle,
+    runtime: Runtime,
     http: reqwest::Client,
     engine: Option<Arc<E>>,
     slots: Arc<Mutex<HashMap<u64, Slot>>>,
@@ -123,7 +126,7 @@ fn heard_levels(levels: &AudioLevels, local: Option<&str>, ids: &[String]) -> Ve
 
 impl<E: MediaEngine> DailyMedia<E> {
     /// `engine: None` joins signalling and the SFU without media (participants only).
-    pub fn new(runtime: Handle, http: reqwest::Client, engine: Option<Arc<E>>) -> Self {
+    pub fn new(runtime: Runtime, http: reqwest::Client, engine: Option<Arc<E>>) -> Self {
         Self {
             runtime,
             http,
@@ -213,7 +216,7 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
         let (engine, http, slots) = (self.engine.clone(), self.http.clone(), self.slots.clone());
         let recordings = self.recordings.clone();
         let video = self.video.clone();
-        self.runtime.spawn(async move {
+        platform::spawn_on(&self.runtime, async move {
             let (call, mut events) = match DailyCall::join(options, engine.clone(), http).await {
                 Ok(joined) => joined,
                 Err(e) => {
@@ -246,15 +249,16 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
             let mut measured = false;
             let trace = std::env::var_os("DAILY_SFU_TRACE").is_some();
             let mut traced = 0u32;
-            let mut sample = tokio::time::interval(SPEECH_SAMPLE_EVERY);
-            sample.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            // Levels are sampled this often (as an interval that delays missed ticks).
+            let mut next_sample = platform::time::Instant::now() + SPEECH_SAMPLE_EVERY;
             loop {
                 let event = tokio::select! {
                     event = events.recv() => match event {
                         Some(event) => event,
                         None => break,
                     },
-                    _ = sample.tick(), if engine.is_some() => {
+                    _ = platform::time::sleep_until(next_sample), if engine.is_some() => {
+                        next_sample = platform::time::Instant::now() + SPEECH_SAMPLE_EVERY;
                         let Some(engine) = &engine else { continue };
                         let Some(levels) = engine.audio_levels().await else {
                             continue;

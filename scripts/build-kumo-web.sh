@@ -34,8 +34,8 @@ if [ -z "${AR_wasm32_unknown_unknown:-}" ]; then
   export AR_wasm32_unknown_unknown="$LLVM_AR"
 fi
 
-# Calls are not in the browser build yet (the WebRTC engine runs on libwebrtc): no default features.
-cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app --no-default-features \
+# Not the default `calls` (its WebRTC engine is libwebrtc): `daily`, the Floor's call without media.
+cargo build --manifest-path "$ROOT/core/Cargo.toml" -p kumo-app --no-default-features --features daily \
   --target wasm32-unknown-unknown --profile "$PROFILE"
 DIR="$([ "$PROFILE" = dev ] && echo debug || echo release)"
 

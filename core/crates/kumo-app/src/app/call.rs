@@ -419,7 +419,7 @@ impl App {
             return;
         };
         if self.settings.join_calls
-            && crate::calls::AVAILABLE
+            && crate::calls::JOINS
             && m.office.call.is_some()
             && !self.backend.calls.active()
             && !self.backend.calls.handed_off()

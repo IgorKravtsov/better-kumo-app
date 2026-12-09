@@ -169,7 +169,7 @@ jobs:
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN }}
       # The standalone crates that run in the browser too (ADR 0004).
-      - run: cargo clippy -p kumo-core -p kumo-app -p native-web-rt -p sendbird-chat -p firebase-auth-client -p giphy-client --no-default-features --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy -p kumo-core -p kumo-app -p native-web-rt -p sendbird-chat -p firebase-auth-client -p giphy-client -p daily-sfu -p mediasoup-client-port -p webrtc-engine --no-default-features --features kumo-app/daily --target wasm32-unknown-unknown -- -D warnings
         working-directory: core
       - name: The browser platform and kumo-core's chat cache (in Node)
         run: |

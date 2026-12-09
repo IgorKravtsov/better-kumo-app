@@ -15,10 +15,9 @@ use crate::backend::Event;
 use crate::sound::Sound;
 
 /// `KUMO_START_FLOOR=<Floor name>`: enter that Floor instead of the home spot (for test copies
-/// of Kumo kept away from colleagues).
+/// of Kumo kept away from colleagues; in the browser, `?KUMO_START_FLOOR=…`).
 fn start_floor() -> Option<String> {
-    std::env::var("KUMO_START_FLOOR")
-        .ok()
+    crate::os::env("KUMO_START_FLOOR")
         .filter(|s| !s.trim().is_empty())
 }
 
@@ -26,7 +25,7 @@ fn start_floor() -> Option<String> {
 /// once (for checking capture on a test copy; pair with `DAILY_SFU_TRACE` to see its level).
 fn test_mic() -> Option<u64> {
     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let secs = std::env::var("KUMO_TEST_MIC").ok()?.parse().ok()?;
+    let secs = crate::os::env("KUMO_TEST_MIC")?.parse().ok()?;
     (!ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)).then_some(secs)
 }
 

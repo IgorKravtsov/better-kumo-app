@@ -12,6 +12,36 @@ pub mod sdp;
 pub use ice::{IceConfig, IceServer, Urls};
 pub use rtp::{Direction, MediaKind, RtpEncodingParameters};
 
+/// `Send` natively; nothing in the browser (wasm32), where an engine holds JavaScript objects
+/// and runs on the page's one thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSend: Send {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + ?Sized> MaybeSend for T {}
+/// `Send` natively; nothing in the browser (wasm32).
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSend {}
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSend for T {}
+
+/// `Sync` natively; nothing in the browser (wasm32).
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MaybeSync: Sync {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Sync + ?Sized> MaybeSync for T {}
+/// `Sync` natively; nothing in the browser (wasm32).
+#[cfg(target_arch = "wasm32")]
+pub trait MaybeSync {}
+#[cfg(target_arch = "wasm32")]
+impl<T: ?Sized> MaybeSync for T {}
+
+/// A boxed future: `Send` natively, local in the browser.
+#[cfg(not(target_arch = "wasm32"))]
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// A boxed future: `Send` natively, local in the browser.
+#[cfg(target_arch = "wasm32")]
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>;
+
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum Error {
     #[error("webrtc: {0}")]
@@ -33,9 +63,9 @@ pub enum SdpType {
 /// The parts of `RTCPeerConnection` the clients use (mediasoup-client's Chrome111 handler, and
 /// an offer-to-receive client such as Agora's).
 /// Transceivers are addressed by the index `add_send_transceiver` returns, or by mid.
-pub trait PeerConnection: Send + Sync {
-    type Track: Clone + Send + Sync;
-    type RemoteTrack: Clone + Send + Sync;
+pub trait PeerConnection: MaybeSend + MaybeSync {
+    type Track: Clone + MaybeSend + MaybeSync;
+    type RemoteTrack: Clone + MaybeSend + MaybeSync;
 
     fn add_send_transceiver(
         &self,
@@ -49,18 +79,18 @@ pub trait PeerConnection: Send + Sync {
         let _ = kind;
         Err(Error::Unsupported)
     }
-    fn create_offer(&self) -> impl Future<Output = Result<String>> + Send;
-    fn create_answer(&self) -> impl Future<Output = Result<String>> + Send;
+    fn create_offer(&self) -> impl Future<Output = Result<String>> + MaybeSend;
+    fn create_answer(&self) -> impl Future<Output = Result<String>> + MaybeSend;
     fn set_local_description(
         &self,
         kind: SdpType,
         sdp: String,
-    ) -> impl Future<Output = Result<()>> + Send;
+    ) -> impl Future<Output = Result<()>> + MaybeSend;
     fn set_remote_description(
         &self,
         kind: SdpType,
         sdp: String,
-    ) -> impl Future<Output = Result<()>> + Send;
+    ) -> impl Future<Output = Result<()>> + MaybeSend;
     fn local_description(&self) -> Option<String>;
     fn transceiver_mid(&self, index: usize) -> Option<String>;
     fn remote_track(&self, mid: &str) -> Option<Self::RemoteTrack>;
@@ -75,7 +105,7 @@ pub trait PeerConnection: Send + Sync {
     }
     /// RTP counters summed over the connection's streams (`getStats()`), for the network
     /// quality; `None` when the engine has none.
-    fn packet_counts(&self) -> impl Future<Output = Option<PacketCounts>> + Send {
+    fn packet_counts(&self) -> impl Future<Output = Option<PacketCounts>> + MaybeSend {
         async { None }
     }
 }
@@ -128,12 +158,12 @@ impl LocalSource {
 }
 
 /// A WebRTC engine: PeerConnections, local capture and remote playback/rendering.
-pub trait MediaEngine: Send + Sync + 'static {
+pub trait MediaEngine: MaybeSend + MaybeSync + 'static {
     type Pc: PeerConnection + 'static;
 
     /// A recvonly and a sendonly offer with one audio and one video transceiver
     /// (Chrome111's `getNativeRtpCapabilities`).
-    fn capability_offers(&self) -> impl Future<Output = Result<(String, String)>> + Send;
+    fn capability_offers(&self) -> impl Future<Output = Result<(String, String)>> + MaybeSend;
     fn create_peer_connection(&self, ice: &IceConfig) -> Result<Self::Pc>;
     /// Opens a capture device (or the screen) and returns its track.
     fn open_source(&self, source: LocalSource) -> Result<<Self::Pc as PeerConnection>::Track>;
@@ -152,7 +182,7 @@ pub trait MediaEngine: Send + Sync + 'static {
     fn remote_track_removed(&self, peer_id: &str, media_tag: &str);
     /// The audio levels of every connection on the engine; `None` when the engine cannot
     /// measure them.
-    fn audio_levels(&self) -> impl Future<Output = Option<AudioLevels>> + Send {
+    fn audio_levels(&self) -> impl Future<Output = Option<AudioLevels>> + MaybeSend {
         async { None }
     }
 }

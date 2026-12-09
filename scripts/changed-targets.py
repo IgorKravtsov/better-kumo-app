@@ -39,7 +39,7 @@ TARGETS = {
     },
     # The crates of the web job's `cargo clippy -p …` in ci.yml.
     "web": {
-        "crates": ["kumo-core", "kumo-app", "native-web-rt", "sendbird-chat", "firebase-auth-client", "giphy-client"],
+        "crates": ["kumo-core", "kumo-app", "native-web-rt", "sendbird-chat", "firebase-auth-client", "giphy-client", "daily-sfu", "mediasoup-client-port", "webrtc-engine"],
         "paths": ["packaging/", "scripts/build-kumo-web.sh"],
     },
     "watcher": {"crates": [], "paths": ["apps/watcher/"]},

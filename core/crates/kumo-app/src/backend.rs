@@ -160,7 +160,7 @@ impl Backend {
     }
 
     /// Enters the backend runtime, for code that spawns tasks (a no-op in the browser).
-    fn enter(&self) -> Entered<'_> {
+    pub(crate) fn enter(&self) -> Entered<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.rt.enter()
@@ -168,6 +168,19 @@ impl Backend {
         #[cfg(target_arch = "wasm32")]
         {
             std::marker::PhantomData
+        }
+    }
+
+    /// Where tasks run: the backend runtime natively, the page's event loop in the browser.
+    #[cfg_attr(not(feature = "daily"), allow(dead_code))]
+    pub fn runtime(&self) -> kumo_core::platform::Runtime {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.handle()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            kumo_core::platform::Runtime::current()
         }
     }
 

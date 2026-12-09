@@ -1031,7 +1031,10 @@ status. The sign-in, settings and theme stay in the browser's storage for this s
 syncs again on reload.
 
 **Not in the browser (yet):**
-- **Calls** (audio, video, screen sharing): Mic and Camera say so. Use the desktop Kumo for calls.
+- **Calls' sound and video** (talking, hearing, cameras, screen sharing): Mic and Camera say so. Use the desktop
+  Kumo for them. With **Settings → Calls → Join calls on the Floor** on (the default, as on the desktop) the browser
+  Kumo is in the Floor's call with its microphone and camera off, so it shows who has the microphone off; colleagues
+  see you in the call, as with the desktop Kumo.
 - Better Kumo's Relay (phones, AI agents, webhooks, meetings), start at login, idle detection, the updater (the page
   is the update) and the tray: desktop only.
 - Choosing a photo or file from disk, and pasting files or pictures (text pastes with ⌘V / Ctrl+V; the browser's

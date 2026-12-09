@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
+use webrtc_engine::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -263,7 +263,7 @@ impl DailyCall {
             camera_encodings: options.camera_encodings.clone(),
             join_token: options.token.clone(),
         };
-        tokio::spawn(task.run(options.stats_every, signal_events, commands_rx));
+        native_web_rt::spawn(task.run(options.stats_every, signal_events, commands_rx));
         Ok((
             Self {
                 commands,
@@ -354,7 +354,7 @@ struct Sfu<P: PeerConnection> {
     producers: HashMap<LocalSource, Producer>,
     consumers: HashMap<(String, String), Consumer>,
     /// Consumers that failed: how often, and not before when to try again.
-    failed: HashMap<(String, String), (u32, tokio::time::Instant)>,
+    failed: HashMap<(String, String), (u32, native_web_rt::time::Instant)>,
     /// A consumer pass left consumers to make: the next pass is due at once, after whatever
     /// commands came meanwhile.
     more: bool,
@@ -363,9 +363,9 @@ struct Sfu<P: PeerConnection> {
 impl<P: PeerConnection> Sfu<P> {
     /// When consumers are next to be made: at once after a partial pass, else when the first
     /// failed one may be tried again.
-    fn next_retry(&self) -> Option<tokio::time::Instant> {
+    fn next_retry(&self) -> Option<native_web_rt::time::Instant> {
         if self.more {
-            return Some(tokio::time::Instant::now());
+            return Some(native_web_rt::time::Instant::now());
         }
         self.failed.values().map(|(_, at)| *at).min()
     }
@@ -402,13 +402,13 @@ const SFU_RETRY_BASE: std::time::Duration = std::time::Duration::from_secs(2);
 #[derive(Default)]
 struct SfuRetry {
     failures: u32,
-    at: Option<tokio::time::Instant>,
+    at: Option<native_web_rt::time::Instant>,
 }
 
 /// Waits until `at`, or forever without one.
-async fn sleep_until(at: Option<tokio::time::Instant>) {
+async fn sleep_until(at: Option<native_web_rt::time::Instant>) {
     match at {
-        Some(at) => tokio::time::sleep_until(at).await,
+        Some(at) => native_web_rt::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
 }
@@ -455,9 +455,7 @@ impl<E: MediaEngine> CallTask<E> {
         mut signal_events: mpsc::UnboundedReceiver<SignalEvent>,
         mut commands: mpsc::UnboundedReceiver<Command>,
     ) {
-        let mut stats =
-            tokio::time::interval_at(tokio::time::Instant::now() + stats_every, stats_every);
-        stats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut stats = crate::ticker::Ticker::new(stats_every);
         let mut sfu_retry = SfuRetry::default();
         let reason = loop {
             // Commands first: a leave or a mute does not wait behind retries.
@@ -682,7 +680,7 @@ impl<E: MediaEngine> CallTask<E> {
             return Some(format!("could not join the SFU: {e}"));
         }
         retry.at =
-            Some(tokio::time::Instant::now() + SFU_RETRY_BASE * (1 << (retry.failures.max(1) - 1)));
+            Some(native_web_rt::time::Instant::now() + SFU_RETRY_BASE * (1 << (retry.failures.max(1) - 1)));
         None
     }
 
@@ -1028,7 +1026,7 @@ impl<E: MediaEngine> CallTask<E> {
             .filter(|k| !desired.contains(*k))
             .cloned()
             .collect();
-        let now = tokio::time::Instant::now();
+        let now = native_web_rt::time::Instant::now();
         // New ones first, then failed ones that are due.
         let mut missing: Vec<(String, String)> = desired
             .iter()
@@ -1061,7 +1059,7 @@ impl<E: MediaEngine> CallTask<E> {
                         .saturating_mul(1 << (failures - 1).min(8))
                         .min(CONSUME_RETRY_MAX);
                     sfu.failed
-                        .insert(key.clone(), (failures, tokio::time::Instant::now() + wait));
+                        .insert(key.clone(), (failures, native_web_rt::time::Instant::now() + wait));
                     let (peer, tag) = &key;
                     let _ = self
                         .events
