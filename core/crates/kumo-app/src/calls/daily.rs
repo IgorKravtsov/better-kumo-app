@@ -13,8 +13,7 @@ use kumo_core::call::{
     AudioLevel, MediaJoin, MediaParticipant, MediaPort, MediaSink, NETWORK_SAMPLE_EVERY,
     NetworkMeter, NetworkQuality, PacketCounts, SPEECH_SAMPLE_EVERY, Speech,
 };
-use tokio::runtime::Handle;
-use tokio::time::MissedTickBehavior;
+use kumo_core::platform::{self, Runtime};
 use web_time::Instant;
 use webrtc_engine::{AudioLevels, MediaEngine, RtpEncodingParameters};
 
@@ -26,11 +25,14 @@ struct Slot {
 }
 
 /// Hears about cloud recordings in the call (the state machine knows nothing of them).
+#[cfg(not(target_arch = "wasm32"))]
 pub type RecordingListener = Arc<dyn Fn(RecordingEvent) + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+pub type RecordingListener = Arc<dyn Fn(RecordingEvent)>;
 
 /// Joins Daily calls natively for the call state machine.
 pub struct DailyMedia<E: MediaEngine> {
-    runtime: Handle,
+    runtime: Runtime,
     http: reqwest::Client,
     engine: Option<Arc<E>>,
     slots: Arc<Mutex<HashMap<u64, Slot>>>,
@@ -123,7 +125,7 @@ fn heard_levels(levels: &AudioLevels, local: Option<&str>, ids: &[String]) -> Ve
 
 impl<E: MediaEngine> DailyMedia<E> {
     /// `engine: None` joins signalling and the SFU without media (participants only).
-    pub fn new(runtime: Handle, http: reqwest::Client, engine: Option<Arc<E>>) -> Self {
+    pub fn new(runtime: Runtime, http: reqwest::Client, engine: Option<Arc<E>>) -> Self {
         Self {
             runtime,
             http,
@@ -135,6 +137,7 @@ impl<E: MediaEngine> DailyMedia<E> {
     }
 
     /// Kept for the next call too.
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     pub fn camera_video(&self, video: CameraVideo) {
         *self.video.lock().expect("video") = video.clone();
         for call in self
@@ -154,6 +157,7 @@ impl<E: MediaEngine> DailyMedia<E> {
 
     /// Starts a cloud recording in the joined call; false when there is none.
     /// Kumospace's recording settings (`kumo_core::recording`).
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     pub fn start_recording(&self, instance_id: &str) -> bool {
         self.with_call(|c| {
             let instance = instance_id.to_string();
@@ -166,10 +170,12 @@ impl<E: MediaEngine> DailyMedia<E> {
         })
     }
 
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     pub fn stop_recording(&self, instance_id: &str) -> bool {
         self.with_call(|c| c.stop_recording(instance_id.to_string()))
     }
 
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     fn with_call(&self, f: impl Fn(&DailyCall)) -> bool {
         let slots = self.slots.lock().expect("slots");
         let calls: Vec<&DailyCall> = slots.values().filter_map(|s| s.call.as_ref()).collect();
@@ -179,6 +185,7 @@ impl<E: MediaEngine> DailyMedia<E> {
 
     /// Shares the screen in every call this port has joined (the state machine knows only mic
     /// and camera). A call joined later starts without sharing.
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     pub fn set_screen_share(&self, on: bool) {
         for slot in self.slots.lock().expect("slots").values() {
             if let Some(call) = &slot.call {
@@ -213,7 +220,7 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
         let (engine, http, slots) = (self.engine.clone(), self.http.clone(), self.slots.clone());
         let recordings = self.recordings.clone();
         let video = self.video.clone();
-        self.runtime.spawn(async move {
+        platform::spawn_on(&self.runtime, async move {
             let (call, mut events) = match DailyCall::join(options, engine.clone(), http).await {
                 Ok(joined) => joined,
                 Err(e) => {
@@ -246,8 +253,7 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
             let mut measured = false;
             let trace = std::env::var_os("DAILY_SFU_TRACE").is_some();
             let mut traced = 0u32;
-            let mut sample = tokio::time::interval(SPEECH_SAMPLE_EVERY);
-            sample.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            let mut sample = platform::Interval::new(SPEECH_SAMPLE_EVERY);
             loop {
                 let event = tokio::select! {
                     event = events.recv() => match event {

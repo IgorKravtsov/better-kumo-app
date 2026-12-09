@@ -11,9 +11,10 @@ path = "src/main.rs"
 
 [features]
 default = ["calls"]
-# Calls through Kumo's own Daily client (daily-sfu) and LiveKit's prebuilt libwebrtc, which the
-# build downloads. Without it Kumo is the office and chat only.
-calls = ["dep:daily-sfu", "dep:agora-audience", "dep:webrtc-engine", "dep:webrtc-engine-libwebrtc", "dep:cpal", "dep:nokhwa"]
+# Calls' media on LiveKit's prebuilt libwebrtc, which the build downloads.
+calls = ["daily", "dep:agora-audience", "dep:webrtc-engine-libwebrtc", "dep:cpal", "dep:nokhwa"]
+# The Floor's Daily call without media: the browser cannot link libwebrtc but still needs Daily presence.
+daily = ["dep:daily-sfu", "dep:webrtc-engine"]
 
 [dependencies]
 bytes = "1.12.1"

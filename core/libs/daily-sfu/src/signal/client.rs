@@ -8,13 +8,12 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use native_web_rt::time::{self, Instant};
+use native_web_rt::{WebSocket, WsMessage, now_ms};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, MissedTickBehavior};
-use tokio_tungstenite::tungstenite::Message;
 
 use super::proto::{
     self, Ack, Incoming, JOIN_FOR_SIG, SIG_ACK, SIG_DISCONNECT_PRESENCE, SIG_PRESENCE, Soup,
@@ -134,15 +133,7 @@ pub struct SignalClient {
     sig_authz: Arc<Mutex<String>>,
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default()
-}
-
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Ws = WebSocket;
 
 impl SignalClient {
     /// Connects, sends `join-for-sig` and waits for the first `sig-ack`.
@@ -177,7 +168,7 @@ impl SignalClient {
         let _ = task.events.send(SignalEvent::Joined(ack.clone()));
         task.dispatch(Incoming::Ack(ack));
         task.dispatch_after_ack();
-        tokio::spawn(task.run(ws, commands_rx));
+        native_web_rt::spawn(task.run(ws, commands_rx));
         Ok((
             Self {
                 commands,
@@ -204,7 +195,7 @@ impl SignalClient {
                 reply,
             })
             .map_err(|_| SignalError::Closed)?;
-        match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+        match time::timeout(REQUEST_TIMEOUT, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(SignalError::Lost),
             Err(_) => Err(SignalError::Timeout(msg_str.to_string())),
@@ -228,7 +219,7 @@ impl SignalClient {
     pub async fn leave(&self) {
         let (done, rx) = oneshot::channel();
         if self.commands.send(Command::Leave { done }).is_ok() {
-            let _ = tokio::time::timeout(Duration::from_secs(3), rx).await;
+            let _ = time::timeout(Duration::from_secs(3), rx).await;
         }
     }
 }
@@ -271,14 +262,14 @@ impl Task {
         let mut last_err = String::new();
         for attempt in 0..CONNECT_ATTEMPTS {
             if attempt > 0 {
-                tokio::time::sleep(RETRY_DELAY).await;
+                time::sleep(RETRY_DELAY).await;
             }
             let uri = if first && attempt % 2 == 1 {
                 alt_wss_uri(&self.config.wss_uri)
             } else {
                 self.config.wss_uri.clone()
             };
-            match tokio::time::timeout(CONNECT_TIMEOUT, self.join(&uri, first)).await {
+            match time::timeout(CONNECT_TIMEOUT, self.join(&uri, first)).await {
                 Ok(Ok(ok)) => return Ok(ok),
                 Ok(Err(e)) => last_err = e.to_string(),
                 Err(_) => last_err = "websocket connection timed out".into(),
@@ -288,7 +279,7 @@ impl Task {
     }
 
     async fn join(&mut self, uri: &str, first: bool) -> Result<(Ws, Ack), SignalError> {
-        let (mut ws, _) = tokio_tungstenite::connect_async(uri)
+        let mut ws = WebSocket::connect(uri)
             .await
             .map_err(|e| SignalError::Connect(e.to_string()))?;
         let mut data = json!({
@@ -307,13 +298,14 @@ impl Task {
             Some((&self.config.mtg_str, &self.config.session_id)),
         );
         trace("out", &text);
-        ws.send(Message::text(text))
+        ws.send_text(text)
             .await
             .map_err(|e| SignalError::Connect(e.to_string()))?;
         while let Some(msg) = ws.next().await {
             let msg = msg.map_err(|e| SignalError::Connect(e.to_string()))?;
-            let Message::Text(text) = msg else {
-                continue;
+            let text = match msg {
+                WsMessage::Text(text) => text,
+                WsMessage::Close(_) => break,
             };
             trace("in", &text);
             let mut frame = proto::parse(&text).into_iter();
@@ -363,14 +355,14 @@ impl Task {
                         refused = 0;
                     }
                     if refused >= REFUSED_REJOINS {
-                        let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(None)).await;
+                        let _ = time::timeout(Duration::from_secs(1), ws.close(None)).await;
                         let _ = self
                             .events
                             .send(SignalEvent::Ended("the server refused the session".into()));
                         return;
                     }
                     let _ = self.events.send(SignalEvent::Reconnecting);
-                    let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(None)).await;
+                    let _ = time::timeout(Duration::from_secs(1), ws.close(None)).await;
                     match self.reconnect(&mut commands).await {
                         Reconnect::Done(new_ws, ack) => {
                             ws = *new_ws;
@@ -402,7 +394,7 @@ impl Task {
         let mut presence: Option<Value> = None;
         let opened = {
             let open = async {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                time::sleep(Duration::from_millis(500)).await;
                 if !std::mem::take(&mut self.skip_lookup) {
                     self.relookup().await;
                 }
@@ -442,13 +434,11 @@ impl Task {
         ws: &mut Ws,
         commands: &mut mpsc::UnboundedReceiver<Command>,
     ) -> Exit {
-        let mut tick = tokio::time::interval(ACK_EVERY);
-        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        tick.tick().await;
+        let mut tick = native_web_rt::Interval::new(ACK_EVERY);
         loop {
             tokio::select! {
                 msg = ws.next() => match msg {
-                    Some(Ok(Message::Text(text))) => {
+                    Some(Ok(WsMessage::Text(text))) => {
                         trace("in", &text);
                         self.last_recv = Instant::now();
                         for incoming in proto::parse(&text) {
@@ -464,11 +454,10 @@ impl Task {
                             }
                         }
                     }
-                    other @ (Some(Ok(Message::Close(_))) | Some(Err(_)) | None) => {
+                    other @ (Some(Ok(WsMessage::Close(_))) | Some(Err(_)) | None) => {
                         trace("lost", &format!("{other:?}"));
                         return Exit::Lost;
                     }
-                    Some(Ok(_)) => self.last_recv = Instant::now(),
                 },
                 cmd = commands.recv() => match cmd {
                     Some(Command::Request { msg_str, data, reply }) => {
@@ -566,7 +555,7 @@ impl Task {
 
     async fn send(&self, ws: &mut Ws, text: String) -> bool {
         trace("out", &text);
-        ws.send(Message::text(text)).await.is_ok()
+        ws.send_text(text).await.is_ok()
     }
 
     /// Sends our presence (the heartbeat's `maybeSendPresence({forceSend: true})`).

@@ -83,7 +83,7 @@ impl App {
     /// Opens Gallery with a share that has just started in your earshot (see
     /// [`crate::present::Shares`]), unless you watch one already.
     pub(super) fn open_started_share(&mut self, was_joined: bool) -> Task<Message> {
-        if self.call.phase != kumo_core::call::CallPhase::Joined {
+        if !crate::calls::AVAILABLE || self.call.phase != kumo_core::call::CallPhase::Joined {
             return Task::none();
         }
         let all = self
@@ -286,6 +286,9 @@ impl App {
         {
             return true;
         }
+        if !crate::calls::AVAILABLE {
+            return false;
+        }
         if matches!(&self.screen, Screen::Main(m) if m.share_waiting) {
             return true;
         }
@@ -419,7 +422,7 @@ impl App {
             return;
         };
         if self.settings.join_calls
-            && crate::calls::AVAILABLE
+            && crate::calls::JOINS
             && m.office.call.is_some()
             && !self.backend.calls.active()
             && !self.backend.calls.handed_off()
@@ -470,7 +473,9 @@ impl App {
 
     pub(super) fn on_call_msg(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::ToggleMic | Message::ToggleCamera if !crate::calls::AVAILABLE => {
+            Message::ToggleMic | Message::ToggleCamera | Message::ToggleGallery
+                if !crate::calls::AVAILABLE =>
+            {
                 self.toast("Calls", crate::calls::UNAVAILABLE);
             }
             Message::ToggleMic if self.call.mic_on || self.mic_asking.is_some() => {

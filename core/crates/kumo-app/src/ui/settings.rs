@@ -1858,8 +1858,15 @@ pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
     let s = &app.settings;
     let join = switch(
         "Join calls on the Floor",
-        "Hear the people in earshot and talk with the mic, like the Kumospace app. \
-         Colleagues see you in the call while this is on.",
+        if crate::calls::AVAILABLE {
+            "Hear the people in earshot and talk with the mic, like the Kumospace app. \
+             Colleagues see you in the call while this is on."
+        } else if crate::calls::JOINS {
+            "See who has the microphone off, as the Kumospace app shows it. Your microphone \
+             and camera stay off. Colleagues see you in the call while this is on."
+        } else {
+            "This build of Kumo cannot join calls."
+        },
         s.join_calls,
         SettingKey::Calls,
     );
@@ -1947,10 +1954,16 @@ pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
         "Calls",
         if crate::calls::AVAILABLE {
             "Kumo's own Daily client: no browser engine."
+        } else if crate::calls::JOINS {
+            "Kumo joins the call without sound or video."
         } else {
             "This build of Kumo has no calls."
         },
-        vec![join, expanding(broadcasts, s.join_calls, devices)],
+        if crate::calls::AVAILABLE {
+            vec![join, expanding(broadcasts, s.join_calls, devices)]
+        } else {
+            vec![join]
+        },
     )
 }
 

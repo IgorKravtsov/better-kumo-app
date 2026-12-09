@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use webrtc_engine::{BoxFuture, MaybeSend, MaybeSync};
 use webrtc_engine::{PeerConnection, SdpType};
 
 use crate::device::{ABS_CAPTURE_TIME_URI, Device, local_rtp_capabilities};
@@ -49,7 +49,7 @@ pub struct TransportOptions {
 }
 
 /// `connect-transport`: sends our DTLS parameters to the SFU.
-pub trait Connector: Send + Sync {
+pub trait Connector: MaybeSend + MaybeSync {
     fn connect(&self, transport_id: String, dtls: DtlsParameters)
     -> BoxFuture<'static, Result<()>>;
 }

@@ -651,6 +651,12 @@ impl App {
         if let Msg::JoinCall = msg {
             return self.join_call_from_offer();
         }
+        if let Msg::View(_) = msg
+            && !crate::calls::AVAILABLE
+        {
+            self.toast("Calls", crate::calls::UNAVAILABLE);
+            return Task::none();
+        }
         if let Msg::Switch(next) = msg {
             let Screen::Main(m) = &self.screen else {
                 return Task::none();

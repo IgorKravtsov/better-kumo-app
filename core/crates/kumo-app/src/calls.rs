@@ -5,8 +5,9 @@
 //! The office hands out the Floor's Daily credentials in its `room` frame. Being in the call is
 //! visible to colleagues, so it waits for the "Join calls" setting.
 //!
-//! Without the `calls` feature the ports below are never built and `start` does nothing.
-#![cfg_attr(not(feature = "calls"), allow(dead_code, unused_imports))]
+//! The browser build has `daily` without `calls`: it joins for the participants' presence
+//! (their microphones) although it has no media engine.
+#![cfg_attr(not(feature = "daily"), allow(dead_code, unused_imports))]
 
 use std::sync::{Arc, Mutex, Weak};
 
@@ -19,18 +20,22 @@ use kumo_core::space::SpaceState;
 
 use crate::backend::{Backend, Event};
 
-#[cfg(feature = "calls")]
+#[cfg(feature = "daily")]
 mod daily;
 #[cfg(feature = "calls")]
 mod heard;
 
-/// Is Kumo built with calls (the `calls` feature)?
+/// Talking, hearing and video.
 pub const AVAILABLE: bool = cfg!(feature = "calls");
 
-/// What the mic and camera buttons say in a build without calls.
+/// Being in the call, media or not.
+pub const JOINS: bool = cfg!(feature = "daily");
+
 #[cfg_attr(feature = "calls", allow(dead_code))]
-pub const UNAVAILABLE: &str = if cfg!(target_arch = "wasm32") {
-    "Calls are not in the browser version yet: use Kumo for macOS, Windows or Linux to talk and see people."
+pub const UNAVAILABLE: &str = if JOINS && cfg!(target_arch = "wasm32") {
+    "Talking and video are not in the browser version yet: use Kumo for macOS, Windows or Linux to talk and see people."
+} else if JOINS {
+    "Sound and video are not in this build of Kumo."
 } else {
     "This Kumo is built without calls."
 };
@@ -40,7 +45,7 @@ pub struct Calls {
     session: Mutex<Option<CallSession>>,
     /// Counts sessions started, so a late answer can tell whether its call is still the one on.
     sessions: std::sync::atomic::AtomicU64,
-    #[cfg(feature = "calls")]
+    #[cfg(feature = "daily")]
     media: Mutex<Option<Arc<Media>>>,
     #[cfg(feature = "calls")]
     engine: Mutex<Option<Arc<webrtc_engine_libwebrtc::WebRtcEngine>>>,
@@ -62,7 +67,12 @@ pub struct Calls {
 }
 
 #[cfg(feature = "calls")]
-type Media = daily::DailyMedia<webrtc_engine_libwebrtc::WebRtcEngine>;
+type Engine = webrtc_engine_libwebrtc::WebRtcEngine;
+#[cfg(all(feature = "daily", not(feature = "calls")))]
+type Engine = webrtc_engine::NoMedia;
+
+#[cfg(feature = "daily")]
+type Media = daily::DailyMedia<Engine>;
 
 impl Calls {
     pub fn view(&self) -> CallView {
@@ -241,7 +251,7 @@ impl Calls {
     }
 
     /// Joins the Floor's call once the office has given its credentials.
-    #[cfg(not(feature = "calls"))]
+    #[cfg(not(feature = "daily"))]
     pub fn start(&self, _: &Arc<Backend>) {}
 
     /// The microphones and speakers by name, or none in a build without calls.
@@ -258,6 +268,7 @@ impl Calls {
     }
 
     #[cfg(not(feature = "calls"))]
+    #[allow(dead_code)]
     pub fn devices(&self, _: &Arc<Backend>) -> (Vec<String>, Vec<String>) {
         (Vec::new(), Vec::new())
     }
@@ -315,7 +326,7 @@ impl Calls {
     }
 
     /// Joins the Floor's call once the office has given its credentials.
-    #[cfg(feature = "calls")]
+    #[cfg(feature = "daily")]
     pub fn start(&self, backend: &Arc<Backend>) {
         let Ok(mut slot) = self.session.lock() else {
             return;
@@ -330,10 +341,14 @@ impl Calls {
         // so a shared port mixed up the leaving session's attempt with the new one's.
         let media = media
             .insert({
-                let media = daily::DailyMedia::new(
-                    backend.handle(),
+                #[cfg(feature = "calls")]
+                let engine = Some(self.engine(backend));
+                #[cfg(not(feature = "calls"))]
+                let engine = None;
+                let media = daily::DailyMedia::<Engine>::new(
+                    backend.runtime(),
                     backend.http.clone(),
-                    Some(self.engine(backend)),
+                    engine,
                 );
                 let weak = Arc::downgrade(backend);
                 media.set_recording_listener(Some(Arc::new(move |news| {
@@ -374,13 +389,13 @@ impl Calls {
             relay: Arc::new(NoRelay),
             changes: Arc::new(Changes(weak)),
         };
-        let _rt = backend.handle().enter();
+        let _rt = backend.enter();
         self.sessions
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *slot = Some(CallSession::start(
             CallSource::Office,
             ports,
-            backend.handle(),
+            backend.runtime(),
         ));
     }
 
@@ -396,7 +411,9 @@ impl Calls {
         }
     }
 
+    /// Without media nothing is turned on: colleagues would see a microphone that carries no sound.
     pub fn set_mic(&self, on: bool) {
+        let on = on && AVAILABLE;
         if let Ok(s) = self.session.lock()
             && let Some(s) = s.as_ref()
         {
@@ -408,6 +425,7 @@ impl Calls {
     pub fn set_camera(&self, backend: &Arc<Backend>, on: bool) {
         #[cfg(not(feature = "calls"))]
         let _ = backend;
+        let on = on && AVAILABLE;
         if let Ok(s) = self.session.lock()
             && let Some(s) = s.as_ref()
         {
@@ -522,6 +540,7 @@ impl Calls {
     }
 
     pub fn set_screen_share(&self, on: bool) {
+        let on = on && AVAILABLE;
         self.screen.store(on, std::sync::atomic::Ordering::SeqCst);
         #[cfg(feature = "calls")]
         if let Ok(m) = self.media.lock()
@@ -790,6 +809,7 @@ pub struct ShareSource {
 
 /// Video in an avatar: a square from the middle of the frame, at most `max` pixels a side
 /// (avatars are small; a full frame per person costs memory and upload time for nothing).
+#[cfg_attr(not(feature = "calls"), allow(dead_code))]
 pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u32, Vec<u8>)> {
     let side = width.min(height);
     if side == 0 || rgba.len() < (width * height * 4) as usize {
@@ -807,6 +827,7 @@ pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u
 
 /// A frame shrunk to at most `max_width` pixels wide. Each pixel is the average of the ones it
 /// stands for: picking one of them instead tore up the small text of a shared screen.
+#[cfg_attr(not(feature = "calls"), allow(dead_code))]
 pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
     if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
         return None;
