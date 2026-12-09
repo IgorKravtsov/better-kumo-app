@@ -1,31 +1,26 @@
 # Kumo in the browser vs the desktop Kumo
 
-What the browser build (`scripts/build-kumo-web.sh`, wasm32, `--no-default-features`) lacks or does differently,
-why, and a rough cost of closing each gap. Audited 2026-12-09 on `feat/web-calls`.
+What the browser build (`scripts/build-kumo-web.sh`, wasm32, `--no-default-features --features daily`) lacks or
+does differently, why, and a rough cost of closing each gap. Audited 2026-12-09.
 
-## Calls (the `calls` feature is off in the browser)
+## Calls (the browser has `daily`, not `calls`)
 
-Without calls nothing of the Floor's Daily call reaches the page: no mic-off markers on plates (they come only from
-Daily presence, `audioState`; the Office WebSocket carries no mic state), no one heard, no video, no screen share,
-no speaking rings, no network quality, no Broadcasts (Agora), no meeting audio.
+The browser is in the Floor's Daily call without media: it sees who is in the call and their microphones and
+cameras (the mic-off markers; the Office WebSocket carries no mic state), and the speaking ring from Daily's active
+speaker (one person, late; the desktop measures everyone's level). It hears no one and shows no video, screen share,
+network quality, Broadcasts (Agora) or meeting audio, and never turns its own microphone, camera or screen on.
 
-What already runs in the browser:
+Already shared with the desktop: `kumo-core::call` (the call machine), `daily-sfu` (on `native-web-rt`),
+`mediasoup-client-port` (mediasoup-client's Chrome111 handler, the browser's own) and the `webrtc-engine` interface
+(`MaybeSend`/`MaybeSync`).
 
-- `kumo-core::call` (the call state machine, `CallSession`, the ports) is on `native-web-rt` and `MaybeSend`.
-- `webrtc-engine` (the engine interface, SDP model) and `mediasoup-client-port` (mediasoup-client's Chrome111
-  handler, which is the browser's own handler) compile for wasm32 as they are.
-- `daily-sfu` already joins without an engine (`engine: None`: signalling and roster only).
+What is left:
 
-What blocks it:
-
-| Piece | Why it does not build for wasm32 | Work |
+| Piece | Why it is missing | Work |
 |---|---|---|
-| `daily-sfu` | `tokio::spawn`, `tokio::time`, `tokio-tungstenite` | move to `native-web-rt` (spawn, time, WebSocket), as kumo-core did; reqwest already runs on fetch |
-| `webrtc-engine` traits | `Send + Sync` bounds and `+ Send` futures; browser objects are not `Send` | `MaybeSend`/`MaybeSync` as in `native-web-rt` |
-| the media engine | `webrtc-engine-libwebrtc` is libwebrtc (C++) | a new browser engine on `RTCPeerConnection` (web-sys) |
+| the media engine | `webrtc-engine-libwebrtc` is libwebrtc (C++) | a browser engine on `RTCPeerConnection` (web-sys) |
 | capture | `cpal` (mic for meetings), `nokhwa` (camera) | `getUserMedia`, `getDisplayMedia` |
-| `agora-audience` | tokio + tungstenite, as `daily-sfu` | same port; media through the browser engine |
-| `kumo-app` | the `calls` feature pulls all of the above | split: call machine + Daily (both targets) vs libwebrtc/cpal/nokhwa (native) |
+| `agora-audience` | tokio + tungstenite | `native-web-rt`, as `daily-sfu`; media through the browser engine |
 
 Plan, each step its own build:
 
@@ -60,4 +55,4 @@ Chromium first (the Chrome111 handler matches its SDP); Firefox and Safari may n
 | Sign in with the browser (Google, Microsoft, SSO) | the redirect cannot come back to this page | no (Kumospace's Firebase knows only its own domains); `kumospace://login` link instead |
 | Chat cache | SQLite in memory, synced again on reload | OPFS-backed SQLite; ~1–2 days |
 | Notification click | plain Web Notification | `onclick` → focus the tab and open the chat; ~0.5 day |
-| Office WebSocket from another origin | untested | check with a real account |
+| Office WebSocket from another origin | works from `http://localhost` (tried 2026-12-09) | try a deployed domain |

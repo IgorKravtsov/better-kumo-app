@@ -5,10 +5,9 @@
 //! The office hands out the Floor's Daily credentials in its `room` frame. Being in the call is
 //! visible to colleagues, so it waits for the "Join calls" setting.
 //!
-//! With `daily` alone (the browser build) Kumo is in the call without media: it knows who is
-//! in it and their microphones and cameras, and sends nothing. Without `daily` the ports below
-//! are never built and `start` does nothing.
-#![cfg_attr(not(feature = "calls"), allow(dead_code, unused_imports))]
+//! The browser build has `daily` without `calls`: it joins for the participants' presence
+//! (their microphones) although it has no media engine.
+#![cfg_attr(not(feature = "daily"), allow(dead_code, unused_imports))]
 
 use std::sync::{Arc, Mutex, Weak};
 
@@ -26,17 +25,17 @@ mod daily;
 #[cfg(feature = "calls")]
 mod heard;
 
-/// Is Kumo built with calls' media (the `calls` feature): talking, hearing, video?
+/// Talking, hearing and video.
 pub const AVAILABLE: bool = cfg!(feature = "calls");
 
-/// Does Kumo join the Floor's call (`daily`, which `calls` includes)? Without media it still
-/// learns who is in it and their microphones.
+/// Being in the call, media or not.
 pub const JOINS: bool = cfg!(feature = "daily");
 
-/// What the mic and camera buttons say in a build without calls.
 #[cfg_attr(feature = "calls", allow(dead_code))]
-pub const UNAVAILABLE: &str = if cfg!(target_arch = "wasm32") {
+pub const UNAVAILABLE: &str = if JOINS && cfg!(target_arch = "wasm32") {
     "Talking and video are not in the browser version yet: use Kumo for macOS, Windows or Linux to talk and see people."
+} else if JOINS {
+    "Sound and video are not in this build of Kumo."
 } else {
     "This Kumo is built without calls."
 };
@@ -67,7 +66,6 @@ pub struct Calls {
     handed_off: std::sync::atomic::AtomicBool,
 }
 
-/// The call's media: libwebrtc, or none (`daily` alone).
 #[cfg(feature = "calls")]
 type Engine = webrtc_engine_libwebrtc::WebRtcEngine;
 #[cfg(all(feature = "daily", not(feature = "calls")))]
@@ -270,6 +268,7 @@ impl Calls {
     }
 
     #[cfg(not(feature = "calls"))]
+    #[allow(dead_code)]
     pub fn devices(&self, _: &Arc<Backend>) -> (Vec<String>, Vec<String>) {
         (Vec::new(), Vec::new())
     }
@@ -412,8 +411,7 @@ impl Calls {
         }
     }
 
-    /// Without media (`daily` alone) nothing is turned on: the call would show a microphone,
-    /// camera or screen that sends nothing.
+    /// Without media nothing is turned on: colleagues would see a microphone that carries no sound.
     pub fn set_mic(&self, on: bool) {
         let on = on && AVAILABLE;
         if let Ok(s) = self.session.lock()
@@ -544,7 +542,7 @@ impl Calls {
     pub fn set_screen_share(&self, on: bool) {
         let on = on && AVAILABLE;
         self.screen.store(on, std::sync::atomic::Ordering::SeqCst);
-        #[cfg(feature = "daily")]
+        #[cfg(feature = "calls")]
         if let Ok(m) = self.media.lock()
             && let Some(m) = m.as_ref()
         {
@@ -559,7 +557,7 @@ impl Calls {
         layer: u8,
         screens: std::collections::BTreeSet<String>,
     ) {
-        #[cfg(feature = "daily")]
+        #[cfg(feature = "calls")]
         if let Ok(m) = self.media.lock()
             && let Some(m) = m.as_ref()
         {
@@ -569,7 +567,7 @@ impl Calls {
                 spatial_layer: Some(layer),
             });
         }
-        #[cfg(not(feature = "daily"))]
+        #[cfg(not(feature = "calls"))]
         let _ = (from, layer, screens);
     }
 
@@ -611,14 +609,14 @@ impl Calls {
     /// Starts a cloud recording of the call (Daily's, as Kumospace records); false when not
     /// in a call.
     pub fn start_recording(&self, instance_id: &str) -> bool {
-        #[cfg(feature = "daily")]
+        #[cfg(feature = "calls")]
         return self
             .media
             .lock()
             .ok()
             .and_then(|m| m.clone())
             .is_some_and(|m| m.start_recording(instance_id));
-        #[cfg(not(feature = "daily"))]
+        #[cfg(not(feature = "calls"))]
         {
             let _ = instance_id;
             false
@@ -626,11 +624,11 @@ impl Calls {
     }
 
     pub fn stop_recording(&self, instance_id: &str) {
-        #[cfg(feature = "daily")]
+        #[cfg(feature = "calls")]
         if let Some(m) = self.media.lock().ok().and_then(|m| m.clone()) {
             m.stop_recording(instance_id);
         }
-        #[cfg(not(feature = "daily"))]
+        #[cfg(not(feature = "calls"))]
         let _ = instance_id;
     }
 
@@ -811,6 +809,7 @@ pub struct ShareSource {
 
 /// Video in an avatar: a square from the middle of the frame, at most `max` pixels a side
 /// (avatars are small; a full frame per person costs memory and upload time for nothing).
+#[cfg_attr(not(feature = "calls"), allow(dead_code))]
 pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u32, Vec<u8>)> {
     let side = width.min(height);
     if side == 0 || rgba.len() < (width * height * 4) as usize {
@@ -828,6 +827,7 @@ pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u
 
 /// A frame shrunk to at most `max_width` pixels wide. Each pixel is the average of the ones it
 /// stands for: picking one of them instead tore up the small text of a shared screen.
+#[cfg_attr(not(feature = "calls"), allow(dead_code))]
 pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
     if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
         return None;

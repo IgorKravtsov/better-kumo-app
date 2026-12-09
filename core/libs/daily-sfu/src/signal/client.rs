@@ -10,10 +10,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
 use native_web_rt::time::{self, Instant};
 use native_web_rt::{WebSocket, WsMessage, now_ms};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
 
 use super::proto::{
     self, Ack, Incoming, JOIN_FOR_SIG, SIG_ACK, SIG_DISCONNECT_PRESENCE, SIG_PRESENCE, Soup,
@@ -303,8 +303,9 @@ impl Task {
             .map_err(|e| SignalError::Connect(e.to_string()))?;
         while let Some(msg) = ws.next().await {
             let msg = msg.map_err(|e| SignalError::Connect(e.to_string()))?;
-            let WsMessage::Text(text) = msg else {
-                break;
+            let text = match msg {
+                WsMessage::Text(text) => text,
+                WsMessage::Close(_) => break,
             };
             trace("in", &text);
             let mut frame = proto::parse(&text).into_iter();
@@ -433,7 +434,7 @@ impl Task {
         ws: &mut Ws,
         commands: &mut mpsc::UnboundedReceiver<Command>,
     ) -> Exit {
-        let mut tick = crate::ticker::Ticker::new(ACK_EVERY);
+        let mut tick = native_web_rt::Interval::new(ACK_EVERY);
         loop {
             tokio::select! {
                 msg = ws.next() => match msg {

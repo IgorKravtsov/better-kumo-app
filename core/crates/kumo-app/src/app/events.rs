@@ -17,8 +17,7 @@ use crate::sound::Sound;
 /// `KUMO_START_FLOOR=<Floor name>`: enter that Floor instead of the home spot (for test copies
 /// of Kumo kept away from colleagues; in the browser, `?KUMO_START_FLOOR=…`).
 fn start_floor() -> Option<String> {
-    crate::os::env("KUMO_START_FLOOR")
-        .filter(|s| !s.trim().is_empty())
+    crate::os::env("KUMO_START_FLOOR").filter(|s| !s.trim().is_empty())
 }
 
 /// `KUMO_TEST_MIC=<seconds>`: once the call is joined, turn the microphone on for that long,

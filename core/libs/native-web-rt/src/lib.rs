@@ -22,6 +22,9 @@ mod web;
 #[cfg(target_arch = "wasm32")]
 pub use web::*;
 
+mod interval;
+pub use interval::Interval;
+
 /// `Send` on native, nothing in the browser.
 #[cfg(not(target_arch = "wasm32"))]
 pub trait MaybeSend: Send {}

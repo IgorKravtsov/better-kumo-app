@@ -9,9 +9,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use webrtc_engine::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use webrtc_engine::BoxFuture;
 
 use mediasoup_client_port::device::{Device, local_rtp_capabilities};
 use mediasoup_client_port::rtp::{DtlsParameters, RtpCapabilities};
@@ -455,7 +455,7 @@ impl<E: MediaEngine> CallTask<E> {
         mut signal_events: mpsc::UnboundedReceiver<SignalEvent>,
         mut commands: mpsc::UnboundedReceiver<Command>,
     ) {
-        let mut stats = crate::ticker::Ticker::new(stats_every);
+        let mut stats = native_web_rt::Interval::new(stats_every);
         let mut sfu_retry = SfuRetry::default();
         let reason = loop {
             // Commands first: a leave or a mute does not wait behind retries.
@@ -679,8 +679,10 @@ impl<E: MediaEngine> CallTask<E> {
         if retry.failures > SFU_RETRIES {
             return Some(format!("could not join the SFU: {e}"));
         }
-        retry.at =
-            Some(native_web_rt::time::Instant::now() + SFU_RETRY_BASE * (1 << (retry.failures.max(1) - 1)));
+        retry.at = Some(
+            native_web_rt::time::Instant::now()
+                + SFU_RETRY_BASE * (1 << (retry.failures.max(1) - 1)),
+        );
         None
     }
 
@@ -1058,8 +1060,10 @@ impl<E: MediaEngine> CallTask<E> {
                     let wait = CONSUME_RETRY_BASE
                         .saturating_mul(1 << (failures - 1).min(8))
                         .min(CONSUME_RETRY_MAX);
-                    sfu.failed
-                        .insert(key.clone(), (failures, native_web_rt::time::Instant::now() + wait));
+                    sfu.failed.insert(
+                        key.clone(),
+                        (failures, native_web_rt::time::Instant::now() + wait),
+                    );
                     let (peer, tag) = &key;
                     let _ = self
                         .events

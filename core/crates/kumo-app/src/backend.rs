@@ -29,13 +29,13 @@ pub enum Event {
     /// The office changed; take a fresh `space_snapshot`. Coalesced: at most one is queued.
     SpaceChanged,
     /// The call changed; read `calls.view()`.
-    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    #[cfg_attr(not(feature = "daily"), allow(dead_code))]
     CallChanged,
     /// Something in the call the user should hear about (no camera, no permission).
     #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     CallProblem(String),
     /// A cloud recording in the call started, stopped or failed.
-    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    #[cfg_attr(not(feature = "daily"), allow(dead_code))]
     Recording(crate::present::RecordingNews),
     /// A Broadcast viewer's news (`key` as in `crate::broadcast::Wanted`).
     #[cfg_attr(not(feature = "calls"), allow(dead_code))]
@@ -171,7 +171,6 @@ impl Backend {
         }
     }
 
-    /// Where tasks run: the backend runtime natively, the page's event loop in the browser.
     #[cfg_attr(not(feature = "daily"), allow(dead_code))]
     pub fn runtime(&self) -> kumo_core::platform::Runtime {
         #[cfg(not(target_arch = "wasm32"))]

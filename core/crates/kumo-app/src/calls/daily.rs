@@ -27,7 +27,6 @@ struct Slot {
 /// Hears about cloud recordings in the call (the state machine knows nothing of them).
 #[cfg(not(target_arch = "wasm32"))]
 pub type RecordingListener = Arc<dyn Fn(RecordingEvent) + Send + Sync>;
-/// Hears about cloud recordings in the call (the browser's one thread: no `Send`).
 #[cfg(target_arch = "wasm32")]
 pub type RecordingListener = Arc<dyn Fn(RecordingEvent)>;
 
@@ -138,6 +137,7 @@ impl<E: MediaEngine> DailyMedia<E> {
     }
 
     /// Kept for the next call too.
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     pub fn camera_video(&self, video: CameraVideo) {
         *self.video.lock().expect("video") = video.clone();
         for call in self
@@ -157,6 +157,7 @@ impl<E: MediaEngine> DailyMedia<E> {
 
     /// Starts a cloud recording in the joined call; false when there is none.
     /// Kumospace's recording settings (`kumo_core::recording`).
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     pub fn start_recording(&self, instance_id: &str) -> bool {
         self.with_call(|c| {
             let instance = instance_id.to_string();
@@ -169,10 +170,12 @@ impl<E: MediaEngine> DailyMedia<E> {
         })
     }
 
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     pub fn stop_recording(&self, instance_id: &str) -> bool {
         self.with_call(|c| c.stop_recording(instance_id.to_string()))
     }
 
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     fn with_call(&self, f: impl Fn(&DailyCall)) -> bool {
         let slots = self.slots.lock().expect("slots");
         let calls: Vec<&DailyCall> = slots.values().filter_map(|s| s.call.as_ref()).collect();
@@ -182,6 +185,7 @@ impl<E: MediaEngine> DailyMedia<E> {
 
     /// Shares the screen in every call this port has joined (the state machine knows only mic
     /// and camera). A call joined later starts without sharing.
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
     pub fn set_screen_share(&self, on: bool) {
         for slot in self.slots.lock().expect("slots").values() {
             if let Some(call) = &slot.call {
@@ -249,16 +253,14 @@ impl<E: MediaEngine> MediaPort for DailyMedia<E> {
             let mut measured = false;
             let trace = std::env::var_os("DAILY_SFU_TRACE").is_some();
             let mut traced = 0u32;
-            // Levels are sampled this often (as an interval that delays missed ticks).
-            let mut next_sample = platform::time::Instant::now() + SPEECH_SAMPLE_EVERY;
+            let mut sample = platform::Interval::new(SPEECH_SAMPLE_EVERY);
             loop {
                 let event = tokio::select! {
                     event = events.recv() => match event {
                         Some(event) => event,
                         None => break,
                     },
-                    _ = platform::time::sleep_until(next_sample), if engine.is_some() => {
-                        next_sample = platform::time::Instant::now() + SPEECH_SAMPLE_EVERY;
+                    _ = sample.tick(), if engine.is_some() => {
                         let Some(engine) = &engine else { continue };
                         let Some(levels) = engine.audio_levels().await else {
                             continue;

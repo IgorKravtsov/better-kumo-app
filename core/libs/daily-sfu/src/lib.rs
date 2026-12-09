@@ -14,4 +14,3 @@ pub mod recording;
 pub mod room;
 pub mod roster;
 pub mod signal;
-mod ticker;

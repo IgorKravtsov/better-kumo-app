@@ -12,33 +12,27 @@ pub mod sdp;
 pub use ice::{IceConfig, IceServer, Urls};
 pub use rtp::{Direction, MediaKind, RtpEncodingParameters};
 
-/// `Send` natively; nothing in the browser (wasm32), where an engine holds JavaScript objects
-/// and runs on the page's one thread.
+// In the browser an engine holds JavaScript objects, which are neither `Send` nor `Sync`.
 #[cfg(not(target_arch = "wasm32"))]
 pub trait MaybeSend: Send {}
 #[cfg(not(target_arch = "wasm32"))]
 impl<T: Send + ?Sized> MaybeSend for T {}
-/// `Send` natively; nothing in the browser (wasm32).
 #[cfg(target_arch = "wasm32")]
 pub trait MaybeSend {}
 #[cfg(target_arch = "wasm32")]
 impl<T: ?Sized> MaybeSend for T {}
 
-/// `Sync` natively; nothing in the browser (wasm32).
 #[cfg(not(target_arch = "wasm32"))]
 pub trait MaybeSync: Sync {}
 #[cfg(not(target_arch = "wasm32"))]
 impl<T: Sync + ?Sized> MaybeSync for T {}
-/// `Sync` natively; nothing in the browser (wasm32).
 #[cfg(target_arch = "wasm32")]
 pub trait MaybeSync {}
 #[cfg(target_arch = "wasm32")]
 impl<T: ?Sized> MaybeSync for T {}
 
-/// A boxed future: `Send` natively, local in the browser.
 #[cfg(not(target_arch = "wasm32"))]
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-/// A boxed future: `Send` natively, local in the browser.
 #[cfg(target_arch = "wasm32")]
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>;
 

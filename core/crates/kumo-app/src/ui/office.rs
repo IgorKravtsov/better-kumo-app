@@ -163,7 +163,11 @@ fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a
 pub(super) fn call_hint(app: &App) -> Option<&'static str> {
     use kumo_core::call::CallPhase;
     if !crate::calls::AVAILABLE {
-        return Some("This build of Kumo has no calls");
+        return Some(if crate::calls::JOINS {
+            "Sound and video are not in this version of Kumo yet"
+        } else {
+            "This build of Kumo has no calls"
+        });
     }
     if !app.settings.join_calls {
         return Some("Turn on calls in Settings → Calls");
