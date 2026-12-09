@@ -149,37 +149,37 @@ pub fn clipboard() {
         .navigator()
         .platform()
         .is_ok_and(|p| p.starts_with("Mac") || p.starts_with("iP"));
-    // Whether Ctrl and ⌘ are really held, from the last real key event: the keystrokes sent to
-    // iced keep them as they are, so iced does not take a held Ctrl as released.
-    let held = Rc::new(Cell::new((false, false)));
+    // Whether Ctrl, ⌘ and Shift are really held, from the last real key event: the keystrokes
+    // sent to iced keep them as they are, so iced does not take a held Ctrl as released.
+    let held = Rc::new(Cell::new((false, false, false)));
+    // `Fn`, not `FnMut`: the keystrokes it sends pass through it again while it runs.
     let keys = {
         let held = held.clone();
-        Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+        Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
             if !e.is_trusted() {
                 return;
             }
-            held.set((e.ctrl_key(), e.meta_key()));
+            held.set((e.ctrl_key(), e.meta_key(), e.shift_key()));
+            // Only keys meant for the canvas: an HTML field keeps the browser's own.
+            if e.alt_key() || !on_page(e.target()) {
+                return;
+            }
             let shortcut = if mac {
                 e.meta_key() && !e.ctrl_key()
             } else {
                 e.ctrl_key() && !e.meta_key()
             };
-            if !shortcut || e.alt_key() {
-                return;
-            }
-            let Some(letter) = letter(&e) else {
-                return;
-            };
-            match letter {
-                // Not prevented: the browser's paste event follows.
-                'v' => e.stop_propagation(),
-                'a' | 'c' | 'x' | 'z' | 'y' if mac => {
+            match letter(&e) {
+                // Not prevented: the browser's paste event follows. A Mac's Ctrl+V is kept from
+                // iced too, so it does not paste what an earlier paste left unread.
+                Some('v') if shortcut || (mac && e.ctrl_key()) => e.stop_propagation(),
+                Some(letter @ ('a' | 'c' | 'x' | 'z' | 'y')) if mac && shortcut => {
                     e.stop_propagation();
                     e.prevent_default();
                     // The whole keystroke at once: ⌘ may be let go before the letter, and the
                     // letter's release would then come without it.
                     if e.type_() == "keydown"
-                        && let Some(target) = e.target()
+                        && let Some(target) = canvas()
                     {
                         let key = if e.key().len() == 1 {
                             e.key()
@@ -195,30 +195,33 @@ pub fn clipboard() {
             }
         })
     };
-    let paste =
-        Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(move |e: web_sys::ClipboardEvent| {
+    let paste = {
+        let held = held.clone();
+        Closure::<dyn Fn(web_sys::ClipboardEvent)>::new(move |e: web_sys::ClipboardEvent| {
+            if !on_page(e.target()) {
+                return;
+            }
+            // A picture or file has no text: nothing to paste (an empty paste would delete
+            // the selection).
             let Some(text) = e
                 .clipboard_data()
                 .and_then(|d| d.get_data("text/plain").ok())
+                .filter(|t| !t.is_empty())
             else {
                 return;
             };
             e.prevent_default();
             iced_winit::clipboard::web::set_pasted(text);
-            let Some(doc) = window().and_then(|w| w.document()) else {
-                return;
-            };
-            let target = doc
-                .active_element()
-                .filter(|el| el.tag_name().eq_ignore_ascii_case("canvas"))
-                .or_else(|| doc.query_selector("canvas").ok().flatten());
-            if let Some(target) = target {
-                let (ctrl, meta) = held.get();
-                let modifiers = (ctrl, meta, false);
+            if let Some(target) = canvas() {
+                let (ctrl, meta, shift) = held.get();
+                let modifiers = (ctrl, meta, shift);
                 with_ctrl(&target, true, "v", "KeyV", modifiers);
                 with_ctrl(&target, false, "v", "KeyV", modifiers);
             }
-        });
+        })
+    };
+    // A key let go in another tab or window never reaches the page.
+    let blur = Closure::<dyn Fn()>::new(move || held.set((false, false, false)));
     let capture = web_sys::AddEventListenerOptions::new();
     capture.set_capture(true);
     for kind in ["keydown", "keyup"] {
@@ -229,23 +232,46 @@ pub fn clipboard() {
         );
     }
     let _ = w.add_event_listener_with_callback("paste", paste.as_ref().unchecked_ref());
+    let _ = w.add_event_listener_with_callback("blur", blur.as_ref().unchecked_ref());
     // For the page's lifetime.
     keys.forget();
     paste.forget();
+    blur.forget();
 }
 
-/// The letter of a shortcut: the one the layout gives the key, or, where that is no Latin
-/// letter (a Cyrillic layout), the one printed on a US keyboard.
+/// The canvas iced draws on: the focused one, else the first.
+fn canvas() -> Option<web_sys::Element> {
+    let doc = window()?.document()?;
+    doc.active_element()
+        .filter(|el| el.tag_name().eq_ignore_ascii_case("canvas"))
+        .or_else(|| doc.query_selector("canvas").ok().flatten())
+}
+
+/// Whether an event is for the canvas: sent to it, or to the page with nothing focused.
+fn on_page(target: Option<web_sys::EventTarget>) -> bool {
+    target
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .is_none_or(|el| {
+            matches!(
+                el.tag_name().to_ascii_lowercase().as_str(),
+                "canvas" | "body" | "html"
+            )
+        })
+}
+
+/// The letter of a shortcut: the one the layout gives the key, or, where that is no ASCII
+/// character (a Cyrillic layout), the one printed on a US keyboard.
 fn letter(e: &web_sys::KeyboardEvent) -> Option<char> {
     let key = e.key();
     let mut chars = key.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) if c.is_ascii_alphabetic() => Some(c.to_ascii_lowercase()),
-        _ => e
+        (Some(c), None) if c.is_ascii() => Some(c.to_ascii_lowercase()),
+        (Some(_), None) => e
             .code()
             .strip_prefix("Key")
             .and_then(|c| c.chars().next())
             .map(|c| c.to_ascii_lowercase()),
+        _ => None,
     }
 }
 
