@@ -47,4 +47,16 @@ if [ "$PROFILE" = release ] && command -v wasm-opt > /dev/null; then
 fi
 cp "$ROOT/packaging/kumo/web/index.html" "$ROOT/packaging/kumo/web/boot.js" "$OUT/"
 cp "$ROOT/packaging/kumo/linux/kumo-64.png" "$OUT/"
+
+# Colour emoji: a canvas gets no system fonts. Noto Color Emoji (OFL), pinned and checked,
+# downloaded once into the build cache; the page loads it after it starts (web.rs).
+EMOJI_URL="https://raw.githubusercontent.com/googlefonts/noto-emoji/v2026-09-24-unicode18_0/2D/fonts/NotoColorEmoji.ttf"
+EMOJI_SHA256="15671215ab769fdc7162a045d56fd7d7e477c51b04e6b3c761d914d8fdd6cc44"
+EMOJI="$TARGET_DIR/kumo-web-cache/NotoColorEmoji.ttf"
+if ! echo "$EMOJI_SHA256  $EMOJI" | shasum -a 256 -c - > /dev/null 2>&1; then
+  mkdir -p "$(dirname "$EMOJI")"
+  curl -fsSL -o "$EMOJI" "$EMOJI_URL"
+  echo "$EMOJI_SHA256  $EMOJI" | shasum -a 256 -c - > /dev/null || { echo "NotoColorEmoji.ttf: checksum mismatch" >&2; exit 1; }
+fi
+cp "$EMOJI" "$OUT/"
 ls -l "$OUT"

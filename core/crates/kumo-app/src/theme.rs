@@ -21,14 +21,13 @@ pub const SEMIBOLD: iced::Font = iced::Font {
 };
 
 /// The system's colour emoji font: Inter's own plain ❤ and ☺ win over the colour ones even
-/// with U+FE0F. A missing family falls back to the other fonts; the web build loads no system fonts.
+/// with U+FE0F. A missing family falls back to the other fonts. The browser has no system
+/// fonts: the page loads Noto Color Emoji from beside it (`web::emoji_font`).
 #[cfg(target_os = "macos")]
 pub const EMOJI: iced::Font = iced::Font::with_name("Apple Color Emoji");
 #[cfg(target_os = "windows")]
 pub const EMOJI: iced::Font = iced::Font::with_name("Segoe UI Emoji");
-#[cfg(target_arch = "wasm32")]
-pub const EMOJI: iced::Font = FONT;
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub const EMOJI: iced::Font = iced::Font::with_name("Noto Color Emoji");
 
 pub const FONTS: [&[u8]; 4] = [

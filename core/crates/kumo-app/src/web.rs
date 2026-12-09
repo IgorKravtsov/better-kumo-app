@@ -255,3 +255,17 @@ fn write_clipboard(text: &str) {
         let _ = w.navigator().clipboard().write_text(text);
     }
 }
+
+/// Noto Color Emoji, put beside the page by `scripts/build-kumo-web.sh`: the browser gives a
+/// canvas no system fonts, and in the wasm it would add 10 MB to every start.
+pub async fn emoji_font(http: reqwest::Client) -> Option<Vec<u8>> {
+    let page = url::Url::parse(&window()?.location().href().ok()?).ok()?;
+    let response = http
+        .get(page.join("NotoColorEmoji.ttf").ok()?)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    Some(response.bytes().await.ok()?.to_vec())
+}

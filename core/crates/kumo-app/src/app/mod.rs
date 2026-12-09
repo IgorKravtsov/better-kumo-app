@@ -300,6 +300,16 @@ impl App {
         });
         let sounds = app.fetch_sounds();
         let backdrop = app.load_backdrop();
+        #[cfg(target_arch = "wasm32")]
+        let emoji =
+            Task::perform(crate::web::emoji_font(app.backend.http.clone()), |b| b).then(|bytes| {
+                match bytes {
+                    Some(bytes) => iced::font::load(bytes).discard(),
+                    None => Task::none(),
+                }
+            });
+        #[cfg(not(target_arch = "wasm32"))]
+        let emoji = Task::none();
         (
             app,
             Task::batch([
@@ -309,6 +319,7 @@ impl App {
                 first_check,
                 sounds,
                 backdrop,
+                emoji,
             ]),
         )
     }

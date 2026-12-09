@@ -23,6 +23,13 @@ impl App {
                 }
                 return self.act_on_attachment(action, file);
             }
+            #[cfg(target_arch = "wasm32")]
+            Message::Attachment(_, file) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.attachment_menu = None;
+                }
+                crate::web::open_url(&file.url);
+            }
             Message::AttachmentDone(action, result) => match (action, result) {
                 (_, Ok(Done::CopiedPicture)) => {
                     self.toast("Copied", "The picture is on the clipboard")
