@@ -323,7 +323,7 @@ fn put_in_place(install: &Install, file: &Path) -> Result<(), String> {
                 let _ = INSTALLED.set(to.clone());
                 #[cfg(target_os = "macos")]
                 crate::bundled::repair_start_at_login(&to.join("Contents/MacOS/kumo"));
-                crate::local_mcp::app_moved(&to.join("Contents/MacOS/kumo"));
+                crate::local_mcp::app_moved(&to.join("Contents/MacOS/kumo"), false);
             }
             Ok(())
         }
@@ -415,7 +415,7 @@ fn rename_bundle() {
         Ok(()) => {
             let exe = renamed.join("Contents/MacOS/kumo");
             crate::bundled::repair_start_at_login(&exe);
-            crate::local_mcp::app_moved(&exe);
+            crate::local_mcp::app_moved(&exe, true);
         }
         // A quarantined download runs from a read-only copy.
         Err(e) => eprintln!("kumo: cannot rename {}: {e}", bundle.display()),

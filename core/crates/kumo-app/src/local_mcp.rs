@@ -50,6 +50,8 @@ static STATE: Mutex<State> = Mutex::new(State {
 /// The switch's latest position. Changes run one at a time and each applies the latest
 /// position, so a slow older change cannot undo a newer one.
 static DESIRED: Mutex<Option<bool>> = Mutex::new(None);
+/// Where the app is after it moved: on macOS `current_exe` keeps naming the old path.
+static MOVED_TO: Mutex<Option<PathBuf>> = Mutex::new(None);
 static TURN: Mutex<()> = Mutex::new(());
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -74,8 +76,13 @@ fn program_beside(exe: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+fn app_exe() -> Option<PathBuf> {
+    let moved = MOVED_TO.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    moved.or_else(|| std::env::current_exe().ok())
+}
+
 fn program() -> Option<PathBuf> {
-    program_beside(&std::env::current_exe().ok()?)
+    program_beside(&app_exe()?)
 }
 
 pub fn start() {
@@ -113,35 +120,17 @@ pub fn status() -> Status {
     }
 }
 
-/// The app moved (macOS: `Kumo.app` renamed at exit): the marker and the login item must name
-/// the new path, or agents fall back to working without the app until it starts again.
-pub fn app_moved(exe: &Path) {
+/// The app moved (macOS: `Kumo.app` renamed at exit or by an update): the marker and the login
+/// item must name the new path, or agents fall back to working without the app. Applies the
+/// latest switch position, so a click not yet applied is not lost to the move.
+pub fn app_moved(exe: &Path, exiting: bool) {
     if !enabled() {
         return;
     }
+    *MOVED_TO.lock().unwrap_or_else(|e| e.into_inner()) = Some(exe.to_path_buf());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let path = LocalMcp::default_path();
-    let Some(mut marker) = LocalMcp::load(&path).filter(|m| !m.app.exists()) else {
-        return;
-    };
-    marker.app = exe.to_path_buf();
-    if let Err(e) = marker.save(&path) {
-        eprintln!("kumo: cannot save kumo-mcp's settings: {e}");
-    }
-    if !marker.keep_running {
-        return;
-    }
-    if let Some(Err(e)) = service(exe).map(|s| s.enable()) {
-        eprintln!("kumo: kumo-mcp still starts at login from the old path: {e}");
-    }
-    // The running server tells agents to run `kumo-mcp watch` from its own, now missing, path.
-    if let Some(program) = program_beside(exe)
-        && let Some(s) = running().filter(|s| !s.with_app && s.exe != program)
-    {
-        stop(&s);
-        if let Err(e) = spawn_alone(&program, false) {
-            eprintln!("kumo: {e}");
-        }
+    if let Err(e) = apply(latest(), exiting) {
+        eprintln!("kumo: kumo-mcp: {e}");
     }
 }
 
@@ -155,30 +144,32 @@ fn reconcile(request: Option<bool>) -> Result<(), String> {
         want_keep_running(on);
     }
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let keep = DESIRED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .unwrap_or_else(|| {
-            LocalMcp::load(&LocalMcp::default_path()).is_some_and(|m| m.keep_running)
-        });
-    let result = apply(keep);
+    let result = apply(latest(), false);
     state().error = result.as_ref().err().cloned();
     result
 }
 
-fn apply(keep: bool) -> Result<(), String> {
+fn latest() -> bool {
+    let desired = *DESIRED.lock().unwrap_or_else(|e| e.into_inner());
+    desired.unwrap_or_else(|| {
+        LocalMcp::load(&LocalMcp::default_path()).is_some_and(|m| m.keep_running)
+    })
+}
+
+/// While `exiting`, nothing is started to run with the app.
+fn apply(keep: bool, exiting: bool) -> Result<(), String> {
     let program = program().ok_or(
         "kumo-mcp is not installed beside Better Kumo Desktop, so agents cannot use the chat \
          through it",
     )?;
-    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    let app = app_exe().ok_or("cannot tell where Better Kumo Desktop is")?;
     let result = if keep {
-        keep_running(&app, &program)
+        keep_running(&app, &program, !exiting)
     } else {
-        with_app(&app, &program)
+        with_app(&app, &program, exiting)
     };
     if keep && result.is_err() {
-        let _ = with_app(&app, &program);
+        let _ = with_app(&app, &program, exiting);
     }
     LocalMcp {
         listen: LOCAL_MCP_LISTEN.into(),
@@ -190,7 +181,7 @@ fn apply(keep: bool) -> Result<(), String> {
     result
 }
 
-fn keep_running(app: &Path, program: &Path) -> Result<(), String> {
+fn keep_running(app: &Path, program: &Path, wait: bool) -> Result<(), String> {
     let service = service(app).ok_or("starting kumo-mcp at login is not available here")?;
     // A new account may not have the folder yet.
     if let Some(dir) = service_dir() {
@@ -214,12 +205,12 @@ fn keep_running(app: &Path, program: &Path) -> Result<(), String> {
             if let Some(s) = other {
                 stop(&s);
             }
-            spawn_alone(program, true)
+            spawn_alone(program, wait)
         }
     }
 }
 
-fn with_app(app: &Path, program: &Path) -> Result<(), String> {
+fn with_app(app: &Path, program: &Path, exiting: bool) -> Result<(), String> {
     if let Some(service) = service(app) {
         // Windows reports a login item the user switched off in Task Manager as disabled, though
         // its Run entry is still there; removing an absent one is no error there.
@@ -237,7 +228,9 @@ fn with_app(app: &Path, program: &Path) -> Result<(), String> {
         if let Some(s) = running() {
             stop(&s);
         }
-        supervise(program.to_path_buf());
+        if !exiting {
+            supervise(program.to_path_buf());
+        }
     }
     Ok(())
 }
@@ -268,11 +261,34 @@ fn service(app: &Path) -> Option<AutoLaunch> {
     builder
         .set_app_path(&format!("\"{}\"", app.display()))
         .set_args(&[LAUNCH_ARG]);
+    #[cfg(target_os = "macos")]
+    builder.set_app_path(&program_beside(app)?.to_string_lossy());
+    // auto-launch writes the path into the desktop entry's Exec line as it is.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    builder.set_app_path(&desktop_exec_quote(&program_beside(app)?.to_string_lossy()));
     #[cfg(not(windows))]
-    builder
-        .set_app_path(&program_beside(app)?.to_string_lossy())
-        .set_args(&["serve-http", "--local"]);
+    builder.set_args(&["serve-http", "--local"]);
     builder.build().ok()
+}
+
+/// The Desktop Entry spec's quoting for one Exec argument.
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+fn desktop_exec_quote(arg: &str) -> String {
+    let plain = arg
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+,:@".contains(c));
+    if plain {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in arg.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(windows)]
@@ -493,5 +509,35 @@ mod tests {
             exe: PathBuf::new(),
         };
         assert!(alive(&server).is_none(), "this test is no kumo-mcp");
+    }
+
+    #[test]
+    fn quotes_a_path_with_spaces_for_the_desktop_entry() {
+        assert_eq!(
+            desktop_exec_quote("/usr/lib/kumo/kumo-mcp"),
+            "/usr/lib/kumo/kumo-mcp"
+        );
+        assert_eq!(
+            desktop_exec_quote("/home/a/Better Kumo Desktop/kumo-mcp"),
+            "\"/home/a/Better Kumo Desktop/kumo-mcp\""
+        );
+        assert_eq!(desktop_exec_quote("/x/a$b\"c"), "\"/x/a\\$b\\\"c\"");
+    }
+
+    #[test]
+    fn a_move_applies_a_click_not_yet_applied() {
+        let dir = std::env::temp_dir().join(format!("kumo-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("new")).unwrap();
+        let exe = dir.join("new/kumo");
+        std::fs::write(&exe, "").unwrap();
+        std::fs::write(dir.join("new/kumo-mcp"), "").unwrap();
+        *MOVED_TO.lock().unwrap() = Some(exe.clone());
+        assert_eq!(program(), Some(dir.join("new/kumo-mcp")));
+        want_keep_running(false);
+        assert!(!latest(), "the click wins over the saved setting");
+        *MOVED_TO.lock().unwrap() = None;
+        *DESIRED.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
