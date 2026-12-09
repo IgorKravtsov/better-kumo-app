@@ -163,14 +163,20 @@ pub fn want_remote(listen: Option<String>) {
 }
 
 fn reconcile() -> Result<(), String> {
-    let result = apply_now();
-    state().error = result.as_ref().err().cloned();
-    result
+    apply_now(true)
 }
 
-fn apply_now() -> Result<(), String> {
+/// Any success clears an older error, since it applied every switch; a remote change's own error
+/// stays beside its switch.
+fn apply_now(record_error: bool) -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    apply(latest(), false)
+    let result = apply(latest(), false);
+    match &result {
+        Ok(()) => state().error = None,
+        Err(e) if record_error => state().error = Some(e.clone()),
+        Err(_) => {}
+    }
+    result
 }
 
 /// Like [`apply_latest`], but its error belongs beside the remote switch, not with the server's
@@ -181,7 +187,7 @@ pub fn apply_remote() -> Result<(), String> {
             "This copy of Better Kumo Desktop does not run kumo-mcp (KUMO_LOCAL_MCP).".into(),
         );
     }
-    apply_now()
+    apply_now(false)
 }
 
 fn latest() -> Choice {
