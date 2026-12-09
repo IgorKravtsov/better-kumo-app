@@ -162,12 +162,8 @@ pub fn clipboard() {
                     e.stop_propagation();
                     e.prevent_default();
                     if let Some(target) = e.target() {
-                        let _ = target.dispatch_event(&as_ctrl(
-                            &e.type_(),
-                            &e.key(),
-                            &e.code(),
-                            e.shift_key(),
-                        ));
+                        let down = e.type_() == "keydown";
+                        with_ctrl(&target, down, &e.key(), &e.code(), e.shift_key());
                     }
                 }
                 _ => {}
@@ -191,9 +187,8 @@ pub fn clipboard() {
                 .filter(|el| el.tag_name().eq_ignore_ascii_case("canvas"))
                 .or_else(|| doc.query_selector("canvas").ok().flatten());
             if let Some(target) = target {
-                for kind in ["keydown", "keyup"] {
-                    let _ = target.dispatch_event(&as_ctrl(kind, "v", "KeyV", false));
-                }
+                with_ctrl(&target, true, "v", "KeyV", false);
+                with_ctrl(&target, false, "v", "KeyV", false);
             }
         });
     let capture = web_sys::AddEventListenerOptions::new();
@@ -211,12 +206,41 @@ pub fn clipboard() {
     paste.forget();
 }
 
-/// The same keystroke with Ctrl, which iced takes as its shortcut key in a browser.
-fn as_ctrl(kind: &str, key: &str, code: &str, shift: bool) -> web_sys::Event {
+/// The keystroke with Ctrl, which iced takes as its shortcut key in a browser, as a keyboard
+/// sends it: Ctrl goes down first and up last. winit tells iced of a new modifier only after the
+/// key that brought it, so a letter that came with Ctrl alone would reach iced without it.
+fn with_ctrl(target: &web_sys::EventTarget, down: bool, key: &str, code: &str, shift: bool) {
+    let ctrl = |down: bool| {
+        key_event(
+            if down { "keydown" } else { "keyup" },
+            "Control",
+            "ControlLeft",
+            down,
+            shift,
+        )
+    };
+    let letter = key_event(
+        if down { "keydown" } else { "keyup" },
+        key,
+        code,
+        true,
+        shift,
+    );
+    let events = if down {
+        [ctrl(true), letter]
+    } else {
+        [letter, ctrl(false)]
+    };
+    for event in events {
+        let _ = target.dispatch_event(&event);
+    }
+}
+
+fn key_event(kind: &str, key: &str, code: &str, ctrl: bool, shift: bool) -> web_sys::Event {
     let init = web_sys::KeyboardEventInit::new();
     init.set_key(key);
     init.set_code(code);
-    init.set_ctrl_key(true);
+    init.set_ctrl_key(ctrl);
     init.set_shift_key(shift);
     init.set_bubbles(true);
     init.set_cancelable(true);
