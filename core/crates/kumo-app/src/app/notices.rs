@@ -197,10 +197,13 @@ impl App {
             })
             .collect();
         unread.sort_by_key(|c| c.last_message_at);
+        // All of them, not only those shown: a reconnect must not bring up the older rest.
+        for c in &unread {
+            m.carded.insert(c.url.clone(), c.last_message_id);
+        }
         let start = unread.len().saturating_sub(crate::cards::MAX);
         let mut notes = Vec::new();
         for c in &unread[start..] {
-            m.carded.insert(c.url.clone(), c.last_message_id);
             let row = self
                 .backend
                 .with_chat(|e| e.store().message(&c.url, c.last_message_id).ok())

@@ -443,7 +443,6 @@ impl App {
         let Screen::Main(m) = &mut self.screen else {
             return Task::none();
         };
-        // One full-size copy at a time.
         self.images.drop_shape(crate::ui::chat::PHOTO_FULL);
         m.photo_open = Some(next.url);
         self.want_chat_images()

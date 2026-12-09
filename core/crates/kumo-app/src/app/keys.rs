@@ -101,8 +101,7 @@ impl App {
                 if modifiers.command() || modifiers.alt() {
                     return Task::none();
                 }
-                // Nothing under the picture reacts: a walk would happen unseen. The arrows go
-                // from one picture or video of the conversation to the next.
+                // Nothing under the picture reacts: a walk would happen unseen.
                 if m.photo_open.is_some() && m.photo_window.is_none() {
                     return match photo_step(&key) {
                         Some(by) => self.update(Message::PhotoStep(by)),

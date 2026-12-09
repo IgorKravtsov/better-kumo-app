@@ -609,7 +609,6 @@ impl App {
             ChatEvent::Connection(state) => {
                 if let Screen::Main(m) = &mut self.screen {
                     let was = std::mem::replace(&mut m.connection, state);
-                    // Synced: what came while Kumo was away waits at the top right.
                     if state == kumo_core::chat::ConnectionState::Online
                         && was != kumo_core::chat::ConnectionState::Online
                     {

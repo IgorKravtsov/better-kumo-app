@@ -1312,6 +1312,10 @@ pub fn media(app: &App, pane: &ChatPane, current: &str) -> Vec<Media> {
                     .map(|url| Media { url, video: None }),
             );
         }
+        // The viewer knows its item by link alone: a link shown twice is one item, or stepping
+        // from its first copy would land on itself.
+        let mut seen = std::collections::HashSet::new();
+        list.retain(|x: &Media| seen.insert(x.url.clone()));
         list
     };
     let list = of(&pane.messages);
@@ -1349,8 +1353,6 @@ pub fn photo_viewer<'a>(app: &'a App, pane: &'a ChatPane, url: &'a str) -> Eleme
         } else {
             full.or(stand_in)
         };
-        // Never blown up past its own size, except a smaller stand-in for a larger picture
-        // that has no full-size copy.
         let fit = if full.is_some() || img.is_some_and(is_original) {
             ScaleDown
         } else {
@@ -1377,21 +1379,23 @@ pub fn photo_viewer<'a>(app: &'a App, pane: &'a ChatPane, url: &'a str) -> Eleme
         if !enabled {
             return Space::new().width(42).into();
         }
-        tip(
+        // Each arrow on its own: the row spans the picture, and a video's play button sits
+        // under it.
+        opaque(tip(
             button(icon(glyph, 18.0, theme::t().foreground))
                 .padding(10)
                 .style(theme::floating_button(false))
                 .on_press(Message::PhotoStep(by)),
             hint,
             Position::Top,
-        )
+        ))
     };
     let arrows = (list.len() > 1).then(|| {
-        container(opaque(row![
+        container(row![
             step(Icon::ArrowLeft, -1, "Previous (←)"),
             Space::new().width(Length::Fill),
             step(Icon::ArrowRight, 1, "Next (→)"),
-        ]))
+        ])
         .center_y(Length::Fill)
         .padding([0, 12])
     });
@@ -1463,7 +1467,6 @@ fn video_still<'a>(
         ));
     let still: Element<'a, Message> = match app.images.get(url, crate::video_preview::FRAME) {
         Some(img) => {
-            // Scaled up as a player would, to at most twice the frame kept.
             let (w, h) = img.size();
             container(stack![
                 image(img.handle.clone())
