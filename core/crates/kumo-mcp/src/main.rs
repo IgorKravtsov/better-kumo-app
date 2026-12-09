@@ -98,6 +98,13 @@ enum Command {
         local: bool,
         #[arg(long, hide = true, requires = "local")]
         with_app: bool,
+        #[arg(
+            long,
+            requires = "local",
+            value_name = "ADDRESS",
+            help = "With --local, also serve agents on other computers on this address (e.g. 0.0.0.0:8788)"
+        )]
+        remote_listen: Option<String>,
     },
     #[command(about = "Print the bearer token for serve-http, creating it if needed")]
     Token {
@@ -297,6 +304,7 @@ async fn main() -> anyhow::Result<()> {
             listen,
             local,
             with_app,
+            remote_listen,
         } => {
             let listen = listen.clone().unwrap_or_else(|| {
                 if *local {
@@ -312,6 +320,9 @@ async fn main() -> anyhow::Result<()> {
                 listen,
                 token_path: cli.token_path(),
                 with_app: *with_app,
+                remote: remote_listen
+                    .clone()
+                    .map(|listen| (listen, cli.server_options(true))),
             })
             .await
         }
@@ -398,6 +409,8 @@ struct HttpOptions {
     listen: String,
     token_path: PathBuf,
     with_app: bool,
+    /// Better Kumo Desktop's server also serving other computers: their address and options.
+    remote: Option<(String, ServerOptions)>,
 }
 
 fn start_connection(options: ConnectOptions) -> Arc<Connection> {
@@ -462,6 +475,7 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
                 .map(|d| d.as_secs())
                 .unwrap_or_default(),
             exe: std::env::current_exe().unwrap_or_default(),
+            remote_listen: options.remote.as_ref().map(|(l, _)| l.clone()),
         };
         if let Err(e) = me.save(&path) {
             eprintln!("kumo-mcp: cannot write {}: {e}", path.display());
@@ -481,6 +495,19 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
             sweeper.uploads().prune();
         }
     });
+    if let Some((listen, server_options)) = options.remote {
+        let remote = KumoServer::new(connection.clone(), server_options);
+        let sweeper = remote.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(5 * 60));
+            loop {
+                every.tick().await;
+                sweeper.uploads().prune();
+            }
+        });
+        let router = http::router(remote, token.clone(), shutdown.clone());
+        tokio::spawn(serve_remote(listen, router, shutdown.clone()));
+    }
     let router = http::router(server, token, shutdown.clone());
     eprintln!(
         "kumo-mcp: serving MCP on http://{address}{}; bearer token in {} (print it with `kumo-mcp token`)",
@@ -511,6 +538,38 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
     }
     drop(server_file);
     Ok(())
+}
+
+/// Keeps trying: at login the network (or Tailscale) may come up after kumo-mcp, and another
+/// server may still hold the port.
+async fn serve_remote(listen: String, router: axum::Router, shutdown: CancellationToken) {
+    let mut said = false;
+    let listener = loop {
+        match tokio::net::TcpListener::bind(&listen).await {
+            Ok(l) => break l,
+            Err(e) => {
+                if !said {
+                    eprintln!("kumo-mcp: cannot listen on {listen} yet ({e}); trying again");
+                    said = true;
+                }
+            }
+        }
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+        }
+    };
+    eprintln!(
+        "kumo-mcp: serving other computers on http://{listen}{}",
+        http::MCP_PATH
+    );
+    let stopping = shutdown.clone();
+    if let Err(e) = axum::serve(listener, router)
+        .with_graceful_shutdown(async move { stopping.cancelled().await })
+        .await
+    {
+        eprintln!("kumo-mcp: serving {listen}: {e}");
+    }
 }
 
 struct ServerFile(PathBuf);

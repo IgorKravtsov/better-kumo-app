@@ -20,6 +20,9 @@ pub struct LocalMcp {
     pub app: PathBuf,
     #[serde(default)]
     pub keep_running: bool,
+    /// Where the server also serves agents on other computers, if it does.
+    #[serde(default)]
+    pub remote_listen: Option<String>,
 }
 
 impl LocalMcp {
@@ -61,6 +64,8 @@ pub struct LocalMcpServer {
     pub started: u64,
     #[serde(default)]
     pub exe: PathBuf,
+    #[serde(default)]
+    pub remote_listen: Option<String>,
 }
 
 impl LocalMcpServer {
@@ -118,6 +123,7 @@ mod tests {
             listen: LOCAL_MCP_LISTEN.into(),
             app: app.clone(),
             keep_running: false,
+            remote_listen: None,
         };
         marker.save(&path).unwrap();
         assert_eq!(LocalMcp::in_use(&path), None, "the app is gone");
@@ -139,6 +145,7 @@ mod tests {
             with_app: true,
             started: 1,
             exe: "/bin/kumo-mcp".into(),
+            remote_listen: None,
         };
         server.save(&path).unwrap();
         LocalMcpServer::remove_if(&path, 8);

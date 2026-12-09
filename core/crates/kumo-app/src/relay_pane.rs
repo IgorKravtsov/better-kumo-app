@@ -163,6 +163,8 @@ pub struct RelayPane {
     pub snapshot: Option<Snapshot>,
     pub mcp: Option<Arc<McpSetup>>,
     pub local_mcp: Option<crate::local_mcp::Status>,
+    /// The address being typed for other computers; applied on Enter.
+    pub remote_listen: String,
     pub load_error: Option<String>,
     /// Reset when Settings closes, so each opening shows the codes only on request.
     pub pairing: Pairing,
@@ -246,6 +248,9 @@ pub enum Msg {
     McpLoaded(Arc<McpSetup>),
     LocalMcpLoaded(crate::local_mcp::Status),
     KeepMcp(bool),
+    ServeOthers(bool),
+    RemoteListen(String),
+    ApplyRemoteListen,
     KeptMcp(Result<(), String>),
     StartPairing,
     Paired,
@@ -553,6 +558,33 @@ fn note(r: Result<String, String>) -> Note {
     .filter(|(s, _)| !s.is_empty())
 }
 
+/// All interfaces: Tailscale, Wi-Fi and wired alike.
+pub const DEFAULT_REMOTE_LISTEN: &str = "0.0.0.0:8788";
+
+fn apply_local_mcp() -> Task<Message> {
+    Task::perform(blocking(crate::local_mcp::apply_latest), |r| {
+        Msg::KeptMcp(r.and_then(|r| r)).into()
+    })
+}
+
+fn set_remote_listen(p: &mut RelayPane, listen: Option<String>) -> Task<Message> {
+    if let Some(l) = &listen
+        && l.parse::<std::net::SocketAddr>().is_err()
+    {
+        p.agents_note = Some((
+            format!("\u{201c}{l}\u{201d} is not an address and port, e.g. {DEFAULT_REMOTE_LISTEN}"),
+            true,
+        ));
+        return Task::none();
+    }
+    if let Some(s) = p.local_mcp.as_mut() {
+        s.remote_listen = listen.clone();
+    }
+    p.agents_note = None;
+    crate::local_mcp::want_remote(listen);
+    apply_local_mcp()
+}
+
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
@@ -810,16 +842,33 @@ impl App {
                 p.mcp_loading = false;
                 p.mcp = Some(setup);
             }
-            Msg::LocalMcpLoaded(status) => p.local_mcp = Some(status),
+            Msg::LocalMcpLoaded(status) => {
+                if p.remote_listen.is_empty() {
+                    p.remote_listen = status
+                        .remote_listen
+                        .clone()
+                        .unwrap_or_else(|| DEFAULT_REMOTE_LISTEN.into());
+                }
+                p.local_mcp = Some(status);
+            }
             Msg::KeepMcp(on) => {
                 if let Some(s) = p.local_mcp.as_mut() {
                     s.keep_running = on;
                 }
                 p.agents_note = None;
                 crate::local_mcp::want_keep_running(on);
-                return Task::perform(blocking(crate::local_mcp::set_keep_running), |r| {
-                    Msg::KeptMcp(r.and_then(|r| r)).into()
-                });
+                return apply_local_mcp();
+            }
+            Msg::ServeOthers(on) => {
+                let listen = on.then(|| p.remote_listen.trim().to_string());
+                return set_remote_listen(p, listen);
+            }
+            Msg::RemoteListen(v) => p.remote_listen = v,
+            Msg::ApplyRemoteListen => {
+                if p.local_mcp.as_ref().is_some_and(|s| s.remote_listen.is_some()) {
+                    let listen = Some(p.remote_listen.trim().to_string());
+                    return set_remote_listen(p, listen);
+                }
             }
             Msg::KeptMcp(result) => {
                 if let Err(e) = result {
@@ -1387,6 +1436,7 @@ pub fn demo() -> RelayPane {
         local_mcp: Some(crate::local_mcp::Status {
             managed: true,
             keep_running: false,
+            remote_listen: None,
             server: Some(kumo_core::desktop::LocalMcpServer {
                 pid: 1,
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -1394,6 +1444,7 @@ pub fn demo() -> RelayPane {
                 with_app: true,
                 started: 0,
                 exe: Default::default(),
+                remote_listen: None,
             }),
             error: None,
         }),
