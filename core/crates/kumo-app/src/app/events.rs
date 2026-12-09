@@ -59,6 +59,22 @@ fn earshot_sound(
     }
 }
 
+/// A reconnect the server does not take as the same visit (no Floor) goes back to where you
+/// stood, not to the Floor's entrance; `KUMO_START_FLOOR` counts only before that.
+fn entry_target(
+    map: &kumo_core::space::FloorMap,
+    uid: &str,
+    last_floor: Option<&str>,
+    last_spot: Option<(f64, f64)>,
+    start: Option<String>,
+) -> Option<(String, Option<(f64, f64)>)> {
+    match (last_floor, start) {
+        (None, Some(f)) => Some((f, None)),
+        (Some(f), _) if map.floors.iter().any(|x| x.id == f) => Some((f.to_string(), last_spot)),
+        _ => map.entry_point(uid),
+    }
+}
+
 impl App {
     pub(super) fn on_backend(&mut self, event: Event) -> Task<Message> {
         match event {
@@ -121,6 +137,7 @@ impl App {
                 } else if let Some(floor) = m.office.map.current_floor_id() {
                     m.entered = true;
                     m.last_floor = Some(floor.to_string());
+                    m.last_spot = m.office.map.me().map(|me| (me.x, me.y));
                     if let Some(zone_id) = m.invite_zone.take() {
                         self.backend.send(ClientOp::Command(
                             kumo_core::ws::Command::NavigateToZone { zone_id },
@@ -138,14 +155,13 @@ impl App {
                             .find(|f| f.name.eq_ignore_ascii_case(&name))
                             .map(|f| f.id.clone())
                     });
-                    // Only for the first entry: a reconnect keeps the Floor you walked to.
-                    let target = match (&m.last_floor, start) {
-                        (None, Some(f)) => Some((f, None)),
-                        (Some(f), _) if m.office.map.floors.iter().any(|x| &x.id == f) => {
-                            Some((f.clone(), None))
-                        }
-                        _ => m.office.map.entry_point(&uid),
-                    };
+                    let target = entry_target(
+                        &m.office.map,
+                        &uid,
+                        m.last_floor.as_deref(),
+                        m.last_spot,
+                        start,
+                    );
                     if let Some((floor, spot)) = target {
                         m.entered = true;
                         self.backend.send(ClientOp::Join(JoinData {
@@ -717,6 +733,47 @@ mod tests {
         assert_eq!(
             earshot_sound(&none, &a, true, false, true, &on),
             Some(Sound::RangeEnter)
+        );
+    }
+
+    #[test]
+    fn a_reconnect_goes_back_to_where_you_stood() {
+        use kumo_core::space::{FloorInfo, FloorMap, SpawnHome};
+        let floor = |id: &str| FloorInfo {
+            id: id.into(),
+            ..FloorInfo::default()
+        };
+        let map = FloorMap {
+            floors: std::sync::Arc::new(vec![floor("lobby"), floor("office")]),
+            spawn_homes: std::sync::Arc::new(
+                [(
+                    "me".to_string(),
+                    SpawnHome {
+                        floor_id: "lobby".into(),
+                        x: 1.0,
+                        y: 2.0,
+                    },
+                )]
+                .into(),
+            ),
+            ..FloorMap::default()
+        };
+        let spot = Some((300.0, 400.0));
+        assert_eq!(
+            entry_target(&map, "me", Some("office"), spot, Some("lobby".into())),
+            Some(("office".into(), spot))
+        );
+        assert_eq!(
+            entry_target(&map, "me", None, None, Some("office".into())),
+            Some(("office".into(), None))
+        );
+        assert_eq!(
+            entry_target(&map, "me", None, None, None),
+            Some(("lobby".into(), Some((1.0, 2.0))))
+        );
+        assert_eq!(
+            entry_target(&map, "me", Some("deleted"), spot, None),
+            Some(("lobby".into(), Some((1.0, 2.0))))
         );
     }
 }
