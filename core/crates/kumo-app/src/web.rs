@@ -131,3 +131,103 @@ pub fn store(key: &str, value: &str) {
         let _ = storage.set_item(key, value);
     }
 }
+
+/// Copy and paste in the page. iced draws on a canvas, so the browser offers no Paste of its own,
+/// and iced's clipboard is empty there: a ⌘V/Ctrl+V keystroke is kept from iced (which would
+/// type "v", or read nothing) until the browser's `paste` event brings its text, then iced gets
+/// it as Ctrl+V (iced's shortcut key in a browser). On a Mac, ⌘A/C/X/Z reach iced as Ctrl too.
+pub fn clipboard() {
+    iced_winit::clipboard::web::set_writer(write_clipboard);
+    let Some(w) = window() else {
+        return;
+    };
+    let mac = w.navigator().platform().is_ok_and(|p| p.starts_with("Mac"));
+    let keys =
+        Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+            if !e.is_trusted() || e.alt_key() {
+                return;
+            }
+            let shortcut = if mac {
+                e.meta_key() && !e.ctrl_key()
+            } else {
+                e.ctrl_key() && !e.meta_key()
+            };
+            if !shortcut {
+                return;
+            }
+            match e.code().as_str() {
+                // Not prevented: the browser's paste event follows.
+                "KeyV" => e.stop_propagation(),
+                "KeyA" | "KeyC" | "KeyX" | "KeyZ" | "KeyY" if mac => {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    if let Some(target) = e.target() {
+                        let _ = target.dispatch_event(&as_ctrl(
+                            &e.type_(),
+                            &e.key(),
+                            &e.code(),
+                            e.shift_key(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        });
+    let paste =
+        Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(move |e: web_sys::ClipboardEvent| {
+            let Some(text) = e
+                .clipboard_data()
+                .and_then(|d| d.get_data("text/plain").ok())
+            else {
+                return;
+            };
+            e.prevent_default();
+            iced_winit::clipboard::web::set_pasted(text);
+            let Some(doc) = window().and_then(|w| w.document()) else {
+                return;
+            };
+            let target = doc
+                .active_element()
+                .filter(|el| el.tag_name().eq_ignore_ascii_case("canvas"))
+                .or_else(|| doc.query_selector("canvas").ok().flatten());
+            if let Some(target) = target {
+                for kind in ["keydown", "keyup"] {
+                    let _ = target.dispatch_event(&as_ctrl(kind, "v", "KeyV", false));
+                }
+            }
+        });
+    let capture = web_sys::AddEventListenerOptions::new();
+    capture.set_capture(true);
+    for kind in ["keydown", "keyup"] {
+        let _ = w.add_event_listener_with_callback_and_add_event_listener_options(
+            kind,
+            keys.as_ref().unchecked_ref(),
+            &capture,
+        );
+    }
+    let _ = w.add_event_listener_with_callback("paste", paste.as_ref().unchecked_ref());
+    // For the page's lifetime.
+    keys.forget();
+    paste.forget();
+}
+
+/// The same keystroke with Ctrl, which iced takes as its shortcut key in a browser.
+fn as_ctrl(kind: &str, key: &str, code: &str, shift: bool) -> web_sys::Event {
+    let init = web_sys::KeyboardEventInit::new();
+    init.set_key(key);
+    init.set_code(code);
+    init.set_ctrl_key(true);
+    init.set_shift_key(shift);
+    init.set_bubbles(true);
+    init.set_cancelable(true);
+    web_sys::KeyboardEvent::new_with_keyboard_event_init_dict(kind, &init)
+        .map(Into::into)
+        .unwrap_or_else(|_| web_sys::Event::new(kind).expect("an event"))
+}
+
+fn write_clipboard(text: &str) {
+    if let Some(w) = window() {
+        // A promise: a refusal (no focus, no permission) leaves the clipboard as it was.
+        let _ = w.navigator().clipboard().write_text(text);
+    }
+}

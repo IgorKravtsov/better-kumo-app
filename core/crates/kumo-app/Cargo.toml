@@ -83,11 +83,13 @@ ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1.7"
 iced = { version = "0.14.0", features = ["webgl"] }
+# Its `clipboard::web` (Kumo's copy in core/vendor): the page's paste and copy (web.rs).
+iced_winit = "0.14.1"
 js-sys = "0.3.77"
 uuid = { version = "1.29.3", features = ["v4", "js"] }
 wasm-bindgen = "0.2.100"
 wasm-bindgen-futures = "0.4.50"
-web-sys = { version = "0.3.77", features = ["Window", "Document", "Location", "Storage", "Notification", "NotificationOptions", "NotificationPermission", "AudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioDestinationNode", "AudioNode", "AudioScheduledSourceNode", "BaseAudioContext", "HtmlAudioElement", "HtmlMediaElement"] }
+web-sys = { version = "0.3.77", features = ["Window", "Document", "Location", "Storage", "Notification", "NotificationOptions", "NotificationPermission", "AudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioDestinationNode", "AudioNode", "AudioScheduledSourceNode", "BaseAudioContext", "HtmlAudioElement", "HtmlMediaElement", "Navigator", "Clipboard", "ClipboardEvent", "DataTransfer", "KeyboardEvent", "KeyboardEventInit", "Event", "EventTarget", "Element", "AddEventListenerOptions"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Apple Events: kumospace:// links and Dock clicks; trackpad pinches; bringing Kumo to the
