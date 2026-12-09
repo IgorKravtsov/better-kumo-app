@@ -120,7 +120,13 @@ impl App {
                     m.entered = false;
                 } else if let Some(floor) = m.office.map.current_floor_id() {
                     m.entered = true;
+                    if m.last_floor.as_deref() != Some(floor) {
+                        m.last_spot = None;
+                    }
                     m.last_floor = Some(floor.to_string());
+                    if let Some(me) = m.office.map.me() {
+                        m.last_spot = Some((me.x, me.y));
+                    }
                     if let Some(zone_id) = m.invite_zone.take() {
                         self.backend.send(ClientOp::Command(
                             kumo_core::ws::Command::NavigateToZone { zone_id },
@@ -138,11 +144,12 @@ impl App {
                             .find(|f| f.name.eq_ignore_ascii_case(&name))
                             .map(|f| f.id.clone())
                     });
-                    // Only for the first entry: a reconnect keeps the Floor you walked to.
+                    // Only for the first entry: a reconnect keeps the Floor you walked to, and
+                    // the spot on it.
                     let target = match (&m.last_floor, start) {
                         (None, Some(f)) => Some((f, None)),
                         (Some(f), _) if m.office.map.floors.iter().any(|x| &x.id == f) => {
-                            Some((f.clone(), None))
+                            Some((f.clone(), m.last_spot))
                         }
                         _ => m.office.map.entry_point(&uid),
                     };
