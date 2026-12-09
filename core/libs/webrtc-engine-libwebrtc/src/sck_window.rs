@@ -51,7 +51,7 @@ pub struct Ivars {
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "KumoWindowCaptureOutput"]
+    #[name = "WebRtcEngineWindowCaptureOutput"]
     #[ivars = Ivars]
     struct Output;
 
@@ -133,7 +133,7 @@ impl WindowCapture {
                 &config,
                 None,
             );
-            let queue = DispatchQueue::new("kumo.window-capture", None);
+            let queue = DispatchQueue::new("webrtc-engine.window-capture", None);
             stream
                 .addStreamOutput_type_sampleHandlerQueue_error(
                     ProtocolObject::from_ref(&*output),
