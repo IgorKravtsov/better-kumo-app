@@ -865,7 +865,10 @@ impl App {
             }
             Msg::RemoteListen(v) => p.remote_listen = v,
             Msg::ApplyRemoteListen => {
-                if p.local_mcp.as_ref().is_some_and(|s| s.remote_listen.is_some()) {
+                if p.local_mcp
+                    .as_ref()
+                    .is_some_and(|s| s.remote_listen.is_some())
+                {
                     let listen = Some(p.remote_listen.trim().to_string());
                     return set_remote_listen(p, listen);
                 }

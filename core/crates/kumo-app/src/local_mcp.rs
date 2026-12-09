@@ -242,12 +242,7 @@ fn keep_running(
     }
 }
 
-fn with_app(
-    app: &Path,
-    program: &Path,
-    remote: Option<&str>,
-    exiting: bool,
-) -> Result<(), String> {
+fn with_app(app: &Path, program: &Path, remote: Option<&str>, exiting: bool) -> Result<(), String> {
     disable_login(app).map_err(|e| format!("cannot stop kumo-mcp from starting at login: {e}"))?;
     let (ours, same) = {
         let mut s = state();
