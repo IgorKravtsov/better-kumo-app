@@ -3,6 +3,7 @@ mod attachments;
 mod format;
 mod http;
 mod kumo;
+mod local;
 mod relay_events;
 mod remote;
 mod server;
@@ -41,8 +42,12 @@ struct Cli {
     space: Option<String>,
     #[arg(long, global = true, help = "Chat cache database")]
     db: Option<PathBuf>,
-    #[arg(long, global = true, default_value_t = kumo_devtools::DEFAULT_PORT)]
-    devtools_port: u16,
+    #[arg(
+        long,
+        global = true,
+        help = "Kumospace desktop's DevTools port [default: 9222]"
+    )]
+    devtools_port: Option<u16>,
     #[arg(
         long,
         global = true,
@@ -81,8 +86,18 @@ enum Command {
         about = "Serve MCP over HTTP with a bearer token, for agents on other computers on your network"
     )]
     ServeHttp {
-        #[arg(long, default_value = http::DEFAULT_LISTEN, help = "Address and port to listen on")]
-        listen: String,
+        #[arg(
+            long,
+            help = "Address and port to listen on [default: 0.0.0.0:8788, with --local 127.0.0.1:8789]"
+        )]
+        listen: Option<String>,
+        #[arg(
+            long,
+            help = "Serve this computer's agents (as Better Kumo Desktop does): loopback only, with local files"
+        )]
+        local: bool,
+        #[arg(long, hide = true, requires = "local")]
+        with_app: bool,
     },
     #[command(about = "Print the bearer token for serve-http, creating it if needed")]
     Token {
@@ -184,6 +199,16 @@ enum Command {
 }
 
 impl Cli {
+    fn standalone(&self) -> bool {
+        self.session.is_some()
+            || self.space.is_some()
+            || self.db.is_some()
+            || self.agents_file.is_some()
+            || self.watch_file.is_some()
+            || self.self_only
+            || self.devtools_port.is_some()
+    }
+
     fn connect_options(&self) -> ConnectOptions {
         ConnectOptions {
             session_path: self
@@ -192,7 +217,7 @@ impl Cli {
                 .unwrap_or_else(FileSessionStore::default_path),
             space: self.space.clone(),
             db_path: self.db.clone(),
-            devtools_port: self.devtools_port,
+            devtools_port: self.devtools_port.unwrap_or(kumo_devtools::DEFAULT_PORT),
             agents_path: self
                 .agents_file
                 .clone()
@@ -225,11 +250,7 @@ impl Cli {
         };
         flag("--session", path(&self.session));
         flag("--space", self.space.clone());
-        flag(
-            "--devtools-port",
-            (self.devtools_port != kumo_devtools::DEFAULT_PORT)
-                .then(|| self.devtools_port.to_string()),
-        );
+        flag("--devtools-port", self.devtools_port.map(|p| p.to_string()));
         flag("--agents-file", path(&self.agents_file));
         flag("--watch-file", path(&self.watch_file));
         words.push("watch".into());
@@ -260,13 +281,37 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let options = cli.connect_options();
     match cli.command.as_ref().unwrap_or(&Command::Serve) {
-        Command::Serve => serve(options, cli.server_options(false), cli.watch_command()).await,
-        Command::ServeHttp { listen } => {
+        Command::Serve => {
+            if let Some(app) = local::in_use(cli.standalone()) {
+                let own = KumoServer::new(
+                    Arc::new(Connection::new(options)),
+                    cli.server_options(false),
+                );
+                let proxy =
+                    local::Proxy::new(app, rmcp::ServerHandler::get_info(&own), own.tools());
+                return local::serve(proxy).await;
+            }
+            serve(options, cli.server_options(false), cli.watch_command()).await
+        }
+        Command::ServeHttp {
+            listen,
+            local,
+            with_app,
+        } => {
+            let listen = listen.clone().unwrap_or_else(|| {
+                if *local {
+                    kumo_core::desktop::LOCAL_MCP_LISTEN.into()
+                } else {
+                    http::DEFAULT_LISTEN.into()
+                }
+            });
             serve_http(HttpOptions {
                 connect: options,
-                server: cli.server_options(true),
-                listen: listen.clone(),
+                server: cli.server_options(!*local),
+                watch_command: local.then(|| cli.watch_command()),
+                listen,
                 token_path: cli.token_path(),
+                with_app: *with_app,
             })
             .await
         }
@@ -299,6 +344,9 @@ async fn main() -> anyhow::Result<()> {
             if *remote {
                 let path = remote_file.clone().unwrap_or_else(remote::default_path);
                 return remote::watch(&path, args).await;
+            }
+            if let Some(app) = local::in_use(cli.standalone()) {
+                return remote::watch_with(|| local::remote(&app), args).await;
             }
             let db_path = options.db_path.as_ref().map(|db| {
                 let stem = db.file_stem().unwrap_or_default().to_string_lossy();
@@ -346,8 +394,10 @@ async fn main() -> anyhow::Result<()> {
 struct HttpOptions {
     connect: ConnectOptions,
     server: ServerOptions,
+    watch_command: Option<String>,
     listen: String,
     token_path: PathBuf,
+    with_app: bool,
 }
 
 fn start_connection(options: ConnectOptions) -> Arc<Connection> {
@@ -378,14 +428,51 @@ async fn serve(
 }
 
 async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
+    let local = options.watch_command.is_some();
     let token = http::load_or_create_token(&options.token_path)?;
     let listener = tokio::net::TcpListener::bind(&options.listen)
         .await
         .with_context(|| format!("cannot listen on {}", options.listen))?;
     let address = listener.local_addr()?;
-    let connection = start_connection(options.connect);
+    if local && !address.ip().is_loopback() {
+        anyhow::bail!("--local serves only this computer: listen on 127.0.0.1, not {address}");
+    }
     let shutdown = CancellationToken::new();
-    let server = KumoServer::new(connection.clone(), options.server);
+    if options.with_app {
+        // The OS closes the parent's end of the pipe even when the app is killed.
+        let app_gone = shutdown.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut stdin = tokio::io::stdin();
+            let mut buf = [0u8; 64];
+            while matches!(stdin.read(&mut buf).await, Ok(n) if n > 0) {}
+            eprintln!("kumo-mcp: Better Kumo Desktop ended; stopping");
+            app_gone.cancel();
+        });
+    }
+    let server_file = local.then(|| {
+        let path = kumo_core::desktop::LocalMcpServer::default_path();
+        let me = kumo_core::desktop::LocalMcpServer {
+            pid: std::process::id(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            listen: address.to_string(),
+            with_app: options.with_app,
+            started: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or_default(),
+            exe: std::env::current_exe().unwrap_or_default(),
+        };
+        if let Err(e) = me.save(&path) {
+            eprintln!("kumo-mcp: cannot write {}: {e}", path.display());
+        }
+        ServerFile(path)
+    });
+    let connection = start_connection(options.connect);
+    let mut server = KumoServer::new(connection.clone(), options.server);
+    if let Some(command) = options.watch_command {
+        server = server.with_watch_command(command);
+    }
     let sweeper = server.clone();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_secs(5 * 60));
@@ -402,7 +489,11 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
     );
     let stopping = shutdown.clone();
     let server = axum::serve(listener, router).with_graceful_shutdown(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminated() => {}
+            _ = stopping.cancelled() => {}
+        }
         stopping.cancel();
     });
     tokio::select! {
@@ -418,7 +509,26 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
     {
         eprintln!("kumo-mcp: Kumospace did not disconnect in time");
     }
+    drop(server_file);
     Ok(())
+}
+
+struct ServerFile(PathBuf);
+
+impl Drop for ServerFile {
+    fn drop(&mut self) {
+        kumo_core::desktop::LocalMcpServer::remove_if(&self.0, std::process::id());
+    }
+}
+
+async fn terminated() {
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        term.recv().await;
+        return;
+    }
+    std::future::pending::<()>().await
 }
 
 async fn login(options: &ConnectOptions) -> anyhow::Result<()> {

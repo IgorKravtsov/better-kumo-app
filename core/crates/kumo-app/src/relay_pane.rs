@@ -162,6 +162,7 @@ pub struct RelayPane {
     pub tab: Tab,
     pub snapshot: Option<Snapshot>,
     pub mcp: Option<Arc<McpSetup>>,
+    pub local_mcp: Option<crate::local_mcp::Status>,
     pub load_error: Option<String>,
     /// Reset when Settings closes, so each opening shows the codes only on request.
     pub pairing: Pairing,
@@ -243,6 +244,9 @@ pub enum Msg {
         snapshot: Result<Box<Snapshot>, String>,
     },
     McpLoaded(Arc<McpSetup>),
+    LocalMcpLoaded(crate::local_mcp::Status),
+    KeepMcp(bool),
+    KeptMcp(Result<(), String>),
     StartPairing,
     Paired,
     Copy(String),
@@ -650,7 +654,10 @@ impl App {
             return Task::none();
         }
         p.mcp_loading = true;
-        Task::perform(
+        let local = Task::perform(blocking(crate::local_mcp::status), |s| {
+            Msg::LocalMcpLoaded(s.unwrap_or_default()).into()
+        });
+        let setup = Task::perform(
             blocking(|| {
                 let mut setup = kumo_relay::mcp_setup::current();
                 kumo_relay::mcp_setup::probe(&mut setup.remote);
@@ -662,7 +669,8 @@ impl App {
                 ))
                 .into()
             },
-        )
+        );
+        Task::batch([local, setup])
     }
 
     /// Settings opened on this tab, or the tab chosen: read everything afresh.
@@ -771,6 +779,7 @@ impl App {
                     *p = RelayPane {
                         tab: p.tab,
                         mcp: p.mcp.take(),
+                        local_mcp: p.local_mcp.take(),
                         mcp_loading: p.mcp_loading,
                         polls: p.polls,
                         run: Some(run),
@@ -800,6 +809,25 @@ impl App {
             Msg::McpLoaded(setup) => {
                 p.mcp_loading = false;
                 p.mcp = Some(setup);
+            }
+            Msg::LocalMcpLoaded(status) => p.local_mcp = Some(status),
+            Msg::KeepMcp(on) => {
+                if let Some(s) = p.local_mcp.as_mut() {
+                    s.keep_running = on;
+                }
+                p.agents_note = None;
+                crate::local_mcp::want_keep_running(on);
+                return Task::perform(blocking(crate::local_mcp::set_keep_running), |r| {
+                    Msg::KeptMcp(r.and_then(|r| r)).into()
+                });
+            }
+            Msg::KeptMcp(result) => {
+                if let Err(e) = result {
+                    p.agents_note = Some((e, true));
+                }
+                return Task::perform(blocking(crate::local_mcp::status), |s| {
+                    Msg::LocalMcpLoaded(s.unwrap_or_default()).into()
+                });
             }
             Msg::StartPairing => {
                 let Some(relay) = relay else {
@@ -1356,6 +1384,19 @@ pub fn demo() -> RelayPane {
         note_text: snapshot.ai_note.text.clone(),
         snapshot: Some(snapshot),
         mcp: Some(Arc::new(mcp)),
+        local_mcp: Some(crate::local_mcp::Status {
+            managed: true,
+            keep_running: false,
+            server: Some(kumo_core::desktop::LocalMcpServer {
+                pid: 1,
+                version: env!("CARGO_PKG_VERSION").into(),
+                listen: kumo_core::desktop::LOCAL_MCP_LISTEN.into(),
+                with_app: true,
+                started: 0,
+                exe: Default::default(),
+            }),
+            error: None,
+        }),
         draft,
         pairing: Pairing::Shown,
         demo: true,
