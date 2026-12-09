@@ -971,20 +971,27 @@ pub fn messages(url: &str) -> Vec<MessageRow> {
 
 /// Messages that arrive a moment after the demo opens (`KUMO_DEMO_SHOW=cards`), for the
 /// message cards: a mention in a channel from someone on the Floor, a GIF in a direct message,
-/// a line in Public Chat, someone joining the Floor and a longer direct message.
+/// a line in Public Chat, someone joining the Floor, a longer direct message and a reply in a
+/// direct message's thread.
 pub fn incoming() -> Vec<crate::backend::Event> {
     use crate::backend::Event;
     use kumo_core::chat::{ChatEvent, IncomingMessage};
     use kumo_core::space::{SessionChat, SpaceUpdate};
     let channels = channels();
-    let chat = |url: &str, id: i64, sender: &str, name: &str, text: &str, mentions_me: bool| {
+    let reply = |url: &str,
+                 parent: Option<i64>,
+                 id: i64,
+                 sender: &str,
+                 name: &str,
+                 text: &str,
+                 mentions_me: bool| {
         let channel = channels.iter().find(|c| c.url == url);
         Event::Chat(ChatEvent::Incoming(IncomingMessage {
             channel_url: url.into(),
             channel_title: channel.map(|c| c.title.clone()).unwrap_or_default(),
             category: channel.map_or(kumo_core::chat::ChannelCategory::Direct, |c| c.category()),
             message_id: id,
-            parent_id: None,
+            parent_id: parent,
             created_at: kumo_core::platform::now_ms() as i64,
             sender_id: sender.into(),
             sender_name: name.into(),
@@ -992,6 +999,9 @@ pub fn incoming() -> Vec<crate::backend::Event> {
             mentions_me,
             channel_is_open: false,
         }))
+    };
+    let chat = |url: &str, id: i64, sender: &str, name: &str, text: &str, mentions_me: bool| {
+        reply(url, None, id, sender, name, text, mentions_me)
     };
     vec![
         chat(
@@ -1028,6 +1038,15 @@ pub fn incoming() -> Vec<crate::backend::Event> {
             "c",
             "Sam Okafor",
             "Are you free for a quick call about the `kumo-app` release?\nIt's about the Windows build.",
+            false,
+        ),
+        reply(
+            "demo-avery",
+            Some(3),
+            903,
+            "a",
+            "Avery Quinn",
+            "Release notes are updated, see the thread.",
             false,
         ),
     ]

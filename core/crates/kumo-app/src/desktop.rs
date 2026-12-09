@@ -81,8 +81,9 @@ pub fn links(args: impl IntoIterator<Item = String>) -> Vec<String> {
 pub enum LinkAction {
     /// `kumospace://login?token=…`: the browser hand-off after signing in on the web.
     SignIn,
-    /// `kumospace://chat/channel?channelUrl=…`: open a conversation.
-    OpenChannel(String),
+    /// `kumospace://chat/channel?channelUrl=…`: open a conversation, and with Kumo's own
+    /// `parentMessageId=…` the thread a reply was written in.
+    OpenChannel { url: String, parent_id: Option<i64> },
     /// Anything else only brings Kumo to the front.
     Show,
 }
@@ -103,7 +104,15 @@ pub fn link_action(link: &str) -> LinkAction {
     };
     match path.trim_end_matches('/') {
         "login" if query("token").is_some() => LinkAction::SignIn,
-        "chat/channel" => query("channelUrl").map_or(LinkAction::Show, LinkAction::OpenChannel),
+        "chat/channel" => match query("channelUrl") {
+            Some(url) => LinkAction::OpenChannel {
+                url,
+                parent_id: query("parentMessageId")
+                    .and_then(|p| p.parse().ok())
+                    .filter(|p| *p > 0),
+            },
+            None => LinkAction::Show,
+        },
         _ => LinkAction::Show,
     }
 }
@@ -332,8 +341,22 @@ mod tests {
         assert_eq!(link_action("kumospace://login"), LinkAction::Show);
         assert_eq!(
             link_action("kumospace://chat/channel?channelUrl=sendbird_group_1"),
-            LinkAction::OpenChannel("sendbird_group_1".into())
+            LinkAction::OpenChannel {
+                url: "sendbird_group_1".into(),
+                parent_id: None
+            }
         );
+        for (p, parent_id) in [("42", Some(42)), ("0", None), ("-3", None), ("x", None)] {
+            assert_eq!(
+                link_action(&format!(
+                    "kumospace://chat/channel?channelUrl=c&parentMessageId={p}"
+                )),
+                LinkAction::OpenChannel {
+                    url: "c".into(),
+                    parent_id
+                }
+            );
+        }
         assert_eq!(link_action("kumospace://"), LinkAction::Show);
         assert_eq!(
             link_action("https://evil.example/login?token=x"),

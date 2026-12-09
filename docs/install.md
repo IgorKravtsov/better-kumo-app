@@ -1021,7 +1021,7 @@ Then open <http://localhost:8080/>. <http://localhost:8080/?demo> opens a made-u
 signing in or connecting (`&KUMO_DEMO_SHOW=settings`, `&KUMO_DEMO_OPEN=demo-general` and the other `KUMO_DEMO_*`
 switches work as query parameters). It needs a browser with WebAssembly and WebGL2 (any current Chrome, Edge,
 Firefox or Safari). Any static web server works; serve `.wasm` as `application/wasm` and compressed (about 6 MB
-gzip, 4 MB brotli for 17 MB).
+gzip, 4 MB brotli for 17 MB). Colour emoji come from `NotoColorEmoji.ttf` beside the page (11 MB, loaded after Kumo starts).
 
 **What works** (tried on the demo Floor; the live office and chat run the same code as the desktop but have not been
 tried from a browser with a real account yet): signing in with a password, with a `kumospace://login` link, or as a guest with an invite link; the
@@ -1034,8 +1034,9 @@ syncs again on reload.
 - **Calls** (audio, video, screen sharing): Mic and Camera say so. Use the desktop Kumo for calls.
 - Better Kumo's Relay (phones, AI agents, webhooks, meetings), start at login, idle detection, the updater (the page
   is the update) and the tray: desktop only.
-- Choosing a photo or file from disk, and pasting files or pictures.
-- Colour emoji are drawn only where the bundled fonts have them.
+- Choosing a photo or file from disk, and pasting files or pictures (text pastes with ⌘V / Ctrl+V; the browser's
+  own right-click Paste does not reach the canvas; on a Mac ⌘A/C/X/Z/Y edit text as on the desktop, other ⌘ keys stay
+  the browser's). Copying needs https or localhost. An attachment's menu has Download (a new tab), not Copy.
 - **Sign in with the browser** (Google, Microsoft, SSO) cannot come back to a page: copy the `kumospace://login` link
   from a signed-in device instead.
 - The Office WebSocket (`wss://ws.kumospace.com`) authenticates with the ID token in its URL, and the desktop Kumo,

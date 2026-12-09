@@ -29,6 +29,20 @@ impl App {
                 m.sort_menu = false;
                 m.row_menu = url;
             }
+            Message::MarkRead(url) => {
+                m.row_menu = None;
+                let Some(engine) = backend.chat() else {
+                    return Task::none();
+                };
+                return Task::perform(
+                    backend.run(
+                        async move { engine.mark_read(&url).await.map_err(|e| e.to_string()) },
+                    ),
+                    Message::MarkedRead,
+                );
+            }
+            Message::MarkedRead(Err(e)) => self.toast("Not marked as read", e),
+            Message::MarkedRead(Ok(())) => {}
             Message::SortSidebar(sort) => {
                 m.sort_menu = false;
                 self.settings.sidebar_sort = sort;

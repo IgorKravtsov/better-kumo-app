@@ -27,8 +27,10 @@ with mimalloc v2 as well. Drop the copy when upstream iced_wgpu does the same.
 
 ## iced_winit 0.14.1
 
-A copy of `iced_winit` 0.14.1 from crates.io (patched in the same way) with one change, marked
-`Kumo:` in `src/lib.rs`: an update can say it changed nothing on screen (`iced_winit::quiet::mark`,
+A copy of `iced_winit` 0.14.1 from crates.io (patched in the same way) with two changes, marked
+`Kumo:` in the source.
+
+`src/lib.rs`: an update can say it changed nothing on screen (`iced_winit::quiet::mark`,
 Kumo's `crate::quiet`), and when every message in a batch did, no window is redrawn. iced
 otherwise redraws every window after any message, and Kumo's heartbeat comes every second.
 A quiet batch still rebuilds the widgets, which then lack what they learn at a redraw (a
@@ -40,3 +42,10 @@ Why it matters: while an app draws, the M4's GPU driver keeps 45 resource pools 
 lets them go about 12 seconds after the last frame; the M2 Pro's driver doesn't show them.
 Redrawn every second, Kumo held them for good. Measured on the M4 (demo floor, window not
 focused): 220 → 112 MB idle. Drop the copy when iced can skip redraws for messages by itself.
+
+`src/clipboard.rs` (browser only): `window_clipboard` has no clipboard in a browser, so iced
+could neither paste nor copy there. A page can read the clipboard only in a `paste` event, so
+the app hands over each paste's text (`clipboard::web::set_pasted`, read once) before it lets
+iced see the paste keystroke, and sets the function that writes copied text
+(`clipboard::web::set_writer`, `navigator.clipboard.writeText`). Drop it when iced gets a
+browser clipboard of its own.

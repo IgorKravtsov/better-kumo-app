@@ -120,9 +120,9 @@ impl App {
                         );
                     }
                 }
-                LinkAction::OpenChannel(url) => {
+                LinkAction::OpenChannel { url, parent_id } => {
                     if matches!(self.screen, Screen::Main(_)) {
-                        return self.update_main(Message::OpenChannel(url));
+                        return self.open_conversation(url, parent_id);
                     }
                 }
                 LinkAction::Show => {}

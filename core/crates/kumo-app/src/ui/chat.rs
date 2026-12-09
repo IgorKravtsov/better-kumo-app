@@ -1174,10 +1174,6 @@ fn with_menu<'a>(
     file: crate::attachment::File,
 ) -> Element<'a, Message> {
     use crate::attachment::Action;
-    if cfg!(target_arch = "wasm32") {
-        // Nothing in the browser build writes files or puts files on the clipboard.
-        return attachment.into();
-    }
     let open = m.attachment_menu.as_deref() == Some(key.as_str());
     let anchor = mouse_area(attachment).on_right_press(Message::AttachmentMenu(Some(key)));
     let panel = open.then(|| {
@@ -1196,16 +1192,15 @@ fn with_menu<'a>(
             .on_press(Message::Attachment(action, file.clone()))
             .into()
         };
-        container(
-            column![
-                item(Icon::Copy, "Copy", Action::Copy),
-                item(Icon::Download, "Download", Action::Download),
-            ]
-            .spacing(2),
-        )
-        .padding(4)
-        .style(theme::popover(1.0))
-        .into()
+        let mut items = column![].spacing(2);
+        // A page cannot put a file on the clipboard; its Download opens the file in a new tab.
+        if !cfg!(target_arch = "wasm32") {
+            items = items.push(item(Icon::Copy, "Copy", Action::Copy));
+        }
+        container(items.push(item(Icon::Download, "Download", Action::Download)))
+            .padding(4)
+            .style(theme::popover(1.0))
+            .into()
     });
     crate::ui::popup::popup(anchor, panel, Message::AttachmentMenu(None))
         .width(170.0)

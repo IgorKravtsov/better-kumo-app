@@ -108,6 +108,7 @@ fn main() -> iced::Result {
 #[cfg(target_arch = "wasm32")]
 fn main() -> iced::Result {
     console_error_panic_hook::set_once();
+    web::clipboard();
     run()
 }
 

@@ -52,6 +52,11 @@ impl Clipboard {
 
     /// Reads the current content of the [`Clipboard`] as text.
     pub fn read(&self, kind: Kind) -> Option<String> {
+        // Kumo: in a browser, the text of the paste being handled (see `web`).
+        #[cfg(target_arch = "wasm32")]
+        if kind == Kind::Standard {
+            return web::pasted();
+        }
         match &self.state {
             State::Connected { clipboard, .. } => match kind {
                 Kind::Standard => clipboard.read().ok(),
@@ -63,6 +68,12 @@ impl Clipboard {
 
     /// Writes the given text contents to the [`Clipboard`].
     pub fn write(&mut self, kind: Kind, contents: String) {
+        // Kumo: in a browser, through the app's writer (see `web`).
+        #[cfg(target_arch = "wasm32")]
+        if kind == Kind::Standard {
+            web::write(&contents);
+            return;
+        }
         match &mut self.state {
             State::Connected { clipboard, .. } => {
                 let result = match kind {
@@ -99,5 +110,38 @@ impl crate::core::Clipboard for Clipboard {
 
     fn write(&mut self, kind: Kind, contents: String) {
         self.write(kind, contents);
+    }
+}
+
+/// Kumo: the browser's clipboard. `window_clipboard` has none there, and a page cannot read
+/// the clipboard when it likes: the app hands over the text of each `paste` event before it
+/// lets iced see the paste keystroke, and writes through a writer it sets.
+#[cfg(target_arch = "wasm32")]
+pub mod web {
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        static PASTED: RefCell<Option<String>> = const { RefCell::new(None) };
+        static WRITER: Cell<Option<fn(&str)>> = const { Cell::new(None) };
+    }
+
+    /// The text of the paste about to reach iced.
+    pub fn set_pasted(text: String) {
+        PASTED.with(|p| *p.borrow_mut() = Some(text));
+    }
+
+    /// How text copied in iced reaches the system's clipboard.
+    pub fn set_writer(writer: fn(&str)) {
+        WRITER.with(|w| w.set(Some(writer)));
+    }
+
+    pub(crate) fn pasted() -> Option<String> {
+        PASTED.with(|p| p.borrow_mut().take())
+    }
+
+    pub(crate) fn write(text: &str) {
+        if let Some(writer) = WRITER.with(Cell::get) {
+            writer(text);
+        }
     }
 }
