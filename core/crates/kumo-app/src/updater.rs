@@ -429,11 +429,15 @@ fn another_kumo_runs_from(bundle: &Path) -> bool {
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
     );
     let me = sysinfo::Pid::from_u32(std::process::id());
+    // No list (not even this one): nothing shows that no other Kumo runs.
+    if !system.processes().contains_key(&me) {
+        return true;
+    }
     let kumo = bundle.join("Contents/MacOS/kumo");
-    system
-        .processes()
-        .iter()
-        .any(|(pid, p)| *pid != me && p.exe() == Some(kumo.as_path()))
+    system.processes().iter().any(|(pid, p)| {
+        // `bundle` is canonical; another one may have started through a symlink or `/tmp`.
+        *pid != me && p.exe().and_then(|e| e.canonicalize().ok()).as_deref() == Some(kumo.as_path())
+    })
 }
 
 /// Where this run installed an update, when that is not where it runs from.
