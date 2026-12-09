@@ -23,8 +23,9 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../../packaging/kumo/kumo.ico")
-            .set("ProductName", "Kumo")
-            .set("FileDescription", "Kumo");
+            // Task Manager and "Open with" show these: the app's name (main.rs APP_NAME).
+            .set("ProductName", "Better Kumo Desktop")
+            .set("FileDescription", "Better Kumo Desktop");
         res.compile().expect("Windows resources");
     }
 }

@@ -17,8 +17,9 @@ cask "better-kumo-desktop" do
 
   depends_on macos: :ventura
 
-  app "Kumo.app"
-  # Kumo.app/Contents/MacOS/kumo-mcp is not linked onto the PATH: the better-kumo cask already links
+  # The zip carries Kumo.app (older Kumos update by that name); Finder and Launchpad show the file's name.
+  app "Kumo.app", target: "Better Kumo Desktop.app"
+  # The app's Contents/MacOS/kumo-mcp is not linked onto the PATH: the better-kumo cask already links
   # one, and Homebrew refuses a second; Kumo's Settings sets agents up with the full path.
 
   uninstall quit: "com.igorkravtsov.kumo"

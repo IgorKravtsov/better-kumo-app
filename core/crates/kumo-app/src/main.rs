@@ -89,6 +89,11 @@ fn main() -> iced::Result {
     hang_watch::start();
     // Started by the Kumo an update replaced: let it quit first.
     updater::wait_for_previous(&args);
+    // A `Kumo.app` becomes `Better Kumo Desktop.app` and starts again from there.
+    #[cfg(target_os = "macos")]
+    if updater::rename_bundle(&args) {
+        return Ok(());
+    }
     // One Kumo per data folder: a second launch (a `kumospace://` link on Windows and Linux,
     // or simply opening Kumo again) hands its arguments to the running one and quits.
     if let desktop::Instance::Handed = desktop::claim(&paths::data_dir(), &args) {

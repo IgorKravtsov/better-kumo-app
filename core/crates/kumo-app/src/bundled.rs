@@ -233,7 +233,10 @@ fn local_recording(
 
 /// Start at login, for Kumo itself.
 pub fn autostart() -> Option<AutoLaunch> {
-    let exe = std::env::current_exe().ok()?;
+    autostart_for(&std::env::current_exe().ok()?)
+}
+
+fn autostart_for(exe: &std::path::Path) -> Option<AutoLaunch> {
     let exe = exe.to_string_lossy();
     let exe = if cfg!(windows) {
         format!("\"{exe}\"")
@@ -250,6 +253,17 @@ pub fn autostart() -> Option<AutoLaunch> {
 
 pub fn start_at_login() -> bool {
     autostart().is_some_and(|a| a.is_enabled().unwrap_or(false))
+}
+
+/// After the app moved (macOS: `Kumo.app` renamed): start at login, if on, starts `exe` now.
+#[cfg(target_os = "macos")]
+pub fn move_start_at_login(exe: &std::path::Path) {
+    if !start_at_login() {
+        return;
+    }
+    if let Some(Err(e)) = autostart_for(exe).map(|a| a.enable()) {
+        eprintln!("kumo: start at login still starts the old path: {e}");
+    }
 }
 
 pub fn set_start_at_login(on: bool) -> Result<(), String> {

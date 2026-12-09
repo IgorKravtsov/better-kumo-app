@@ -51,7 +51,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <dict>
     <key>CFBundleName</key><string>$NAME</string>
     <key>CFBundleDisplayName</key><string>$NAME</string>
-    <!-- The bundle stays Kumo.app (older Kumos update it by that name); Finder and the Dock show $NAME. -->
+    <!-- The zip carries Kumo.app (Kumos up to 0.3.6 update by that name); on its first start it renames
+         itself to $NAME.app (kumo-app's updater::rename_bundle): Finder and Launchpad show the file's
+         name whenever it differs from CFBundleDisplayName. -->
     <key>LSHasLocalizedDisplayName</key><true/>
     <key>CFBundleIdentifier</key><string>com.igorkravtsov.kumo</string>
     <key>CFBundleExecutable</key><string>kumo</string>
