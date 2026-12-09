@@ -283,9 +283,7 @@ pub struct Main {
     pub(super) entered: bool,
     /// The Floor to go back to after a reconnect.
     pub(super) last_floor: Option<String>,
-    /// Where on [`last_floor`](Self::last_floor) you stood: a reconnect the server does not take
-    /// as the same visit (`reconnectAs` forgotten, as after a long sleep) puts you back there,
-    /// not at the Floor's entrance.
+    /// Kept here because a reconnect resets the office snapshot.
     pub(super) last_spot: Option<(f64, f64)>,
     pub(super) keys_down: HashSet<Direction>,
     pub side: SideTab,
