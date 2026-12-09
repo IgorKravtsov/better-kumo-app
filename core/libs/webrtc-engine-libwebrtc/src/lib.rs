@@ -562,22 +562,24 @@ impl WebRtcEngine {
         let target = source.clone();
         let window_id = u32::try_from(wanted.id)
             .map_err(|_| Error::Engine(format!("{} is not a window", wanted.title)))?;
-        let capture = sck_window::WindowCapture::start(
-            window_id,
-            self.screen_max_height.load(Ordering::Relaxed),
-            Box::new(move |width, height, data, stride| {
-                live.store(true, Ordering::Relaxed);
-                capture_rgba(
-                    &target,
-                    width,
-                    height,
-                    data,
-                    stride,
-                    VideoFormatType::ARGB,
-                    max_height.load(Ordering::Relaxed),
-                );
-            }),
-        )
+        let capture = blocking(|| {
+            sck_window::WindowCapture::start(
+                window_id,
+                self.screen_max_height.load(Ordering::Relaxed),
+                Box::new(move |width, height, data, stride| {
+                    live.store(true, Ordering::Relaxed);
+                    capture_rgba(
+                        &target,
+                        width,
+                        height,
+                        data,
+                        stride,
+                        VideoFormatType::ARGB,
+                        max_height.load(Ordering::Relaxed),
+                    );
+                }),
+            )
+        })
         .map_err(|e| Error::Engine(format!("{}: {e}", wanted.title)))?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
@@ -667,6 +669,15 @@ impl WebRtcEngine {
             video: Some(source),
             stop: Some(stop),
         })
+    }
+}
+
+/// Runs `wait`, which may block for seconds, letting tokio move this worker's other tasks elsewhere.
+#[cfg(target_os = "macos")]
+fn blocking<T>(wait: impl FnOnce() -> T) -> T {
+    match Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(wait),
+        _ => wait(),
     }
 }
 
@@ -1284,6 +1295,35 @@ pub fn track_kind(track: &MediaStreamTrack) -> MediaKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_slow_capture_start_leaves_the_runtime_free() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (other_done, waiting_done) = rt.block_on(async {
+            let (started, waiting_started) = std::sync::mpsc::channel();
+            let waiting = tokio::spawn(async move {
+                blocking(|| {
+                    started.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(300));
+                });
+                std::time::Instant::now()
+            });
+            waiting_started.recv().unwrap();
+            let other = tokio::spawn(async { std::time::Instant::now() });
+            (other.await.unwrap(), waiting.await.unwrap())
+        });
+        assert!(other_done < waiting_done);
+        let current = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert_eq!(current.block_on(async { blocking(|| 7) }), 7);
+        assert_eq!(blocking(|| 8), 8);
+    }
 
     #[test]
     fn the_shared_screen_is_scaled_to_the_chosen_height() {
