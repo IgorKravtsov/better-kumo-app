@@ -290,6 +290,8 @@ pub enum Message {
     DockPopout,
     /// A right click on a conversation in the sidebar opens its menu (`None` closes it).
     RowMenu(Option<String>),
+    /// A conversation's unread messages are read, from its right-click menu.
+    MarkRead(String),
     /// A right click on an attachment in a message opens its menu (`None` closes it).
     AttachmentMenu(Option<String>),
     /// Copy or Download, from an attachment's menu.

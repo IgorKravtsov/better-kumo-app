@@ -417,13 +417,13 @@ fn conversation<'a>(
         } else {
             Message::OpenChannel(c.url.clone())
         });
-    let has_menu = crate::chat_state::POPOUTS || draft.is_some();
+    let has_menu = crate::chat_state::POPOUTS || draft.is_some() || c.unread > 0;
     let row_button =
         mouse_area(row_button).on_right_press(Message::RowMenu(has_menu.then(|| c.url.clone())));
     let panel = menu_open.then(|| row_menu(c, draft.is_some(), in_window));
     crate::ui::popup::popup(row_button, panel, Message::RowMenu(None))
         .width(230.0)
-        .max_height(96.0)
+        .max_height(132.0)
         .at_cursor()
         .into()
 }
@@ -455,6 +455,13 @@ fn row_menu<'a>(c: &'a ChannelRow, draft: bool, in_window: bool) -> Element<'a, 
                 "Open chat in new window"
             },
             Message::PopOut(c.url.clone()),
+        ));
+    }
+    if c.unread > 0 {
+        items.push(item(
+            Icon::Check,
+            "Mark as read",
+            Message::MarkRead(c.url.clone()),
         ));
     }
     if draft {
