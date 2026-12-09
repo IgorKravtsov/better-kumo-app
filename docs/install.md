@@ -1035,7 +1035,8 @@ syncs again on reload.
 - Better Kumo's Relay (phones, AI agents, webhooks, meetings), start at login, idle detection, the updater (the page
   is the update) and the tray: desktop only.
 - Choosing a photo or file from disk, and pasting files or pictures (text pastes with ⌘V / Ctrl+V; the browser's
-  own right-click Paste does not reach the canvas). An attachment's menu has Download (a new tab), not Copy.
+  own right-click Paste does not reach the canvas; on a Mac ⌘A/C/X/Z/Y edit text as on the desktop, other ⌘ keys stay
+  the browser's). Copying needs https or localhost. An attachment's menu has Download (a new tab), not Copy.
 - **Sign in with the browser** (Google, Microsoft, SSO) cannot come back to a page: copy the `kumospace://login` link
   from a signed-in device instead.
 - The Office WebSocket (`wss://ws.kumospace.com`) authenticates with the ID token in its URL, and the desktop Kumo,

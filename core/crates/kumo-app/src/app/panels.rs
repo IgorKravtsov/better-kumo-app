@@ -38,9 +38,11 @@ impl App {
                     backend.run(
                         async move { engine.mark_read(&url).await.map_err(|e| e.to_string()) },
                     ),
-                    Message::ChatDone,
+                    Message::MarkedRead,
                 );
             }
+            Message::MarkedRead(Err(e)) => self.toast("Not marked as read", e),
+            Message::MarkedRead(Ok(())) => {}
             Message::SortSidebar(sort) => {
                 m.sort_menu = false;
                 self.settings.sidebar_sort = sort;

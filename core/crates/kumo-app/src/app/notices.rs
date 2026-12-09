@@ -267,7 +267,9 @@ impl App {
             notes.push(crate::cards::Note {
                 target: crate::cards::Target::Chat {
                     channel_url: c.url.clone(),
-                    // The newest message may be a reply in a thread: it counts as unread too.
+                    // The store keeps thread replies out of a conversation's newest message, but one
+                    // synced from Sendbird may still be a reply (shown in the channel too): then
+                    // the card opens its thread.
                     parent_id: row.as_ref().map(|r| r.parent_id).filter(|p| *p > 0),
                 },
                 sender_id,

@@ -346,6 +346,17 @@ mod tests {
                 parent_id: None
             }
         );
+        for (p, parent_id) in [("42", Some(42)), ("0", None), ("-3", None), ("x", None)] {
+            assert_eq!(
+                link_action(&format!(
+                    "kumospace://chat/channel?channelUrl=c&parentMessageId={p}"
+                )),
+                LinkAction::OpenChannel {
+                    url: "c".into(),
+                    parent_id
+                }
+            );
+        }
         assert_eq!(link_action("kumospace://"), LinkAction::Show);
         assert_eq!(
             link_action("https://evil.example/login?token=x"),

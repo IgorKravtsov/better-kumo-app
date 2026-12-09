@@ -52,6 +52,7 @@ impl Clipboard {
 
     /// Reads the current content of the [`Clipboard`] as text.
     pub fn read(&self, kind: Kind) -> Option<String> {
+        // Kumo: in a browser, the text of the paste being handled (see `web`).
         #[cfg(target_arch = "wasm32")]
         if kind == Kind::Standard {
             return web::pasted();
@@ -67,6 +68,7 @@ impl Clipboard {
 
     /// Writes the given text contents to the [`Clipboard`].
     pub fn write(&mut self, kind: Kind, contents: String) {
+        // Kumo: in a browser, through the app's writer (see `web`).
         #[cfg(target_arch = "wasm32")]
         if kind == Kind::Standard {
             web::write(&contents);
@@ -134,7 +136,7 @@ pub mod web {
     }
 
     pub(crate) fn pasted() -> Option<String> {
-        PASTED.with(|p| p.borrow().clone())
+        PASTED.with(|p| p.borrow_mut().take())
     }
 
     pub(crate) fn write(text: &str) {

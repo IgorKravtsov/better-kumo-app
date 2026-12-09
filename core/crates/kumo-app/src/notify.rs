@@ -41,8 +41,10 @@ pub fn show_conversation(title: &str, body: &str, channel_url: &str, parent_id: 
     #[cfg(target_os = "macos")]
     if center::available() {
         // A thread's notification has an id of its own: withdrawing the conversation's must
-        // find it too.
-        if let Ok(mut posted) = POSTED.lock() {
+        // find it too (the conversation's, and one per thread).
+        if parent_id.is_some()
+            && let Ok(mut posted) = POSTED.lock()
+        {
             posted
                 .entry(channel_url.to_string())
                 .or_default()

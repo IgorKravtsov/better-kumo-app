@@ -762,6 +762,7 @@ impl App {
             | Message::ToggleSortMenu
             | Message::RowMenu(..)
             | Message::MarkRead(..)
+            | Message::MarkedRead(..)
             | Message::ToggleStatus(..)
             | Message::ToggleChat
             | Message::CloseConversation
