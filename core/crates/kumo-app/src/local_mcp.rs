@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, target_os = "macos"))]
 use auto_launch::{AutoLaunch, AutoLaunchBuilder, MacOSLaunchMode, WindowsEnableMode};
 use kumo_core::desktop::{LOCAL_MCP_LISTEN, LocalMcp, LocalMcpServer};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, Signal, UpdateKind};
@@ -237,6 +238,7 @@ fn login_item(app: &Path) -> Result<AutoLaunch, String> {
     builder.build().map_err(|e| e.to_string())
 }
 
+#[cfg(not(windows))]
 fn sibling(app: &Path) -> Result<PathBuf, String> {
     program_beside(app).ok_or_else(|| "kumo-mcp is not installed beside Better Kumo Desktop".into())
 }
