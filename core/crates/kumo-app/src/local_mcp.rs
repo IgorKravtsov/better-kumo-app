@@ -120,9 +120,8 @@ pub fn status() -> Status {
     }
 }
 
-/// The app moved (macOS: `Kumo.app` renamed at exit or by an update): the marker and the login
-/// item must name the new path, or agents fall back to working without the app. Applies the
-/// latest switch position, so a click not yet applied is not lost to the move.
+/// A pending click must survive a move, which also invalidates the old paths in the marker and
+/// the login item.
 pub fn app_moved(exe: &Path, exiting: bool) {
     if !enabled() {
         return;
@@ -156,7 +155,7 @@ fn latest() -> bool {
     })
 }
 
-/// While `exiting`, nothing is started to run with the app.
+/// An exit callback cannot own a server that runs with the app.
 fn apply(keep: bool, exiting: bool) -> Result<(), String> {
     let program = program().ok_or(
         "kumo-mcp is not installed beside Better Kumo Desktop, so agents cannot use the chat \
@@ -182,15 +181,8 @@ fn apply(keep: bool, exiting: bool) -> Result<(), String> {
 }
 
 fn keep_running(app: &Path, program: &Path, wait: bool) -> Result<(), String> {
-    let service = service(app).ok_or("starting kumo-mcp at login is not available here")?;
-    // A new account may not have the folder yet.
-    if let Some(dir) = service_dir() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     // On every start: the app may have moved.
-    service
-        .enable()
-        .map_err(|e| format!("cannot have kumo-mcp start at login: {e}"))?;
+    enable_login(app).map_err(|e| format!("cannot have kumo-mcp start at login: {e}"))?;
     stop_child();
     match running() {
         Some(s)
@@ -211,15 +203,7 @@ fn keep_running(app: &Path, program: &Path, wait: bool) -> Result<(), String> {
 }
 
 fn with_app(app: &Path, program: &Path, exiting: bool) -> Result<(), String> {
-    if let Some(service) = service(app) {
-        // Windows reports a login item the user switched off in Task Manager as disabled, though
-        // its Run entry is still there; removing an absent one is no error there.
-        if cfg!(windows) || service.is_enabled().unwrap_or(true) {
-            service
-                .disable()
-                .map_err(|e| format!("cannot stop kumo-mcp from starting at login: {e}"))?;
-        }
-    }
+    disable_login(app).map_err(|e| format!("cannot stop kumo-mcp from starting at login: {e}"))?;
     let ours = state()
         .child
         .as_mut()
@@ -235,23 +219,8 @@ fn with_app(app: &Path, program: &Path, exiting: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn service_dir() -> Option<PathBuf> {
-    let home = std::env::home_dir()?;
-    if cfg!(target_os = "macos") {
-        Some(home.join("Library/LaunchAgents"))
-    } else if cfg!(windows) {
-        None
-    } else {
-        Some(
-            std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".config"))
-                .join("autostart"),
-        )
-    }
-}
-
-fn service(app: &Path) -> Option<AutoLaunch> {
+#[cfg(any(windows, target_os = "macos"))]
+fn login_item(app: &Path) -> Result<AutoLaunch, String> {
     let mut builder = AutoLaunchBuilder::new();
     builder
         .set_app_name(SERVICE)
@@ -262,18 +231,79 @@ fn service(app: &Path) -> Option<AutoLaunch> {
         .set_app_path(&format!("\"{}\"", app.display()))
         .set_args(&[LAUNCH_ARG]);
     #[cfg(target_os = "macos")]
-    builder.set_app_path(&program_beside(app)?.to_string_lossy());
-    // auto-launch writes the path into the desktop entry's Exec line as it is.
-    #[cfg(not(any(windows, target_os = "macos")))]
-    builder.set_app_path(&desktop_exec_quote(&program_beside(app)?.to_string_lossy()));
-    #[cfg(not(windows))]
-    builder.set_args(&["serve-http", "--local"]);
-    builder.build().ok()
+    builder
+        .set_app_path(&sibling(app)?.to_string_lossy())
+        .set_args(&["serve-http", "--local"]);
+    builder.build().map_err(|e| e.to_string())
 }
 
-/// The Desktop Entry spec's quoting for one Exec argument.
+fn sibling(app: &Path) -> Result<PathBuf, String> {
+    program_beside(app).ok_or_else(|| "kumo-mcp is not installed beside Better Kumo Desktop".into())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn enable_login(app: &Path) -> Result<(), String> {
+    // A new account may not have the folder yet.
+    if cfg!(target_os = "macos")
+        && let Some(home) = std::env::home_dir()
+    {
+        let _ = std::fs::create_dir_all(home.join("Library/LaunchAgents"));
+    }
+    login_item(app)?.enable().map_err(|e| e.to_string())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn disable_login(app: &Path) -> Result<(), String> {
+    let item = login_item(app)?;
+    // Windows reports a login item the user switched off in Task Manager as disabled, though its
+    // Run entry is still there; removing an absent one is no error there.
+    if cfg!(windows) || item.is_enabled().unwrap_or(true) {
+        item.disable().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// auto-launch 0.6 ignores XDG_CONFIG_HOME and writes the Exec path unescaped, so Linux writes
+/// its own autostart entry.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn autostart_file() -> Result<PathBuf, String> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
+        .ok_or("no home folder")?;
+    Ok(config.join("autostart").join(format!("{SERVICE}.desktop")))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn enable_login(app: &Path) -> Result<(), String> {
+    let file = autostart_file()?;
+    let exec = desktop_value(&format!(
+        "{} serve-http --local",
+        desktop_exec_arg(&sibling(app)?.to_string_lossy())
+    ));
+    let text = format!(
+        "[Desktop Entry]\nType=Application\nName=kumo-mcp\n\
+         Comment=Kumospace chat for AI agents, from Better Kumo Desktop\nExec={exec}\n\
+         NoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+    );
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&file, text).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn disable_login(_app: &Path) -> Result<(), String> {
+    match std::fs::remove_file(autostart_file()?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// One argument of a desktop entry's Exec, before [`desktop_value`]: `%` is a field code there.
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
-fn desktop_exec_quote(arg: &str) -> String {
+fn desktop_exec_arg(arg: &str) -> String {
     let plain = arg
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "/._-+,:@".contains(c));
@@ -282,12 +312,32 @@ fn desktop_exec_quote(arg: &str) -> String {
     }
     let mut out = String::from("\"");
     for c in arg.chars() {
-        if matches!(c, '"' | '`' | '$' | '\\') {
-            out.push('\\');
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
         }
-        out.push(c);
     }
     out.push('"');
+    out
+}
+
+/// A desktop entry's string escapes, applied over the Exec quoting.
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+fn desktop_value(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
     out
 }
 
@@ -512,16 +562,19 @@ mod tests {
     }
 
     #[test]
-    fn quotes_a_path_with_spaces_for_the_desktop_entry() {
+    fn encodes_a_path_for_the_desktop_entry() {
+        let exec = |p: &str| desktop_value(&desktop_exec_arg(p));
+        assert_eq!(exec("/usr/lib/kumo/kumo-mcp"), "/usr/lib/kumo/kumo-mcp");
         assert_eq!(
-            desktop_exec_quote("/usr/lib/kumo/kumo-mcp"),
-            "/usr/lib/kumo/kumo-mcp"
+            exec("/home/a/Better Kumo Desktop/kumo-mcp"),
+            r#""/home/a/Better Kumo Desktop/kumo-mcp""#
         );
         assert_eq!(
-            desktop_exec_quote("/home/a/Better Kumo Desktop/kumo-mcp"),
-            "\"/home/a/Better Kumo Desktop/kumo-mcp\""
+            exec("/home/a/100%updated/kumo-mcp"),
+            r#""/home/a/100%%updated/kumo-mcp""#
         );
-        assert_eq!(desktop_exec_quote("/x/a$b\"c"), "\"/x/a\\$b\\\"c\"");
+        // Exec quoting gives "/x/a\$b\"c\\d"; the string escapes double each backslash.
+        assert_eq!(exec(r#"/x/a$b"c\d"#), r#""/x/a\\$b\\"c\\\\d""#);
     }
 
     #[test]
@@ -531,9 +584,14 @@ mod tests {
         std::fs::create_dir_all(dir.join("new")).unwrap();
         let exe = dir.join("new/kumo");
         std::fs::write(&exe, "").unwrap();
-        std::fs::write(dir.join("new/kumo-mcp"), "").unwrap();
+        let sibling = dir.join(if cfg!(windows) {
+            "new/kumo-mcp.exe"
+        } else {
+            "new/kumo-mcp"
+        });
+        std::fs::write(&sibling, "").unwrap();
         *MOVED_TO.lock().unwrap() = Some(exe.clone());
-        assert_eq!(program(), Some(dir.join("new/kumo-mcp")));
+        assert_eq!(program(), Some(sibling));
         want_keep_running(false);
         assert!(!latest(), "the click wins over the saved setting");
         *MOVED_TO.lock().unwrap() = None;

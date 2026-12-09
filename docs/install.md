@@ -683,7 +683,7 @@ agent's calls on to Kumo's server, reading the token from `~/.config/kumowatch/m
 chat only while Kumo is open; otherwise every tool answers that Better Kumo Desktop is not running. Settings → AI agents
 (MCP) → **Keep kumo-mcp running after you quit** (off by default) starts the server on its own instead and has the
 system start it at login (a LaunchAgent `com.kumowatch.kumo-mcp` on macOS, the `kumo-mcp` Run entry on Windows, an XDG
-autostart file on Linux); Kumo replaces it with its own version after an update. Its log is `kumo-mcp.log` in Kumo's
+autostart file in `$XDG_CONFIG_HOME/autostart` on Linux); Kumo replaces it with its own version after an update. Its log is `kumo-mcp.log` in Kumo's
 data folder. `kumo-mcp` works on its own as before when Kumo is uninstalled, when it is started with its own
 `--session`, `--space`, `--db`, `--agents-file`, `--watch-file`, `--devtools-port` or `--self-only`, or with
 `KUMO_MCP_STANDALONE=1`. Copies of Kumo with their own `KUMO_DATA_DIR` leave the server alone (`KUMO_LOCAL_MCP=1` makes
