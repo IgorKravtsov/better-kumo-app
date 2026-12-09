@@ -375,7 +375,7 @@ pub fn availability(a: &str) -> Color {
     match a {
         "available" => color!(0x22c55e),
         "away" => color!(0xf59e0b),
-        "focusing" => color!(0xef4444),
+        "focusing" => color!(0x8b5cf6),
         _ => color!(0x8a8a8a),
     }
 }
