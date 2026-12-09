@@ -772,11 +772,12 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
             "Address: {} (Tailscale). The other computer must be on the same tailnet.",
             r.url
         ),
-        Some(_) => format!(
+        Some("Same Wi-Fi") => format!(
             "Address: {} (Wi-Fi). Only the same network reaches it; turn on Tailscale here to \
              reach it from anywhere.",
             r.url
         ),
+        Some(_) => format!("Address: {}.", r.url),
         None => "This computer has no Wi-Fi or Tailscale address. Connect it, or replace \
                  <this-computer> with its address in the commands."
             .into(),
@@ -838,16 +839,7 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
             } else {
                 "Start the server (here)"
             },
-            vec![
-                muted(if r.serving {
-                    "kumo-mcp answers on the address above. Keep its terminal open."
-                } else {
-                    "Run this in a terminal and leave it open: it makes this computer's chat \
-                     reachable on the address above."
-                })
-                .into(),
-                command(p, &r.serve),
-            ],
+            serve_step(p, r.serving, &r.serve),
         ),
         step(
             "2",
@@ -887,6 +879,56 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
         ));
     }
     section("Agents on another computer", "Optional.", steps)
+}
+
+fn serve_step<'a>(p: &'a RelayPane, serving: bool, serve: &'a str) -> Vec<Element<'a, Message>> {
+    let Some(l) = p.local_mcp.as_ref().filter(|l| l.managed) else {
+        return vec![
+            muted(if serving {
+                "kumo-mcp answers on the address above. Keep its terminal open."
+            } else {
+                "Run this in a terminal and leave it open: it makes this computer's chat \
+                 reachable on the address above."
+            })
+            .into(),
+            command(p, serve),
+        ];
+    };
+    let on = l.remote_listen.is_some();
+    let mut items = vec![
+        switch(
+            "Serve other computers from Better Kumo Desktop",
+            "Its kumo-mcp also answers agents on other computers, on the address below, for as \
+             long as it runs (see \u{201c}Keep kumo-mcp running after you quit\u{201d}). \
+             0.0.0.0 means every network this computer is on.",
+            on,
+            Msg::ServeOthers,
+        ),
+        row![
+            muted("Address and port"),
+            text_input(crate::relay_pane::DEFAULT_REMOTE_LISTEN, &p.remote_listen)
+                .on_input(|v| msg(Msg::RemoteListen(v)))
+                .on_submit(msg(Msg::ApplyRemoteListen))
+                .size(theme::TEXT)
+                .padding([5, 8])
+                .width(200)
+                .style(theme::input),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into(),
+        muted(if on {
+            "Enter applies a new address."
+        } else {
+            "Or leave this off and run kumo-mcp in a terminal:"
+        })
+        .into(),
+    ];
+    if !on {
+        items.push(command(p, serve));
+    }
+    items.extend(note_line(&p.remote_note));
+    items
 }
 
 fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {

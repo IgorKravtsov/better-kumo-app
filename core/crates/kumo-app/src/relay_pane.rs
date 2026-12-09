@@ -163,6 +163,10 @@ pub struct RelayPane {
     pub snapshot: Option<Snapshot>,
     pub mcp: Option<Arc<McpSetup>>,
     pub local_mcp: Option<crate::local_mcp::Status>,
+    pub remote_listen: String,
+    pub remote_note: Note,
+    /// `remote_note` reports a failed apply, which any later successful apply repairs.
+    remote_failed: bool,
     pub load_error: Option<String>,
     /// Reset when Settings closes, so each opening shows the codes only on request.
     pub pairing: Pairing,
@@ -202,6 +206,8 @@ pub struct RelayPane {
     pub adding_rule: bool,
     loading: bool,
     mcp_loading: bool,
+    /// The address changed while a setup read ran: its result shows the old one.
+    mcp_stale: bool,
     polls: u32,
     /// Only the newest read of the log for a report counts.
     log_reads: u64,
@@ -246,7 +252,11 @@ pub enum Msg {
     McpLoaded(Arc<McpSetup>),
     LocalMcpLoaded(crate::local_mcp::Status),
     KeepMcp(bool),
-    KeptMcp(Result<(), String>),
+    ServeOthers(bool),
+    RemoteListen(String),
+    ApplyRemoteListen,
+    RemoteApplied(Result<(), String>),
+    KeptMcp(bool),
     StartPairing,
     Paired,
     Copy(String),
@@ -553,6 +563,39 @@ fn note(r: Result<String, String>) -> Note {
     .filter(|(s, _)| !s.is_empty())
 }
 
+pub const DEFAULT_REMOTE_LISTEN: &str = "0.0.0.0:8788";
+
+fn apply_local_mcp() -> Task<Message> {
+    Task::perform(blocking(crate::local_mcp::apply_latest), |r| {
+        Msg::KeptMcp(matches!(r, Ok(Ok(())))).into()
+    })
+}
+
+fn set_remote_listen(p: &mut RelayPane, listen: Option<String>) -> Task<Message> {
+    if let Some(l) = &listen
+        && !l
+            .parse::<std::net::SocketAddrV4>()
+            .is_ok_and(|a| a.port() != 0)
+    {
+        p.remote_note = Some((
+            format!(
+                "\u{201c}{l}\u{201d} is not an IPv4 address and port, e.g. {DEFAULT_REMOTE_LISTEN}"
+            ),
+            true,
+        ));
+        p.remote_failed = false;
+        return Task::none();
+    }
+    if let Some(s) = p.local_mcp.as_mut() {
+        s.remote_listen = listen.clone();
+    }
+    p.remote_note = None;
+    crate::local_mcp::want_remote(listen);
+    Task::perform(blocking(crate::local_mcp::apply_remote), |r| {
+        Msg::RemoteApplied(r.and_then(|r| r)).into()
+    })
+}
+
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
@@ -659,7 +702,13 @@ impl App {
         });
         let setup = Task::perform(
             blocking(|| {
-                let mut setup = kumo_relay::mcp_setup::current();
+                let serving = crate::local_mcp::status()
+                    .remote_listen
+                    .and_then(|l| l.parse().ok());
+                let mut setup = match serving {
+                    Some(bind) => kumo_relay::mcp_setup::current_serving_on(bind),
+                    None => kumo_relay::mcp_setup::current(),
+                };
                 kumo_relay::mcp_setup::probe(&mut setup.remote);
                 setup
             }),
@@ -781,6 +830,8 @@ impl App {
                         mcp: p.mcp.take(),
                         local_mcp: p.local_mcp.take(),
                         mcp_loading: p.mcp_loading,
+                        mcp_stale: p.mcp_stale,
+                        remote_listen: std::mem::take(&mut p.remote_listen),
                         polls: p.polls,
                         run: Some(run),
                         edits: p.edits,
@@ -808,22 +859,57 @@ impl App {
             }
             Msg::McpLoaded(setup) => {
                 p.mcp_loading = false;
+                if std::mem::take(&mut p.mcp_stale) {
+                    return self.relay_mcp();
+                }
                 p.mcp = Some(setup);
             }
-            Msg::LocalMcpLoaded(status) => p.local_mcp = Some(status),
+            Msg::LocalMcpLoaded(status) => {
+                if p.remote_listen.is_empty() {
+                    p.remote_listen = status
+                        .remote_listen
+                        .clone()
+                        .unwrap_or_else(|| DEFAULT_REMOTE_LISTEN.into());
+                }
+                p.local_mcp = Some(status);
+            }
             Msg::KeepMcp(on) => {
                 if let Some(s) = p.local_mcp.as_mut() {
                     s.keep_running = on;
                 }
                 p.agents_note = None;
                 crate::local_mcp::want_keep_running(on);
-                return Task::perform(blocking(crate::local_mcp::set_keep_running), |r| {
-                    Msg::KeptMcp(r.and_then(|r| r)).into()
-                });
+                return apply_local_mcp();
             }
-            Msg::KeptMcp(result) => {
+            Msg::ServeOthers(on) => {
+                let listen = on.then(|| p.remote_listen.trim().to_string());
+                return set_remote_listen(p, listen);
+            }
+            Msg::RemoteListen(v) => p.remote_listen = v,
+            Msg::ApplyRemoteListen => {
+                if p.local_mcp
+                    .as_ref()
+                    .is_some_and(|s| s.remote_listen.is_some())
+                {
+                    let listen = Some(p.remote_listen.trim().to_string());
+                    return set_remote_listen(p, listen);
+                }
+            }
+            Msg::RemoteApplied(result) => {
+                p.remote_failed = result.is_err();
                 if let Err(e) = result {
-                    p.agents_note = Some((e, true));
+                    p.remote_note = Some((e, true));
+                }
+                let status = Task::perform(blocking(crate::local_mcp::status), |s| {
+                    Msg::LocalMcpLoaded(s.unwrap_or_default()).into()
+                });
+                p.mcp_stale = p.mcp_loading;
+                return Task::batch([status, self.relay_mcp()]);
+            }
+            // Its error shows through the refreshed status, which a later success clears.
+            Msg::KeptMcp(ok) => {
+                if ok && std::mem::take(&mut p.remote_failed) {
+                    p.remote_note = None;
                 }
                 return Task::perform(blocking(crate::local_mcp::status), |s| {
                     Msg::LocalMcpLoaded(s.unwrap_or_default()).into()
@@ -1387,6 +1473,7 @@ pub fn demo() -> RelayPane {
         local_mcp: Some(crate::local_mcp::Status {
             managed: true,
             keep_running: false,
+            remote_listen: None,
             server: Some(kumo_core::desktop::LocalMcpServer {
                 pid: 1,
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -1394,6 +1481,7 @@ pub fn demo() -> RelayPane {
                 with_app: true,
                 started: 0,
                 exe: Default::default(),
+                remote_listen: None,
             }),
             error: None,
         }),

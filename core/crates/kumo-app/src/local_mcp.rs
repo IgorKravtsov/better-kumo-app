@@ -31,12 +31,14 @@ pub struct Status {
     /// Not a test copy, and kumo-mcp is installed beside Kumo.
     pub managed: bool,
     pub keep_running: bool,
+    pub remote_listen: Option<String>,
     pub server: Option<LocalMcpServer>,
     pub error: Option<String>,
 }
 
 struct State {
     child: Option<Child>,
+    child_remote: Option<String>,
     /// A supervisor stops once this moves past the value it started with.
     generation: u64,
     error: Option<String>,
@@ -44,13 +46,28 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     child: None,
+    child_remote: None,
     generation: 0,
     error: None,
 });
 
-/// The switch's latest position. Changes run one at a time and each applies the latest
-/// position, so a slow older change cannot undo a newer one.
-static DESIRED: Mutex<Option<bool>> = Mutex::new(None);
+/// Changes run one at a time and each applies the latest positions, so a slow older change
+/// cannot undo a newer one.
+static DESIRED: Mutex<Desired> = Mutex::new(Desired {
+    keep: None,
+    remote: None,
+});
+
+struct Desired {
+    keep: Option<bool>,
+    remote: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Choice {
+    keep: bool,
+    remote: Option<String>,
+}
 /// Where the app is after it moved: on macOS `current_exe` keeps naming the old path.
 static MOVED_TO: Mutex<Option<PathBuf>> = Mutex::new(None);
 static TURN: Mutex<()> = Mutex::new(());
@@ -93,29 +110,30 @@ pub fn start() {
     std::thread::Builder::new()
         .name("kumo-mcp".into())
         .spawn(|| {
-            if let Err(e) = reconcile(None) {
+            if let Err(e) = reconcile() {
                 eprintln!("kumo: kumo-mcp: {e}");
             }
         })
         .ok();
 }
 
-/// Applies the latest [`want_keep_running`]. Blocks for up to several seconds: not on the UI
-/// thread.
-pub fn set_keep_running() -> Result<(), String> {
+/// Not on the UI thread: it can block for several seconds.
+pub fn apply_latest() -> Result<(), String> {
     if !enabled() {
         return Err(
             "This copy of Better Kumo Desktop does not run kumo-mcp (KUMO_LOCAL_MCP).".into(),
         );
     }
-    reconcile(None)
+    reconcile()
 }
 
 pub fn status() -> Status {
     let managed = enabled() && program().is_some();
+    let marker = LocalMcp::load(&LocalMcp::default_path());
     Status {
         managed,
-        keep_running: LocalMcp::load(&LocalMcp::default_path()).is_some_and(|m| m.keep_running),
+        keep_running: marker.as_ref().is_some_and(|m| m.keep_running),
+        remote_listen: marker.and_then(|m| m.remote_listen),
         server: if managed { running() } else { None },
         error: state().error.clone(),
     }
@@ -136,61 +154,104 @@ pub fn app_moved(exe: &Path, exiting: bool) {
 
 /// On the UI thread, so clicks count in the order they were made.
 pub fn want_keep_running(on: bool) {
-    *DESIRED.lock().unwrap_or_else(|e| e.into_inner()) = Some(on);
+    DESIRED.lock().unwrap_or_else(|e| e.into_inner()).keep = Some(on);
 }
 
-fn reconcile(request: Option<bool>) -> Result<(), String> {
-    if let Some(on) = request {
-        want_keep_running(on);
-    }
+/// On the UI thread, so clicks count in the order they were made.
+pub fn want_remote(listen: Option<String>) {
+    DESIRED.lock().unwrap_or_else(|e| e.into_inner()).remote = Some(listen);
+}
+
+fn reconcile() -> Result<(), String> {
+    apply_now(true)
+}
+
+/// Any success clears an older error, since it applied every switch; a remote change's own error
+/// stays beside its switch.
+fn apply_now(record_error: bool) -> Result<(), String> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let result = apply(latest(), false);
-    state().error = result.as_ref().err().cloned();
+    match &result {
+        Ok(()) => state().error = None,
+        Err(e) if record_error => state().error = Some(e.clone()),
+        Err(_) => {}
+    }
     result
 }
 
-fn latest() -> bool {
-    let desired = *DESIRED.lock().unwrap_or_else(|e| e.into_inner());
-    desired.unwrap_or_else(|| {
-        LocalMcp::load(&LocalMcp::default_path()).is_some_and(|m| m.keep_running)
-    })
+/// Like [`apply_latest`], but its error belongs beside the remote switch, not with the server's
+/// state.
+pub fn apply_remote() -> Result<(), String> {
+    if !enabled() {
+        return Err(
+            "This copy of Better Kumo Desktop does not run kumo-mcp (KUMO_LOCAL_MCP).".into(),
+        );
+    }
+    apply_now(false)
+}
+
+fn latest() -> Choice {
+    let desired = DESIRED.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = LocalMcp::load(&LocalMcp::default_path());
+    Choice {
+        keep: desired
+            .keep
+            .unwrap_or_else(|| saved.as_ref().is_some_and(|m| m.keep_running)),
+        remote: desired
+            .remote
+            .clone()
+            .unwrap_or_else(|| saved.and_then(|m| m.remote_listen)),
+    }
 }
 
 /// An exit callback cannot own a server that runs with the app.
-fn apply(keep: bool, exiting: bool) -> Result<(), String> {
+fn apply(choice: Choice, exiting: bool) -> Result<(), String> {
+    let Choice { keep, remote } = choice;
+    let remote = remote.as_deref();
     let program = program().ok_or(
         "kumo-mcp is not installed beside Better Kumo Desktop, so agents cannot use the chat \
          through it",
     )?;
     let app = app_exe().ok_or("cannot tell where Better Kumo Desktop is")?;
     let result = if keep {
-        keep_running(&app, &program, !exiting)
+        keep_running(&app, &program, remote, !exiting)
     } else {
-        with_app(&app, &program, exiting)
+        with_app(&app, &program, remote, exiting)
     };
-    if keep && result.is_err() {
-        let _ = with_app(&app, &program, exiting);
-    }
+    let applied = result.is_ok() || keep && with_app(&app, &program, remote, exiting).is_ok();
+    // Unapplied, the old server may still serve the old address: the switch must not say otherwise.
+    let remote_listen = if applied {
+        remote.map(Into::into)
+    } else {
+        LocalMcp::load(&LocalMcp::default_path()).and_then(|m| m.remote_listen)
+    };
     LocalMcp {
         listen: LOCAL_MCP_LISTEN.into(),
         app,
         keep_running: keep && result.is_ok(),
+        remote_listen,
     }
     .save(&LocalMcp::default_path())
     .map_err(|e| format!("cannot save kumo-mcp's settings: {e}"))?;
     result
 }
 
-fn keep_running(app: &Path, program: &Path, wait: bool) -> Result<(), String> {
+fn keep_running(
+    app: &Path,
+    program: &Path,
+    remote: Option<&str>,
+    wait: bool,
+) -> Result<(), String> {
     // On every start: the app may have moved.
-    enable_login(app).map_err(|e| format!("cannot have kumo-mcp start at login: {e}"))?;
+    enable_login(app, remote).map_err(|e| format!("cannot have kumo-mcp start at login: {e}"))?;
     stop_child();
     match running() {
         Some(s)
             if !s.with_app
                 && s.version == VERSION
                 && s.exe == program
-                && s.listen == LOCAL_MCP_LISTEN =>
+                && s.listen == LOCAL_MCP_LISTEN
+                && s.remote_listen.as_deref() == remote =>
         {
             Ok(())
         }
@@ -198,30 +259,40 @@ fn keep_running(app: &Path, program: &Path, wait: bool) -> Result<(), String> {
             if let Some(s) = other {
                 stop(&s);
             }
-            spawn_alone(program, wait)
+            spawn_alone(program, remote, wait)
         }
     }
 }
 
-fn with_app(app: &Path, program: &Path, exiting: bool) -> Result<(), String> {
+fn with_app(app: &Path, program: &Path, remote: Option<&str>, exiting: bool) -> Result<(), String> {
     disable_login(app).map_err(|e| format!("cannot stop kumo-mcp from starting at login: {e}"))?;
-    let ours = state()
-        .child
-        .as_mut()
-        .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
-    if !ours {
+    let (ours, same) = {
+        let mut s = state();
+        let same = s.child_remote.as_deref() == remote;
+        let ours = s
+            .child
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        (ours, same)
+    };
+    if ours && !same {
+        stop_child();
+    }
+    if !ours || !same {
         if let Some(s) = running() {
             stop(&s);
         }
         if !exiting {
-            supervise(program.to_path_buf());
+            supervise(program.to_path_buf(), remote.map(Into::into));
         }
     }
     Ok(())
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn login_item(app: &Path) -> Result<AutoLaunch, String> {
+fn login_item(app: &Path, remote: Option<&str>) -> Result<AutoLaunch, String> {
+    #[cfg(windows)]
+    let _ = remote;
     let mut builder = AutoLaunchBuilder::new();
     builder
         .set_app_name(SERVICE)
@@ -234,7 +305,7 @@ fn login_item(app: &Path) -> Result<AutoLaunch, String> {
     #[cfg(target_os = "macos")]
     builder
         .set_app_path(&sibling(app)?.to_string_lossy())
-        .set_args(&["serve-http", "--local"]);
+        .set_args(&server_args(remote));
     builder.build().map_err(|e| e.to_string())
 }
 
@@ -244,19 +315,19 @@ fn sibling(app: &Path) -> Result<PathBuf, String> {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn enable_login(app: &Path) -> Result<(), String> {
+fn enable_login(app: &Path, remote: Option<&str>) -> Result<(), String> {
     // A new account may not have the folder yet.
     if cfg!(target_os = "macos")
         && let Some(home) = std::env::home_dir()
     {
         let _ = std::fs::create_dir_all(home.join("Library/LaunchAgents"));
     }
-    login_item(app)?.enable().map_err(|e| e.to_string())
+    login_item(app, remote)?.enable().map_err(|e| e.to_string())
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 fn disable_login(app: &Path) -> Result<(), String> {
-    let item = login_item(app)?;
+    let item = login_item(app, None)?;
     // Windows reports a login item the user switched off in Task Manager as disabled, though its
     // Run entry is still there; removing an absent one is no error there.
     if cfg!(windows) || item.is_enabled().unwrap_or(true) {
@@ -278,12 +349,11 @@ fn autostart_file() -> Result<PathBuf, String> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn enable_login(app: &Path) -> Result<(), String> {
+fn enable_login(app: &Path, remote: Option<&str>) -> Result<(), String> {
     let file = autostart_file()?;
-    let exec = desktop_value(&format!(
-        "{} serve-http --local",
-        desktop_exec_arg(&sibling(app)?.to_string_lossy())
-    ));
+    let mut words = vec![desktop_exec_arg(&sibling(app)?.to_string_lossy())];
+    words.extend(server_args(remote).iter().map(|a| desktop_exec_arg(a)));
+    let exec = desktop_value(&words.join(" "));
     let text = format!(
         "[Desktop Entry]\nType=Application\nName=kumo-mcp\n\
          Comment=Kumospace chat for AI agents, from Better Kumo Desktop\nExec={exec}\n\
@@ -345,16 +415,25 @@ fn desktop_value(text: &str) -> String {
 
 #[cfg(windows)]
 pub fn launch_at_login() {
+    let remote = LocalMcp::load(&LocalMcp::default_path()).and_then(|m| m.remote_listen);
     if let Some(program) = program()
-        && let Err(e) = spawn_alone(&program, false)
+        && let Err(e) = spawn_alone(&program, remote.as_deref(), false)
     {
         eprintln!("kumo: {e}");
     }
 }
 
-fn command(program: &Path) -> Command {
+fn server_args(remote: Option<&str>) -> Vec<String> {
+    let mut args = vec!["serve-http".to_string(), "--local".into()];
+    if let Some(listen) = remote {
+        args.extend(["--remote-listen".into(), listen.into()]);
+    }
+    args
+}
+
+fn command(program: &Path, remote: Option<&str>) -> Command {
     let mut c = Command::new(program);
-    c.args(["serve-http", "--local"]).stdout(Stdio::null());
+    c.args(server_args(remote)).stdout(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -364,10 +443,11 @@ fn command(program: &Path) -> Command {
     c
 }
 
-fn supervise(program: PathBuf) {
+fn supervise(program: PathBuf, remote: Option<String>) {
     let generation = {
         let mut s = state();
         s.generation += 1;
+        s.child_remote = remote.clone();
         s.generation
     };
     std::thread::Builder::new()
@@ -375,7 +455,7 @@ fn supervise(program: PathBuf) {
         .spawn(move || {
             let mut pause = Duration::from_secs(2);
             loop {
-                let mut c = command(&program);
+                let mut c = command(&program, remote.as_deref());
                 c.arg("--with-app").stdin(Stdio::piped());
                 let started = Instant::now();
                 {
@@ -441,8 +521,8 @@ fn stop_child() {
 
 /// With `wait`, reports a server that ends at once (its port taken, no token) instead of
 /// claiming it runs.
-fn spawn_alone(program: &Path, wait: bool) -> Result<(), String> {
-    let mut c = command(program);
+fn spawn_alone(program: &Path, remote: Option<&str>, wait: bool) -> Result<(), String> {
+    let mut c = command(program, remote);
     c.stdin(Stdio::null());
     let log = crate::paths::data_dir().join("kumo-mcp.log");
     match std::fs::OpenOptions::new()
@@ -559,6 +639,7 @@ mod tests {
             with_app: true,
             started: now,
             exe: PathBuf::new(),
+            remote_listen: None,
         };
         assert!(alive(&server).is_none(), "this test is no kumo-mcp");
     }
@@ -595,9 +676,9 @@ mod tests {
         *MOVED_TO.lock().unwrap() = Some(exe.clone());
         assert_eq!(program(), Some(sibling));
         want_keep_running(false);
-        assert!(!latest(), "the click wins over the saved setting");
+        assert!(!latest().keep, "the click wins over the saved setting");
         *MOVED_TO.lock().unwrap() = None;
-        *DESIRED.lock().unwrap() = None;
+        DESIRED.lock().unwrap().keep = None;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

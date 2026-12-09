@@ -44,7 +44,7 @@ fn labelled_ips() -> impl Iterator<Item = (&'static str, Ipv4Addr)> {
         })
 }
 
-fn classify(ip: Ipv4Addr) -> Option<&'static str> {
+pub(crate) fn classify(ip: Ipv4Addr) -> Option<&'static str> {
     let [a, b, ..] = ip.octets();
     if a == 100 && (64..128).contains(&b) {
         Some("Tailscale")

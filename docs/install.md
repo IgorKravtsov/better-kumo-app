@@ -686,7 +686,14 @@ system start it at login (a LaunchAgent `com.kumowatch.kumo-mcp` on macOS, the `
 autostart file in `$XDG_CONFIG_HOME/autostart` on Linux); Kumo replaces it with its own version after an update. Its log is `kumo-mcp.log` in Kumo's
 data folder. `kumo-mcp` works on its own as before when Kumo is uninstalled, when it is started with its own
 `--session`, `--space`, `--db`, `--agents-file`, `--watch-file`, `--devtools-port` or `--self-only`, or with
-`KUMO_MCP_STANDALONE=1`. Copies of Kumo with their own `KUMO_DATA_DIR` leave the server alone (`KUMO_LOCAL_MCP=1` makes
+`KUMO_MCP_STANDALONE=1`. Settings → AI agents (MCP) → Agents on another computer → **Serve other computers from
+Better Kumo Desktop** (off by default) has the same server also answer agents on other computers, on an address and
+port you choose (default `0.0.0.0:8788`: every network the computer is on, Tailscale, Wi-Fi and wired alike), with the
+same token; you then need no `kumo-mcp serve-http` in a terminal. It serves them only while the server runs, so with
+Kumo unless you also keep it running after you quit. If it cannot listen yet (the network is not up at login, or another
+program holds that address and port), it keeps trying every 5 s. An older `kumo-mcp serve-http --listen <ip>:8788` may
+keep running beside one on `0.0.0.0:8788` (macOS allows both): agents that use `<ip>` reach the older one until you stop
+it, then this one, with no change on their side; stop the older one to retire it. Copies of Kumo with their own `KUMO_DATA_DIR` leave the server alone (`KUMO_LOCAL_MCP=1` makes
 them run it, `KUMO_LOCAL_MCP=0` turns it off).
 
 **Install.** Better Kumo and Kumo from a release already include it:

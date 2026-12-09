@@ -117,10 +117,13 @@ Native code renders, and owns the things that only the OS or a vendor SDK can do
   `files` from `send_message` (schema and call) and leaves local paths out of `get_attachment` and `include_images`.
   Ctrl-C waits at most 5 s for open requests, then at most 5 s for the Kumospace disconnect.
 - Better Kumo Desktop runs it for this computer's agents (`kumo_core::desktop::LocalMcp`, `~/.config/kumowatch/mcp-local.json`,
-  saved by the app on every start: listen address, the app's program, `keep_running`). `serve-http --local` listens on
+  saved by the app on every start: listen address, the app's program, `keep_running`, `remote_listen`). `serve-http --local` listens on
   loopback only (default `127.0.0.1:8789`), with local files (`ServerOptions.remote` false) and a local `watch` command,
   and writes `mcp-local-server.json` (`LocalMcpServer`: pid, version, `with_app`) while it listens; it ends on Ctrl-C or
-  SIGTERM and, with the hidden `--with-app`, when its stdin closes. Kumo (`kumo-app/src/local_mcp.rs`) starts it with a
+  SIGTERM and, with the hidden `--with-app`, when its stdin closes. `--remote-listen ADDR` (the app passes
+  `remote_listen`) adds a second listener for other computers: its own `KumoServer` with `ServerOptions.remote` on the
+  same Kumospace connection and token, bound in the background and retried every 5 s while the address is taken or not
+  yet there; Kumo restarts the server when the address changes. Kumo (`kumo-app/src/local_mcp.rs`) starts it with a
   pipe as stdin, so it ends with Kumo however Kumo ends, and starts it again if it ends on its own (backoff up to 60 s).
   With `keep_running` Kumo instead registers it to start at login (auto-launch: LaunchAgent / Run key / XDG autostart)
   and starts it on its own now, replacing a running one of another version or one started `--with-app`; turning it off
