@@ -685,7 +685,7 @@ to be running).
 | Windows installer | `%LOCALAPPDATA%\Programs\Better Kumo\kumo-mcp.exe` |
 | Windows zip | `kumo-mcp.exe` next to `Better Kumo.exe` |
 | APT, Linux tarball | `/usr/bin/kumo-mcp`, or next to `better-kumo` |
-| Kumo, macOS (zip or Homebrew) | `/Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp` |
+| Kumo, macOS (zip or Homebrew) | `/Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp` (`Kumo.app` until Kumo first quits) |
 | Kumo, Windows installer | `%LOCALAPPDATA%\Programs\Kumo\kumo-mcp.exe` |
 | Kumo, Windows zip | `kumo-mcp.exe` next to `Kumo.exe` |
 | Kumo, APT | `/usr/lib/kumo/kumo-mcp` (`/usr/bin/kumo-mcp` belongs to `better-kumo`, so both can be installed) |

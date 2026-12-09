@@ -406,11 +406,34 @@ fn rename_bundle() {
     let Some(renamed) = renamed(&bundle) else {
         return;
     };
+    // Another account's Kumo (its own KUMO_DATA_DIR) would lose the path it runs from.
+    if another_kumo_runs_from(&bundle) {
+        return;
+    }
     match std::fs::rename(&bundle, &renamed) {
         Ok(()) => crate::bundled::repair_start_at_login(&renamed.join("Contents/MacOS/kumo")),
         // A quarantined download runs from a read-only copy.
         Err(e) => eprintln!("kumo: cannot rename {}: {e}", bundle.display()),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn another_kumo_runs_from(bundle: &Path) -> bool {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let Ok(mut system) = sysinfo::System::new() else {
+        return true;
+    };
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+    );
+    let me = sysinfo::Pid::from_u32(std::process::id());
+    let kumo = bundle.join("Contents/MacOS/kumo");
+    system
+        .processes()
+        .iter()
+        .any(|(pid, p)| *pid != me && p.exe() == Some(kumo.as_path()))
 }
 
 /// Where this run installed an update, when that is not where it runs from.
