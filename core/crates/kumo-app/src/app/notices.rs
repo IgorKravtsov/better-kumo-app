@@ -267,7 +267,8 @@ impl App {
             notes.push(crate::cards::Note {
                 target: crate::cards::Target::Chat {
                     channel_url: c.url.clone(),
-                    parent_id: None,
+                    // The newest message may be a reply in a thread: it counts as unread too.
+                    parent_id: row.as_ref().map(|r| r.parent_id).filter(|p| *p > 0),
                 },
                 sender_id,
                 sender_name,
