@@ -42,8 +42,12 @@ struct Cli {
     space: Option<String>,
     #[arg(long, global = true, help = "Chat cache database")]
     db: Option<PathBuf>,
-    #[arg(long, global = true, default_value_t = kumo_devtools::DEFAULT_PORT)]
-    devtools_port: u16,
+    #[arg(
+        long,
+        global = true,
+        help = "Kumospace desktop's DevTools port [default: 9222]"
+    )]
+    devtools_port: Option<u16>,
     #[arg(
         long,
         global = true,
@@ -92,7 +96,6 @@ enum Command {
             help = "Serve this computer's agents (as Better Kumo Desktop does): loopback only, with local files"
         )]
         local: bool,
-        /// Started by Better Kumo Desktop: end when it does (its end closes our stdin).
         #[arg(long, hide = true, requires = "local")]
         with_app: bool,
     },
@@ -196,8 +199,6 @@ enum Command {
 }
 
 impl Cli {
-    /// Told to use its own sign-in, space, cache or files: it never passes calls on to Better
-    /// Kumo Desktop (`local`).
     fn standalone(&self) -> bool {
         self.session.is_some()
             || self.space.is_some()
@@ -205,7 +206,7 @@ impl Cli {
             || self.agents_file.is_some()
             || self.watch_file.is_some()
             || self.self_only
-            || self.devtools_port != kumo_devtools::DEFAULT_PORT
+            || self.devtools_port.is_some()
     }
 
     fn connect_options(&self) -> ConnectOptions {
@@ -216,7 +217,7 @@ impl Cli {
                 .unwrap_or_else(FileSessionStore::default_path),
             space: self.space.clone(),
             db_path: self.db.clone(),
-            devtools_port: self.devtools_port,
+            devtools_port: self.devtools_port.unwrap_or(kumo_devtools::DEFAULT_PORT),
             agents_path: self
                 .agents_file
                 .clone()
@@ -249,11 +250,7 @@ impl Cli {
         };
         flag("--session", path(&self.session));
         flag("--space", self.space.clone());
-        flag(
-            "--devtools-port",
-            (self.devtools_port != kumo_devtools::DEFAULT_PORT)
-                .then(|| self.devtools_port.to_string()),
-        );
+        flag("--devtools-port", self.devtools_port.map(|p| p.to_string()));
         flag("--agents-file", path(&self.agents_file));
         flag("--watch-file", path(&self.watch_file));
         words.push("watch".into());
@@ -286,7 +283,6 @@ async fn main() -> anyhow::Result<()> {
     match cli.command.as_ref().unwrap_or(&Command::Serve) {
         Command::Serve => {
             if let Some(app) = local::in_use(cli.standalone()) {
-                // Its own server only describes the tools; it never connects.
                 let own = KumoServer::new(
                     Arc::new(Connection::new(options)),
                     cli.server_options(false),
@@ -398,7 +394,7 @@ async fn main() -> anyhow::Result<()> {
 struct HttpOptions {
     connect: ConnectOptions,
     server: ServerOptions,
-    /// `--local`: the watch command its agents run on this computer.
+    /// Set with `--local`.
     watch_command: Option<String>,
     listen: String,
     token_path: PathBuf,
@@ -444,7 +440,7 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
     }
     let shutdown = CancellationToken::new();
     if options.with_app {
-        // Better Kumo Desktop holds our stdin; it closes when the app ends, however it ends.
+        // The OS closes the parent's end of the pipe even when the app is killed.
         let app_gone = shutdown.clone();
         tokio::spawn(async move {
             use tokio::io::AsyncReadExt;
@@ -462,6 +458,11 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
             version: env!("CARGO_PKG_VERSION").into(),
             listen: address.to_string(),
             with_app: options.with_app,
+            started: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or_default(),
+            exe: std::env::current_exe().unwrap_or_default(),
         };
         if let Err(e) = me.save(&path) {
             eprintln!("kumo-mcp: cannot write {}: {e}", path.display());
@@ -513,7 +514,6 @@ async fn serve_http(options: HttpOptions) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Removes the server file when the server ends, unless a newer server has replaced it.
 struct ServerFile(PathBuf);
 
 impl Drop for ServerFile {
@@ -522,7 +522,6 @@ impl Drop for ServerFile {
     }
 }
 
-/// SIGTERM (Better Kumo Desktop replacing an older server, launchd, systemd) ends it as Ctrl-C does.
 async fn terminated() {
     #[cfg(unix)]
     if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

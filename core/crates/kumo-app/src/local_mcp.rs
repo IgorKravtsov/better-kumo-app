@@ -1,11 +1,6 @@
-//! kumo-mcp for this computer's agents (`kumo_core::desktop::LocalMcp`): Kumo runs
-//! `kumo-mcp serve-http --local` beside itself, and the kumo-mcp an agent starts passes its calls
-//! on to it. By default the server lives as long as Kumo: it holds our end of its stdin and stops
-//! when that closes, however Kumo ends. "Keep kumo-mcp running after you quit" starts it on its
-//! own instead and has the system start it at login (a LaunchAgent, the Run key, XDG autostart).
-//!
-//! Test copies of Kumo (their own `KUMO_DATA_DIR`) leave the user's server alone unless
-//! `KUMO_LOCAL_MCP=1`; `KUMO_LOCAL_MCP=0` turns it off.
+//! The kumo-mcp server for this computer's agents (docs/architecture.md, kumo-mcp). It runs with
+//! Kumo by holding our end of its stdin, which the OS closes however Kumo ends; or on its own,
+//! started at login, when the user keeps it running.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -14,23 +9,25 @@ use std::time::{Duration, Instant};
 
 use auto_launch::{AutoLaunch, AutoLaunchBuilder, MacOSLaunchMode, WindowsEnableMode};
 use kumo_core::desktop::{LOCAL_MCP_LISTEN, LocalMcp, LocalMcpServer};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, Signal, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, Signal, UpdateKind};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// The service's name: the LaunchAgent's label, the Run key's value, the autostart file.
 const SERVICE: &str = if cfg!(target_os = "macos") {
     "com.kumowatch.kumo-mcp"
 } else {
     "kumo-mcp"
 };
-/// How long an old server gets to let go of the port before it is killed.
+/// Windows starts `kumo.exe` with this at login: kumo-mcp.exe is a console program, and only a
+/// process started with `CREATE_NO_WINDOW` gets no console window.
+#[cfg(windows)]
+pub const LAUNCH_ARG: &str = "--start-kumo-mcp";
 const STOP_WAIT: Duration = Duration::from_secs(3);
+const READY_WAIT: Duration = Duration::from_secs(5);
 const RESTART_MAX: Duration = Duration::from_secs(60);
 
-/// What Settings → AI agents shows.
 #[derive(Debug, Clone, Default)]
 pub struct Status {
-    /// This Kumo runs kumo-mcp (not a test copy, and kumo-mcp is installed beside it).
+    /// Not a test copy, and kumo-mcp is installed beside Kumo.
     pub managed: bool,
     pub keep_running: bool,
     pub server: Option<LocalMcpServer>,
@@ -38,9 +35,8 @@ pub struct Status {
 }
 
 struct State {
-    /// The server running with Kumo.
     child: Option<Child>,
-    /// Bumped to stop the supervisor of an earlier child.
+    /// A supervisor stops once this moves past the value it started with.
     generation: u64,
     error: Option<String>,
 }
@@ -50,6 +46,11 @@ static STATE: Mutex<State> = Mutex::new(State {
     generation: 0,
     error: None,
 });
+
+/// The switch's latest position. Changes run one at a time and each applies the latest
+/// position, so a slow older change cannot undo a newer one.
+static DESIRED: Mutex<Option<bool>> = Mutex::new(None);
+static TURN: Mutex<()> = Mutex::new(());
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -63,18 +64,20 @@ fn enabled() -> bool {
     }
 }
 
-/// kumo-mcp beside Kumo's program, as every package installs it.
-fn program() -> Option<PathBuf> {
+fn program_beside(exe: &Path) -> Option<PathBuf> {
     let name = if cfg!(windows) {
         "kumo-mcp.exe"
     } else {
         "kumo-mcp"
     };
-    let path = std::env::current_exe().ok()?.parent()?.join(name);
+    let path = exe.parent()?.join(name);
     path.is_file().then_some(path)
 }
 
-/// At start, off the UI thread: runs kumo-mcp the way the user chose last time.
+fn program() -> Option<PathBuf> {
+    program_beside(&std::env::current_exe().ok()?)
+}
+
 pub fn start() {
     if !enabled() {
         return;
@@ -82,25 +85,21 @@ pub fn start() {
     std::thread::Builder::new()
         .name("kumo-mcp".into())
         .spawn(|| {
-            let keep = LocalMcp::load(&LocalMcp::default_path()).is_some_and(|m| m.keep_running);
-            if let Err(e) = apply(keep) {
+            if let Err(e) = reconcile(None) {
                 eprintln!("kumo: kumo-mcp: {e}");
-                state().error = Some(e);
             }
         })
         .ok();
 }
 
-/// "Keep kumo-mcp running after you quit". Blocks for up to a few seconds.
+/// Blocks for up to several seconds: not on the UI thread.
 pub fn set_keep_running(on: bool) -> Result<(), String> {
     if !enabled() {
         return Err(
             "This copy of Better Kumo Desktop does not run kumo-mcp (KUMO_LOCAL_MCP).".into(),
         );
     }
-    let result = apply(on);
-    state().error = result.as_ref().err().cloned();
-    result
+    reconcile(Some(on))
 }
 
 pub fn status() -> Status {
@@ -113,6 +112,43 @@ pub fn status() -> Status {
     }
 }
 
+/// The app moved (macOS: `Kumo.app` renamed at exit): the marker and the login item must name
+/// the new path, or agents fall back to working without the app until it starts again.
+pub fn app_moved(exe: &Path) {
+    if !enabled() {
+        return;
+    }
+    let path = LocalMcp::default_path();
+    let Some(mut marker) = LocalMcp::load(&path).filter(|m| !m.app.exists()) else {
+        return;
+    };
+    marker.app = exe.to_path_buf();
+    if let Err(e) = marker.save(&path) {
+        eprintln!("kumo: cannot save kumo-mcp's settings: {e}");
+    }
+    if marker.keep_running
+        && let Some(Err(e)) = service(exe).map(|s| s.enable())
+    {
+        eprintln!("kumo: kumo-mcp still starts at login from the old path: {e}");
+    }
+}
+
+fn reconcile(request: Option<bool>) -> Result<(), String> {
+    if let Some(on) = request {
+        *DESIRED.lock().unwrap_or_else(|e| e.into_inner()) = Some(on);
+    }
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let keep = DESIRED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(|| {
+            LocalMcp::load(&LocalMcp::default_path()).is_some_and(|m| m.keep_running)
+        });
+    let result = apply(keep);
+    state().error = result.as_ref().err().cloned();
+    result
+}
+
 fn apply(keep: bool) -> Result<(), String> {
     let program = program().ok_or(
         "kumo-mcp is not installed beside Better Kumo Desktop, so agents cannot use the chat \
@@ -120,13 +156,12 @@ fn apply(keep: bool) -> Result<(), String> {
     )?;
     let app = std::env::current_exe().map_err(|e| e.to_string())?;
     let result = if keep {
-        keep_running(&program)
+        keep_running(&app, &program)
     } else {
-        with_app(&program)
+        with_app(&app, &program)
     };
     if keep && result.is_err() {
-        // It could not go on its own: it stays with the app.
-        let _ = with_app(&program);
+        let _ = with_app(&app, &program);
     }
     LocalMcp {
         listen: LOCAL_MCP_LISTEN.into(),
@@ -138,44 +173,45 @@ fn apply(keep: bool) -> Result<(), String> {
     result
 }
 
-fn keep_running(program: &Path) -> Result<(), String> {
-    let service = service(program).ok_or("starting kumo-mcp at login is not available here")?;
-    // The system's folder for it may not exist yet (a new account).
+fn keep_running(app: &Path, program: &Path) -> Result<(), String> {
+    let service = service(app).ok_or("starting kumo-mcp at login is not available here")?;
+    // A new account may not have the folder yet.
     if let Some(dir) = service_dir() {
         let _ = std::fs::create_dir_all(dir);
     }
-    // Every start: the app (and kumo-mcp with it) may have moved.
+    // On every start: the app may have moved.
     service
         .enable()
         .map_err(|e| format!("cannot have kumo-mcp start at login: {e}"))?;
     stop_child();
     match running() {
-        Some(s) if !s.with_app && s.version == VERSION => Ok(()),
+        Some(s) if !s.with_app && s.version == VERSION && s.exe == program => Ok(()),
         other => {
             if let Some(s) = other {
-                stop(s.pid);
+                stop(&s);
             }
-            spawn_alone(program)
+            spawn_alone(program, true)
         }
     }
 }
 
-fn with_app(program: &Path) -> Result<(), String> {
-    if let Some(service) = service(program)
-        && service.is_enabled().unwrap_or(false)
-    {
-        service
-            .disable()
-            .map_err(|e| format!("cannot stop kumo-mcp from starting at login: {e}"))?;
+fn with_app(app: &Path, program: &Path) -> Result<(), String> {
+    if let Some(service) = service(app) {
+        // Windows reports a login item the user switched off in Task Manager as disabled, though
+        // its Run entry is still there; removing an absent one is no error there.
+        if cfg!(windows) || service.is_enabled().unwrap_or(true) {
+            service
+                .disable()
+                .map_err(|e| format!("cannot stop kumo-mcp from starting at login: {e}"))?;
+        }
     }
     let ours = state()
         .child
         .as_mut()
         .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
     if !ours {
-        // One left running on its own, or one from an earlier Kumo still stopping.
         if let Some(s) = running() {
-            stop(s.pid);
+            stop(&s);
         }
         supervise(program.to_path_buf());
     }
@@ -198,21 +234,31 @@ fn service_dir() -> Option<PathBuf> {
     }
 }
 
-fn service(program: &Path) -> Option<AutoLaunch> {
-    let path = program.to_string_lossy();
-    let path = if cfg!(windows) {
-        format!("\"{path}\"")
-    } else {
-        path.into_owned()
-    };
-    AutoLaunchBuilder::new()
+fn service(app: &Path) -> Option<AutoLaunch> {
+    let mut builder = AutoLaunchBuilder::new();
+    builder
         .set_app_name(SERVICE)
-        .set_app_path(&path)
-        .set_args(&["serve-http", "--local"])
         .set_macos_launch_mode(MacOSLaunchMode::LaunchAgent)
-        .set_windows_enable_mode(WindowsEnableMode::CurrentUser)
-        .build()
-        .ok()
+        .set_windows_enable_mode(WindowsEnableMode::CurrentUser);
+    #[cfg(windows)]
+    builder
+        .set_app_path(&format!("\"{}\"", app.display()))
+        .set_args(&[LAUNCH_ARG]);
+    #[cfg(not(windows))]
+    builder
+        .set_app_path(&program_beside(app)?.to_string_lossy())
+        .set_args(&["serve-http", "--local"]);
+    builder.build().ok()
+}
+
+/// `kumo.exe --start-kumo-mcp`, from the Run entry at login.
+#[cfg(windows)]
+pub fn launch_at_login() {
+    if let Some(program) = program()
+        && let Err(e) = spawn_alone(&program, false)
+    {
+        eprintln!("kumo: {e}");
+    }
 }
 
 fn command(program: &Path) -> Command {
@@ -221,14 +267,12 @@ fn command(program: &Path) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // kumo-mcp is a console program: no window for it.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         c.creation_flags(CREATE_NO_WINDOW);
     }
     c
 }
 
-/// Runs the server with Kumo, starting it again if it ends on its own.
 fn supervise(program: PathBuf) {
     let generation = {
         let mut s = state();
@@ -291,7 +335,6 @@ fn stop_child() {
         s.child.take()
     };
     if let Some(mut child) = child {
-        // Closing its stdin asks it to stop; it lets go of the port at once.
         drop(child.stdin.take());
         let deadline = Instant::now() + STOP_WAIT;
         while Instant::now() < deadline {
@@ -305,8 +348,9 @@ fn stop_child() {
     }
 }
 
-/// Started on its own: it outlives Kumo.
-fn spawn_alone(program: &Path) -> Result<(), String> {
+/// With `wait`, reports a server that ends at once (its port taken, no token) instead of
+/// claiming it runs.
+fn spawn_alone(program: &Path, wait: bool) -> Result<(), String> {
     let mut c = command(program);
     c.stdin(Stdio::null());
     let log = crate::paths::data_dir().join("kumo-mcp.log");
@@ -321,45 +365,63 @@ fn spawn_alone(program: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // Not in Kumo's process group, so what stops Kumo does not stop it.
+        // What stops Kumo's process group must not stop it.
         c.process_group(0);
     }
     let mut child = c
         .spawn()
         .map_err(|e| format!("cannot start kumo-mcp: {e}"))?;
-    // Reaped if it ends while Kumo runs.
+    let deadline = Instant::now() + READY_WAIT;
+    while wait && Instant::now() < deadline {
+        if let Ok(Some(code)) = child.try_wait() {
+            return Err(format!(
+                "kumo-mcp ended at once ({code}); see {}",
+                log.display()
+            ));
+        }
+        if LocalMcpServer::load(&LocalMcpServer::default_path())
+            .is_some_and(|s| s.pid == child.id())
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     std::thread::spawn(move || child.wait());
     Ok(())
 }
 
-fn processes(which: ProcessesToUpdate<'_>) -> Option<System> {
-    let mut sys = System::new_with_specifics(
-        RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()),
-    )
-    .ok()?;
-    sys.refresh_processes(which, true);
-    Some(sys)
+/// Whether `server`'s pid still belongs to that server: the pid may have gone to another process
+/// since the file was written.
+fn alive(server: &LocalMcpServer) -> Option<sysinfo::System> {
+    let pid = Pid::from_u32(server.pid);
+    let mut sys = sysinfo::System::new_with_specifics(RefreshKind::nothing()).ok()?;
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    let p = sys.process(pid)?;
+    let name = p.name().to_string_lossy().to_ascii_lowercase();
+    let args: Vec<String> = p
+        .cmd()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let serves = args.iter().any(|a| a == "serve-http") && args.iter().any(|a| a == "--local");
+    // It wrote `started` once it listened, a moment after it started.
+    let same_start = p.start_time() <= server.started && server.started - p.start_time() < 120;
+    (name.starts_with("kumo-mcp") && serves && same_start).then_some(sys)
 }
 
-/// The server its file names, if that process is still a kumo-mcp.
 fn running() -> Option<LocalMcpServer> {
     let server = LocalMcpServer::load(&LocalMcpServer::default_path())?;
-    let pid = Pid::from_u32(server.pid);
-    let sys = processes(ProcessesToUpdate::Some(&[pid]))?;
-    let p = sys.process(pid)?;
-    p.name()
-        .to_string_lossy()
-        .to_ascii_lowercase()
-        .starts_with("kumo-mcp")
-        .then_some(server)
+    alive(&server).map(|_| server)
 }
 
-/// Asks it to stop, then kills it if it still holds on after [`STOP_WAIT`].
-fn stop(pid: u32) {
-    let pid = Pid::from_u32(pid);
-    let Some(sys) = processes(ProcessesToUpdate::Some(&[pid])) else {
-        return;
-    };
+/// Signals only while the pid is still that server.
+fn stop(server: &LocalMcpServer) {
+    let pid = Pid::from_u32(server.pid);
+    let Some(sys) = alive(server) else { return };
     let Some(p) = sys.process(pid) else { return };
     if !p.kill_with(Signal::Term).unwrap_or(false) {
         p.kill();
@@ -368,13 +430,35 @@ fn stop(pid: u32) {
     let deadline = Instant::now() + STOP_WAIT;
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
-        if processes(ProcessesToUpdate::Some(&[pid])).is_some_and(|s| s.process(pid).is_none()) {
+        if alive(server).is_none() {
             return;
         }
     }
-    if let Some(sys) = processes(ProcessesToUpdate::Some(&[pid]))
+    if let Some(sys) = alive(server)
         && let Some(p) = sys.process(pid)
     {
         p.kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pid_that_went_to_another_process_is_not_the_server() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let server = LocalMcpServer {
+            pid: std::process::id(),
+            version: VERSION.into(),
+            listen: LOCAL_MCP_LISTEN.into(),
+            with_app: true,
+            started: now,
+            exe: PathBuf::new(),
+        };
+        assert!(alive(&server).is_none(), "this test is no kumo-mcp");
     }
 }

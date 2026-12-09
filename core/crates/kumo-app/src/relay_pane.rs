@@ -162,7 +162,6 @@ pub struct RelayPane {
     pub tab: Tab,
     pub snapshot: Option<Snapshot>,
     pub mcp: Option<Arc<McpSetup>>,
-    /// The kumo-mcp Kumo runs for this computer's agents.
     pub local_mcp: Option<crate::local_mcp::Status>,
     pub load_error: Option<String>,
     /// Reset when Settings closes, so each opening shows the codes only on request.
@@ -246,7 +245,6 @@ pub enum Msg {
     },
     McpLoaded(Arc<McpSetup>),
     LocalMcpLoaded(crate::local_mcp::Status),
-    /// "Keep kumo-mcp running after you quit".
     KeepMcp(bool),
     KeptMcp(Result<(), String>),
     StartPairing,
@@ -1394,6 +1392,8 @@ pub fn demo() -> RelayPane {
                 version: env!("CARGO_PKG_VERSION").into(),
                 listen: kumo_core::desktop::LOCAL_MCP_LISTEN.into(),
                 with_app: true,
+                started: 0,
+                exe: Default::default(),
             }),
             error: None,
         }),

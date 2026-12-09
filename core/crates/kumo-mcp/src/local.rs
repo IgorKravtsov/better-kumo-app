@@ -1,8 +1,6 @@
-//! On a computer where Better Kumo Desktop serves agents (`kumo_core::desktop::LocalMcp`), the
-//! kumo-mcp an agent starts over stdio does not connect to Kumospace itself: it lists its own
-//! tools and passes every call on to the app's `serve-http --local`, with the token it reads from
-//! the file (never from the agent's configuration). So the chat is open to agents exactly while
-//! that server runs: with the app, or always when the user keeps it running.
+//! The stdio kumo-mcp of a computer where Better Kumo Desktop serves agents
+//! (`kumo_core::desktop::LocalMcp`): it passes calls on to the app's server, so the chat is open to
+//! agents only while that server runs.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -28,7 +26,6 @@ const RETRY: Duration = Duration::from_millis(250);
 /// Images come back as base64, up to 8 MB per reply.
 const MAX_REPLY: usize = 64 * 1024 * 1024;
 
-/// The app serves agents, and this kumo-mcp was not told to use its own sign-in, space or files.
 pub fn in_use(standalone: bool) -> Option<LocalMcp> {
     if standalone || std::env::var_os("KUMO_MCP_STANDALONE").is_some_and(|v| v != "0") {
         return None;
@@ -52,7 +49,6 @@ fn token() -> anyhow::Result<String> {
         .context("kumo-mcp's token is missing; open Better Kumo Desktop, which creates it")
 }
 
-/// For `kumo-mcp watch` on this computer: the app's server streams the events.
 pub fn remote(local: &LocalMcp) -> anyhow::Result<Remote> {
     if !server_listed() {
         anyhow::bail!("{}", not_running(local));
@@ -69,17 +65,20 @@ fn server_listed() -> bool {
 
 type Upstream = RunningService<RoleClient, ()>;
 
+/// The connection a call used, so a late failure on an old one cannot drop its replacement.
+type Generation = u64;
+
 #[derive(Clone)]
 pub struct Proxy {
     local: LocalMcp,
     info: ServerConfig,
     tools: Arc<Vec<Tool>>,
     names: Arc<HashSet<String>>,
-    upstream: Arc<tokio::sync::Mutex<Option<Upstream>>>,
+    upstream: Arc<tokio::sync::Mutex<(Generation, Option<Upstream>)>>,
 }
 
 impl Proxy {
-    /// `tools` and `info` come from this kumo-mcp's own server, so `--read-only` holds here.
+    /// From this process's own server, so its `--read-only` holds.
     pub fn new(local: LocalMcp, info: ServerConfig, tools: Vec<Tool>) -> Self {
         let names = tools.iter().map(|t| t.name.to_string()).collect();
         Self {
@@ -91,19 +90,25 @@ impl Proxy {
         }
     }
 
-    async fn connect(&self) -> anyhow::Result<rmcp::Peer<RoleClient>> {
+    async fn connect(&self) -> anyhow::Result<(Generation, rmcp::Peer<RoleClient>)> {
         let mut slot = self.upstream.lock().await;
-        if let Some(up) = slot.as_ref().filter(|up| !up.is_closed()) {
-            return Ok(up.peer().clone());
+        if let Some(up) = slot.1.as_ref().filter(|up| !up.is_closed()) {
+            return Ok((slot.0, up.peer().clone()));
         }
-        *slot = None;
+        slot.1 = None;
+        // Bounds the handshake too: a listener that accepts and never answers must not hang every
+        // call queued behind this lock.
         let deadline = tokio::time::Instant::now() + STARTING;
         loop {
-            match self.handshake().await {
+            let attempt = tokio::time::timeout_at(deadline, self.handshake())
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("its server did not answer")));
+            match attempt {
                 Ok(up) => {
                     let peer = up.peer().clone();
-                    *slot = Some(up);
-                    return Ok(peer);
+                    slot.0 += 1;
+                    slot.1 = Some(up);
+                    return Ok((slot.0, peer));
                 }
                 Err(e) if !server_listed() || tokio::time::Instant::now() >= deadline => {
                     return Err(e);
@@ -121,15 +126,22 @@ impl Proxy {
         Ok(().serve(transport).await?)
     }
 
-    async fn forget(&self) {
-        if let Some(up) = self.upstream.lock().await.take() {
+    async fn forget(&self, generation: Option<Generation>) {
+        let up = {
+            let mut slot = self.upstream.lock().await;
+            if generation.is_some_and(|g| g != slot.0) {
+                return;
+            }
+            slot.1.take()
+        };
+        if let Some(up) = up {
             let _ = up.cancel().await;
         }
     }
 
     async fn call(&self, request: CallToolRequestParams) -> Result<CallToolResult, ErrorData> {
-        let peer = match self.connect().await {
-            Ok(peer) => peer,
+        let (generation, peer) = match self.connect().await {
+            Ok(connected) => connected,
             Err(e) => {
                 let text = if server_listed() {
                     format!("{} ({e:#})", not_running(&self.local))
@@ -144,7 +156,7 @@ impl Proxy {
             Err(rmcp::ServiceError::McpError(e)) => Err(e),
             Err(e) => {
                 // Not tried again: a message may have gone out before the reply was lost.
-                self.forget().await;
+                self.forget(Some(generation)).await;
                 Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                     "Lost the connection to Better Kumo Desktop's kumo-mcp ({e}). It may have quit or restarted; call again to retry."
                 ))]))
@@ -192,6 +204,6 @@ pub async fn serve(proxy: Proxy) -> anyhow::Result<()> {
     let keep = proxy.clone();
     let service = proxy.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
-    keep.forget().await;
+    keep.forget(None).await;
     Ok(())
 }

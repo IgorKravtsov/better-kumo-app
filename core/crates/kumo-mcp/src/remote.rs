@@ -205,7 +205,6 @@ pub async fn watch(path: &Path, args: crate::watch::WatchArgs) -> anyhow::Result
     watch_with(|| load(path), args).await
 }
 
-/// `watch --remote`, or a plain `watch` on a computer where Better Kumo Desktop serves agents.
 pub async fn watch_with(
     remote: impl FnOnce() -> anyhow::Result<Remote>,
     args: crate::watch::WatchArgs,

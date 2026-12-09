@@ -85,6 +85,11 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> iced::Result {
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(windows)]
+    if args.get(1).map(String::as_str) == Some(local_mcp::LAUNCH_ARG) {
+        local_mcp::launch_at_login();
+        return Ok(());
+    }
     memory::return_freed_memory_at_once();
     webrtc_log::install();
     memory::log_gpu_memory();
@@ -108,7 +113,6 @@ fn main() -> iced::Result {
     }
     #[cfg(target_os = "macos")]
     updater::rename_bundle_at_exit();
-    // Agents' kumo-mcp runs with Kumo (or on its own, as the user chose).
     local_mcp::start();
     run()
 }
