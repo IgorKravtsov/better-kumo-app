@@ -177,8 +177,17 @@ fn save_commands(url: &str, app: App) -> SaveCommands {
         // The kumo package keeps its kumo-mcp beside the program: /usr/bin/kumo-mcp is better-kumo's.
         App::Kumo => ("Better Kumo Desktop", "Kumo", "/usr/lib/kumo/kumo-mcp"),
     };
+    let macos = match app {
+        // Kumo.app becomes Better Kumo Desktop.app only once it first quits.
+        App::Kumo => format!(
+            "k='/Applications/{mac}.app/Contents/MacOS/kumo-mcp'; [ -x \"$k\" ] || k=/Applications/Kumo.app/Contents/MacOS/kumo-mcp; \"$k\" save-remote --url {url}"
+        ),
+        App::BetterKumo => {
+            format!("'/Applications/{mac}.app/Contents/MacOS/kumo-mcp' save-remote --url {url}")
+        }
+    };
     SaveCommands {
-        macos: format!("'/Applications/{mac}.app/Contents/MacOS/kumo-mcp' save-remote --url {url}"),
+        macos,
         windows: format!(
             "& \"$env:LOCALAPPDATA\\Programs\\{win}\\kumo-mcp.exe\" save-remote --url '{url}'"
         ),
@@ -532,7 +541,7 @@ mod tests {
         let save = save_commands("http://h:8788/mcp", App::Kumo);
         assert_eq!(
             save.macos,
-            "'/Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp' save-remote --url http://h:8788/mcp"
+            r#"k='/Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp'; [ -x "$k" ] || k=/Applications/Kumo.app/Contents/MacOS/kumo-mcp; "$k" save-remote --url http://h:8788/mcp"#
         );
         assert_eq!(
             save.windows,

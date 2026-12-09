@@ -283,6 +283,8 @@ pub struct Main {
     pub(super) entered: bool,
     /// The Floor to go back to after a reconnect.
     pub(super) last_floor: Option<String>,
+    /// Kept here because a reconnect resets the office snapshot.
+    pub(super) last_spot: Option<(f64, f64)>,
     pub(super) keys_down: HashSet<Direction>,
     pub side: SideTab,
     pub people_query: String,
@@ -411,6 +413,7 @@ impl Main {
             sips: HashMap::new(),
             entered: false,
             last_floor: None,
+            last_spot: None,
             keys_down: HashSet::new(),
             side: SideTab::People,
             people_query: String::new(),
