@@ -294,6 +294,7 @@ pub fn set_start_at_login(on: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn a_launch_agent_for_a_moved_app_points_nowhere() {
         let plist =
