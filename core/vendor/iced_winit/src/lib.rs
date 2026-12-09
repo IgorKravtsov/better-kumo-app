@@ -1263,6 +1263,41 @@ async fn run_instance<P>(
                                 for (_id, window) in window_manager.iter_mut() {
                                     window.raw.request_redraw();
                                 }
+                            } else {
+                                // Kumo: a quiet rebuild erases what widgets learn at a
+                                // redraw (a button's hover status), so they would ask for no
+                                // frame on hover; seed it without drawing.
+                                let redraw_event = core::Event::Window(
+                                    window::Event::RedrawRequested(Instant::now()),
+                                );
+                                for (id, window) in window_manager.iter_mut() {
+                                    let Some(interface) =
+                                        user_interfaces.get_mut(&id)
+                                    else {
+                                        continue;
+                                    };
+                                    let (state, _) = interface.update(
+                                        slice::from_ref(&redraw_event),
+                                        window.state.cursor(),
+                                        &mut window.renderer,
+                                        &mut clipboard,
+                                        &mut messages,
+                                    );
+                                    // What it published is handled after the frame this asks
+                                    // for, not left until the next input.
+                                    if !messages.is_empty() {
+                                        window.raw.request_redraw();
+                                    }
+                                    match state {
+                                        user_interface::State::Updated {
+                                            redraw_request,
+                                            ..
+                                        } => window.request_redraw(redraw_request),
+                                        user_interface::State::Outdated => {
+                                            window.raw.request_redraw();
+                                        }
+                                    }
+                                }
                             }
                         }
 

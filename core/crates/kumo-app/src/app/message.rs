@@ -405,6 +405,8 @@ pub enum Message {
     /// A picture link (authorized when it is a chat file).
     OpenPhoto(String),
     ClosePhoto,
+    /// The viewer goes to the conversation's previous (−1) or next (+1) picture or video.
+    PhotoStep(i32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

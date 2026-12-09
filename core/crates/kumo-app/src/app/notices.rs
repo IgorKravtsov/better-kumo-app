@@ -170,6 +170,122 @@ impl App {
         })
     }
 
+    /// Back online (on entering a space, or after the connection dropped): a card for each
+    /// conversation with messages you have not read that came while Kumo was away, as the card
+    /// of a message coming in now (Settings → Notifications decides which), the newest last.
+    pub(super) fn unread_cards(&mut self) -> Task<Message> {
+        use kumo_core::chat::ChannelCategory;
+        let Some((channels, self_id)) = self
+            .backend
+            .with_chat(|c| (c.channels().unwrap_or_default(), c.self_id()))
+        else {
+            return Task::none();
+        };
+        let (messages, mentions) = (self.settings.notify_messages, self.settings.notify_mentions);
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        let mut unread: Vec<_> = channels
+            .iter()
+            .filter(|c| c.unread > 0 && c.last_message_id != 0)
+            .filter(|c| m.carded.get(&c.url) != Some(&c.last_message_id))
+            .filter(|c| match c.category() {
+                ChannelCategory::Direct | ChannelCategory::Group => {
+                    messages || (mentions && c.mentions > 0)
+                }
+                ChannelCategory::Channel | ChannelCategory::Other => mentions && c.mentions > 0,
+            })
+            .collect();
+        unread.sort_by_key(|c| c.last_message_at);
+        // All of them, not only those shown: a reconnect must not bring up the older rest.
+        for c in &unread {
+            m.carded.insert(c.url.clone(), c.last_message_id);
+        }
+        let start = unread.len().saturating_sub(crate::cards::MAX);
+        let mut notes = Vec::new();
+        for c in &unread[start..] {
+            let row = self
+                .backend
+                .with_chat(|e| e.store().message(&c.url, c.last_message_id).ok())
+                .flatten()
+                .flatten();
+            let member = |id: &str| c.members.iter().find(|x| x.user_id == id);
+            let sender_id = row.as_ref().map_or_else(
+                || {
+                    c.members
+                        .iter()
+                        .find(|x| {
+                            !c.last_sender_name.is_empty() && x.nickname == c.last_sender_name
+                        })
+                        .map(|x| x.user_id.clone())
+                        .unwrap_or_default()
+                },
+                |r| r.sender_id.clone(),
+            );
+            if !self_id.is_empty() && sender_id == self_id {
+                continue;
+            }
+            let name_of = |id: &str| {
+                member(id)
+                    .filter(|x| !x.nickname.trim().is_empty())
+                    .map(|x| x.nickname.clone())
+                    .or_else(|| m.office.person(id).map(|p| p.name.clone()))
+            };
+            let text = row
+                .as_ref()
+                .map_or(c.last_message_text.as_str(), |r| r.text.as_str());
+            let file = row.as_ref().filter(|r| r.kind == "FILE");
+            let preview = crate::cards::preview(text, file, name_of);
+            let sender_name = [
+                row.as_ref().map(|r| r.sender_name.clone()),
+                Some(c.last_sender_name.clone()),
+                name_of(&sender_id),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "Someone".into());
+            let avatar_url = [
+                row.as_ref().map(|r| r.sender_avatar.clone()),
+                member(&sender_id).map(|x| x.profile_url.clone()),
+                m.office.person(&sender_id).map(|p| p.avatar_url.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|u| !u.is_empty())
+            .unwrap_or_default();
+            let title = if c.title.trim().is_empty() {
+                c.compute_title(&self_id)
+            } else {
+                c.title.clone()
+            };
+            let place = match c.category() {
+                ChannelCategory::Direct => None,
+                ChannelCategory::Channel => Some(format!("#{title}")),
+                ChannelCategory::Group | ChannelCategory::Other => Some(title),
+            };
+            notes.push(crate::cards::Note {
+                target: crate::cards::Target::Chat {
+                    channel_url: c.url.clone(),
+                    parent_id: None,
+                },
+                sender_id,
+                sender_name,
+                avatar_url,
+                place,
+                preview,
+            });
+        }
+        if notes.is_empty() {
+            return Task::none();
+        }
+        let now = Instant::now();
+        for note in notes {
+            self.cards.push(note, now);
+        }
+        self.want_chat_images()
+    }
+
     fn show_card(&mut self, note: crate::cards::Note) -> Task<Message> {
         self.cards.push(note, Instant::now());
         self.want_chat_images()

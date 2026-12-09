@@ -276,7 +276,7 @@ fn shell_layers<'a>(
     if m.photo_window.is_none()
         && let Some(url) = &m.photo_open
     {
-        layers.push(modal(chat::photo_viewer(app, url)));
+        layers.push(modal(chat::photo_viewer(app, &m.chat, url)));
     }
     if app.better_kumo_conflict {
         layers.push(modal(

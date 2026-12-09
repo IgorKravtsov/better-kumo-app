@@ -89,7 +89,7 @@ pub fn window<'a>(app: &'a App, m: &'a Main, p: &'a Popout) -> Element<'a, Messa
     if m.photo_window == Some(p.id)
         && let Some(url) = &m.photo_open
     {
-        layers.push(crate::ui::modal(photo_viewer(app, url)));
+        layers.push(crate::ui::modal(photo_viewer(app, pane, url)));
     }
     stack(layers)
         .width(Length::Fill)
@@ -1270,28 +1270,136 @@ pub(crate) fn wants_full(images: &Images, url: &str) -> bool {
             .is_none_or(|i| !i.was_animated() && !is_original(i))
 }
 
-pub fn photo_viewer<'a>(app: &'a App, url: &'a str) -> Element<'a, Message> {
+/// A picture or a video the viewer steps through with the arrow keys.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Media {
+    /// As the chat shows it (authorized when it is a chat file).
+    pub url: String,
+    /// A video's name and the extension the system's player opens it with.
+    pub video: Option<(String, &'static str)>,
+}
+
+/// The pictures and videos of a conversation (or of the thread the viewer was opened from),
+/// oldest first, with the link the viewer shows `current` by.
+pub fn media(app: &App, pane: &ChatPane, current: &str) -> Vec<Media> {
+    let engine = app.backend.chat();
+    let authorized = |url: String| {
+        engine
+            .as_ref()
+            .map_or(url.clone(), |e| e.authorized_file_url(&url))
+    };
+    let of = |rows: &[MessageRow]| {
+        let mut list = Vec::new();
+        for msg in rows {
+            if let Some(url) = image_url(msg).filter(|_| !is_pdf(msg)) {
+                list.push(Media {
+                    url: authorized(url),
+                    video: None,
+                });
+            } else if let Some(url) = crate::video_preview::video_url(msg) {
+                list.push(Media {
+                    url: authorized(url),
+                    video: Some((
+                        msg.file_name.clone(),
+                        crate::video_preview::player_extension(&msg.file_name, &msg.file_type),
+                    )),
+                });
+            }
+            list.extend(
+                markdown::parse(&msg.text)
+                    .images
+                    .into_iter()
+                    .map(|url| Media { url, video: None }),
+            );
+        }
+        // The viewer knows its item by link alone: a link shown twice is one item, or stepping
+        // from its first copy would land on itself.
+        let mut seen = std::collections::HashSet::new();
+        list.retain(|x: &Media| seen.insert(x.url.clone()));
+        list
+    };
+    let list = of(&pane.messages);
+    if list.iter().any(|x| x.url == current) {
+        return list;
+    }
+    pane.thread
+        .as_ref()
+        .map(|t| of(&t.messages))
+        .filter(|l| l.iter().any(|x| x.url == current))
+        .unwrap_or(list)
+}
+
+/// The item `by` steps (−1 older, +1 newer) from `current`, if there is one.
+pub fn step_media(list: &[Media], current: &str, by: i32) -> Option<Media> {
+    let at = list.iter().position(|x| x.url == current)?;
+    let to = at.checked_add_signed(by as isize)?;
+    list.get(to).cloned()
+}
+
+pub fn photo_viewer<'a>(app: &'a App, pane: &'a ChatPane, url: &'a str) -> Element<'a, Message> {
     use iced::ContentFit::{Contain, ScaleDown};
-    let full = app.images.get(url, PHOTO_FULL);
-    let img = full.or_else(|| app.images.get(url, PHOTO));
-    // Never blown up past its own size, except a smaller stand-in for a larger picture.
-    let fit = if full.is_some() || img.is_some_and(is_original) {
-        ScaleDown
+    let list = media(app, pane, url);
+    let at = list.iter().position(|x| x.url == url);
+    let video = at.and_then(|i| list[i].video.clone());
+    let picture: Element<'a, Message> = if let Some((name, ext)) = video {
+        video_still(app, url, name, ext)
     } else {
-        Contain
+        let full = app.images.get(url, PHOTO_FULL);
+        let stand_in = app.images.get(url, PHOTO);
+        // While the full-size copy loads, the chat's smaller one is not blown up to the
+        // window in its place: the picture would open huge and then shrink to its own size.
+        let img = if wants_full(&app.images, url) && !app.images.failed(url, PHOTO_FULL) {
+            full
+        } else {
+            full.or(stand_in)
+        };
+        let fit = if full.is_some() || img.is_some_and(is_original) {
+            ScaleDown
+        } else {
+            Contain
+        };
+        match img {
+            Some(img) => image(app.images.moving(img).clone())
+                .content_fit(fit)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            None if app.images.failed(url, PHOTO) => text("Could not load the picture")
+                .color(theme::t().muted)
+                .into(),
+            None if stand_in.is_some() => Space::new().into(),
+            None => text("Loading…").color(theme::t().muted).into(),
+        }
     };
-    let picture: Element<'a, Message> = match img {
-        Some(img) => image(app.images.moving(img).clone())
-            .content_fit(fit)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-        None if app.images.failed(url, PHOTO) => text("Could not load the picture")
-            .color(theme::t().muted)
-            .into(),
-        None => text("Loading…").color(theme::t().muted).into(),
+    let step = |glyph: Icon, by: i32, hint: &'a str| -> Element<'a, Message> {
+        let enabled = at.is_some_and(|i| {
+            i.checked_add_signed(by as isize)
+                .is_some_and(|j| j < list.len())
+        });
+        if !enabled {
+            return Space::new().width(42).into();
+        }
+        // Each arrow on its own: the row spans the picture, and a video's play button sits
+        // under it.
+        opaque(tip(
+            button(icon(glyph, 18.0, theme::t().foreground))
+                .padding(10)
+                .style(theme::floating_button(false))
+                .on_press(Message::PhotoStep(by)),
+            hint,
+            Position::Top,
+        ))
     };
-    stack![
+    let arrows = (list.len() > 1).then(|| {
+        container(row![
+            step(Icon::ArrowLeft, -1, "Previous (←)"),
+            Space::new().width(Length::Fill),
+            step(Icon::ArrowRight, 1, "Next (→)"),
+        ])
+        .center_y(Length::Fill)
+        .padding([0, 12])
+    });
+    let mut layers = stack![
         mouse_area(
             container(picture)
                 .center(Length::Fill)
@@ -1301,36 +1409,86 @@ pub fn photo_viewer<'a>(app: &'a App, url: &'a str) -> Element<'a, Message> {
         // Not `None`: the map and chat under it would still get the wheel and hover.
         .interaction(iced::mouse::Interaction::Idle)
         .on_press(Message::ClosePhoto),
-        container(opaque(
+    ];
+    if let Some(arrows) = arrows {
+        layers = layers.push(arrows);
+    }
+    let mut tools = row![].spacing(2).align_y(Alignment::Center);
+    if let (Some(i), true) = (at, list.len() > 1) {
+        tools = tools.push(
             container(
-                row![
-                    tip(
-                        button(icon(Icon::Download, 16.0, theme::t().foreground))
-                            .padding(8)
-                            .style(theme::floating_button(false))
-                            .on_press(Message::OpenUrl(url.to_string())),
-                        "Open in browser",
-                        Position::Bottom,
-                    ),
-                    tip(
-                        button(icon(Icon::X, 16.0, theme::t().foreground))
-                            .padding(8)
-                            .style(theme::floating_button(false))
-                            .on_press(Message::ClosePhoto),
-                        "Close (Esc)",
-                        Position::Bottom,
-                    ),
-                ]
-                .spacing(2)
+                text(format!("{} / {}", i + 1, list.len()))
+                    .size(theme::TEXT_SM)
+                    .color(theme::t().muted),
             )
-            .padding(3)
-            .style(theme::floating)
+            .padding([0, 8]),
+        );
+    }
+    tools = tools
+        .push(tip(
+            button(icon(Icon::Download, 16.0, theme::t().foreground))
+                .padding(8)
+                .style(theme::floating_button(false))
+                .on_press(Message::OpenUrl(url.to_string())),
+            "Open in browser",
+            Position::Bottom,
         ))
-        .width(Length::Fill)
-        .align_x(Alignment::End)
-        .padding(12),
-    ]
-    .into()
+        .push(tip(
+            button(icon(Icon::X, 16.0, theme::t().foreground))
+                .padding(8)
+                .style(theme::floating_button(false))
+                .on_press(Message::ClosePhoto),
+            "Close (Esc)",
+            Position::Bottom,
+        ));
+    layers
+        .push(
+            container(opaque(container(tools).padding(3).style(theme::floating)))
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(12),
+        )
+        .into()
+}
+
+/// A video in the viewer: its first frame, as large as the window allows, and a click plays
+/// it in the system's player.
+fn video_still<'a>(
+    app: &'a App,
+    url: &'a str,
+    name: String,
+    ext: &'static str,
+) -> Element<'a, Message> {
+    let play = container(icon(Icon::Play, 28.0, iced::Color::WHITE))
+        .padding(18)
+        .style(theme::pill(
+            iced::Color::from_rgba(0.0, 0.0, 0.0, 0.55),
+            iced::Color::WHITE,
+        ));
+    let still: Element<'a, Message> = match app.images.get(url, crate::video_preview::FRAME) {
+        Some(img) => {
+            let (w, h) = img.size();
+            container(stack![
+                image(img.handle.clone())
+                    .content_fit(iced::ContentFit::Contain)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                container(play).center(Length::Fill),
+            ])
+            .max_width(w as f32 * 2.0)
+            .max_height(h as f32 * 2.0)
+            .into()
+        }
+        None => container(play).center(Length::Fill).into(),
+    };
+    mouse_area(still)
+        .interaction(iced::mouse::Interaction::Pointer)
+        .on_press(Message::PlayVideo {
+            url: url.to_string(),
+            name,
+            ext,
+        })
+        .into()
 }
 
 /// GIFs play in the newest messages of the conversation and of the open thread, and only while
@@ -1578,8 +1736,10 @@ fn message<'a>(
     let content = mouse_area(content)
         .on_enter(Message::Hover(msg.id))
         .on_exit(Message::Unhover(msg.id));
+    // The row keeps one shape, hovered or not: a menu open on one of its attachments keeps
+    // where it was clicked when the pointer moves onto the menu and the row loses its hover.
     if !hovered || covered {
-        return content.into();
+        return stack![content, Space::new()].into();
     }
     // Idle, not None: the rows under its gaps (the one above, too) must not see the pointer.
     let toolbar = mouse_area(toolbar(
@@ -1721,4 +1881,23 @@ fn tool<'a>(
         hint,
         Position::Top,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_viewer_steps_through_a_conversations_media() {
+        let item = |url: &str, video: bool| Media {
+            url: url.into(),
+            video: video.then(|| ("clip.mp4".to_string(), "mp4")),
+        };
+        let list = [item("a", false), item("b", true), item("c", false)];
+        assert_eq!(step_media(&list, "b", 1), Some(item("c", false)));
+        assert_eq!(step_media(&list, "b", -1), Some(item("a", false)));
+        assert_eq!(step_media(&list, "a", -1), None);
+        assert_eq!(step_media(&list, "c", 1), None);
+        assert_eq!(step_media(&list, "gone", 1), None);
+    }
 }

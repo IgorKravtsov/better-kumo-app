@@ -419,6 +419,36 @@ impl App {
     }
 }
 
+impl App {
+    /// The viewer shows the previous or next picture or video of the conversation it was
+    /// opened from.
+    pub(super) fn step_photo(&mut self, by: i32) -> Task<Message> {
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let Some(current) = m.photo_open.clone() else {
+            return Task::none();
+        };
+        let pane = match m.photo_window {
+            None => &m.chat,
+            Some(id) => match m.popouts.iter().find(|p| p.id == id) {
+                Some(p) => &p.pane,
+                None => return Task::none(),
+            },
+        };
+        let list = crate::ui::chat::media(self, pane, &current);
+        let Some(next) = crate::ui::chat::step_media(&list, &current, by) else {
+            return Task::none();
+        };
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        self.images.drop_shape(crate::ui::chat::PHOTO_FULL);
+        m.photo_open = Some(next.url);
+        self.want_chat_images()
+    }
+}
+
 pub(super) fn close_photo(m: &mut super::Main, images: &mut crate::images::Images) {
     m.photo_window = None;
     if m.photo_open.take().is_some() {

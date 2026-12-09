@@ -661,6 +661,7 @@ impl App {
             | Message::Attachment(..)
             | Message::AttachmentDone(..)
             | Message::RevealFile(..)) => self.update_attachments(msg),
+            Message::PhotoStep(by) => self.step_photo(by),
             Message::PopOut(url) => self.pop_out(url),
             // Only a conversation's window has it (`on_window_msg`).
             Message::DockPopout => Task::none(),

@@ -319,6 +319,9 @@ pub struct Main {
     // Chat
     pub self_id: String,
     pub connection: ConnectionState,
+    /// The newest message a card was shown for (or that came in live), by conversation: once
+    /// back online, a conversation with unread messages gets a card unless its newest is here.
+    pub carded: std::collections::HashMap<String, i64>,
     pub channels: Vec<ChannelRow>,
     pub chat_query: String,
     /// The open conversation docked beside the map. A conversation popped out into a window of
@@ -429,6 +432,7 @@ impl Main {
             camera_goal: None,
             self_id: String::new(),
             connection: ConnectionState::Offline,
+            carded: Default::default(),
             channels: Vec::new(),
             chat_query: String::new(),
             chat: ChatPane::default(),
