@@ -1316,10 +1316,10 @@ pub fn demo() -> RelayPane {
     let agent = |agent: &'static str, added: bool| AgentSetup {
         agent,
         added,
-        runs: added.then(|| "/Applications/Kumo.app/Contents/MacOS/kumo-mcp".into()),
+        runs: added.then(|| "/Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp".into()),
         how: added.then_some("command"),
         add: format!(
-            "{} mcp add kumo -- /Applications/Kumo.app/Contents/MacOS/kumo-mcp",
+            "{} mcp add kumo -- /Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp",
             agent.to_lowercase()
         ),
         again: None,
@@ -1327,7 +1327,7 @@ pub fn demo() -> RelayPane {
     };
     let mcp = McpSetup {
         platform: "macos",
-        binary: "/Applications/Kumo.app/Contents/MacOS/kumo-mcp".into(),
+        binary: "/Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp".into(),
         watch: String::new(),
         agents: vec![agent("Claude Code", true), agent("Codex", false)],
         remote: RemoteSetup {

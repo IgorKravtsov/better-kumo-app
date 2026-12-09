@@ -685,7 +685,7 @@ to be running).
 | Windows installer | `%LOCALAPPDATA%\Programs\Better Kumo\kumo-mcp.exe` |
 | Windows zip | `kumo-mcp.exe` next to `Better Kumo.exe` |
 | APT, Linux tarball | `/usr/bin/kumo-mcp`, or next to `better-kumo` |
-| Kumo, macOS (zip or Homebrew) | `/Applications/Kumo.app/Contents/MacOS/kumo-mcp` |
+| Kumo, macOS (zip or Homebrew) | `/Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp` |
 | Kumo, Windows installer | `%LOCALAPPDATA%\Programs\Kumo\kumo-mcp.exe` |
 | Kumo, Windows zip | `kumo-mcp.exe` next to `Kumo.exe` |
 | Kumo, APT | `/usr/lib/kumo/kumo-mcp` (`/usr/bin/kumo-mcp` belongs to `better-kumo`, so both can be installed) |
@@ -972,8 +972,10 @@ screen. Every release has it next to Better Kumo, under the same version.
 
 - **macOS** (13+): `brew install --cask better-kumo-desktop` (after `brew tap igorkravtsov/tap` and `brew trust igorkravtsov/tap`
   as in §6.1), or download `Better-Kumo-Desktop-macOS-arm64-<version>.zip` (Apple Silicon) or `Better-Kumo-Desktop-macOS-x64-<version>.zip` (Intel)
-  and move `Kumo.app` (Finder shows it as Better Kumo Desktop) to `/Applications`. Not notarized: the first time, right-click it → **Open**, or System Settings
-  → Privacy & Security → **Open Anyway**.
+  and move `Kumo.app` to `/Applications`; on its first start it renames itself to `Better Kumo Desktop.app` (an older
+  `Kumo.app` does so after its update too). Not notarized: the first time, right-click it → **Open**, or System Settings
+  → Privacy & Security → **Open Anyway**. An AI agent set up with the old
+  `/Applications/Kumo.app/…/kumo-mcp` needs setting up again: Kumo's Settings shows it as missing, with the command.
 - **Windows** (10/11, x64): run `Better-Kumo-Desktop-Windows-x64-<version>-Setup.exe` (no administrator rights needed; a newer one
   updates it), or unzip `Better-Kumo-Desktop-Windows-x64-<version>.zip` and run `Kumo.exe`.
 - **Linux** (x64): with the APT repository from §6.1, `sudo apt install better-kumo-desktop`; or `sudo apt install ./better-kumo-desktop_<version>_amd64.deb`

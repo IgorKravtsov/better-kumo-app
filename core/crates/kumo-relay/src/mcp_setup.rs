@@ -175,7 +175,7 @@ fn save_commands(url: &str, app: App) -> SaveCommands {
     let (mac, win, linux) = match app {
         App::BetterKumo => ("Better Kumo", "Better Kumo", "kumo-mcp"),
         // The kumo package keeps its kumo-mcp beside the program: /usr/bin/kumo-mcp is better-kumo's.
-        App::Kumo => ("Kumo", "Kumo", "/usr/lib/kumo/kumo-mcp"),
+        App::Kumo => ("Better Kumo Desktop", "Kumo", "/usr/lib/kumo/kumo-mcp"),
     };
     SaveCommands {
         macos: format!("'/Applications/{mac}.app/Contents/MacOS/kumo-mcp' save-remote --url {url}"),
@@ -532,7 +532,7 @@ mod tests {
         let save = save_commands("http://h:8788/mcp", App::Kumo);
         assert_eq!(
             save.macos,
-            "'/Applications/Kumo.app/Contents/MacOS/kumo-mcp' save-remote --url http://h:8788/mcp"
+            "'/Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp' save-remote --url http://h:8788/mcp"
         );
         assert_eq!(
             save.windows,

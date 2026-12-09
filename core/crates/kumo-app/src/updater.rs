@@ -5,8 +5,9 @@
 //! comment) and only then installed.
 //!
 //! - **macOS:** `Better-Kumo-Desktop-macOS-<arm64|x64>-<v>.zip` (the Mac's own processor, also under
-//!   Rosetta). The new Kumo.app replaces the old one in place, then Kumo restarts. A Homebrew
-//!   install is told to run `brew upgrade --cask better-kumo-desktop` instead.
+//!   Rosetta). The new bundle replaces the old one in place, then Kumo restarts. A Homebrew
+//!   install is told to run `brew upgrade --cask better-kumo-desktop` instead. The bundle is
+//!   `Better Kumo Desktop.app`; one still named `Kumo.app` renames itself ([`rename_bundle`]).
 //! - **Windows:** `Better-Kumo-Desktop-Windows-x64-<v>-Setup.exe`, run silently over the installed Kumo with
 //!   `/relaunch=1`, which starts Kumo again when it is done (`packaging/windows/kumo.iss`).
 //!   The portable zip gets the download page.
@@ -30,6 +31,12 @@ pub const RELEASES: &str = "https://github.com/IgorKravtsov/better-kumo-app/rele
 pub const FIRST_CHECK: Duration = Duration::from_secs(20);
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const STAGING: &str = ".kumo-update-";
+/// The bundle's name, so Finder, Launchpad and Spotlight show the app's name: they show the
+/// file's name whenever it differs from `CFBundleDisplayName`.
+const BUNDLE: &str = "Better Kumo Desktop.app";
+/// The name until 0.3.6. The release zip still carries it, because Kumos up to 0.3.6 take
+/// exactly `Kumo.app` out of the update; once none is left, the zip can carry [`BUNDLE`].
+const OLD_BUNDLE: &str = "Kumo.app";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Install {
@@ -81,10 +88,14 @@ impl Install {
             .ancestors()
             .find(|p| p.extension().is_some_and(|e| e == "app"))
         {
-            let cask = ["opt/homebrew/Caskroom/kumo", "usr/local/Caskroom/kumo"]
+            let cask = ["opt/homebrew/Caskroom", "usr/local/Caskroom"]
                 .iter()
-                .any(|cask| root.join(cask).is_dir());
-            let homebrew = cask && bundle == root.join("Applications/Kumo.app");
+                .flat_map(|dir| ["better-kumo-desktop", "kumo"].map(|c| root.join(dir).join(c)))
+                .any(|cask| cask.is_dir());
+            let homebrew = cask
+                && [BUNDLE, OLD_BUNDLE]
+                    .iter()
+                    .any(|name| bundle == root.join("Applications").join(name));
             return Self::MacApp {
                 bundle: bundle.to_path_buf(),
                 homebrew,
@@ -301,10 +312,11 @@ fn put_in_place(install: &Install, file: &Path) -> Result<(), String> {
                 .arg("-k")
                 .arg(file)
                 .arg(&unpacked))?;
-            let new = unpacked.join("Kumo.app");
-            if !new.join("Contents/MacOS/kumo").is_file() {
-                return Err("the update has no Kumo.app".into());
-            }
+            let new = [BUNDLE, OLD_BUNDLE]
+                .iter()
+                .map(|name| unpacked.join(name))
+                .find(|new| new.join("Contents/MacOS/kumo").is_file())
+                .ok_or(format!("the update has no {BUNDLE}"))?;
             swap_bundle(bundle, &new, &staging.join("old.app"))
         }
         Install::WindowsSetup => {
@@ -338,7 +350,7 @@ fn swap_bundle(bundle: &Path, new: &Path, old: &Path) -> Result<(), String> {
     }
     if let Err(e) = std::fs::rename(new, bundle) {
         let _ = std::fs::rename(old, bundle);
-        return Err(format!("cannot put the new Kumo.app in place: {e}"));
+        return Err(format!("cannot put the new {BUNDLE} in place: {e}"));
     }
     Ok(())
 }
@@ -357,7 +369,68 @@ fn run(command: &mut Command) -> Result<(), String> {
     Ok(())
 }
 
-/// After a macOS update: starts the new Kumo.app, which waits for this one to quit.
+/// macOS: a bundle still named `Kumo.app` (the release zip, an update by Kumo 0.3.6 or older)
+/// becomes `Better Kumo Desktop.app` and starts again from there, start at login with it. True
+/// when this one should quit. A Homebrew install keeps the name Homebrew gave it, and a bundle
+/// macOS runs from a read-only copy (a quarantined download) cannot be renamed.
+#[cfg(target_os = "macos")]
+pub fn rename_bundle(args: &[String]) -> bool {
+    let Install::MacApp {
+        bundle,
+        homebrew: false,
+    } = Install::current()
+    else {
+        return false;
+    };
+    let Some(renamed) = renamed(&bundle) else {
+        return false;
+    };
+    if let Err(e) = std::fs::rename(&bundle, &renamed) {
+        eprintln!("kumo: cannot rename {}: {e}", bundle.display());
+        return false;
+    }
+    crate::bundled::move_start_at_login(&renamed.join("Contents/MacOS/kumo"));
+    let started = Command::new("open")
+        .arg("-n")
+        .arg(&renamed)
+        .arg("--args")
+        .args(passed_on(args))
+        .status()
+        .is_ok_and(|s| s.success());
+    if !started {
+        // Run from where it was, as before.
+        let _ = std::fs::rename(&renamed, &bundle);
+        return false;
+    }
+    true
+}
+
+/// The new name next to the old one, unless that is taken (another copy put there by hand).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn renamed(bundle: &Path) -> Option<PathBuf> {
+    if bundle.file_name()? != OLD_BUNDLE {
+        return None;
+    }
+    let renamed = bundle.with_file_name(BUNDLE);
+    (!renamed.exists()).then_some(renamed)
+}
+
+/// The arguments for the renamed one: the previous Kumo after an update is already waited for.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn passed_on(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        if arg == "--after-update" {
+            rest.next();
+        } else {
+            out.push(arg.clone());
+        }
+    }
+    out
+}
+
+/// After a macOS update: starts the new bundle, which waits for this one to quit.
 pub fn relaunch() {
     if let Install::MacApp { bundle, .. } = Install::current() {
         let _ = Command::new("open")
@@ -528,10 +601,18 @@ mod tests {
                 homebrew: false
             }
         );
-        std::fs::create_dir_all(root.join("opt/homebrew/Caskroom/kumo")).unwrap();
+        std::fs::create_dir_all(root.join("opt/homebrew/Caskroom/better-kumo-desktop")).unwrap();
         assert_eq!(
             Install::detect(&app, &root).way(),
             Way::Command("brew update && brew upgrade --cask better-kumo-desktop")
+        );
+        let renamed = root.join("Applications/Better Kumo Desktop.app/Contents/MacOS/kumo");
+        assert_eq!(
+            Install::detect(&renamed, &root),
+            Install::MacApp {
+                bundle: root.join("Applications/Better Kumo Desktop.app"),
+                homebrew: true
+            }
         );
         assert_eq!(
             Install::detect(&root.join("usr/lib/kumo/kumo"), &root),
@@ -610,6 +691,24 @@ mod tests {
             Outlasted::Killed
         );
         assert!(!stuck.wait().unwrap().success());
+    }
+
+    #[test]
+    fn renames_only_a_kumo_app_with_its_new_name_free() {
+        let dir = std::env::temp_dir().join(format!("kumo-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let old = dir.join("Kumo.app");
+        assert_eq!(renamed(&old), Some(dir.join("Better Kumo Desktop.app")));
+        assert_eq!(renamed(&dir.join("Better Kumo Desktop.app")), None);
+        std::fs::create_dir_all(dir.join("Better Kumo Desktop.app")).unwrap();
+        assert_eq!(renamed(&old), None);
+        let _ = std::fs::remove_dir_all(dir);
+
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            passed_on(&args(&["kumo", "--after-update", "42", "--x"])),
+            args(&["--x"])
+        );
     }
 
     #[test]
