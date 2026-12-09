@@ -23,6 +23,7 @@ use crate::composer::{self, Candidate};
 use crate::icons::{Icon, icon};
 use crate::images::{Images, Loaded, Shape};
 use crate::theme;
+use crate::ui::keyed::keyed;
 use crate::ui::topbar;
 use crate::ui::widgets::{
     avatar, clock, day, hline, icon_button, muted, same_day, subtle, tip, title,
@@ -207,8 +208,10 @@ fn conversation<'a>(
     };
     // The hover toolbar floats above every layer, so it is left out under a popover.
     let covered = popover.is_some();
-    let mut list = column![].spacing(0);
+    // Keyed, so a text selection stays on its message when rows above it come or go.
+    let mut list = keyed();
     list = list.push(
+        Row::Older,
         container(
             button(
                 text(if pane.loading_older {
@@ -228,20 +231,23 @@ fn conversation<'a>(
     let mut prev: Option<&MessageRow> = None;
     for msg in &pane.messages {
         if prev.is_none_or(|p| !same_day(p.created_at, msg.created_at)) {
-            list = list.push(day_separator(msg.created_at));
+            list = list.push(Row::Day(msg.id), day_separator(msg.created_at));
         }
         let grouped = prev.is_some_and(|p| {
             p.sender_id == msg.sender_id
                 && msg.created_at - p.created_at < GROUP_MS
                 && same_day(p.created_at, msg.created_at)
         });
-        list = list.push(message(app, m, pane, msg, grouped, true, covered, false));
+        list = list.push(
+            Row::Message(msg.id),
+            message(app, m, pane, msg, grouped, true, covered, false),
+        );
         if let Some(t) = pane.thread.as_ref().filter(|t| t.is_inline(msg.id)) {
-            list = list.push(inline_thread(app, m, pane, t, covered));
+            list = list.push(Row::Thread(msg.id), inline_thread(app, m, pane, t, covered));
         }
         prev = Some(msg);
     }
-    list = list.push(Space::new().height(12));
+    list = list.push(Row::End, Space::new().height(12));
 
     let messages = scrollable(container(list).padding([0, 8]))
         .id(pane.ids.messages.clone())
@@ -832,13 +838,16 @@ fn inline_thread<'a>(
     t: &'a Thread,
     covered: bool,
 ) -> Element<'a, Message> {
-    let mut list = column![].spacing(0);
+    let mut list = keyed();
     let mut prev: Option<&MessageRow> = None;
     for msg in &t.messages {
         let grouped = prev.is_some_and(|p| {
             p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
         });
-        list = list.push(message(app, m, pane, msg, grouped, false, covered, false));
+        list = list.push(
+            Row::Message(msg.id),
+            message(app, m, pane, msg, grouped, false, covered, false),
+        );
         prev = Some(msg);
     }
     // A conversation's own window has no side panel.
@@ -1002,11 +1011,15 @@ pub fn thread_panel<'a>(
         .filter(|p| in_thread_panel(pane, p.message_id));
     let covered = picker.is_some();
     let parent = pane.messages.iter().find(|r| r.id == t.parent_id);
-    let mut list = column![].spacing(0).padding([8, 4]);
+    let mut list = keyed().padding([8, 4]);
     if let Some(p) = parent {
-        list = list.push(message(app, m, pane, p, false, false, covered, true));
+        list = list.push(
+            Row::Message(p.id),
+            message(app, m, pane, p, false, false, covered, true),
+        );
         let n = t.messages.len();
         list = list.push(
+            Row::Replies,
             row![
                 subtle(if n == 1 {
                     "1 reply".to_string()
@@ -1025,7 +1038,10 @@ pub fn thread_panel<'a>(
         let grouped = prev.is_some_and(|p| {
             p.sender_id == msg.sender_id && msg.created_at - p.created_at < GROUP_MS
         });
-        list = list.push(message(app, m, pane, msg, grouped, false, covered, false));
+        list = list.push(
+            Row::Message(msg.id),
+            message(app, m, pane, msg, grouped, false, covered, false),
+        );
         prev = Some(msg);
     }
     let replies = scrollable(list)
@@ -1763,6 +1779,17 @@ fn message<'a>(
             })
     ]
     .into()
+}
+
+/// What a row of a message list shows, as its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Row {
+    Replies,
+    Older,
+    Day(i64),
+    Message(i64),
+    Thread(i64),
+    End,
 }
 
 /// How far the hover toolbar rises above its row.

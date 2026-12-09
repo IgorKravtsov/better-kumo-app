@@ -49,3 +49,18 @@ the app hands over each paste's text (`clipboard::web::set_pasted`, read once) b
 iced see the paste keystroke, and sets the function that writes copied text
 (`clipboard::web::set_writer`, `navigator.clipboard.writeText`). Drop it when iced gets a
 browser clipboard of its own.
+
+## iced_selection 0.5.0
+
+A copy of `iced_selection` 0.5.0 from crates.io (patched in the same way) with two changes, marked
+`Kumo:` in `src/text.rs` and `src/text/rich.rs`:
+
+- ⌘C and ⌘A (Ctrl on Windows and Linux) are matched with `Key::to_latin`, as iced's own text
+  widgets do: the typed letter on a Latin layout, the key's place on others. The crate matched only
+  the typed letter, so on a Cyrillic layout, where that key types "с", selected chat text was not
+  copied.
+- They read the modifiers from the keystroke itself, not from the widget's memory of them, which
+  misses a ⌘ pressed before the widget existed or while it was out of view.
+
+Bumping `iced_selection` past 0.5 makes cargo skip the patch with only a warning: carry the changes
+over. Drop the copy when upstream does the same.
