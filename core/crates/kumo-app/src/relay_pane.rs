@@ -254,7 +254,7 @@ pub enum Msg {
     RemoteListen(String),
     ApplyRemoteListen,
     RemoteApplied(Result<(), String>),
-    KeptMcp(Result<(), String>),
+    KeptMcp,
     StartPairing,
     Paired,
     Copy(String),
@@ -564,8 +564,8 @@ fn note(r: Result<String, String>) -> Note {
 pub const DEFAULT_REMOTE_LISTEN: &str = "0.0.0.0:8788";
 
 fn apply_local_mcp() -> Task<Message> {
-    Task::perform(blocking(crate::local_mcp::apply_latest), |r| {
-        Msg::KeptMcp(r.and_then(|r| r)).into()
+    Task::perform(blocking(crate::local_mcp::apply_latest), |_| {
+        Msg::KeptMcp.into()
     })
 }
 
@@ -902,10 +902,8 @@ impl App {
                 p.mcp_stale = p.mcp_loading;
                 return Task::batch([status, self.relay_mcp()]);
             }
-            Msg::KeptMcp(result) => {
-                if let Err(e) = result {
-                    p.agents_note = Some((e, true));
-                }
+            // Its error shows through the refreshed status, which a later success clears.
+            Msg::KeptMcp => {
                 return Task::perform(blocking(crate::local_mcp::status), |s| {
                     Msg::LocalMcpLoaded(s.unwrap_or_default()).into()
                 });
