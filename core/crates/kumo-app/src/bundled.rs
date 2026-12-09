@@ -255,15 +255,34 @@ pub fn start_at_login() -> bool {
     autostart().is_some_and(|a| a.is_enabled().unwrap_or(false))
 }
 
-/// After the app moved (macOS: `Kumo.app` renamed): start at login, if on, starts `exe` now.
+/// macOS: start at login names the executable's path, which a renamed bundle (or a Homebrew
+/// upgrade to the new name) leaves behind; point it at `exe` once nothing is at that path.
 #[cfg(target_os = "macos")]
-pub fn move_start_at_login(exe: &std::path::Path) {
-    if !start_at_login() {
+pub fn repair_start_at_login(exe: &std::path::Path) {
+    let Some(agent) = std::env::var_os("HOME")
+        .map(|home| std::path::Path::new(&home).join("Library/LaunchAgents/kumo.plist"))
+    else {
+        return;
+    };
+    let Ok(plist) = std::fs::read_to_string(&agent) else {
+        return;
+    };
+    if !points_nowhere(&plist) {
         return;
     }
     if let Some(Err(e)) = autostart_for(exe).map(|a| a.enable()) {
-        eprintln!("kumo: start at login still starts the old path: {e}");
+        eprintln!("kumo: start at login still starts a missing app: {e}");
     }
+}
+
+/// Whether the LaunchAgent's program (its first absolute path) is gone.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn points_nowhere(plist: &str) -> bool {
+    plist
+        .split("<string>")
+        .filter_map(|s| s.split_once("</string>").map(|(v, _)| v))
+        .find(|v| v.starts_with('/'))
+        .is_some_and(|program| !std::path::Path::new(program).exists())
 }
 
 pub fn set_start_at_login(on: bool) -> Result<(), String> {
@@ -274,6 +293,17 @@ pub fn set_start_at_login(on: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_agent_for_a_moved_app_points_nowhere() {
+        let plist =
+            |p: &str| format!("<key>ProgramArguments</key><array><string>{p}</string></array>");
+        assert!(points_nowhere(&plist(
+            "/nowhere/Kumo.app/Contents/MacOS/kumo"
+        )));
+        assert!(!points_nowhere(&plist("/bin/sh")));
+        assert!(!points_nowhere("<string>kumo</string>"));
+    }
 
     #[test]
     fn the_relay_is_stopped_for_another_account_or_space() {
