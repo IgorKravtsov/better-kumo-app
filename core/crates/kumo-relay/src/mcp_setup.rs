@@ -120,8 +120,6 @@ pub fn current() -> McpSetup {
     }
 }
 
-/// [`current`] for a kumo-mcp that Better Kumo Desktop runs on `bind`: other computers reach it
-/// there, not on the default port and address.
 pub fn current_serving_on(bind: std::net::SocketAddr) -> McpSetup {
     let mut setup = current();
     let address = match bind.ip() {

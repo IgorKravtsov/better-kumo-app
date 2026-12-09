@@ -163,10 +163,25 @@ pub fn want_remote(listen: Option<String>) {
 }
 
 fn reconcile() -> Result<(), String> {
-    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    let result = apply(latest(), false);
+    let result = apply_now();
     state().error = result.as_ref().err().cloned();
     result
+}
+
+fn apply_now() -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    apply(latest(), false)
+}
+
+/// Like [`apply_latest`], but its error belongs beside the remote switch, not with the server's
+/// state.
+pub fn apply_remote() -> Result<(), String> {
+    if !enabled() {
+        return Err(
+            "This copy of Better Kumo Desktop does not run kumo-mcp (KUMO_LOCAL_MCP).".into(),
+        );
+    }
+    apply_now()
 }
 
 fn latest() -> Choice {

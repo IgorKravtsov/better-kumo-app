@@ -204,6 +204,8 @@ pub struct RelayPane {
     pub adding_rule: bool,
     loading: bool,
     mcp_loading: bool,
+    /// The address changed while a setup read ran: its result shows the old one.
+    mcp_stale: bool,
     polls: u32,
     /// Only the newest read of the log for a report counts.
     log_reads: u64,
@@ -569,10 +571,14 @@ fn apply_local_mcp() -> Task<Message> {
 
 fn set_remote_listen(p: &mut RelayPane, listen: Option<String>) -> Task<Message> {
     if let Some(l) = &listen
-        && l.parse::<std::net::SocketAddr>().is_err()
+        && !l
+            .parse::<std::net::SocketAddrV4>()
+            .is_ok_and(|a| a.port() != 0)
     {
         p.remote_note = Some((
-            format!("\u{201c}{l}\u{201d} is not an address and port, e.g. {DEFAULT_REMOTE_LISTEN}"),
+            format!(
+                "\u{201c}{l}\u{201d} is not an IPv4 address and port, e.g. {DEFAULT_REMOTE_LISTEN}"
+            ),
             true,
         ));
         return Task::none();
@@ -582,7 +588,7 @@ fn set_remote_listen(p: &mut RelayPane, listen: Option<String>) -> Task<Message>
     }
     p.remote_note = None;
     crate::local_mcp::want_remote(listen);
-    Task::perform(blocking(crate::local_mcp::apply_latest), |r| {
+    Task::perform(blocking(crate::local_mcp::apply_remote), |r| {
         Msg::RemoteApplied(r.and_then(|r| r)).into()
     })
 }
@@ -821,6 +827,8 @@ impl App {
                         mcp: p.mcp.take(),
                         local_mcp: p.local_mcp.take(),
                         mcp_loading: p.mcp_loading,
+                        mcp_stale: p.mcp_stale,
+                        remote_listen: std::mem::take(&mut p.remote_listen),
                         polls: p.polls,
                         run: Some(run),
                         edits: p.edits,
@@ -848,6 +856,9 @@ impl App {
             }
             Msg::McpLoaded(setup) => {
                 p.mcp_loading = false;
+                if std::mem::take(&mut p.mcp_stale) {
+                    return self.relay_mcp();
+                }
                 p.mcp = Some(setup);
             }
             Msg::LocalMcpLoaded(status) => {
@@ -888,6 +899,7 @@ impl App {
                 let status = Task::perform(blocking(crate::local_mcp::status), |s| {
                     Msg::LocalMcpLoaded(s.unwrap_or_default()).into()
                 });
+                p.mcp_stale = p.mcp_loading;
                 return Task::batch([status, self.relay_mcp()]);
             }
             Msg::KeptMcp(result) => {
