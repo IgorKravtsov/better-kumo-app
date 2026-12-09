@@ -16,6 +16,14 @@ impl App {
         if let Some(id) = self.active_popout
             && self.focused
         {
+            if let keyboard::Event::KeyPressed { key, modifiers, .. } = &event
+                && !modifiers.command()
+                && !modifiers.alt()
+                && matches!(&self.screen, Screen::Main(m) if m.photo_window == Some(id))
+                && let Some(by) = photo_step(key)
+            {
+                return self.update(Message::PhotoStep(by));
+            }
             if let keyboard::Event::KeyPressed {
                 key: Key::Named(Named::Escape),
                 ..
@@ -93,9 +101,13 @@ impl App {
                 if modifiers.command() || modifiers.alt() {
                     return Task::none();
                 }
-                // Nothing under the picture reacts: a walk would happen unseen.
+                // Nothing under the picture reacts: a walk would happen unseen. The arrows go
+                // from one picture or video of the conversation to the next.
                 if m.photo_open.is_some() && m.photo_window.is_none() {
-                    return Task::none();
+                    return match photo_step(&key) {
+                        Some(by) => self.update(Message::PhotoStep(by)),
+                        None => Task::none(),
+                    };
                 }
                 if let Some(id) = m.chat.delete_confirm {
                     if key == Key::Named(Named::Enter) && !modifiers.shift() {
@@ -495,6 +507,15 @@ pub fn shortcut(key: &Key) -> Option<Message> {
         "-" => Message::ZoomBy(1.0 / 1.25),
         _ => return None,
     })
+}
+
+/// The viewer's arrows: −1 to the previous picture or video, +1 to the next.
+fn photo_step(key: &Key) -> Option<i32> {
+    match key.as_ref() {
+        Key::Named(Named::ArrowLeft | Named::ArrowUp) => Some(-1),
+        Key::Named(Named::ArrowRight | Named::ArrowDown) => Some(1),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

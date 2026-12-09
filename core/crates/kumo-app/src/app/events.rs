@@ -608,10 +608,21 @@ impl App {
             }
             ChatEvent::Connection(state) => {
                 if let Screen::Main(m) = &mut self.screen {
-                    m.connection = state;
+                    let was = std::mem::replace(&mut m.connection, state);
+                    // Synced: what came while Kumo was away waits at the top right.
+                    if state == kumo_core::chat::ConnectionState::Online
+                        && was != kumo_core::chat::ConnectionState::Online
+                    {
+                        return self.unread_cards();
+                    }
                 }
             }
             ChatEvent::Incoming(msg) => {
+                if let Screen::Main(m) = &mut self.screen
+                    && msg.parent_id.is_none()
+                {
+                    m.carded.insert(msg.channel_url.clone(), msg.message_id);
+                }
                 let in_window = self
                     .active_popout
                     .is_some_and(|id| self.popouts_of(&msg.channel_url).contains(&id));

@@ -1263,6 +1263,36 @@ async fn run_instance<P>(
                                 for (_id, window) in window_manager.iter_mut() {
                                     window.raw.request_redraw();
                                 }
+                            } else {
+                                // Kumo: the rebuilt widgets start without what they learn
+                                // at a redraw (a button's hover status, a canvas's cursor):
+                                // until the next frame they would see no change under the
+                                // pointer and ask for none, and the hover froze. A redraw
+                                // event, without drawing, gives it back to them.
+                                let redraw_event = core::Event::Window(
+                                    window::Event::RedrawRequested(Instant::now()),
+                                );
+                                for (id, window) in window_manager.iter_mut() {
+                                    let Some(interface) =
+                                        user_interfaces.get_mut(&id)
+                                    else {
+                                        continue;
+                                    };
+                                    let (state, _) = interface.update(
+                                        slice::from_ref(&redraw_event),
+                                        window.state.cursor(),
+                                        &mut window.renderer,
+                                        &mut clipboard,
+                                        &mut messages,
+                                    );
+                                    if let user_interface::State::Updated {
+                                        redraw_request,
+                                        ..
+                                    } = state
+                                    {
+                                        window.request_redraw(redraw_request);
+                                    }
+                                }
                             }
                         }
 

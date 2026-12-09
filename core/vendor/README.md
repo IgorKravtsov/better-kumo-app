@@ -31,6 +31,9 @@ A copy of `iced_winit` 0.14.1 from crates.io (patched in the same way) with one 
 `Kumo:` in `src/lib.rs`: an update can say it changed nothing on screen (`iced_winit::quiet::mark`,
 Kumo's `crate::quiet`), and when every message in a batch did, no window is redrawn. iced
 otherwise redraws every window after any message, and Kumo's heartbeat comes every second.
+A quiet batch still rebuilds the widgets, which then lack what they learn at a redraw (a
+button's hover status): it runs a redraw event through them, without drawing, or the hover
+stops following the pointer.
 
 Why it matters: while an app draws, the M4's GPU driver keeps 45 resource pools of 2 MB each
 (`IOGPUMetalResourcePool`, "Owned physical footprint (unmapped) (graphics)" in `footprint`) and
