@@ -394,7 +394,6 @@ async fn main() -> anyhow::Result<()> {
 struct HttpOptions {
     connect: ConnectOptions,
     server: ServerOptions,
-    /// Set with `--local`.
     watch_command: Option<String>,
     listen: String,
     token_path: PathBuf,

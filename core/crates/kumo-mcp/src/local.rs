@@ -91,14 +91,16 @@ impl Proxy {
     }
 
     async fn connect(&self) -> anyhow::Result<(Generation, rmcp::Peer<RoleClient>)> {
-        let mut slot = self.upstream.lock().await;
+        // Set before queueing for the lock and covering the handshake: behind a listener that
+        // accepts and never answers, every waiting call fails within one window, not one each.
+        let deadline = tokio::time::Instant::now() + STARTING;
+        let mut slot = tokio::time::timeout_at(deadline, self.upstream.lock())
+            .await
+            .map_err(|_| anyhow::anyhow!("its server did not answer"))?;
         if let Some(up) = slot.1.as_ref().filter(|up| !up.is_closed()) {
             return Ok((slot.0, up.peer().clone()));
         }
         slot.1 = None;
-        // Bounds the handshake too: a listener that accepts and never answers must not hang every
-        // call queued behind this lock.
-        let deadline = tokio::time::Instant::now() + STARTING;
         loop {
             let attempt = tokio::time::timeout_at(deadline, self.handshake())
                 .await

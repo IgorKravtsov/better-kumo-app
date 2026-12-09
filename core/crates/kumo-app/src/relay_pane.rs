@@ -816,10 +816,10 @@ impl App {
                     s.keep_running = on;
                 }
                 p.agents_note = None;
-                return Task::perform(
-                    blocking(move || crate::local_mcp::set_keep_running(on)),
-                    |r| Msg::KeptMcp(r.and_then(|r| r)).into(),
-                );
+                crate::local_mcp::want_keep_running(on);
+                return Task::perform(blocking(crate::local_mcp::set_keep_running), |r| {
+                    Msg::KeptMcp(r.and_then(|r| r)).into()
+                });
             }
             Msg::KeptMcp(result) => {
                 if let Err(e) = result {

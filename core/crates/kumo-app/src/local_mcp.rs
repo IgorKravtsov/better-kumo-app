@@ -92,14 +92,15 @@ pub fn start() {
         .ok();
 }
 
-/// Blocks for up to several seconds: not on the UI thread.
-pub fn set_keep_running(on: bool) -> Result<(), String> {
+/// Applies the latest [`want_keep_running`]. Blocks for up to several seconds: not on the UI
+/// thread.
+pub fn set_keep_running() -> Result<(), String> {
     if !enabled() {
         return Err(
             "This copy of Better Kumo Desktop does not run kumo-mcp (KUMO_LOCAL_MCP).".into(),
         );
     }
-    reconcile(Some(on))
+    reconcile(None)
 }
 
 pub fn status() -> Status {
@@ -118,6 +119,7 @@ pub fn app_moved(exe: &Path) {
     if !enabled() {
         return;
     }
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let path = LocalMcp::default_path();
     let Some(mut marker) = LocalMcp::load(&path).filter(|m| !m.app.exists()) else {
         return;
@@ -126,16 +128,31 @@ pub fn app_moved(exe: &Path) {
     if let Err(e) = marker.save(&path) {
         eprintln!("kumo: cannot save kumo-mcp's settings: {e}");
     }
-    if marker.keep_running
-        && let Some(Err(e)) = service(exe).map(|s| s.enable())
-    {
+    if !marker.keep_running {
+        return;
+    }
+    if let Some(Err(e)) = service(exe).map(|s| s.enable()) {
         eprintln!("kumo: kumo-mcp still starts at login from the old path: {e}");
     }
+    // The running server tells agents to run `kumo-mcp watch` from its own, now missing, path.
+    if let Some(program) = program_beside(exe)
+        && let Some(s) = running().filter(|s| !s.with_app && s.exe != program)
+    {
+        stop(&s);
+        if let Err(e) = spawn_alone(&program, false) {
+            eprintln!("kumo: {e}");
+        }
+    }
+}
+
+/// On the UI thread, so clicks count in the order they were made.
+pub fn want_keep_running(on: bool) {
+    *DESIRED.lock().unwrap_or_else(|e| e.into_inner()) = Some(on);
 }
 
 fn reconcile(request: Option<bool>) -> Result<(), String> {
     if let Some(on) = request {
-        *DESIRED.lock().unwrap_or_else(|e| e.into_inner()) = Some(on);
+        want_keep_running(on);
     }
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let keep = DESIRED
@@ -185,7 +202,14 @@ fn keep_running(app: &Path, program: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot have kumo-mcp start at login: {e}"))?;
     stop_child();
     match running() {
-        Some(s) if !s.with_app && s.version == VERSION && s.exe == program => Ok(()),
+        Some(s)
+            if !s.with_app
+                && s.version == VERSION
+                && s.exe == program
+                && s.listen == LOCAL_MCP_LISTEN =>
+        {
+            Ok(())
+        }
         other => {
             if let Some(s) = other {
                 stop(&s);
@@ -251,7 +275,6 @@ fn service(app: &Path) -> Option<AutoLaunch> {
     builder.build().ok()
 }
 
-/// `kumo.exe --start-kumo-mcp`, from the Run entry at login.
 #[cfg(windows)]
 pub fn launch_at_login() {
     if let Some(program) = program()
@@ -372,17 +395,27 @@ fn spawn_alone(program: &Path, wait: bool) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("cannot start kumo-mcp: {e}"))?;
     let deadline = Instant::now() + READY_WAIT;
-    while wait && Instant::now() < deadline {
+    let pid = child.id();
+    let ready = || {
+        LocalMcpServer::load(&LocalMcpServer::default_path())
+            .is_some_and(|s| s.pid == pid && s.listen == LOCAL_MCP_LISTEN)
+    };
+    while wait && !ready() {
         if let Ok(Some(code)) = child.try_wait() {
             return Err(format!(
                 "kumo-mcp ended at once ({code}); see {}",
                 log.display()
             ));
         }
-        if LocalMcpServer::load(&LocalMcpServer::default_path())
-            .is_some_and(|s| s.pid == child.id())
-        {
-            break;
+        if Instant::now() >= deadline {
+            // It must not bind later and compete with the server that replaces it.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "kumo-mcp did not start within {} s; see {}",
+                READY_WAIT.as_secs(),
+                log.display()
+            ));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
