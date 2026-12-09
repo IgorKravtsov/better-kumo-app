@@ -685,7 +685,7 @@ to be running).
 | Windows installer | `%LOCALAPPDATA%\Programs\Better Kumo\kumo-mcp.exe` |
 | Windows zip | `kumo-mcp.exe` next to `Better Kumo.exe` |
 | APT, Linux tarball | `/usr/bin/kumo-mcp`, or next to `better-kumo` |
-| Kumo, macOS (zip or Homebrew) | `/Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp` |
+| Kumo, macOS (zip or Homebrew) | `/Applications/Better Kumo Desktop.app/Contents/MacOS/kumo-mcp` (`Kumo.app` until Kumo first quits) |
 | Kumo, Windows installer | `%LOCALAPPDATA%\Programs\Kumo\kumo-mcp.exe` |
 | Kumo, Windows zip | `kumo-mcp.exe` next to `Kumo.exe` |
 | Kumo, APT | `/usr/lib/kumo/kumo-mcp` (`/usr/bin/kumo-mcp` belongs to `better-kumo`, so both can be installed) |
@@ -972,7 +972,7 @@ screen. Every release has it next to Better Kumo, under the same version.
 
 - **macOS** (13+): `brew install --cask better-kumo-desktop` (after `brew tap igorkravtsov/tap` and `brew trust igorkravtsov/tap`
   as in §6.1), or download `Better-Kumo-Desktop-macOS-arm64-<version>.zip` (Apple Silicon) or `Better-Kumo-Desktop-macOS-x64-<version>.zip` (Intel)
-  and move `Kumo.app` to `/Applications`; on its first start it renames itself to `Better Kumo Desktop.app` (an older
+  and move `Kumo.app` to `/Applications`; when it quits it renames itself to `Better Kumo Desktop.app` (an older
   `Kumo.app` does so after its update too). Not notarized: the first time, right-click it → **Open**, or System Settings
   → Privacy & Security → **Open Anyway**. An AI agent set up with the old
   `/Applications/Kumo.app/…/kumo-mcp` needs setting up again: Kumo's Settings shows it as missing, with the command.

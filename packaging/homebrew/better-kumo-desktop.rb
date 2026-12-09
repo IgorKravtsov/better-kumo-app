@@ -17,7 +17,7 @@ cask "better-kumo-desktop" do
 
   depends_on macos: :ventura
 
-  # The zip carries Kumo.app (older Kumos update by that name); Finder and Launchpad show the file's name.
+  # Finder shows the file's name; the zip keeps Kumo.app for Kumos up to 0.3.6 to update from.
   app "Kumo.app", target: "Better Kumo Desktop.app"
   # The app's Contents/MacOS/kumo-mcp is not linked onto the PATH: the better-kumo cask already links
   # one, and Homebrew refuses a second; Kumo's Settings sets agents up with the full path.
