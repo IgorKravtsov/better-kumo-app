@@ -128,6 +128,8 @@ struct Inner {
     /// Conversations open besides `open_channel` (a desktop app's other windows), once per
     /// window.
     also_open: Mutex<Vec<String>>,
+    /// The open conversations the user can see now (see [`ChatEngine::set_seen`]); `None`: all.
+    seen: Mutex<Option<Vec<String>>>,
     typing: Mutex<HashMap<String, TypingUsers>>,
     last_read_sent: Mutex<HashMap<String, u64>>,
     directory: Mutex<Option<HashMap<String, DirectoryUser>>>,
@@ -155,6 +157,7 @@ impl ChatEngine {
                 session: Mutex::new(Session::default()),
                 open_channel: Mutex::new(None),
                 also_open: Mutex::new(Vec::new()),
+                seen: Mutex::new(None),
                 typing: Mutex::new(HashMap::new()),
                 last_read_sent: Mutex::new(HashMap::new()),
                 directory: Mutex::new(None),
@@ -298,7 +301,9 @@ impl ChatEngine {
             if let Err(e) = inner.catch_up(&url).await {
                 inner.emit(ChatEvent::Error(e.to_string()));
             }
-            inner.mark_read_if_needed(&url).await;
+            if inner.is_seen(&url) {
+                inner.mark_read_if_needed(&url).await;
+            }
         });
     }
 
@@ -322,8 +327,37 @@ impl ChatEngine {
             if let Err(e) = inner.catch_up(&url).await {
                 inner.emit(ChatEvent::Error(e.to_string()));
             }
-            inner.mark_read_if_needed(&url).await;
+            if inner.is_seen(&url) {
+                inner.mark_read_if_needed(&url).await;
+            }
         });
+    }
+
+    /// The conversations the user is looking at now: a message that arrives in an open one that is
+    /// not among them (its window behind another app, the chat panel hidden) stays unread, and
+    /// tells [`ChatEvent::Incoming`] it is not open. Those that become seen are marked read.
+    /// Until the first call every open conversation counts as seen.
+    pub fn set_seen(&self, channel_urls: Vec<String>) {
+        let newly: Vec<String> = {
+            let Ok(mut seen) = self.inner.seen.lock() else {
+                return;
+            };
+            let before = seen.replace(channel_urls.clone());
+            if before.as_ref() == Some(&channel_urls) {
+                return;
+            }
+            channel_urls
+                .into_iter()
+                .filter(|u| before.as_ref().is_some_and(|b| !b.contains(u)))
+                .collect()
+        };
+        for url in newly {
+            if !self.inner.is_open(&url) {
+                continue;
+            }
+            let inner = self.inner.clone();
+            crate::platform::spawn(async move { inner.mark_read_if_needed(&url).await });
+        }
     }
 
     /// Its window closed (one window of it, when it is open in several).
@@ -774,6 +808,15 @@ impl Inner {
         self.open_channels().iter().any(|u| u == channel_url)
     }
 
+    /// Open, and in front of the user (see [`ChatEngine::set_seen`]).
+    fn is_seen(&self, channel_url: &str) -> bool {
+        self.is_open(channel_url)
+            && self.seen.lock().map_or(true, |s| {
+                s.as_ref()
+                    .is_none_or(|s| s.iter().any(|u| u == channel_url))
+            })
+    }
+
     /// The open conversation, then those open in other windows, each once.
     fn open_channels(&self) -> Vec<String> {
         let mut all: Vec<String> = self
@@ -1174,7 +1217,7 @@ impl Inner {
 
     async fn on_message(&self, msg: &SbMessage, self_id: &str) -> Result<()> {
         let mine = msg.sender_id() == Some(self_id);
-        let open = self.is_open(&msg.channel_url);
+        let open = self.is_seen(&msg.channel_url);
         let known = self.store.channel(&msg.channel_url)?.is_some();
         self.store
             .apply_live_message(msg, !mine && !open, mentions_user(&msg.message, self_id))?;
