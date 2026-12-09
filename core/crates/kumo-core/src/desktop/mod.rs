@@ -2,6 +2,7 @@ mod agents;
 mod api;
 mod client;
 mod framing;
+mod local_mcp;
 mod nearby;
 mod page;
 mod state;
@@ -24,6 +25,9 @@ pub use api::{
 };
 pub use client::{RelayClient, RelayPairing};
 pub use framing::Rect;
+pub use local_mcp::{
+    LOCAL_MCP_FILE, LOCAL_MCP_LISTEN, LOCAL_MCP_SERVER_FILE, LocalMcp, LocalMcpServer,
+};
 pub use nearby::{NearbyChat, NearbyChatRequest, NearbyMessage, NearbyRoom};
 pub use page::PageError;
 pub use state::{

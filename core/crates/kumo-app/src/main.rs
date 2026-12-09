@@ -38,6 +38,8 @@ mod idle;
 #[cfg(target_os = "macos")]
 mod imageio;
 mod images;
+#[cfg(not(target_arch = "wasm32"))]
+mod local_mcp;
 mod look;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -105,6 +107,8 @@ fn main() -> iced::Result {
     #[cfg(target_os = "macos")]
     macos::before_launch();
     updater::clean_up();
+    // Agents' kumo-mcp runs with Kumo (or on its own, as the user chose).
+    local_mcp::start();
     run()
 }
 

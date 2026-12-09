@@ -116,6 +116,20 @@ Native code renders, and owns the things that only the OS or a vendor SDK can do
   check is off (the token covers DNS rebinding) and any `Origin` header is refused. `ServerOptions.remote` drops
   `files` from `send_message` (schema and call) and leaves local paths out of `get_attachment` and `include_images`.
   Ctrl-C waits at most 5 s for open requests, then at most 5 s for the Kumospace disconnect.
+- Better Kumo Desktop runs it for this computer's agents (`kumo_core::desktop::LocalMcp`, `~/.config/kumowatch/mcp-local.json`,
+  saved by the app on every start: listen address, the app's program, `keep_running`). `serve-http --local` listens on
+  loopback only (default `127.0.0.1:8789`), with local files (`ServerOptions.remote` false) and a local `watch` command,
+  and writes `mcp-local-server.json` (`LocalMcpServer`: pid, version, `with_app`) while it listens; it ends on Ctrl-C or
+  SIGTERM and, with the hidden `--with-app`, when its stdin closes. Kumo (`kumo-app/src/local_mcp.rs`) starts it with a
+  pipe as stdin, so it ends with Kumo however Kumo ends, and starts it again if it ends on its own (backoff up to 60 s).
+  With `keep_running` Kumo instead registers it to start at login (auto-launch: LaunchAgent / Run key / XDG autostart)
+  and starts it on its own now, replacing a running one of another version or one started `--with-app`; turning it off
+  removes the registration and stops that server. A stdio `kumo-mcp` (and a local `watch`) on such a computer passes
+  everything on (`local.rs`): it lists its own tools (so `--read-only` holds), and forwards each `tools/call` over rmcp's
+  Streamable HTTP client with the token file; a call is not retried after a lost connection (a message may have gone
+  out). Unreachable (no server file, or 5 s after one appeared): the tool answers that Better Kumo Desktop is not running.
+  It stays standalone when the app's program is gone, with `--session/--space/--db/--agents-file/--watch-file/
+  --devtools-port/--self-only`, or `KUMO_MCP_STANDALONE=1`.
 - Sign-in: its own session file (default shared with kumo-cli); when missing, imported from Kumospace desktop over
   DevTools, else copied from the Relay's session. Space: `--space`, else `relay.toml`, else the user's default space.
 - A full `ChatEngine` with a persistent cache per space and account (`~/.local/share/kumowatch-mcp/<space>-<uid>.db`),

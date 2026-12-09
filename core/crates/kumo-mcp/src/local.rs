@@ -1,0 +1,197 @@
+//! On a computer where Better Kumo Desktop serves agents (`kumo_core::desktop::LocalMcp`), the
+//! kumo-mcp an agent starts over stdio does not connect to Kumospace itself: it lists its own
+//! tools and passes every call on to the app's `serve-http --local`, with the token it reads from
+//! the file (never from the agent's configuration). So the chat is open to agents exactly while
+//! that server runs: with the app, or always when the user keeps it running.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use kumo_core::desktop::{LocalMcp, LocalMcpServer};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
+    PaginatedRequestParams, ServerConfig, Tool,
+};
+use rmcp::service::{RequestContext, RunningService};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::{ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt};
+
+use crate::http;
+use crate::remote::Remote;
+
+/// The app may be starting its server: a server file names it before it answers.
+const STARTING: Duration = Duration::from_secs(5);
+const RETRY: Duration = Duration::from_millis(250);
+/// Images come back as base64, up to 8 MB per reply.
+const MAX_REPLY: usize = 64 * 1024 * 1024;
+
+/// The app serves agents, and this kumo-mcp was not told to use its own sign-in, space or files.
+pub fn in_use(standalone: bool) -> Option<LocalMcp> {
+    if standalone || std::env::var_os("KUMO_MCP_STANDALONE").is_some_and(|v| v != "0") {
+        return None;
+    }
+    LocalMcp::in_use(&LocalMcp::default_path())
+}
+
+pub fn not_running(local: &LocalMcp) -> String {
+    let keep = if local.keep_running {
+        "Its background server is not running either (it starts at login)."
+    } else {
+        "Better Kumo Desktop runs kumo-mcp only while it is open, unless Settings → AI agents (MCP) → \"Keep kumo-mcp running after you quit\" is on."
+    };
+    format!(
+        "Kumospace chat is not available: Better Kumo Desktop is not running. {keep} Ask the user to open Better Kumo Desktop, then call again."
+    )
+}
+
+fn token() -> anyhow::Result<String> {
+    http::load_token(&http::default_token_path())?
+        .context("kumo-mcp's token is missing; open Better Kumo Desktop, which creates it")
+}
+
+/// For `kumo-mcp watch` on this computer: the app's server streams the events.
+pub fn remote(local: &LocalMcp) -> anyhow::Result<Remote> {
+    if !server_listed() {
+        anyhow::bail!("{}", not_running(local));
+    }
+    Ok(Remote {
+        url: local.url(),
+        token: token()?,
+    })
+}
+
+fn server_listed() -> bool {
+    LocalMcpServer::load(&LocalMcpServer::default_path()).is_some()
+}
+
+type Upstream = RunningService<RoleClient, ()>;
+
+#[derive(Clone)]
+pub struct Proxy {
+    local: LocalMcp,
+    info: ServerConfig,
+    tools: Arc<Vec<Tool>>,
+    names: Arc<HashSet<String>>,
+    upstream: Arc<tokio::sync::Mutex<Option<Upstream>>>,
+}
+
+impl Proxy {
+    /// `tools` and `info` come from this kumo-mcp's own server, so `--read-only` holds here.
+    pub fn new(local: LocalMcp, info: ServerConfig, tools: Vec<Tool>) -> Self {
+        let names = tools.iter().map(|t| t.name.to_string()).collect();
+        Self {
+            local,
+            info,
+            tools: Arc::new(tools),
+            names: Arc::new(names),
+            upstream: Arc::default(),
+        }
+    }
+
+    async fn connect(&self) -> anyhow::Result<rmcp::Peer<RoleClient>> {
+        let mut slot = self.upstream.lock().await;
+        if let Some(up) = slot.as_ref().filter(|up| !up.is_closed()) {
+            return Ok(up.peer().clone());
+        }
+        *slot = None;
+        let deadline = tokio::time::Instant::now() + STARTING;
+        loop {
+            match self.handshake().await {
+                Ok(up) => {
+                    let peer = up.peer().clone();
+                    *slot = Some(up);
+                    return Ok(peer);
+                }
+                Err(e) if !server_listed() || tokio::time::Instant::now() >= deadline => {
+                    return Err(e);
+                }
+                Err(_) => tokio::time::sleep(RETRY).await,
+            }
+        }
+    }
+
+    async fn handshake(&self) -> anyhow::Result<Upstream> {
+        let config = StreamableHttpClientTransportConfig::with_uri(self.local.url())
+            .auth_header(token()?)
+            .max_json_response_size(MAX_REPLY);
+        let transport = StreamableHttpClientTransport::from_config(config);
+        Ok(().serve(transport).await?)
+    }
+
+    async fn forget(&self) {
+        if let Some(up) = self.upstream.lock().await.take() {
+            let _ = up.cancel().await;
+        }
+    }
+
+    async fn call(&self, request: CallToolRequestParams) -> Result<CallToolResult, ErrorData> {
+        let peer = match self.connect().await {
+            Ok(peer) => peer,
+            Err(e) => {
+                let text = if server_listed() {
+                    format!("{} ({e:#})", not_running(&self.local))
+                } else {
+                    not_running(&self.local)
+                };
+                return Ok(CallToolResult::error(vec![ContentBlock::text(text)]));
+            }
+        };
+        match peer.call_tool(request).await {
+            Ok(result) => Ok(result),
+            Err(rmcp::ServiceError::McpError(e)) => Err(e),
+            Err(e) => {
+                // Not tried again: a message may have gone out before the reply was lost.
+                self.forget().await;
+                Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                    "Lost the connection to Better Kumo Desktop's kumo-mcp ({e}). It may have quit or restarted; call again to retry."
+                ))]))
+            }
+        }
+    }
+}
+
+impl ServerHandler for Proxy {
+    fn get_info(&self) -> ServerConfig {
+        self.info.clone()
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult {
+            tools: (*self.tools).clone(),
+            ..Default::default()
+        })
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.iter().find(|t| t.name == name).cloned()
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        if !self.names.contains(request.name.as_ref()) {
+            return Err(ErrorData::invalid_params(
+                format!("no tool named {}", request.name),
+                None,
+            ));
+        }
+        self.call(request).await.map(CallToolResponse::Complete)
+    }
+}
+
+pub async fn serve(proxy: Proxy) -> anyhow::Result<()> {
+    let keep = proxy.clone();
+    let service = proxy.serve(rmcp::transport::stdio()).await?;
+    service.waiting().await?;
+    keep.forget().await;
+    Ok(())
+}

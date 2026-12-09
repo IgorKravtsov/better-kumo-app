@@ -571,6 +571,33 @@ fn agents<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             text(o).size(theme::TEXT_SM).color(t().destructive).into(),
         ]));
     }
+    let local = p.local_mcp.as_ref().filter(|l| l.managed);
+    if let Some(l) = local {
+        rows.push(switch(
+            "Keep kumo-mcp running after you quit",
+            "Off: agents can use your chat only while Better Kumo Desktop is open; kumo-mcp \
+             starts and stops with it. On: it keeps running after you quit and starts when you \
+             log in.",
+            l.keep_running,
+            Msg::KeepMcp,
+        ));
+        let state = match &l.server {
+            Some(server) if server.with_app => format!(
+                "kumo-mcp {} is running for the agents on this computer and stops when you quit.",
+                server.version
+            ),
+            Some(server) => format!(
+                "kumo-mcp {} is running on its own for the agents on this computer.",
+                server.version
+            ),
+            None => "kumo-mcp is not running yet.".to_string(),
+        };
+        let mut items: Vec<Element<'a, Message>> = vec![muted(state).into()];
+        if let Some(e) = &l.error {
+            items.push(text(e).size(theme::TEXT_SM).color(t().destructive).into());
+        }
+        rows.push(block(items));
+    }
     match &p.mcp {
         None => rows.push(block(vec![
             muted("Checking the agents on this computer…").into(),
@@ -604,7 +631,14 @@ fn agents<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                         muted(if a.how == Some("url") {
                             format!("Connects to the kumo-mcp server at {runs}.")
                         } else {
-                            format!("Starts kumo-mcp by itself when a session begins ({runs}).")
+                            if local.is_some() {
+                                format!(
+                                    "Starts kumo-mcp when a session begins ({runs}); it passes \
+                                     the calls on to Better Kumo Desktop's kumo-mcp."
+                                )
+                            } else {
+                                format!("Starts kumo-mcp by itself when a session begins ({runs}).")
+                            }
                         })
                         .into(),
                     );

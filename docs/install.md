@@ -676,6 +676,19 @@ as you. Instead of copying a message into the agent, say *"take Kirill's last me
 It runs on the computer where the agent runs. It needs a Kumospace sign-in and nothing else (Better Kumo doesn't have
 to be running).
 
+**With Better Kumo Desktop** (§6.8) on the computer, Kumo runs kumo-mcp for that computer's agents itself: one
+`kumo-mcp serve-http --local` on `127.0.0.1:8789`, started when Kumo starts and stopped when it quits (also when it
+crashes). The `kumo-mcp` an agent starts stays registered as before, but no longer connects to Kumospace: it passes the
+agent's calls on to Kumo's server, reading the token from `~/.config/kumowatch/mcp-token` itself. So agents can use your
+chat only while Kumo is open; otherwise every tool answers that Better Kumo Desktop is not running. Settings → AI agents
+(MCP) → **Keep kumo-mcp running after you quit** (off by default) starts the server on its own instead and has the
+system start it at login (a LaunchAgent `com.kumowatch.kumo-mcp` on macOS, the `kumo-mcp` Run entry on Windows, an XDG
+autostart file on Linux); Kumo replaces it with its own version after an update. Its log is `kumo-mcp.log` in Kumo's
+data folder. `kumo-mcp` works on its own as before when Kumo is uninstalled, when it is started with its own
+`--session`, `--space`, `--db`, `--agents-file`, `--watch-file`, `--devtools-port` or `--self-only`, or with
+`KUMO_MCP_STANDALONE=1`. Copies of Kumo with their own `KUMO_DATA_DIR` leave the server alone (`KUMO_LOCAL_MCP=1` makes
+them run it, `KUMO_LOCAL_MCP=0` turns it off).
+
 **Install.** Better Kumo and Kumo from a release already include it:
 
 | Install | `kumo-mcp` |

@@ -268,6 +268,11 @@ impl KumoServer {
         }
     }
 
+    /// The tools this server offers, for a stdio kumo-mcp that passes calls on (`local`).
+    pub fn tools(&self) -> Vec<rmcp::model::Tool> {
+        self.tool_router.list_all()
+    }
+
     pub fn for_session(&self) -> Self {
         Self {
             cursor: Arc::new(std::sync::Mutex::new(self.connection.arrivals().latest())),

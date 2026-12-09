@@ -202,13 +202,21 @@ fn query(rules: Option<&[RuleParams]>) -> anyhow::Result<String> {
 }
 
 pub async fn watch(path: &Path, args: crate::watch::WatchArgs) -> anyhow::Result<()> {
+    watch_with(|| load(path), args).await
+}
+
+/// `watch --remote`, or a plain `watch` on a computer where Better Kumo Desktop serves agents.
+pub async fn watch_with(
+    remote: impl FnOnce() -> anyhow::Result<Remote>,
+    args: crate::watch::WatchArgs,
+) -> anyhow::Result<()> {
     let mut out = tokio::io::stdout();
     let result = async {
         let rules = args.params()?;
         if let Some(rules) = &rules {
             crate::server::rules_from(rules)?;
         }
-        let remote = load(path)?;
+        let remote = remote()?;
         let url = format!("{}{}", remote.events_url()?, query(rules.as_deref())?);
         tokio::select! {
             result = stream(&remote, &url, &mut out) => result,
