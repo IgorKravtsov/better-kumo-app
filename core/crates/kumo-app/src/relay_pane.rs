@@ -165,6 +165,8 @@ pub struct RelayPane {
     pub local_mcp: Option<crate::local_mcp::Status>,
     pub remote_listen: String,
     pub remote_note: Note,
+    /// `remote_note` reports a failed apply, which any later successful apply repairs.
+    remote_failed: bool,
     pub load_error: Option<String>,
     /// Reset when Settings closes, so each opening shows the codes only on request.
     pub pairing: Pairing,
@@ -254,7 +256,7 @@ pub enum Msg {
     RemoteListen(String),
     ApplyRemoteListen,
     RemoteApplied(Result<(), String>),
-    KeptMcp,
+    KeptMcp(bool),
     StartPairing,
     Paired,
     Copy(String),
@@ -564,8 +566,8 @@ fn note(r: Result<String, String>) -> Note {
 pub const DEFAULT_REMOTE_LISTEN: &str = "0.0.0.0:8788";
 
 fn apply_local_mcp() -> Task<Message> {
-    Task::perform(blocking(crate::local_mcp::apply_latest), |_| {
-        Msg::KeptMcp.into()
+    Task::perform(blocking(crate::local_mcp::apply_latest), |r| {
+        Msg::KeptMcp(matches!(r, Ok(Ok(())))).into()
     })
 }
 
@@ -581,6 +583,7 @@ fn set_remote_listen(p: &mut RelayPane, listen: Option<String>) -> Task<Message>
             ),
             true,
         ));
+        p.remote_failed = false;
         return Task::none();
     }
     if let Some(s) = p.local_mcp.as_mut() {
@@ -893,6 +896,7 @@ impl App {
                 }
             }
             Msg::RemoteApplied(result) => {
+                p.remote_failed = result.is_err();
                 if let Err(e) = result {
                     p.remote_note = Some((e, true));
                 }
@@ -903,7 +907,10 @@ impl App {
                 return Task::batch([status, self.relay_mcp()]);
             }
             // Its error shows through the refreshed status, which a later success clears.
-            Msg::KeptMcp => {
+            Msg::KeptMcp(ok) => {
+                if ok && std::mem::take(&mut p.remote_failed) {
+                    p.remote_note = None;
+                }
                 return Task::perform(blocking(crate::local_mcp::status), |s| {
                     Msg::LocalMcpLoaded(s.unwrap_or_default()).into()
                 });
