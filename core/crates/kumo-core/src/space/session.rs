@@ -1068,6 +1068,27 @@ impl SpaceState {
                 self.call = creds.clone();
                 vec![SpaceUpdate::Call(creds), SpaceUpdate::Changed]
             }
+            // Same Floor, new token: without it an expired token is never replaced, and the
+            // call cannot be joined again (or handed to a phone) until the next `room`.
+            ServerOp::RefreshDailyToken(fresh) => {
+                let floor_id = self
+                    .call
+                    .as_ref()
+                    .map(|c| c.floor_id.clone())
+                    .or_else(|| self.map.current_floor_id().map(String::from));
+                let (Some(floor_id), Some(daily_url), Some(daily_token)) =
+                    (floor_id, fresh.daily_url, fresh.daily_token)
+                else {
+                    return Vec::new();
+                };
+                let creds = Some(CallCredentials {
+                    floor_id,
+                    daily_url,
+                    daily_token,
+                });
+                self.call = creds.clone();
+                vec![SpaceUpdate::Call(creds), SpaceUpdate::Changed]
+            }
             ServerOp::PlaySound(data) if data["notificationType"].as_str() == Some("nudge") => {
                 Vec::new()
             }
@@ -1148,6 +1169,27 @@ mod tests {
         assert_eq!(s.zone_mates(), vec!["a".to_string()]);
         assert_eq!(s.zones["z1"].name, "Room");
         assert_eq!(s.call.as_ref().unwrap().daily_url, "https://x.daily.co/r");
+    }
+
+    #[test]
+    fn a_token_refresh_keeps_the_floor_and_replaces_the_token() {
+        let mut state = SpaceState::default();
+        let op = |s: &str| ServerOp::parse(s).unwrap();
+        let fresh = r#"{"op":"refreshDailyToken","data":{"dailyUrl":"https://x.daily.co/r","dailyToken":"new"}}"#;
+        assert!(
+            state.apply(op(fresh)).is_empty(),
+            "nowhere to put it before any room"
+        );
+        state.apply(op(
+            r#"{"op":"room","data":{"roomName":"f1","dailyUrl":"https://x.daily.co/r","dailyToken":"old"}}"#,
+        ));
+        let updates = state.apply(op(fresh));
+        let call = state.call.clone().unwrap();
+        assert_eq!(
+            (call.floor_id.as_str(), call.daily_token.as_str()),
+            ("f1", "new")
+        );
+        assert!(updates.contains(&SpaceUpdate::Call(Some(call))));
     }
 
     #[test]

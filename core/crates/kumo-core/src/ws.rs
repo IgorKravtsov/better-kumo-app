@@ -543,6 +543,14 @@ pub struct RoomCredentials {
     pub daily_url: Option<String>,
 }
 
+/// The server's answer to `refreshDailyToken`: new credentials for the same Floor's call.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyToken {
+    pub daily_token: Option<String>,
+    pub daily_url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ServerError {
     pub code: Option<String>,
@@ -645,6 +653,7 @@ pub enum ServerOp {
     /// Web protocol: every furniture item of the current Floor, `{furniture: [...]}`.
     Furniture(Value),
     Room(RoomCredentials),
+    RefreshDailyToken(DailyToken),
     Error(ServerError),
     Notification(Value),
     UserSettings(Value),
@@ -682,6 +691,7 @@ const KNOWN_SERVER_OPS: &[&str] = &[
     "zones",
     "furniture",
     "room",
+    "refreshDailyToken",
     "error",
     "notification",
     "userSettings",
