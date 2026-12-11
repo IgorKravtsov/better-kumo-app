@@ -360,54 +360,129 @@ fn gallery_item<'a>(app: &'a App, m: &'a Main, compact: bool) -> Element<'a, Mes
     )
 }
 
-fn gallery<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    iced::widget::responsive(move |size| {
-        let in_call = app.call.tiles.iter().filter(|t| t.in_call);
-        let ordered = m.present.order(in_call, |t| t.key.as_str());
-        let (pinned, rest): (Vec<_>, Vec<_>) = ordered
-            .into_iter()
-            .partition(|t| m.present.is_pinned(&t.key));
-        let area = iced::Size::new(
-            (size.width - 2.0 * GALLERY_PAD).max(0.0),
-            (size.height - GALLERY_TOP - GALLERY_BOTTOM).max(0.0),
-        );
-        let (big, small) = match (pinned.is_empty(), rest.is_empty()) {
-            (false, false) => (
-                iced::Size::new(area.width, area.height * 0.7),
-                iced::Size::new(area.width, area.height * 0.3 - GALLERY_GAP),
-            ),
-            (false, true) => (area, iced::Size::ZERO),
-            _ => (iced::Size::ZERO, area),
-        };
-        let mut body = column![].spacing(GALLERY_GAP).align_x(Alignment::Center);
-        for (group, room) in [(pinned, big), (rest, small)] {
-            if group.is_empty() {
-                continue;
+/// The pinned people or the rest.
+struct GalleryGroup<'a> {
+    tiles: Vec<&'a kumo_core::call::CallTile>,
+    cols: usize,
+    tile: iced::Size,
+}
+
+fn gallery_groups<'a>(app: &'a App, m: &'a Main, size: iced::Size) -> Vec<GalleryGroup<'a>> {
+    let in_call = app.call.tiles.iter().filter(|t| t.in_call);
+    let ordered = m.present.order(in_call, |t| t.key.as_str());
+    let (pinned, rest): (Vec<_>, Vec<_>) = ordered
+        .into_iter()
+        .partition(|t| m.present.is_pinned(&t.key));
+    let area = gallery_area(size);
+    let (big, small) = match (pinned.is_empty(), rest.is_empty()) {
+        (false, false) => (
+            iced::Size::new(area.width, area.height * 0.7),
+            iced::Size::new(area.width, area.height * 0.3 - GALLERY_GAP),
+        ),
+        (false, true) => (area, iced::Size::ZERO),
+        _ => (iced::Size::ZERO, area),
+    };
+    [(pinned, big), (rest, small)]
+        .into_iter()
+        .filter(|(group, _)| !group.is_empty())
+        .map(|(tiles, room)| {
+            let (cols, tile) = gallery_fit(tiles.len(), room);
+            GalleryGroup { tiles, cols, tile }
+        })
+        .collect()
+}
+
+fn gallery_area(size: iced::Size) -> iced::Size {
+    iced::Size::new(
+        (size.width - 2.0 * GALLERY_PAD).max(0.0),
+        (size.height - GALLERY_TOP - GALLERY_BOTTOM).max(0.0),
+    )
+}
+
+/// Each tile's rectangle for bands of `(tiles, cols, picture size)`, mirroring [`gallery`]'s layout.
+fn gallery_rects(groups: &[(usize, usize, iced::Size)], size: iced::Size) -> Vec<iced::Rectangle> {
+    let outer =
+        |t: iced::Size| iced::Size::new(t.width + TILE_CHROME.width, t.height + TILE_CHROME.height);
+    let rows = |n: usize, cols: usize| n.div_ceil(cols.max(1));
+    let height = groups
+        .iter()
+        .map(|&(n, cols, t)| rows(n, cols) as f32 * (outer(t).height + GALLERY_GAP))
+        .sum::<f32>()
+        - GALLERY_GAP;
+    let area = gallery_area(size);
+    // iced top-aligns content taller than its container instead of centring it.
+    let mut y = GALLERY_TOP + ((area.height - height) / 2.0).max(0.0);
+    let mut rects = Vec::new();
+    for &(n, cols, t) in groups {
+        let o = outer(t);
+        let cols = cols.max(1);
+        for start in (0..n).step_by(cols) {
+            let k = cols.min(n - start);
+            let width = k as f32 * (o.width + GALLERY_GAP) - GALLERY_GAP;
+            let mut x = GALLERY_PAD + (area.width - width) / 2.0;
+            for _ in 0..k {
+                rects.push(iced::Rectangle::new(iced::Point::new(x, y), o));
+                x += o.width + GALLERY_GAP;
             }
-            let (cols, tile) = gallery_fit(group.len(), room);
-            let rows = group.chunks(cols).map(|line| {
-                iced::widget::row(line.iter().map(|t| gallery_tile(app, m, t, tile)))
-                    .spacing(GALLERY_GAP)
-                    .into()
-            });
-            body = body.push(column(rows).spacing(GALLERY_GAP).align_x(Alignment::Center));
+            y += o.height + GALLERY_GAP;
         }
-        opaque(
-            container(body)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(Padding {
-                    top: GALLERY_TOP,
-                    bottom: GALLERY_BOTTOM,
-                    left: GALLERY_PAD,
-                    right: GALLERY_PAD,
-                })
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .style(theme::map_bg),
-        )
-    })
-    .into()
+    }
+    rects
+}
+
+fn gallery_rect(app: &App, m: &Main, size: iced::Size, key: &str) -> Option<iced::Rectangle> {
+    let groups = gallery_groups(app, m, size);
+    let shape: Vec<_> = groups
+        .iter()
+        .map(|g| (g.tiles.len(), g.cols, g.tile))
+        .collect();
+    let keys = groups
+        .iter()
+        .flat_map(|g| g.tiles.iter().map(|t| t.key.as_str()));
+    keys.zip(gallery_rects(&shape, size))
+        .find(|(k, _)| *k == key)
+        .map(|(_, r)| r)
+}
+
+fn gallery<'a>(app: &'a App, m: &'a Main, size: iced::Size) -> Element<'a, Message> {
+    let mut body = column![].spacing(GALLERY_GAP).align_x(Alignment::Center);
+    for group in gallery_groups(app, m, size) {
+        let rows = group.tiles.chunks(group.cols).map(|line| {
+            iced::widget::row(line.iter().map(|t| {
+                let tile = mouse_area(gallery_tile(app, m, t, group.tile))
+                    .on_press(Message::Map(MapEvent::Person(t.key.clone())));
+                // As on the map, your own card opens only on a click.
+                if t.is_local {
+                    tile.into()
+                } else {
+                    // An exit can arrive after the next tile's enter, so it names its tile; a
+                    // reflow moves another person under a still-hovered tile, sending no enter.
+                    let key = t.key.clone();
+                    tile.on_enter(Message::Map(MapEvent::Hover(Some(t.key.clone()))))
+                        .on_move(move |_| Message::Map(MapEvent::Hover(Some(key.clone()))))
+                        .on_exit(Message::Map(MapEvent::Unhover(t.key.clone())))
+                        .into()
+                }
+            }))
+            .spacing(GALLERY_GAP)
+            .into()
+        });
+        body = body.push(column(rows).spacing(GALLERY_GAP).align_x(Alignment::Center));
+    }
+    opaque(
+        container(body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: GALLERY_TOP,
+                bottom: GALLERY_BOTTOM,
+                left: GALLERY_PAD,
+                right: GALLERY_PAD,
+            })
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(theme::map_bg),
+    )
 }
 
 /// Room for the controls and prompts above and the dock below.
@@ -493,7 +568,7 @@ pub(crate) fn gallery_tile<'a>(
         name = name.push(pin);
     }
     let speaking = tile.speaking;
-    container(column![picture, name].spacing(6).width(w))
+    let card = container(column![picture, name].spacing(6).width(w))
         .padding(6)
         .style(move |_: &iced::Theme| container::Style {
             background: Some(t().card.into()),
@@ -507,8 +582,21 @@ pub(crate) fn gallery_tile<'a>(
                 radius: 12.0.into(),
             },
             ..container::Style::default()
-        })
-        .into()
+        });
+    match m
+        .office
+        .map
+        .avatars
+        .get(&tile.key)
+        .and_then(|a| a.emoji.as_deref())
+    {
+        Some(emoji) => {
+            let size = (h * 0.2).clamp(16.0, 36.0);
+            let mark = text(emoji).size(size).font(theme::EMOJI);
+            stack![card, container(mark).padding(8)].into()
+        }
+        None => card.into(),
+    }
 }
 
 fn present_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
@@ -943,7 +1031,7 @@ fn map_view<'a>(
     let gallery_on = m.gallery && app.call.phase == kumo_core::call::CallPhase::Joined;
     let mut layers: Vec<Element<_>> = vec![
         if gallery_on {
-            gallery(app, m)
+            gallery(app, m, view_size)
         } else {
             container(floor_layers)
                 .width(Length::Fill)
@@ -981,7 +1069,7 @@ fn map_view<'a>(
     if let Some(notices) = floor_notices(app, compact) {
         layers.push(notices);
     }
-    if !gallery_on && let Some(card) = map_person_card(app, m, view_size) {
+    if let Some(card) = map_person_card(app, m, view_size, gallery_on) {
         layers.push(card);
     }
     if app.settings.show_minimap && !gallery_on {
@@ -1730,19 +1818,35 @@ fn map_person_card<'a>(
     app: &'a App,
     m: &'a Main,
     view: iced::Size,
+    gallery_on: bool,
 ) -> Option<Element<'a, Message>> {
     let key = m.map_card.as_deref()?;
     let p = m.office.person(key)?;
-    let at = *m.positions.get(&p.key)?;
-    let screen = m.camera.to_screen(view, at);
-    let reach = crate::ui::map::avatar_side(m.camera.zoom) / 2.0 + 12.0;
-    let left = if screen.x + reach + MAP_CARD_WIDTH + 12.0 <= view.width {
-        screen.x + reach
+    let fits_right = |x: f32| x + MAP_CARD_WIDTH + 12.0 <= view.width;
+    let (left, top) = if gallery_on {
+        let r = gallery_rect(app, m, view, key)?;
+        let (right, left) = (r.x + r.width + 8.0, r.x - 8.0 - MAP_CARD_WIDTH);
+        if fits_right(right) {
+            (right, r.y)
+        } else if left >= 12.0 {
+            (left, r.y)
+        } else {
+            // No room beside a wide tile: inside its right edge, clear of the reaction.
+            (r.x + r.width - MAP_CARD_WIDTH - 8.0, r.y + 8.0)
+        }
     } else {
-        screen.x - reach - MAP_CARD_WIDTH
+        let at = *m.positions.get(&p.key)?;
+        let screen = m.camera.to_screen(view, at);
+        let reach = crate::ui::map::avatar_side(m.camera.zoom) / 2.0 + 12.0;
+        let left = if fits_right(screen.x + reach) {
+            screen.x + reach
+        } else {
+            screen.x - reach - MAP_CARD_WIDTH
+        };
+        (left, screen.y - 40.0)
     };
     let left = left.clamp(12.0, (view.width - MAP_CARD_WIDTH - 12.0).max(12.0));
-    let top = (screen.y - 40.0).clamp(12.0, (view.height - MAP_CARD_HEIGHT - 12.0).max(12.0));
+    let top = top.clamp(12.0, (view.height - MAP_CARD_HEIGHT - 12.0).max(12.0));
     let mic_on = app
         .call
         .tiles
@@ -2163,5 +2267,26 @@ mod tests {
         assert_eq!(cols, 2);
         assert!(four.width > 500.0, "{four:?}");
         assert_eq!(gallery_fit(3, iced::Size::ZERO).1, iced::Size::ZERO);
+    }
+
+    #[test]
+    fn gallery_rects_centre_each_row_and_stack_the_bands() {
+        let room = iced::Size::new(1000.0, 800.0);
+        let tile = iced::Size::new(200.0, 150.0);
+        let rects = gallery_rects(&[(3, 2, tile)], room);
+        let (w, h) = (
+            tile.width + TILE_CHROME.width,
+            tile.height + TILE_CHROME.height,
+        );
+        assert_eq!(rects.len(), 3);
+        let height = 2.0 * h + GALLERY_GAP;
+        let top = GALLERY_TOP + (800.0 - GALLERY_TOP - GALLERY_BOTTOM - height) / 2.0;
+        assert_eq!(rects[0].y, top);
+        assert_eq!(rects[0].x, (1000.0 - (2.0 * w + GALLERY_GAP)) / 2.0);
+        assert_eq!(rects[1].x, rects[0].x + w + GALLERY_GAP);
+        assert_eq!(rects[2].y, top + h + GALLERY_GAP);
+        assert_eq!(rects[2].x, (1000.0 - w) / 2.0);
+        let rects = gallery_rects(&[(1, 1, tile), (2, 2, tile)], room);
+        assert_eq!(rects[1].y, rects[0].y + h + GALLERY_GAP);
     }
 }

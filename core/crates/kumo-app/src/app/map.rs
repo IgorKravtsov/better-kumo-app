@@ -78,25 +78,8 @@ impl App {
                         h.left = None;
                     }
                 }
-                MapEvent::Hover(person) => {
-                    let h = &mut m.card_hover;
-                    match person {
-                        Some(id) => {
-                            if m.map_card.as_ref() == Some(&id) {
-                                h.left = None;
-                            } else if h.opened && !h.over_card {
-                                h.left = Some(Instant::now());
-                            }
-                            h.on = Some((id, Instant::now()));
-                        }
-                        None => {
-                            h.on = None;
-                            if h.opened && m.map_card.is_some() && !h.over_card {
-                                h.left = Some(Instant::now());
-                            }
-                        }
-                    }
-                }
+                MapEvent::Hover(person) => m.hover(person),
+                MapEvent::Unhover(id) => m.unhover(&id),
                 MapEvent::CardPointer(over) => {
                     let h = &mut m.card_hover;
                     h.over_card = over;

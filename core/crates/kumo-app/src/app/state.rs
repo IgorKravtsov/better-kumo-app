@@ -273,6 +273,8 @@ pub struct Main {
     pub(super) last_frame: Option<Instant>,
     pub selected_person: Option<String>,
     pub map_card: Option<String>,
+    /// The Gallery's tile order and pins after the last update; `None` when it is not on screen.
+    gallery_layout: Option<u64>,
     pub card_hover: CardHover,
     pub walk_target: Option<(Point, Instant)>,
     /// When someone took the drink or food in their hand, by census key: it fades in over
@@ -407,6 +409,7 @@ impl Main {
             last_frame: None,
             selected_person: None,
             map_card: None,
+            gallery_layout: None,
             card_hover: CardHover::default(),
             walk_target: None,
             moved_at: None,
@@ -715,6 +718,90 @@ impl Main {
 mod tests {
     use super::*;
 
+    fn tile(key: &str) -> kumo_core::call::CallTile {
+        kumo_core::call::CallTile {
+            key: key.into(),
+            participant_id: None,
+            name: key.into(),
+            avatar: String::new(),
+            presence: kumo_core::desktop::Presence::Offline,
+            is_local: false,
+            in_call: true,
+            mic_on: false,
+            has_camera: false,
+            has_screen: false,
+            speaking: false,
+        }
+    }
+
+    fn acme() -> Main {
+        let space = SpaceRef {
+            name: "acme".into(),
+            uid: "u1".into(),
+            display_name: "Acme".into(),
+            guest: None,
+        };
+        Main::new(space, 0.5, None)
+    }
+
+    #[test]
+    fn leaving_a_gallery_tile_late_keeps_the_hover_on_the_next_one() {
+        let mut m = acme();
+        m.hover(Some("b".into()));
+        let since = m.card_hover.on.as_ref().map(|(_, at)| *at);
+        m.hover(Some("b".into()));
+        assert_eq!(
+            m.card_hover.on.as_ref().map(|(_, at)| *at),
+            since,
+            "a move keeps the rest"
+        );
+        m.hover(Some("a".into()));
+        m.unhover("b");
+        assert_eq!(
+            m.card_hover.on.as_ref().map(|(id, _)| id.as_str()),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn the_card_closes_when_the_gallery_comes_goes_or_loses_its_person() {
+        let mut call = kumo_core::call::CallView {
+            phase: kumo_core::call::CallPhase::Joined,
+            tiles: vec![tile("a"), tile("b")],
+            ..kumo_core::call::CallView::idle()
+        };
+        let mut m = acme();
+        m.map_card = Some("a".into());
+        m.sync_gallery_card(&call);
+        assert_eq!(m.map_card.as_deref(), Some("a"), "the map, unchanged");
+        m.gallery = true;
+        m.sync_gallery_card(&call);
+        assert_eq!(m.map_card, None, "the Gallery came");
+        m.map_card = Some("a".into());
+        m.sync_gallery_card(&call);
+        assert_eq!(m.map_card.as_deref(), Some("a"), "a is in the call");
+        call.tiles.retain(|t| t.key != "a");
+        m.sync_gallery_card(&call);
+        assert_eq!(m.map_card, None, "a left the call");
+        m.hover(Some("b".into()));
+        m.map_card = Some("b".into());
+        m.card_hover.opened = true;
+        m.present.pinned.push("b".into());
+        m.sync_gallery_card(&call);
+        assert!(
+            m.card_hover.on.is_none(),
+            "b's tile moved from under the pointer"
+        );
+        assert!(m.card_hover.left.is_some(), "so its card starts to go");
+        m.hover(Some("b".into()));
+        call.phase = kumo_core::call::CallPhase::Idle;
+        m.sync_gallery_card(&call);
+        assert!(
+            m.card_hover.on.is_none(),
+            "the call ended under the Gallery"
+        );
+    }
+
     #[test]
     fn a_click_outside_or_escape_closes_every_popover() {
         let space = SpaceRef {
@@ -782,6 +869,70 @@ impl Main {
     pub fn close_card(&mut self) {
         self.map_card = None;
         self.card_hover = CardHover::default();
+    }
+
+    pub fn hover(&mut self, person: Option<String>) {
+        let h = &mut self.card_hover;
+        if person.is_some() && h.on.as_ref().map(|(id, _)| id) == person.as_ref() {
+            // Still resting on them: the rest keeps its start.
+            return;
+        }
+        match person {
+            Some(id) => {
+                if self.map_card.as_ref() == Some(&id) {
+                    h.left = None;
+                } else if h.opened && !h.over_card {
+                    h.left = Some(Instant::now());
+                }
+                h.on = Some((id, Instant::now()));
+            }
+            None => {
+                h.on = None;
+                if h.opened && self.map_card.is_some() && !h.over_card {
+                    h.left = Some(Instant::now());
+                }
+            }
+        }
+    }
+
+    /// The pointer left `id`; one move onto another tile can report that after the new enter.
+    pub fn unhover(&mut self, id: &str) {
+        if self.card_hover.on.as_ref().is_some_and(|(on, _)| on == id) {
+            self.hover(None);
+        }
+    }
+
+    /// A tile's `mouse_area` tracks hover by its place in the tree, not by person, and sends
+    /// no `on_exit` when it goes away: the Gallery coming or going or its person leaving the
+    /// call closes the card, and a reflow (a pin, someone joining) treats the pointer as moved.
+    pub fn sync_gallery_card(&mut self, call: &kumo_core::call::CallView) {
+        let layout = self.gallery_layout_of(call);
+        let before = std::mem::replace(&mut self.gallery_layout, layout);
+        let in_call = |key: &String| call.tiles.iter().any(|t| t.in_call && t.key == *key);
+        let hovered = self.card_hover.on.as_ref().map(|(k, _)| k);
+        let gone = layout.is_some()
+            && (self.map_card.as_ref().is_some_and(|k| !in_call(k))
+                || hovered.is_some_and(|k| !in_call(k)));
+        if before.is_some() != layout.is_some() || gone {
+            self.close_card();
+        } else if before != layout {
+            self.card_hover.moved();
+        }
+    }
+
+    fn gallery_layout_of(&self, call: &kumo_core::call::CallView) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        // A presentation filling the window hides the Gallery under it.
+        let covered = self.present.viewing.is_some() && self.present.place.fills();
+        if !self.gallery || call.phase != kumo_core::call::CallPhase::Joined || covered {
+            return None;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let in_call = call.tiles.iter().filter(|t| t.in_call);
+        for t in self.present.order(in_call, |t| t.key.as_str()) {
+            (&t.key, self.present.is_pinned(&t.key)).hash(&mut h);
+        }
+        Some(h.finish())
     }
 
     /// The person under the pointer may get their card by resting there.

@@ -399,6 +399,9 @@ impl App {
             self.sync_banner();
             self.sync_seen();
             self.sync_capture_hiding();
+            if let Screen::Main(m) = &mut self.screen {
+                m.sync_gallery_card(&self.call);
+            }
             task
         });
         if let Some(t) = tick
