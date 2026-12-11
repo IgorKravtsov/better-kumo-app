@@ -15,7 +15,7 @@ use kumo_core::chat::notifications::MyStatus;
 use kumo_core::desktop::{
     DesktopCall, DesktopState, Handoff, MediaRequest, NearbyChat, NearbyRoom,
 };
-use kumo_core::space::SpaceUpdate;
+use kumo_core::space::{CallCredentials, SpaceUpdate};
 use kumo_core::ws::{ClientOp, Command, JoinData, Position};
 use serde::Deserialize;
 use serde_json::Value;
@@ -180,20 +180,24 @@ impl Desktop {
         if token_seconds_left(&info.token) > 60 {
             return Ok(info);
         }
-        let fresh = match self.office.call() {
-            Some(call)
-                if token_seconds_left(&call.daily_token) > 60 && call.daily_url == info.url =>
-            {
-                call
+        let usable = |c: &CallCredentials| {
+            token_seconds_left(&c.daily_token) > 60 && c.daily_url == info.url
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let mut asked = false;
+        // Any `room` wakes the waiter, so wait on until a token for this call comes.
+        let fresh = loop {
+            let waiter = self.office.call_ready();
+            if let Some(call) = self.office.call().filter(usable) {
+                break call;
             }
-            _ => {
-                let waiter = self.office.call_ready();
+            if !asked {
                 self.send(&ClientOp::RefreshDailyToken).await?;
-                tokio::time::timeout(Duration::from_secs(8), waiter)
-                    .await
-                    .context("Kumospace did not send a fresh call token")?;
-                self.office.call().context("no call token")?
+                asked = true;
             }
+            tokio::time::timeout_at(deadline, waiter)
+                .await
+                .context("Kumospace did not send a fresh call token")?;
         };
         info.url = fresh.daily_url;
         info.token = fresh.daily_token;
@@ -209,8 +213,30 @@ impl Desktop {
             .lock()
             .map_err(|_| anyhow::anyhow!("lease table is poisoned"))?
             .grant();
-        let call = self.call_info().await?;
-        Ok(Handoff { lease_id, call })
+        match self.call_info().await {
+            Ok(call) => Ok(Handoff { lease_id, call }),
+            Err(e) => {
+                self.give_back_failed_handoff(&lease_id).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// The desktop already left the call. The lease is released only once the desktop has it
+    /// back, so a failed give-back is retried once when the lease lapses.
+    async fn give_back_failed_handoff(&self, lease_id: &str) {
+        // A newer handoff took it over: that phone has the call now.
+        if !self.leases.lock().is_ok_and(|l| l.is_current(lease_id)) {
+            return;
+        }
+        match self.give_back().await {
+            Ok(()) => {
+                if let Ok(mut l) = self.leases.lock() {
+                    let _ = l.release(lease_id);
+                }
+            }
+            Err(e) => eprintln!("desktop: giving the call back after a failed handoff: {e:#}"),
+        }
     }
 
     pub fn renew(&self, lease_id: &str) -> Result<(), StaleLease> {

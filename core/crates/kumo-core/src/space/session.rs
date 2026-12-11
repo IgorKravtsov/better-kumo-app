@@ -62,7 +62,6 @@ pub struct JoinPlace {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallCredentials {
-    pub floor_id: String,
     pub daily_url: String,
     pub daily_token: String,
 }
@@ -1058,8 +1057,7 @@ impl SpaceState {
             }
             ServerOp::Room(room) => {
                 let creds = match (room.room_name, room.daily_url, room.daily_token) {
-                    (Some(floor_id), Some(daily_url), Some(daily_token)) => Some(CallCredentials {
-                        floor_id,
+                    (Some(_), Some(daily_url), Some(daily_token)) => Some(CallCredentials {
                         daily_url,
                         daily_token,
                     }),
@@ -1068,21 +1066,13 @@ impl SpaceState {
                 self.call = creds.clone();
                 vec![SpaceUpdate::Call(creds), SpaceUpdate::Changed]
             }
-            // Same Floor, new token: without it an expired token is never replaced, and the
-            // call cannot be joined again (or handed to a phone) until the next `room`.
+            // Kumospace answers `refreshDailyToken` with this frame, not with `room`.
             ServerOp::RefreshDailyToken(fresh) => {
-                let floor_id = self
-                    .call
-                    .as_ref()
-                    .map(|c| c.floor_id.clone())
-                    .or_else(|| self.map.current_floor_id().map(String::from));
-                let (Some(floor_id), Some(daily_url), Some(daily_token)) =
-                    (floor_id, fresh.daily_url, fresh.daily_token)
+                let (Some(daily_url), Some(daily_token)) = (fresh.daily_url, fresh.daily_token)
                 else {
                     return Vec::new();
                 };
                 let creds = Some(CallCredentials {
-                    floor_id,
                     daily_url,
                     daily_token,
                 });
@@ -1172,24 +1162,28 @@ mod tests {
     }
 
     #[test]
-    fn a_token_refresh_keeps_the_floor_and_replaces_the_token() {
+    fn a_token_refresh_replaces_the_credentials_with_or_without_a_room_before() {
         let mut state = SpaceState::default();
         let op = |s: &str| ServerOp::parse(s).unwrap();
-        let fresh = r#"{"op":"refreshDailyToken","data":{"dailyUrl":"https://x.daily.co/r","dailyToken":"new"}}"#;
-        assert!(
-            state.apply(op(fresh)).is_empty(),
-            "nowhere to put it before any room"
-        );
+        let fresh = |token: &str| {
+            op(&format!(
+                r#"{{"op":"refreshDailyToken","data":{{"dailyUrl":"https://x.daily.co/r","dailyToken":"{token}"}}}}"#
+            ))
+        };
+        // The Relay's mirror attaches late and may never have seen `room`.
+        let updates = state.apply(fresh("first"));
+        assert_eq!(state.call.as_ref().unwrap().daily_token, "first");
+        assert!(updates.contains(&SpaceUpdate::Call(state.call.clone())));
         state.apply(op(
             r#"{"op":"room","data":{"roomName":"f1","dailyUrl":"https://x.daily.co/r","dailyToken":"old"}}"#,
         ));
-        let updates = state.apply(op(fresh));
+        let updates = state.apply(fresh("new"));
         let call = state.call.clone().unwrap();
-        assert_eq!(
-            (call.floor_id.as_str(), call.daily_token.as_str()),
-            ("f1", "new")
-        );
+        assert_eq!(call.daily_token, "new");
         assert!(updates.contains(&SpaceUpdate::Call(Some(call))));
+        let partial = op(r#"{"op":"refreshDailyToken","data":{"dailyToken":"bad"}}"#);
+        assert!(state.apply(partial).is_empty());
+        assert_eq!(state.call.as_ref().unwrap().daily_token, "new", "kept");
     }
 
     #[test]

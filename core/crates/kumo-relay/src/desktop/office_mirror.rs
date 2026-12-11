@@ -330,13 +330,9 @@ mod tests {
         );
     }
 
-    /// A handoff with an old token asks for a new one and waits for this answer.
     #[tokio::test]
-    async fn the_answer_to_a_token_refresh_replaces_the_token() {
+    async fn the_answer_to_a_token_refresh_fills_a_mirror_that_never_saw_room() {
         let mirror = OfficeMirror::default();
-        mirror.observe(
-            r#"{"op":"room","data":{"roomName":"f1","dailyUrl":"https://x.daily.co/r","dailyToken":"old"}}"#,
-        );
         let waiter = mirror.call_ready();
         mirror.observe(
             r#"{"op":"refreshDailyToken","data":{"dailyUrl":"https://x.daily.co/r","dailyToken":"new"}}"#,
@@ -345,10 +341,7 @@ mod tests {
             .await
             .expect("waiters are woken");
         let call = mirror.call().unwrap();
-        assert_eq!(
-            (call.floor_id.as_str(), call.daily_token.as_str()),
-            ("f1", "new")
-        );
+        assert_eq!(call.daily_token, "new");
     }
 
     #[test]

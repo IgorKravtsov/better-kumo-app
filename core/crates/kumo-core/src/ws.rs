@@ -546,7 +546,7 @@ pub struct RoomCredentials {
 /// The server's answer to `refreshDailyToken`: new credentials for the same Floor's call.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DailyToken {
+pub struct DailyCredentials {
     pub daily_token: Option<String>,
     pub daily_url: Option<String>,
 }
@@ -653,7 +653,7 @@ pub enum ServerOp {
     /// Web protocol: every furniture item of the current Floor, `{furniture: [...]}`.
     Furniture(Value),
     Room(RoomCredentials),
-    RefreshDailyToken(DailyToken),
+    RefreshDailyToken(DailyCredentials),
     Error(ServerError),
     Notification(Value),
     UserSettings(Value),
@@ -981,6 +981,20 @@ mod tests {
             ServerOp::OpenApp {
                 furniture_id: "f9".into()
             }
+        );
+    }
+
+    #[test]
+    fn the_server_answers_a_token_refresh_with_an_op_of_the_same_name() {
+        assert_eq!(
+            ServerOp::parse(
+                r#"{"op":"refreshDailyToken","data":{"dailyToken":"t","dailyUrl":"https://x.daily.co/r"}}"#
+            )
+            .unwrap(),
+            ServerOp::RefreshDailyToken(DailyCredentials {
+                daily_token: Some("t".into()),
+                daily_url: Some("https://x.daily.co/r".into()),
+            })
         );
     }
 
