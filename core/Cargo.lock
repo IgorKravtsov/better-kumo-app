@@ -8847,6 +8847,7 @@ dependencies = [
  "dispatch2",
  "futures-util",
  "libwebrtc",
+ "log",
  "mediasoup-client-port",
  "objc2 0.6.5",
  "objc2-core-foundation",

@@ -25,6 +25,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCShareableContent", "SCStream", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
 
 [dev-dependencies]
+log = "0.4.35"
 agora-audience = { path = "../agora-audience", version = "0.1" }
 mediasoup-client-port = { path = "../mediasoup-client-port", version = "0.1" }
 serde_json = "1.0.154"
