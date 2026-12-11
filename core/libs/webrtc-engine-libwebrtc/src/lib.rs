@@ -14,6 +14,7 @@
 //! - Audio taps: remote audio as PCM while someone asks ([`AudioTap`]).
 //! - Audio levels: the microphone's and each remote track's, from libwebrtc's stats.
 
+pub mod output_format;
 mod playout;
 #[cfg(target_os = "macos")]
 mod sck_window;
@@ -172,6 +173,8 @@ pub struct WebRtcEngine {
     playout: Mutex<playout::PlayoutWatch>,
     /// The heard track whose pace [`Self::playout`] measures.
     probe: Mutex<Option<playout::Probe>>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    output: Mutex<output_format::OutputWatch>,
     screen_choice: Mutex<ScreenChoice>,
     /// The screen being shared has given a picture (with the system's picker: once one was
     /// chosen in it).
@@ -228,7 +231,7 @@ impl WebRtcEngine {
         let keep_audio = factory
             .create_peer_connection(RtcConfiguration::default())
             .ok();
-        Arc::new(Self {
+        let engine = Arc::new(Self {
             factory,
             runtime: runtime.clone(),
             local: Mutex::default(),
@@ -238,6 +241,12 @@ impl WebRtcEngine {
             taps: tap::Taps::new(runtime.clone()),
             playout: Mutex::default(),
             probe: Mutex::default(),
+            // Read here, once, so a change before the first call counts.
+            output: Mutex::new({
+                let mut watch = output_format::OutputWatch::default();
+                watch.sample(std::time::Instant::now(), output_format::read());
+                watch
+            }),
             screen_choice: Mutex::default(),
             screen_live: Arc::default(),
             screen_max_height: Arc::default(),
@@ -245,7 +254,31 @@ impl WebRtcEngine {
             audio_rules: Mutex::default(),
             pcs: Mutex::default(),
             _keep_audio: keep_audio,
-        })
+        });
+        #[cfg(target_os = "macos")]
+        {
+            let weak = Arc::downgrade(&engine);
+            runtime.spawn(async move {
+                loop {
+                    // A second from the end of the last reading, however long it took: two
+                    // taken back to back would pass for a settled format.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let Some(engine) = weak.upgrade() else { break };
+                    let idle = engine.remote_audio.lock().expect("remote audio").is_empty();
+                    drop(engine);
+                    if idle {
+                        continue;
+                    }
+                    // CoreAudio can take its time with Bluetooth and aggregate devices.
+                    let Ok(reading) = tokio::task::spawn_blocking(output_format::read).await else {
+                        continue;
+                    };
+                    let Some(engine) = weak.upgrade() else { break };
+                    engine.watch_output(reading);
+                }
+            });
+        }
+        engine
     }
 
     /// The screens and windows that can be shared, screens first. Empty where the system
@@ -495,7 +528,7 @@ impl WebRtcEngine {
         }
     }
 
-    /// Restarts playout when the speaker pulls the heard audio slower than real time (see
+    /// Restarts playout when the speaker pulls the heard audio off real time (see
     /// [`playout`]): what leaving the call and joining again did by hand.
     fn watch_playout(&self, trace: bool) {
         let samples: HashMap<String, u64> = {
@@ -534,6 +567,23 @@ impl WebRtcEngine {
                 eprintln!("webrtc: playout at {:.0} % of real time", rate * 100.0)
             }
             _ => {}
+        }
+    }
+
+    /// Called only while someone is heard (Daily or Agora). A change made in between restarts
+    /// playout at the next call: a needless restart costs a moment of audio, a missed one a
+    /// pitched call.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn watch_output(&self, reading: Option<output_format::Reading>) {
+        if !self.factory.is_platform_adm_active() || !self.factory.adm_playout_enabled() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.output.lock().expect("output").sample(now, reading) {
+            eprintln!("webrtc: an output device changed its format; restarting playout");
+            self.factory.set_adm_playout_enabled(false);
+            self.factory.set_adm_playout_enabled(true);
+            self.playout.lock().expect("playout").restarted(now);
         }
     }
 
