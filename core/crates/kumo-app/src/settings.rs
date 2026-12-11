@@ -110,6 +110,8 @@ pub struct Settings {
     pub mirror_videos: bool,
     #[serde(deserialize_with = "lenient_own_camera")]
     pub own_camera: OwnCamera,
+    #[serde(deserialize_with = "lenient_camera_background")]
+    pub camera_background: CameraBackground,
     pub zoom: f32,
     /// `"system"`, a built-in theme's id or a custom theme's id (see `themes`).
     pub theme: String,
@@ -237,6 +239,12 @@ fn lenient_own_camera<'de, D: serde::Deserializer<'de>>(d: D) -> Result<OwnCamer
     Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
+fn lenient_camera_background<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<CameraBackground, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -273,6 +281,7 @@ impl Default for Settings {
             show_place: false,
             mirror_videos: true,
             own_camera: OwnCamera::default(),
+            camera_background: CameraBackground::default(),
             zoom: 0.5,
             theme: crate::themes::SYSTEM.into(),
             custom_themes: Vec::new(),
@@ -366,6 +375,30 @@ impl std::fmt::Display for OwnCamera {
             Self::Low => "Low",
             Self::Medium => "Medium",
             Self::High => "High",
+        })
+    }
+}
+
+/// Behind you on your camera: the room as it is, blurred, or a picture of your own
+/// ([`crate::camera_background`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CameraBackground {
+    #[default]
+    Off,
+    Blur,
+    Picture,
+}
+
+impl CameraBackground {
+    pub const ALL: [CameraBackground; 3] = [Self::Off, Self::Blur, Self::Picture];
+}
+
+impl std::fmt::Display for CameraBackground {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Off => "As it is",
+            Self::Blur => "Blurred",
+            Self::Picture => "A picture",
         })
     }
 }
@@ -573,6 +606,20 @@ mod tests {
         assert!(!again.join_calls);
         let mut fresh = Settings::default();
         assert!(!fresh.turn_calls_on_once() && fresh.join_calls);
+    }
+
+    #[test]
+    fn a_camera_background_is_kept_and_an_unknown_one_is_off() {
+        let read = |json: &str| {
+            let text = format!(r#"{{"camera_background": {json}, "show_rooms": true}}"#);
+            let s: Settings = serde_json::from_str(&text).expect("settings");
+            (s.camera_background, s.show_rooms)
+        };
+        assert_eq!(read(r#""Blur""#), (CameraBackground::Blur, true));
+        assert_eq!(read(r#""Picture""#), (CameraBackground::Picture, true));
+        assert_eq!(read(r#""Video""#), (CameraBackground::Off, true));
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.camera_background, CameraBackground::Off);
     }
 
     #[test]

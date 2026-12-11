@@ -21,6 +21,9 @@ mod bundled;
 mod calls;
 #[cfg(feature = "calls")]
 mod camera;
+mod camera_background;
+#[cfg(feature = "calls")]
+mod camera_effect;
 mod cards;
 mod chat_state;
 mod composer;

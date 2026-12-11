@@ -446,6 +446,18 @@ impl Calls {
         }
     }
 
+    /// What others (and you) see behind you from now on, the camera on or not.
+    pub fn set_camera_background(
+        &self,
+        kind: crate::settings::CameraBackground,
+        picture: Option<Arc<image::RgbaImage>>,
+    ) {
+        #[cfg(feature = "calls")]
+        crate::camera_effect::set(kind, picture);
+        #[cfg(not(feature = "calls"))]
+        let _ = (kind, picture);
+    }
+
     pub fn camera_on(&self) -> bool {
         #[cfg(feature = "calls")]
         return self.camera.lock().is_ok_and(|c| c.is_some());
