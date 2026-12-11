@@ -347,7 +347,7 @@ impl Processor {
             if picture.is_none() {
                 lerp_rows(&self.cells, cw, 3, cy, &mut self.back_line);
             }
-            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let a = if self.mask_line.is_empty() {
                     0.0
                 } else {
@@ -411,7 +411,10 @@ fn shrink(
             let (x0, x1) = span(x, w, fw);
             let mut sum = [0u32; 3];
             for row in y0..y1 {
-                for px in rgba[(row * fw + x0) * 4..(row * fw + x1) * 4].chunks_exact(4) {
+                for px in rgba[(row * fw + x0) * 4..(row * fw + x1) * 4]
+                    .as_chunks::<4>()
+                    .0
+                {
                     sum[0] += px[0] as u32;
                     sum[1] += px[1] as u32;
                     sum[2] += px[2] as u32;
@@ -578,7 +581,9 @@ mod tests {
                 px.extend([9; 12]);
                 p.apply(&wanted, w, h, &mut px);
                 let want: Vec<u8> = frame
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .flat_map(|p| [p[0], p[1], p[2], 255])
                     .collect();
                 assert_eq!(&px[..want.len()], &want[..], "{w}×{h}");
@@ -594,7 +599,10 @@ mod tests {
             let mut px = vec![200u8; (w * h * 4) as usize];
             p.apply(&picture([0, 160, 90]), w, h, &mut px);
             assert!(
-                px.chunks_exact(4).all(|p| p == [0, 160, 90, 255]),
+                px.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| *p == [0, 160, 90, 255]),
                 "{w}×{h}"
             );
             let mut p = without_model(-1.0, w, h);
@@ -604,7 +612,12 @@ mod tests {
                 picture: None,
             };
             p.apply(&blur, w, h, &mut px);
-            assert!(px.chunks_exact(4).all(|p| p == [200, 200, 200, 255]));
+            assert!(
+                px.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| *p == [200, 200, 200, 255])
+            );
         }
     }
 
@@ -617,7 +630,12 @@ mod tests {
             picture: None,
         };
         p.apply(&missing, 64, 36, &mut px);
-        assert!(px.chunks_exact(4).all(|p| p == [100, 100, 100, 255]));
+        assert!(
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [100, 100, 100, 255])
+        );
     }
 
     #[test]
