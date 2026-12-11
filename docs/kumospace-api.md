@@ -688,7 +688,7 @@ Nearby/room "session" chat is **not** Sendbird. It goes through the WS `chat` op
 
 ### Before this section was verified
 - No REST endpoint. Credentials only arrive in the WS `room` frame: `{roomName, dailyToken, dailyUrl}` → `setDailyCredentials({token, url})` (L1725595–1725612). `useDailyCredentials` just reads `state.daily.credentials` (L798113).
-- The call is joined with `callObject.join({url, token})` **(inferred; `r8.join(r9)` at L1686560)**. On failure it captures to Sentry, sets credentials to null, waits `min(1000*attempt, 3000)` ms and sends `{op:'refreshDailyToken'}` (L1686660–1686700). The server answers with a new `room` frame **(inferred)**.
+- The call is joined with `callObject.join({url, token})` **(inferred; `r8.join(r9)` at L1686560)**. On failure it captures to Sentry, sets credentials to null, waits `min(1000*attempt, 3000)` ms and sends `{op:'refreshDailyToken'}` (L1686660–1686700). The server answers with a `refreshDailyToken` frame `{dailyToken, dailyUrl}` (see the server ops above), not with `room`: no `room` frame came within 8 s of the request (2026-12-11). Tokens live 300 s (`exp - iat`).
 - Leaving: `useLeaveDailyCall().mutate()` plus WS `join {}` (L792664).
 
 ### Daily's SFU protocol (read 2026-12-01 from daily-js 0.92.2 and its call machine)

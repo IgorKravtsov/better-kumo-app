@@ -330,6 +330,20 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn the_answer_to_a_token_refresh_fills_a_mirror_that_never_saw_room() {
+        let mirror = OfficeMirror::default();
+        let waiter = mirror.call_ready();
+        mirror.observe(
+            r#"{"op":"refreshDailyToken","data":{"dailyUrl":"https://x.daily.co/r","dailyToken":"new"}}"#,
+        );
+        tokio::time::timeout(Duration::from_millis(100), waiter)
+            .await
+            .expect("waiters are woken");
+        let call = mirror.call().unwrap();
+        assert_eq!(call.daily_token, "new");
+    }
+
     #[test]
     fn office_frames_become_events_once_the_census_is_seeded() {
         let mirror = OfficeMirror::default();

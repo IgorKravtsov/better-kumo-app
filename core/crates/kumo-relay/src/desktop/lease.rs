@@ -83,6 +83,10 @@ impl Leases {
         self.held.take().map(|h| h.id)
     }
 
+    pub fn is_current(&self, id: &str) -> bool {
+        self.held.as_ref().is_some_and(|h| h.id == id)
+    }
+
     pub fn is_held(&self) -> bool {
         self.held.is_some()
     }

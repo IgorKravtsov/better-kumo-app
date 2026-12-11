@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 const SECRET: &str = "test-secret-0123456789abcdef";
 const OFFICE_WITH_CALL: &str = include_str!("fixtures/office_with_call.jsonl");
 const REFRESHED_ROOM: &str = include_str!("fixtures/refreshed_room.jsonl");
+const REFRESHED_TOKEN: &str = include_str!("fixtures/refreshed_token.jsonl");
 const NUDGE_FROM_STRANGER: &str = include_str!("fixtures/nudge_from_stranger.jsonl");
 const KNOCK_FROM_KNOWN_PERSON: &str = include_str!("fixtures/knock_from_known_person.jsonl");
 const BROADCASTS_AND_SESSION_CHAT: &str =
@@ -502,19 +503,33 @@ async fn call_uses_the_room_frame_token_when_the_page_token_is_near_expiry() {
 }
 
 #[tokio::test]
-async fn call_asks_for_a_fresh_token_and_waits_for_the_room_frame() {
+async fn call_asks_for_a_fresh_token_and_waits_for_the_answer() {
     let h = Harness::start().await;
     h.replay
         .answer("window.__kumo.call()", page_call(&token_expiring_in(20)));
-    let refreshed = REFRESHED_ROOM.trim();
     h.replay.answer_with_frames(
         r#"window.__kumo.send("{\"op\":\"refreshDailyToken\"}")"#,
         json!(true),
-        &[refreshed],
+        &[REFRESHED_TOKEN.trim()],
     );
     let call = h.client.call().await.unwrap();
-    assert_eq!(call.token, last_frame_token(REFRESHED_ROOM));
+    assert_eq!(call.token, last_frame_token(REFRESHED_TOKEN));
     assert_eq!(h.sent(), vec![ClientOp::RefreshDailyToken]);
+}
+
+#[tokio::test]
+async fn call_waits_past_a_frame_for_another_call() {
+    let h = Harness::start().await;
+    h.replay
+        .answer("window.__kumo.call()", page_call(&token_expiring_in(20)));
+    let other = r#"{"op":"room","data":{"roomName":"floor-2","dailyUrl":"https://kumo-test.daily.co/other","dailyToken":"eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjQxMDI0NDQ4MDB9.other"}}"#;
+    h.replay.answer_with_frames(
+        r#"window.__kumo.send("{\"op\":\"refreshDailyToken\"}")"#,
+        json!(true),
+        &[other, REFRESHED_TOKEN.trim()],
+    );
+    let call = h.client.call().await.unwrap();
+    assert_eq!(call.token, last_frame_token(REFRESHED_TOKEN));
 }
 
 #[tokio::test]
@@ -1138,6 +1153,15 @@ async fn handoff_returns_a_lease_that_renews_and_reclaims() {
     h.client.reclaim(&handoff.lease_id).await.unwrap();
     assert!(!h.desktop.handed_off());
     assert_eq!(reclaims(&h), 1);
+}
+
+#[tokio::test]
+async fn a_handoff_that_cannot_give_the_phone_the_call_gives_it_back_to_the_desktop() {
+    let h = handed_off_harness(LeaseTiming::default()).await;
+    h.replay.answer("window.__kumo.call()", Value::Null);
+    assert!(h.client.handoff().await.is_err());
+    assert_eq!(reclaims(&h), 1);
+    assert!(!h.desktop.handed_off());
 }
 
 #[tokio::test]

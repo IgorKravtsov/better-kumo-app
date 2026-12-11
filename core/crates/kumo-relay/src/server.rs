@@ -1483,7 +1483,11 @@ async fn desktop_call(State(s): State<AppState>, headers: HeaderMap) -> ApiResul
 
 async fn desktop_handoff(State(s): State<AppState>, headers: HeaderMap) -> ApiResult<Handoff> {
     let d = desktop(&s, &headers)?;
-    let handoff = d.handoff().await.map_err(fail)?;
+    // Not cancelled when the phone gives up: a failed handoff must still give the call back.
+    let handoff = tokio::spawn(async move { d.handoff().await })
+        .await
+        .map_err(|e| fail(anyhow::anyhow!("handoff: {e}")))?
+        .map_err(fail)?;
     s.relay.note_phone_activity();
     Ok(Json(handoff))
 }

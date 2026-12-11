@@ -713,6 +713,7 @@ fn summarize(op: &ServerOp) -> String {
             v["furniture"].as_array().map_or(0, |l| l.len())
         ),
         ServerOp::Room(r) => format!("room {}", r.room_name.as_deref().unwrap_or("-")),
+        ServerOp::RefreshDailyToken(_) => "refreshDailyToken".into(),
         ServerOp::Error(e) => format!(
             "error {} {}",
             e.code.as_deref().unwrap_or("?"),
