@@ -12,7 +12,7 @@ path = "src/main.rs"
 [features]
 default = ["calls"]
 # Calls' media on LiveKit's prebuilt libwebrtc, which the build downloads.
-calls = ["daily", "dep:agora-audience", "dep:webrtc-engine-libwebrtc", "dep:cpal", "dep:nokhwa"]
+calls = ["daily", "dep:agora-audience", "dep:webrtc-engine-libwebrtc", "dep:cpal", "dep:nokhwa", "dep:tract-onnx"]
 # The Floor's Daily call without media: the browser cannot link libwebrtc but still needs Daily presence.
 daily = ["dep:daily-sfu", "dep:webrtc-engine"]
 
@@ -67,6 +67,8 @@ mimalloc = { version = "0.1.52", default-features = false, features = ["v2"] }
 cpal = { version = "0.18.2", optional = true }
 # The camera for calls (libwebrtc has no capture): AVFoundation, Media Foundation, V4L2.
 nokhwa = { version = "0.10.11", features = ["input-native"], optional = true }
+# Runs MediaPipe's selfie segmenter (assets/models/) for camera backgrounds, in pure Rust.
+tract-onnx = { version = "0.23.11", optional = true }
 # libwebrtc's own messages, printed with DAILY_SFU_TRACE.
 log = "0.4.35"
 notify-rust = "4.19.0"

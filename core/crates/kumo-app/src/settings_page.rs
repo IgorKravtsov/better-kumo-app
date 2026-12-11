@@ -256,7 +256,8 @@ impl Page {
                  effects ambient sounds music furniture campfire alerts mute speakers headphones output"
             }
             Page::Calls => {
-                "join calls floor broadcasts mirror videos camera screen share window stop \
+                "join calls floor broadcasts mirror videos camera background blur blurred picture \
+                 virtual screen share window stop \
                  microphone mic speakers audio devices daily"
             }
             Page::Recordings => {

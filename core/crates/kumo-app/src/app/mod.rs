@@ -3,6 +3,7 @@
 mod attachments;
 mod backdrop;
 mod call;
+mod camera_background;
 mod chat;
 mod composer;
 mod desktop;
@@ -203,6 +204,8 @@ pub struct App {
     furniture_audio: sounds::FurnitureAudio,
     /// The picture behind the Floor, once loaded (see `backdrop`).
     pub backdrop: Option<crate::backdrop::Picture>,
+    /// Counts camera background choices, so a picture that loads late cannot undo a newer one.
+    pub camera_background_request: u64,
     /// When the chat's GIFs last stepped (see `GIF_TICK`).
     gif_ticked: Option<Instant>,
     /// Better Kumo was running at the last look (`check_better_kumo`): Settings shows it
@@ -284,6 +287,7 @@ impl App {
             update_way: crate::updater::Install::current().way(),
             furniture_audio: Default::default(),
             backdrop: None,
+            camera_background_request: 0,
             gif_ticked: None,
             better_kumo_running: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -300,6 +304,7 @@ impl App {
         });
         let sounds = app.fetch_sounds();
         let backdrop = app.load_backdrop();
+        let camera_background = app.load_camera_background();
         #[cfg(target_arch = "wasm32")]
         let emoji =
             Task::perform(crate::web::emoji_font(app.backend.http.clone()), |b| b).then(|bytes| {
@@ -319,6 +324,7 @@ impl App {
                 first_check,
                 sounds,
                 backdrop,
+                camera_background,
                 emoji,
             ]),
         )
@@ -711,6 +717,7 @@ impl App {
             },
             Message::Card(msg) => self.on_card(msg),
             Message::Backdrop(msg) => self.on_backdrop(msg),
+            Message::CameraBackground(msg) => self.on_camera_background(msg),
             Message::DismissToast(id) => match self.dismiss_toast(id) {
                 Some(action) => self.update(action),
                 None => Task::none(),

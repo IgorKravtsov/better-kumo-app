@@ -277,6 +277,8 @@ pub enum Message {
     ToggleMiniMap,
     /// Settings → Office: the picture behind the Floor.
     Backdrop(crate::backdrop::Msg),
+    /// Settings → Calls: what is behind you on your camera.
+    CameraBackground(crate::camera_background::Msg),
     ToggleShortcuts,
     // Chat
     ChatQuery(String),

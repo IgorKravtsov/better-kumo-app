@@ -57,6 +57,9 @@ impl App {
             let now = Instant::now();
             if show.contains("settings") {
                 main.settings_dialog.go_mut(true, now);
+                if show.contains("calls") {
+                    main.settings_page = crate::settings_page::Page::Calls;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if show.contains("relay") {
                     self.relay_pane = crate::relay_pane::demo();

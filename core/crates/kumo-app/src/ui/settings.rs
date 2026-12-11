@@ -1351,6 +1351,38 @@ fn backdrop_row(app: &App) -> Element<'_, Message> {
     expanding(head, b.picture.is_some(), vec![parallax])
 }
 
+fn camera_background_row(app: &App) -> Element<'_, Message> {
+    use crate::camera_background::Msg;
+    use crate::settings::CameraBackground;
+    let kind = app.settings.camera_background;
+    let mut controls = row![
+        pick_list(CameraBackground::ALL, Some(kind), |k| {
+            Message::CameraBackground(Msg::Set(k))
+        })
+        .text_size(theme::TEXT)
+        .width(220)
+        .style(theme::pick)
+        .menu_style(theme::pick_menu)
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if kind == CameraBackground::Picture {
+        controls = controls.push(
+            button(text("Change…").size(theme::TEXT_SM).font(theme::MEDIUM))
+                .padding([4, 10])
+                .style(theme::outline)
+                .on_press(Message::CameraBackground(Msg::Choose)),
+        );
+    }
+    setting_row(
+        "Camera background",
+        "What is behind you on your camera, for others and for you: as it is, blurred, \
+         or a picture of your own. Worked out on this computer; it takes more processor \
+         while your camera is on.",
+        controls,
+    )
+}
+
 /// Where one sound comes from: a list, and the file's name (as a hint) when it is one.
 fn sound_source(app: &App, sound: Sound) -> Element<'_, Message> {
     let chosen = app.settings.sound_choices.get(sound.id());
@@ -1900,6 +1932,7 @@ pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
             .style(theme::pick)
             .menu_style(theme::pick_menu),
         ),
+        camera_background_row(app),
         switch(
             "Open screens shared nearby",
             "When someone in your earshot starts sharing their screen, Gallery opens with \

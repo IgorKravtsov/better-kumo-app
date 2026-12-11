@@ -167,6 +167,7 @@ fn run(
         return Ok(());
     }
     let mut camera = open()?;
+    let mut background = crate::camera_effect::Processor::default();
     camera
         .open_stream()
         .map_err(|e| format!("The camera did not start: {e}"))?;
@@ -178,16 +179,15 @@ fn run(
                 return Err(format!("The camera stopped: {e}"));
             }
         };
-        let Ok(image) = frame.decode_image::<RgbAFormat>() else {
+        let Ok(mut image) = frame.decode_image::<RgbAFormat>() else {
             continue;
         };
-        engine.push_camera_frame(image.width(), image.height(), image.as_raw());
-        if let Some(t) = crate::calls::square_thumb(
-            image.width(),
-            image.height(),
-            image.as_raw(),
-            side.load(Ordering::Relaxed),
-        ) && let Ok(mut slot) = thumb.lock()
+        let (w, h) = image.dimensions();
+        background.apply(&crate::camera_effect::wanted(), w, h, &mut image);
+        engine.push_camera_frame(w, h, image.as_raw());
+        if let Some(t) =
+            crate::calls::square_thumb(w, h, image.as_raw(), side.load(Ordering::Relaxed))
+            && let Ok(mut slot) = thumb.lock()
         {
             *slot = Some(t);
         }

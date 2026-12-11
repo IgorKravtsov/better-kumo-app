@@ -27,6 +27,24 @@ lto = true
 codegen-units = 1
 strip = true
 
+# Camera backgrounds' model runs every camera frame; unoptimised it takes seconds a frame.
+[profile.dev.package.tract-core]
+opt-level = 3
+[profile.dev.package.tract-data]
+opt-level = 3
+[profile.dev.package.tract-linalg]
+opt-level = 3
+[profile.dev.package.tract-onnx]
+opt-level = 3
+[profile.dev.package.tract-hir]
+opt-level = 3
+[profile.dev.package.tract-nnef]
+opt-level = 3
+[profile.dev.package.tract-onnx-opl]
+opt-level = 3
+[profile.dev.package.ndarray]
+opt-level = 3
+
 # Copies of crates with fixes for Kumo (vendor/README.md).
 [patch.crates-io]
 iced_wgpu = { path = "vendor/iced_wgpu" }
