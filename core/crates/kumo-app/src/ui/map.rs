@@ -316,6 +316,8 @@ pub enum MapEvent {
     Build(MapAction),
     /// The pointer came onto a person (or off everyone): their card shows if it rests there.
     Hover(Option<String>),
+    /// The pointer left this person's Gallery tile; ignored when it is already on another.
+    Unhover(String),
     /// The pointer came onto (or left) the person's card.
     CardPointer(bool),
     /// Time to see whether the pointer has rested (or gone) long enough.
@@ -1705,7 +1707,7 @@ impl<'a> FloorView<'a> {
             status_badge(frame, center, d, bg, fg, glyph);
         }
         if let Some(e) = &a.emoji {
-            badge(frame, top_left, e);
+            reaction(frame, top_left, e, d);
         }
         if self.presenting.contains(&a.id) {
             draw_view_button(frame, center, d, self.is_viewing(a), look.far_names);
@@ -2309,12 +2311,11 @@ fn label(frame: &mut Frame, text: &str, at: Point, size: f32, bg: Color, fg: Col
     });
 }
 
-fn badge(frame: &mut Frame, at: Point, emoji: &str) {
-    frame.fill(&Path::circle(at, 13.0), Color::WHITE);
+fn reaction(frame: &mut Frame, at: Point, emoji: &str, d: f32) {
     frame.fill_text(Text {
         content: emoji.to_string(),
         position: at,
-        size: 16.0.into(),
+        size: (d * 0.35).clamp(12.0, 56.0).into(),
         font: theme::EMOJI,
         align_x: alignment::Horizontal::Center.into(),
         align_y: alignment::Vertical::Center,

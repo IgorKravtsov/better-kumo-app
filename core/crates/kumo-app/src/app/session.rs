@@ -31,6 +31,9 @@ impl App {
             if crate::os::env("KUMO_DEMO_SHOW").is_some_and(|s| s.contains("extras")) {
                 crate::demo::call_extras(&mut office);
             }
+            if crate::os::env("KUMO_DEMO_SHOW").is_some_and(|s| s.contains("emote")) {
+                crate::demo::reactions(&mut office);
+            }
             self.backend.start_demo(office);
             // Before the new space reads its drafts.
             self.leave_main();
@@ -308,12 +311,20 @@ impl App {
                 main.settings_dialog.go_mut(true, now);
             }
             if show.contains("gallery") {
-                // A made-up call with the demo's people in earshot.
+                // A made-up call with the demo's people.
                 use kumo_core::call::{CallPhase, CallTile, CallView};
-                let tiles = main
-                    .office
-                    .map
-                    .in_earshot()
+                let mut near = main.office.map.in_earshot();
+                if near.is_empty() {
+                    near = main
+                        .office
+                        .map
+                        .avatars_here()
+                        .filter(|a| !a.is_self)
+                        .collect();
+                    near.sort_by(|a, b| a.name.cmp(&b.name));
+                    near.truncate(5);
+                }
+                let tiles = near
                     .into_iter()
                     .chain(main.office.map.me())
                     .enumerate()

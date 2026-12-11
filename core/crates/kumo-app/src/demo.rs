@@ -575,6 +575,12 @@ pub fn echo(state: &mut SpaceState, op: &ClientOp) -> bool {
                 None => false,
             }
         }
+        ClientOp::Emote { emoji } => state
+            .map
+            .avatars
+            .get_mut(&me)
+            .map(|a| a.emoji = Some(emoji.clone()))
+            .is_some(),
         ClientOp::SetHandRaised { is_hand_raised } => state
             .map
             .avatars
@@ -671,6 +677,21 @@ pub fn call_extras(state: &mut SpaceState) {
             // No Agora channel: the demo never joins one.
             media: None,
         });
+    }
+}
+
+/// Everyone else with an emoji reaction over their avatar (`KUMO_DEMO_SHOW=emote`).
+pub fn reactions(state: &mut SpaceState) {
+    let emoji = ["👍", "🎉", "😂", "❤️"].into_iter().cycle();
+    let mut others: Vec<_> = state
+        .map
+        .avatars
+        .values_mut()
+        .filter(|a| !a.is_self)
+        .collect();
+    others.sort_by(|a, b| a.id.cmp(&b.id));
+    for (a, e) in others.into_iter().zip(emoji) {
+        a.emoji = Some(e.to_string());
     }
 }
 
