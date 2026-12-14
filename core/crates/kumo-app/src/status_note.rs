@@ -19,6 +19,13 @@ impl StatusNote {
     pub fn change(&self) -> UserStatusChange {
         user_change(self.availability, &self.draft)
     }
+
+    /// The change the card's `k`th saved status makes, if there is one.
+    pub fn pick(&self, saved: &[SavedStatus], k: usize) -> Option<UserStatusChange> {
+        picks(saved, self.availability)
+            .nth(k)
+            .map(|s| user_change(self.availability, &s.message))
+    }
 }
 
 /// The user's own status change (never `setBy: idle`), the message trimmed.
@@ -94,8 +101,7 @@ impl SavedStatus {
     }
 }
 
-/// The saved statuses a status shortcut's input offers: those saved with `availability`, in
-/// their order, at most [`PICKS`] (Cmd/Ctrl+1…9 pick them).
+/// A text-only entry belongs to no shortcut.
 pub fn picks(
     saved: &[SavedStatus],
     availability: Availability,
@@ -103,16 +109,18 @@ pub fn picks(
     saved
         .iter()
         .filter(move |s| s.availability == Some(availability))
-        .take(PICKS)
 }
 
-pub const PICKS: usize = 9;
+/// How many picks have a key (1…9).
+pub const PICK_KEYS: usize = 9;
 
-/// The key a pick's number is pressed with: ⌘ on a Mac, Ctrl elsewhere.
-pub const PICK_KEY: &str = if cfg!(target_os = "macos") {
-    "⌘"
+/// The modifier the pick keys go with; none in a browser, whose tabs take Ctrl+1…9 (⌘ on a Mac).
+pub const PICK_MODIFIER: Option<&str> = if cfg!(target_arch = "wasm32") {
+    None
+} else if cfg!(target_os = "macos") {
+    Some("⌘")
 } else {
-    "Ctrl+"
+    Some("Ctrl+")
 };
 
 /// Saves `message` (with `availability`, or text only) at the end of `saved`; false when it is
@@ -331,7 +339,32 @@ mod tests {
         for i in 0..12 {
             save(&mut saved, &format!("f{i}"), Some(Focusing));
         }
-        assert_eq!(picks(&saved, Focusing).count(), PICKS);
+        assert_eq!(picks(&saved, Focusing).count(), 13, "past the keys too");
+        assert!(move_item(&mut saved, 3, 0));
+        let away: Vec<_> = picks(&saved, Away).map(|s| s.message.as_str()).collect();
+        assert_eq!(away, ["Walk", "Lunch"], "in the menu's order");
+    }
+
+    #[test]
+    fn the_card_picks_its_own_saved_statuses() {
+        use Availability::*;
+        let mut saved = Vec::new();
+        save(&mut saved, "Anything", None);
+        save(&mut saved, "Deep work", Some(Focusing));
+        save(&mut saved, "Lunch", Some(Away));
+        save(&mut saved, "Walk", Some(Away));
+        let (_, note) = shortcut(Away, "typed");
+        let first = note.pick(&saved, 0).unwrap();
+        assert_eq!(first.availability, Away);
+        assert_eq!(
+            first.message, "Lunch",
+            "text only and Focusing are not counted"
+        );
+        assert_eq!(first.set_by, None);
+        assert_eq!(note.pick(&saved, 1).unwrap().message, "Walk");
+        assert_eq!(note.pick(&saved, 2), None);
+        let (_, available) = shortcut(Available, "");
+        assert_eq!(available.pick(&saved, 0), None);
     }
 
     #[test]

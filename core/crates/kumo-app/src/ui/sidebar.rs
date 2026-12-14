@@ -891,11 +891,11 @@ fn availability_chip<'a>(
         .into()
 }
 
-/// The status message input a status shortcut opens, with the keyboard in it, and the statuses
-/// saved with that status: a click or Cmd/Ctrl+1…9 sets one.
+/// The status message input a status shortcut opens, with the keyboard in it.
 pub fn status_note_card<'a>(
     n: &'a crate::status_note::StatusNote,
     saved: &'a [crate::status_note::SavedStatus],
+    set_message: &str,
 ) -> Element<'a, Message> {
     let a = n.availability;
     let mut col = column![
@@ -921,7 +921,13 @@ pub fn status_note_card<'a>(
     let mut any = false;
     for (k, s) in crate::status_note::picks(saved, a).enumerate() {
         any = true;
-        let current = s.message == n.draft.trim();
+        let key = crate::status_note::PICK_MODIFIER
+            .filter(|_| k < crate::status_note::PICK_KEYS)
+            .map(|m| {
+                text(format!("{m}{}", k + 1))
+                    .size(theme::TEXT_XS)
+                    .color(theme::t().subtle)
+            });
         picks = picks.push(
             button(
                 row![
@@ -929,27 +935,22 @@ pub fn status_note_card<'a>(
                         .size(theme::TEXT_SM)
                         .color(theme::t().foreground)
                         .width(Length::Fill),
-                    text(format!("{}{}", crate::status_note::PICK_KEY, k + 1))
-                        .size(theme::TEXT_XS)
-                        .color(theme::t().subtle),
                 ]
+                .push(key)
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
             .width(Length::Fill)
             .padding([5, 8])
-            .style(theme::row(current))
+            .style(theme::row(s.is_current(a, set_message)))
             .on_press(Message::StatusNotePick(k)),
         );
     }
     if any {
-        col = col.push(picks);
+        // A long list scrolls instead of pushing the card's field off the window.
+        col = col.push(container(scrollable(picks).spacing(4)).max_height(SAVED_MAX_HEIGHT));
     }
-    col = col.push(subtle(if any {
-        "Enter to save · Esc to close · or pick a saved one"
-    } else {
-        "Enter to save · Esc to close"
-    }));
+    col = col.push(subtle("Enter to save · Esc to close"));
     container(col).padding(10).style(theme::popover(1.0)).into()
 }
 

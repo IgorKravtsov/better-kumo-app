@@ -472,8 +472,7 @@ fn opens_settings(
             || physical_key == keyboard::key::Physical::Code(keyboard::key::Code::Comma))
 }
 
-/// Cmd+1…9 (Ctrl elsewhere) while a status shortcut's input is open: picks that saved status,
-/// the field having the keyboard or not; by the key's place too, whatever the layout.
+/// Whatever the event status: the focused text field sees the press too.
 pub(super) fn status_pick(
     event: iced::Event,
     _: iced::event::Status,
@@ -489,7 +488,7 @@ pub(super) fn status_pick(
     else {
         return None;
     };
-    if !modifiers.command() || modifiers.alt() || modifiers.shift() {
+    if modifiers != keyboard::Modifiers::COMMAND {
         return None;
     }
     pick_digit(&key, physical_key).map(|d| Message::StatusNotePick(d - 1))
@@ -573,42 +572,68 @@ mod tests {
 
     #[test]
     fn a_saved_status_is_picked_by_its_number_or_its_place() {
+        use keyboard::Modifiers;
         use keyboard::key::{Code, Physical};
-        let press = |c: &str, code, modifiers| {
+        let press = |key: Key, code, modifiers, repeat| {
             status_pick(
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                    key: Key::Character(c.into()),
-                    modified_key: Key::Character(c.into()),
+                    key: key.clone(),
+                    modified_key: key,
                     physical_key: Physical::Code(code),
                     location: keyboard::Location::Standard,
                     modifiers,
                     text: None,
-                    repeat: false,
+                    repeat,
                 }),
-                iced::event::Status::Ignored,
+                iced::event::Status::Captured,
                 iced::window::Id::unique(),
             )
         };
-        let cmd = keyboard::Modifiers::COMMAND;
-        assert!(matches!(
-            press("1", Code::Digit1, cmd),
-            Some(Message::StatusNotePick(0))
-        ));
+        let digit = |c: &str| Key::Character(c.into());
+        let cmd = Modifiers::COMMAND;
+        let codes = [
+            Code::Digit1,
+            Code::Digit2,
+            Code::Digit3,
+            Code::Digit4,
+            Code::Digit5,
+            Code::Digit6,
+            Code::Digit7,
+            Code::Digit8,
+            Code::Digit9,
+        ];
+        for (i, code) in codes.into_iter().enumerate() {
+            let typed = (i + 1).to_string();
+            assert!(
+                matches!(press(digit(&typed), code, cmd, false), Some(Message::StatusNotePick(k)) if k == i),
+                "{typed}"
+            );
+        }
         // A French layout's digit row types "&" unshifted.
         assert!(matches!(
-            press("&", Code::Digit1, cmd),
+            press(digit("&"), Code::Digit1, cmd, false),
             Some(Message::StatusNotePick(0))
         ));
-        assert!(matches!(
-            press("9", Code::Digit9, cmd),
-            Some(Message::StatusNotePick(8))
-        ));
-        assert!(press("0", Code::Digit0, cmd).is_none());
-        assert!(press("1", Code::Digit1, keyboard::Modifiers::empty()).is_none());
+        assert!(press(digit("0"), Code::Digit0, cmd, false).is_none());
+        assert!(press(digit("1"), Code::Digit1, cmd, true).is_none(), "held");
+        for other in [
+            Modifiers::empty(),
+            cmd | Modifiers::SHIFT,
+            cmd | Modifiers::ALT,
+            Modifiers::CTRL | Modifiers::LOGO,
+        ] {
+            assert!(
+                press(digit("1"), Code::Digit1, other, false).is_none(),
+                "{other:?}"
+            );
+        }
+        assert!(press(Key::Named(Named::Enter), Code::Enter, cmd, false).is_none());
     }
 
     #[test]
     fn shortcuts_match_the_official_keys() {
+        // The shortcuts dialog puts Cmd/Ctrl+1…9 after this row.
+        assert!(crate::ui::office::SHORTCUTS.iter().any(|&(k, _)| k == "5"));
         let key = |c: &str| Key::Character(c.into());
         assert!(matches!(shortcut(&key("o")), Some(Message::ToggleMyDoor)));
         assert!(matches!(shortcut(&key("H")), Some(Message::GoHome)));

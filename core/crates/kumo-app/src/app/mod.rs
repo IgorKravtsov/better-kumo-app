@@ -534,7 +534,6 @@ impl App {
         if let Message::SetStatus(_)
         | Message::QuickStatus { .. }
         | Message::StatusNoteSave
-        | Message::StatusNotePick(_)
         | Message::StatusMenuSave
         | Message::ApplySavedStatus(_) = message
         {
@@ -1015,7 +1014,11 @@ impl App {
                     .map(|_| Message::Present(crate::present::Msg::LocalTick)),
                 );
             }
-            if m.status_note.is_some() {
+            let escape_target = self.escape_target();
+            // Only while the card is on top: under Settings a pick would change the status unseen.
+            if crate::status_note::PICK_MODIFIER.is_some()
+                && escape_target == Some(keys::Escape::StatusNote)
+            {
                 subs.push(iced::event::listen_with(keys::status_pick));
             }
             if m.saved_drag.is_some() {
@@ -1023,7 +1026,7 @@ impl App {
             }
             // No `by_escape` message may change the target: the re-track would drop this stream
             // with the press still in it (a context menu's dismiss does, and wants it dropped).
-            if let Some(target) = self.escape_target() {
+            if let Some(target) = escape_target {
                 subs.push(
                     iced::event::listen_with(keys::escape_pressed)
                         .with(target)

@@ -233,7 +233,7 @@ pub enum Message {
     StatusTyped(u64),
     StatusNoteSave,
     StatusNoteClose,
-    /// The status shortcut input's saved status at this place (0 for Cmd/Ctrl+1): set at once.
+    /// Index into [`crate::status_note::picks`].
     StatusNotePick(usize),
     /// Shows or hides the status menu's "Save as" choices.
     ToggleSaveAs,

@@ -1206,6 +1206,7 @@ fn map_view<'a>(
         layers.push(above_dock(opaque(crate::ui::sidebar::status_note_card(
             n,
             &app.settings.saved_statuses,
+            m.office.me().map_or("", |p| p.status_message.as_str()),
         ))));
     }
     if reactions_open {
@@ -2145,7 +2146,7 @@ pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
 const PEOPLE_SHORTCUT: &str = "Show or hide People beside a shared screen (Settings → Office)";
 
 /// The shortcuts Kumo has, laid out like the official app's "Keyboard shortcuts" window.
-pub const SHORTCUTS: [(&str, &str); 21] = [
+pub const SHORTCUTS: [(&str, &str); 20] = [
     ("W A S D / arrows", "Walk"),
     ("+ / −", "Zoom in / out"),
     ("Scroll / two fingers", "Move the map"),
@@ -2163,14 +2164,6 @@ pub const SHORTCUTS: [(&str, &str); 21] = [
     ("3", "Set status to Available"),
     ("4", "Set status to Away"),
     ("5", "Set status to Focusing"),
-    (
-        if cfg!(target_os = "macos") {
-            "⌘1…9"
-        } else {
-            "Ctrl+1…9"
-        },
-        "After 3, 4 or 5: set a status saved with it",
-    ),
     ("Esc", "Close menus"),
     ("?", "Show keyboard shortcuts"),
     ("Double-click", "Walk there (Settings → Office)"),
@@ -2183,7 +2176,20 @@ pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
             .style(theme::card)
     };
     let people = app.settings.people_key.to_ascii_uppercase().to_string();
-    let rows = column(SHORTCUTS.iter().map(|&(k, what)| {
+    let picks = crate::status_note::PICK_MODIFIER.map(|m| format!("{m}1…9"));
+    let pick_row = picks
+        .as_deref()
+        .map(|k| (k, "After 3, 4 or 5: set a status saved with it"));
+    let after_status = SHORTCUTS
+        .iter()
+        .position(|&(k, _)| k == "5")
+        .map_or(SHORTCUTS.len(), |i| i + 1);
+    let all = SHORTCUTS[..after_status]
+        .iter()
+        .copied()
+        .chain(pick_row)
+        .chain(SHORTCUTS[after_status..].iter().copied());
+    let rows = column(all.map(|(k, what)| {
         let k = if what == PEOPLE_SHORTCUT { &people } else { k };
         row![
             container(key(k)).width(150),

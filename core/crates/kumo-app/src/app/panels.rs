@@ -405,15 +405,15 @@ impl App {
                 }
             }
             Message::StatusNotePick(k) => {
-                let Some(n) = &m.status_note else {
-                    return Task::none();
-                };
-                let Some(saved) =
-                    crate::status_note::picks(&self.settings.saved_statuses, n.availability).nth(k)
+                let Some(change) = m
+                    .status_note
+                    .as_ref()
+                    .and_then(|n| n.pick(&self.settings.saved_statuses, k))
                 else {
                     return Task::none();
                 };
-                let change = crate::status_note::user_change(n.availability, &saved.message);
+                self.idle.away = false;
+                // A typing pause before the pick would otherwise send the draft after it.
                 m.status_edits += 1;
                 m.status_note = None;
                 m.status_messages.set(change.availability, &change.message);
