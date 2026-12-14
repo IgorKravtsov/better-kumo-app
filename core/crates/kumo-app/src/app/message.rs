@@ -233,6 +233,8 @@ pub enum Message {
     StatusTyped(u64),
     StatusNoteSave,
     StatusNoteClose,
+    /// The status shortcut input's saved status at this place (0 for Cmd/Ctrl+1): set at once.
+    StatusNotePick(usize),
     /// Shows or hides the status menu's "Save as" choices.
     ToggleSaveAs,
     /// Saves the status menu's message, with this availability or text only.

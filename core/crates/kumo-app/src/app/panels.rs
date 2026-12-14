@@ -404,6 +404,21 @@ impl App {
                     backend.send(ClientOp::SetUserStatus(n.change()));
                 }
             }
+            Message::StatusNotePick(k) => {
+                let Some(n) = &m.status_note else {
+                    return Task::none();
+                };
+                let Some(saved) =
+                    crate::status_note::picks(&self.settings.saved_statuses, n.availability).nth(k)
+                else {
+                    return Task::none();
+                };
+                let change = crate::status_note::user_change(n.availability, &saved.message);
+                m.status_edits += 1;
+                m.status_note = None;
+                m.status_messages.set(change.availability, &change.message);
+                backend.send(ClientOp::SetUserStatus(change));
+            }
             Message::StatusNoteClose => {
                 m.status_edits += 1;
                 m.status_note = None;

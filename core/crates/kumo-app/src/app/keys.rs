@@ -472,6 +472,56 @@ fn opens_settings(
             || physical_key == keyboard::key::Physical::Code(keyboard::key::Code::Comma))
 }
 
+/// Cmd+1…9 (Ctrl elsewhere) while a status shortcut's input is open: picks that saved status,
+/// the field having the keyboard or not; by the key's place too, whatever the layout.
+pub(super) fn status_pick(
+    event: iced::Event,
+    _: iced::event::Status,
+    _: iced::window::Id,
+) -> Option<Message> {
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        repeat: false,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    if !modifiers.command() || modifiers.alt() || modifiers.shift() {
+        return None;
+    }
+    pick_digit(&key, physical_key).map(|d| Message::StatusNotePick(d - 1))
+}
+
+/// 1…9 by the character, else by the key's place (a layout whose digit row types others).
+fn pick_digit(key: &Key, physical_key: keyboard::key::Physical) -> Option<usize> {
+    use keyboard::key::{Code, Physical};
+    let typed = match key.as_ref() {
+        Key::Character(c) => c.parse::<usize>().ok(),
+        _ => None,
+    };
+    let placed = match physical_key {
+        Physical::Code(code) => [
+            Code::Digit1,
+            Code::Digit2,
+            Code::Digit3,
+            Code::Digit4,
+            Code::Digit5,
+            Code::Digit6,
+            Code::Digit7,
+            Code::Digit8,
+            Code::Digit9,
+        ]
+        .iter()
+        .position(|c| *c == code)
+        .map(|i| i + 1),
+        Physical::Unidentified(_) => None,
+    };
+    typed.filter(|d| (1..=9).contains(d)).or(placed)
+}
+
 /// A status shortcut: the status now, then its message input.
 fn quick_status(availability: Availability) -> Message {
     Message::QuickStatus {
@@ -520,6 +570,42 @@ fn photo_step(key: &Key) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_status_is_picked_by_its_number_or_its_place() {
+        use keyboard::key::{Code, Physical};
+        let press = |c: &str, code, modifiers| {
+            status_pick(
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Character(c.into()),
+                    modified_key: Key::Character(c.into()),
+                    physical_key: Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat: false,
+                }),
+                iced::event::Status::Ignored,
+                iced::window::Id::unique(),
+            )
+        };
+        let cmd = keyboard::Modifiers::COMMAND;
+        assert!(matches!(
+            press("1", Code::Digit1, cmd),
+            Some(Message::StatusNotePick(0))
+        ));
+        // A French layout's digit row types "&" unshifted.
+        assert!(matches!(
+            press("&", Code::Digit1, cmd),
+            Some(Message::StatusNotePick(0))
+        ));
+        assert!(matches!(
+            press("9", Code::Digit9, cmd),
+            Some(Message::StatusNotePick(8))
+        ));
+        assert!(press("0", Code::Digit0, cmd).is_none());
+        assert!(press("1", Code::Digit1, keyboard::Modifiers::empty()).is_none());
+    }
 
     #[test]
     fn shortcuts_match_the_official_keys() {

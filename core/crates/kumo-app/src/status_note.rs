@@ -94,6 +94,27 @@ impl SavedStatus {
     }
 }
 
+/// The saved statuses a status shortcut's input offers: those saved with `availability`, in
+/// their order, at most [`PICKS`] (Cmd/Ctrl+1…9 pick them).
+pub fn picks(
+    saved: &[SavedStatus],
+    availability: Availability,
+) -> impl Iterator<Item = &SavedStatus> {
+    saved
+        .iter()
+        .filter(move |s| s.availability == Some(availability))
+        .take(PICKS)
+}
+
+pub const PICKS: usize = 9;
+
+/// The key a pick's number is pressed with: ⌘ on a Mac, Ctrl elsewhere.
+pub const PICK_KEY: &str = if cfg!(target_os = "macos") {
+    "⌘"
+} else {
+    "Ctrl+"
+};
+
 /// Saves `message` (with `availability`, or text only) at the end of `saved`; false when it is
 /// empty or saved already.
 pub fn save(
@@ -290,6 +311,27 @@ mod tests {
         assert!(saved[0].is_current(Away, "Lunch"));
         assert!(!saved[0].is_current(Available, "Lunch"));
         assert!(saved[1].is_current(Available, "Lunch "));
+    }
+
+    #[test]
+    fn a_shortcut_offers_the_statuses_saved_with_it() {
+        use Availability::*;
+        let mut saved = Vec::new();
+        save(&mut saved, "Lunch", Some(Away));
+        save(&mut saved, "Deep work", Some(Focusing));
+        save(&mut saved, "Anything", None);
+        save(&mut saved, "Walk", Some(Away));
+        let away: Vec<_> = picks(&saved, Away).map(|s| s.message.as_str()).collect();
+        assert_eq!(away, ["Lunch", "Walk"]);
+        assert_eq!(
+            picks(&saved, Available).count(),
+            0,
+            "text only is not offered"
+        );
+        for i in 0..12 {
+            save(&mut saved, &format!("f{i}"), Some(Focusing));
+        }
+        assert_eq!(picks(&saved, Focusing).count(), PICKS);
     }
 
     #[test]

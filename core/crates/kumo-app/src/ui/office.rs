@@ -1203,7 +1203,10 @@ fn map_view<'a>(
         layers.push(above_dock(menu));
     }
     if let Some(n) = &m.status_note {
-        layers.push(above_dock(opaque(crate::ui::sidebar::status_note_card(n))));
+        layers.push(above_dock(opaque(crate::ui::sidebar::status_note_card(
+            n,
+            &app.settings.saved_statuses,
+        ))));
     }
     if reactions_open {
         layers.push(above_dock(opaque(crate::ui::reactions::menu(m))));
@@ -2142,7 +2145,7 @@ pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
 const PEOPLE_SHORTCUT: &str = "Show or hide People beside a shared screen (Settings → Office)";
 
 /// The shortcuts Kumo has, laid out like the official app's "Keyboard shortcuts" window.
-pub const SHORTCUTS: [(&str, &str); 20] = [
+pub const SHORTCUTS: [(&str, &str); 21] = [
     ("W A S D / arrows", "Walk"),
     ("+ / −", "Zoom in / out"),
     ("Scroll / two fingers", "Move the map"),
@@ -2160,6 +2163,14 @@ pub const SHORTCUTS: [(&str, &str); 20] = [
     ("3", "Set status to Available"),
     ("4", "Set status to Away"),
     ("5", "Set status to Focusing"),
+    (
+        if cfg!(target_os = "macos") {
+            "⌘1…9"
+        } else {
+            "Ctrl+1…9"
+        },
+        "After 3, 4 or 5: set a status saved with it",
+    ),
     ("Esc", "Close menus"),
     ("?", "Show keyboard shortcuts"),
     ("Double-click", "Walk there (Settings → Office)"),

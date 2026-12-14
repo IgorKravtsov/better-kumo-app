@@ -534,6 +534,7 @@ impl App {
         if let Message::SetStatus(_)
         | Message::QuickStatus { .. }
         | Message::StatusNoteSave
+        | Message::StatusNotePick(_)
         | Message::StatusMenuSave
         | Message::ApplySavedStatus(_) = message
         {
@@ -802,6 +803,7 @@ impl App {
             | Message::StatusTyped(..)
             | Message::StatusNoteSave
             | Message::StatusNoteClose
+            | Message::StatusNotePick(..)
             | Message::ToggleSaveAs
             | Message::SaveStatus(..)
             | Message::ApplySavedStatus(..)
@@ -1012,6 +1014,9 @@ impl App {
                     }))
                     .map(|_| Message::Present(crate::present::Msg::LocalTick)),
                 );
+            }
+            if m.status_note.is_some() {
+                subs.push(iced::event::listen_with(keys::status_pick));
             }
             if m.saved_drag.is_some() {
                 subs.push(iced::event::listen_with(saved_drag_end_events));
