@@ -347,6 +347,8 @@ pub struct Main {
     pub prompts: Vec<Prompt>,
     /// The call's gallery over the map (the dock's Gallery).
     pub gallery: bool,
+    /// Gallery opened by itself for a share, and you have not touched it since.
+    pub gallery_auto: bool,
     /// Present's picker is open, with the screens and windows to choose from.
     pub share_picker: Option<Vec<crate::calls::ShareSource>>,
     /// A share was started and waits for its first picture (macOS asks which screen first):
@@ -452,6 +454,7 @@ impl Main {
             typing: HashMap::new(),
             prompts: Vec::new(),
             gallery: false,
+            gallery_auto: false,
             share_picker: None,
             share_waiting: false,
             next_prompt: 0,
@@ -764,6 +767,75 @@ mod tests {
     }
 
     #[test]
+    fn a_gallery_a_share_opened_closes_with_it_unless_it_is_yours() {
+        let sharing = |keys: &[&str]| kumo_core::call::CallView {
+            phase: kumo_core::call::CallPhase::Joined,
+            tiles: keys
+                .iter()
+                .map(|k| kumo_core::call::CallTile {
+                    has_screen: true,
+                    ..tile(k)
+                })
+                .collect(),
+            ..kumo_core::call::CallView::idle()
+        };
+        let mut m = acme();
+        m.open_gallery_for_share();
+        assert!(m.gallery && m.gallery_auto);
+        assert_eq!(m.share_view_closed("a", &sharing(&[])), None);
+        assert!(!m.gallery && !m.gallery_auto, "the share ended");
+
+        m.open_gallery_for_share();
+        assert_eq!(m.share_view_closed("a", &sharing(&["a"])), None);
+        assert!(!m.gallery, "closed by hand: back to the map");
+
+        m.open_gallery_for_share();
+        assert_eq!(
+            m.share_view_closed("a", &sharing(&["c", "b"])),
+            Some("b"),
+            "a handoff gives the next share"
+        );
+        assert!(m.gallery && m.gallery_auto);
+
+        let mut call = sharing(&["b", "c"]);
+        call.tiles[0].is_local = true;
+        call.tiles[1].in_call = false;
+        assert_eq!(
+            m.share_view_closed("a", &call),
+            None,
+            "yours or out of the call"
+        );
+        m.open_gallery_for_share();
+        let mut call = sharing(&["b"]);
+        call.phase = kumo_core::call::CallPhase::Idle;
+        assert_eq!(m.share_view_closed("a", &call), None, "out of the call");
+        m.open_gallery_for_share();
+        let mut call = sharing(&["b"]);
+        call.beyond.push(kumo_core::call::FarMedia {
+            key: "a".into(),
+            participant_id: String::new(),
+            has_camera: false,
+            has_screen: true,
+        });
+        assert_eq!(
+            m.share_view_closed("a", &call),
+            None,
+            "a still shares, far off"
+        );
+        assert!(!m.gallery);
+
+        m.open_gallery_for_share();
+        m.escape_rest();
+        assert!(!m.gallery && !m.gallery_auto);
+
+        m.gallery = true;
+        m.open_gallery_for_share();
+        assert!(!m.gallery_auto, "opened by you");
+        assert_eq!(m.share_view_closed("a", &sharing(&[])), None);
+        assert!(m.gallery, "and it stays");
+    }
+
+    #[test]
     fn the_card_closes_when_the_gallery_comes_goes_or_loses_its_person() {
         let mut call = kumo_core::call::CallView {
             phase: kumo_core::call::CallPhase::Joined,
@@ -893,6 +965,44 @@ impl Main {
                 }
             }
         }
+    }
+
+    /// Gallery opens for a share that started near you; one you opened stays yours.
+    pub fn open_gallery_for_share(&mut self) {
+        if !self.gallery {
+            self.gallery = true;
+            self.gallery_auto = true;
+        }
+    }
+
+    /// The view of `gone`'s share closed. A Gallery that opened by itself closes with it, unless
+    /// that share ended while another goes on near you: then it gives that one (a handoff must
+    /// not drop you on the map).
+    pub fn share_view_closed<'a>(
+        &mut self,
+        gone: &str,
+        call: &'a kumo_core::call::CallView,
+    ) -> Option<&'a str> {
+        if !self.gallery_auto {
+            return None;
+        }
+        let ended = !call.tiles.iter().any(|t| t.key == gone && t.has_screen)
+            && !call.beyond.iter().any(|b| b.key == gone && b.has_screen);
+        let joined = call.phase == kumo_core::call::CallPhase::Joined;
+        let next = (ended && joined)
+            .then(|| {
+                call.tiles
+                    .iter()
+                    .filter(|t| t.has_screen && t.in_call && !t.is_local && t.key != gone)
+                    .map(|t| t.key.as_str())
+                    .min()
+            })
+            .flatten();
+        if next.is_none() {
+            self.gallery = false;
+            self.gallery_auto = false;
+        }
+        next
     }
 
     /// The pointer left `id`; one move onto another tile can report that after the new enter.
