@@ -399,6 +399,7 @@ impl super::state::Main {
             m.selected_person = None;
             m.shown = None;
             m.gallery = false;
+            m.gallery_auto = false;
             m.close_card();
             m.close_menus(Instant::now());
             m.chat.reaction_picker = None;

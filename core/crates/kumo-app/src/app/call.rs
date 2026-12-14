@@ -111,7 +111,7 @@ impl App {
         if m.present.viewing.is_some() {
             return Task::none();
         }
-        m.gallery = true;
+        m.open_gallery_for_share();
         self.update_present(crate::present::Msg::View(key))
     }
 
@@ -559,6 +559,7 @@ impl App {
                     && (m.gallery || self.call.phase == kumo_core::call::CallPhase::Joined)
                 {
                     m.gallery = !m.gallery;
+                    m.gallery_auto = false;
                     let place = &mut m.present.place;
                     if m.gallery && m.present.viewing.is_some() {
                         // Gallery shows the share watched in a window over all of Kumo's window.

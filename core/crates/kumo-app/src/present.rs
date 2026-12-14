@@ -693,6 +693,7 @@ impl App {
         let now = Instant::now();
         let mut toast: Option<(String, String)> = None;
         let mut task = Task::none();
+        let mut closed: Option<String> = None;
         match msg {
             Msg::TogglePin(key) => {
                 if let Some(i) = p.pinned.iter().position(|k| *k == key) {
@@ -713,6 +714,8 @@ impl App {
                     return Task::none();
                 }
                 if let Some(v) = p.viewing.take() {
+                    // Choosing another share yourself makes the Gallery yours.
+                    m.gallery_auto = false;
                     leave_presentation(&backend, &v, &mut p.throttle, now);
                 }
                 // Your own presentation needs no joining: you present it.
@@ -732,6 +735,7 @@ impl App {
                 // It also closes by itself (the share ended), maybe in the middle of a drag.
                 p.place.on(PlaceMsg::End, m.map_view.get());
                 if let Some(v) = p.viewing.take() {
+                    closed = Some(v.presenter.clone());
                     leave_presentation(&backend, &v, &mut p.throttle, now);
                     p.pointers.clear(&v.presenter);
                     if p.place.mode == ViewMode::Screen {
@@ -822,6 +826,10 @@ impl App {
             }
             Msg::Mode(mode) if p.viewing.is_some() => {
                 p.place.auto = None;
+                if mode == ViewMode::Window {
+                    // The faces show behind the window: you are using the Gallery.
+                    m.gallery_auto = false;
+                }
                 let was = p.place.mode;
                 p.place.mode = mode;
                 if (was == ViewMode::Screen) != (mode == ViewMode::Screen) {
@@ -933,10 +941,15 @@ impl App {
             }
         }
         let _ = me;
+        let next = closed.and_then(|gone| m.share_view_closed(&gone, &call).map(String::from));
         if let Some((title, body)) = toast {
             self.toast(title, body);
         }
-        task
+        // Opened at once, not queued: nothing may land between the close and the handoff.
+        match next {
+            Some(key) => Task::batch([task, self.update_present(Msg::View(key))]),
+            None => task,
+        }
     }
 
     /// A cloud recording's news from the call.
