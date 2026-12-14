@@ -27,7 +27,7 @@ with mimalloc v2 as well. Drop the copy when upstream iced_wgpu does the same.
 
 ## iced_winit 0.14.1
 
-A copy of `iced_winit` 0.14.1 from crates.io (patched in the same way) with two changes, marked
+A copy of `iced_winit` 0.14.1 from crates.io (patched in the same way) with three changes, marked
 `Kumo:` in the source.
 
 `src/lib.rs`: an update can say it changed nothing on screen (`iced_winit::quiet::mark`,
@@ -49,6 +49,12 @@ the app hands over each paste's text (`clipboard::web::set_pasted`, read once) b
 iced see the paste keystroke, and sets the function that writes copied text
 (`clipboard::web::set_writer`, `navigator.clipboard.writeText`). Drop it when iced gets a
 browser clipboard of its own.
+
+`src/conversion.rs`: a key pressed with ⌘ (Ctrl on Windows and Linux, not with Alt: Ctrl+Alt is
+AltGr on Windows) carries no text. winit gives ⌘1 the text "1" on a Mac (and Ctrl+1 on X11), and a
+focused text field inserts any text it gets, so a shortcut such as the status card's ⌘1…9 also
+typed its digit into the field. Not in a browser, where the page's own text events are kept.
+Drop it when iced's fields ignore text sent with a shortcut modifier.
 
 ## iced_selection 0.5.0
 

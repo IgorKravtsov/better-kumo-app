@@ -404,6 +404,21 @@ impl App {
                     backend.send(ClientOp::SetUserStatus(n.change()));
                 }
             }
+            Message::StatusNotePick(k) => {
+                let Some(change) = m
+                    .status_note
+                    .as_ref()
+                    .and_then(|n| n.pick(&self.settings.saved_statuses, k))
+                else {
+                    return Task::none();
+                };
+                self.idle.away = false;
+                // A typing pause before the pick would otherwise send the draft after it.
+                m.status_edits += 1;
+                m.status_note = None;
+                m.status_messages.set(change.availability, &change.message);
+                backend.send(ClientOp::SetUserStatus(change));
+            }
             Message::StatusNoteClose => {
                 m.status_edits += 1;
                 m.status_note = None;

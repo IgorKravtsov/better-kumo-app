@@ -233,6 +233,8 @@ pub enum Message {
     StatusTyped(u64),
     StatusNoteSave,
     StatusNoteClose,
+    /// Index into [`crate::status_note::picks`].
+    StatusNotePick(usize),
     /// Shows or hides the status menu's "Save as" choices.
     ToggleSaveAs,
     /// Saves the status menu's message, with this availability or text only.

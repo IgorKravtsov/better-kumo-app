@@ -472,6 +472,55 @@ fn opens_settings(
             || physical_key == keyboard::key::Physical::Code(keyboard::key::Code::Comma))
 }
 
+/// Whatever the event status: the focused text field sees the press too.
+pub(super) fn status_pick(
+    event: iced::Event,
+    _: iced::event::Status,
+    _: iced::window::Id,
+) -> Option<Message> {
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        repeat: false,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    if modifiers != keyboard::Modifiers::COMMAND {
+        return None;
+    }
+    pick_digit(&key, physical_key).map(|d| Message::StatusNotePick(d - 1))
+}
+
+/// 1…9 by the character, else by the key's place (a layout whose digit row types others).
+fn pick_digit(key: &Key, physical_key: keyboard::key::Physical) -> Option<usize> {
+    use keyboard::key::{Code, Physical};
+    let typed = match key.as_ref() {
+        Key::Character(c) => c.parse::<usize>().ok(),
+        _ => None,
+    };
+    let placed = match physical_key {
+        Physical::Code(code) => [
+            Code::Digit1,
+            Code::Digit2,
+            Code::Digit3,
+            Code::Digit4,
+            Code::Digit5,
+            Code::Digit6,
+            Code::Digit7,
+            Code::Digit8,
+            Code::Digit9,
+        ]
+        .iter()
+        .position(|c| *c == code)
+        .map(|i| i + 1),
+        Physical::Unidentified(_) => None,
+    };
+    typed.filter(|d| (1..=9).contains(d)).or(placed)
+}
+
 /// A status shortcut: the status now, then its message input.
 fn quick_status(availability: Availability) -> Message {
     Message::QuickStatus {
@@ -522,7 +571,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_saved_status_is_picked_by_its_number_or_its_place() {
+        use keyboard::Modifiers;
+        use keyboard::key::{Code, Physical};
+        let press = |key: Key, code, modifiers, repeat| {
+            status_pick(
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: key.clone(),
+                    modified_key: key,
+                    physical_key: Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat,
+                }),
+                iced::event::Status::Captured,
+                iced::window::Id::unique(),
+            )
+        };
+        let digit = |c: &str| Key::Character(c.into());
+        let cmd = Modifiers::COMMAND;
+        let codes = [
+            Code::Digit1,
+            Code::Digit2,
+            Code::Digit3,
+            Code::Digit4,
+            Code::Digit5,
+            Code::Digit6,
+            Code::Digit7,
+            Code::Digit8,
+            Code::Digit9,
+        ];
+        for (i, code) in codes.into_iter().enumerate() {
+            let typed = (i + 1).to_string();
+            assert!(
+                matches!(press(digit(&typed), code, cmd, false), Some(Message::StatusNotePick(k)) if k == i),
+                "{typed}"
+            );
+        }
+        // A French layout's digit row types "&" unshifted.
+        assert!(matches!(
+            press(digit("&"), Code::Digit1, cmd, false),
+            Some(Message::StatusNotePick(0))
+        ));
+        assert!(press(digit("0"), Code::Digit0, cmd, false).is_none());
+        assert!(press(digit("1"), Code::Digit1, cmd, true).is_none(), "held");
+        for other in [
+            Modifiers::empty(),
+            cmd | Modifiers::SHIFT,
+            cmd | Modifiers::ALT,
+            Modifiers::CTRL | Modifiers::LOGO,
+        ] {
+            assert!(
+                press(digit("1"), Code::Digit1, other, false).is_none(),
+                "{other:?}"
+            );
+        }
+        assert!(press(Key::Named(Named::Enter), Code::Enter, cmd, false).is_none());
+    }
+
+    #[test]
     fn shortcuts_match_the_official_keys() {
+        // The shortcuts dialog puts Cmd/Ctrl+1…9 after this row.
+        assert!(crate::ui::office::SHORTCUTS.iter().any(|&(k, _)| k == "5"));
         let key = |c: &str| Key::Character(c.into());
         assert!(matches!(shortcut(&key("o")), Some(Message::ToggleMyDoor)));
         assert!(matches!(shortcut(&key("H")), Some(Message::GoHome)));

@@ -260,7 +260,11 @@ pub fn window_event(
                     // TODO: Fix inconsistent API on Wasm
                     event.text
                 }
-            }.filter(|text| !text.as_str().chars().any(is_private_use));
+            }
+            .filter(|text| !text.as_str().chars().any(is_private_use))
+            // Kumo: a shortcut types nothing. macOS reports ⌘1 with the text "1" and X11
+            // Ctrl+1 too, which a focused field would insert beside the app's own binding.
+            .filter(|_| !shortcut_held(modifiers));
 
             let winit::event::KeyEvent {
                 state,
@@ -1257,6 +1261,17 @@ pub fn ime_purpose(
         input_method::Purpose::Normal => winit::window::ImePurpose::Normal,
         input_method::Purpose::Secure => winit::window::ImePurpose::Password,
         input_method::Purpose::Terminal => winit::window::ImePurpose::Terminal,
+    }
+}
+
+/// Kumo: ⌘ on a Mac; Ctrl elsewhere, not with Alt (Ctrl+Alt is AltGr on Windows).
+fn shortcut_held(modifiers: winit::keyboard::ModifiersState) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.super_key()
+    } else if cfg!(target_arch = "wasm32") {
+        false
+    } else {
+        modifiers.control_key() && !modifiers.alt_key()
     }
 }
 

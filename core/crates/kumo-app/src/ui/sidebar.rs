@@ -892,33 +892,66 @@ fn availability_chip<'a>(
 }
 
 /// The status message input a status shortcut opens, with the keyboard in it.
-pub fn status_note_card(n: &crate::status_note::StatusNote) -> Element<'_, Message> {
+pub fn status_note_card<'a>(
+    n: &'a crate::status_note::StatusNote,
+    saved: &'a [crate::status_note::SavedStatus],
+    set_message: &str,
+) -> Element<'a, Message> {
     let a = n.availability;
-    container(
-        column![
-            row![
-                dot(theme::availability(a.as_str()), 8.0, Color::TRANSPARENT),
-                text(format!("{} · status message", a.label()))
-                    .size(theme::TEXT_SM)
-                    .font(theme::MEDIUM),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            text_input("What are you working on?", &n.draft)
-                .id(crate::status_note::INPUT)
-                .on_input(Message::StatusNoteInput)
-                .on_submit(Message::StatusNoteSave)
-                .size(theme::TEXT)
-                .padding([7, 10])
-                .style(theme::input),
-            subtle("Enter to save · Esc to close"),
+    let mut col = column![
+        row![
+            dot(theme::availability(a.as_str()), 8.0, Color::TRANSPARENT),
+            text(format!("{} · status message", a.label()))
+                .size(theme::TEXT_SM)
+                .font(theme::MEDIUM),
         ]
-        .spacing(6)
-        .width(300),
-    )
-    .padding(10)
-    .style(theme::popover(1.0))
-    .into()
+        .spacing(8)
+        .align_y(Alignment::Center),
+        text_input("What are you working on?", &n.draft)
+            .id(crate::status_note::INPUT)
+            .on_input(Message::StatusNoteInput)
+            .on_submit(Message::StatusNoteSave)
+            .size(theme::TEXT)
+            .padding([7, 10])
+            .style(theme::input),
+    ]
+    .spacing(6)
+    .width(300);
+    let mut picks = column![].spacing(2);
+    let mut any = false;
+    for (k, s) in crate::status_note::picks(saved, a).enumerate() {
+        any = true;
+        let key = crate::status_note::PICK_MODIFIER
+            .filter(|_| k < crate::status_note::PICK_KEYS)
+            .map(|m| {
+                text(format!("{m}{}", k + 1))
+                    .size(theme::TEXT_XS)
+                    .color(theme::t().subtle)
+            });
+        picks = picks.push(
+            button(
+                row![
+                    text(crate::status_note::short(&s.message, 30).unwrap_or_default())
+                        .size(theme::TEXT_SM)
+                        .color(theme::t().foreground)
+                        .width(Length::Fill),
+                ]
+                .push(key)
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(theme::row(s.is_current(a, set_message)))
+            .on_press(Message::StatusNotePick(k)),
+        );
+    }
+    if any {
+        // A long list scrolls instead of pushing the card's field off the window.
+        col = col.push(container(scrollable(picks).spacing(4)).max_height(SAVED_MAX_HEIGHT));
+    }
+    col = col.push(subtle("Enter to save · Esc to close"));
+    container(col).padding(10).style(theme::popover(1.0)).into()
 }
 
 /// A search box: the lucide magnifier inside a T3-style input.
