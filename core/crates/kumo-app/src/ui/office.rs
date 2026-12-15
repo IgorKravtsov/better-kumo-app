@@ -449,12 +449,18 @@ fn gallery<'a>(app: &'a App, m: &'a Main, size: iced::Size) -> Element<'a, Messa
     for group in gallery_groups(app, m, size) {
         let rows = group.tiles.chunks(group.cols).map(|line| {
             iced::widget::row(line.iter().map(|t| {
-                let tile = mouse_area(gallery_tile(app, m, t, group.tile))
-                    .on_press(Message::Map(MapEvent::Person(t.key.clone())));
                 // As on the map, your own card opens only on a click.
                 if t.is_local {
-                    tile.into()
+                    let open = m.map_menu == Some(MapMenu::OwnReactions);
+                    let react = (m.own_tile_hovered || open).then(|| own_react_button(m));
+                    mouse_area(gallery_tile(app, m, t, group.tile, react))
+                        .on_press(Message::Map(MapEvent::Person(t.key.clone())))
+                        .on_enter(Message::OwnTileHover(true))
+                        .on_exit(Message::OwnTileHover(false))
+                        .into()
                 } else {
+                    let tile = mouse_area(gallery_tile(app, m, t, group.tile, None))
+                        .on_press(Message::Map(MapEvent::Person(t.key.clone())));
                     // An exit can arrive after the next tile's enter, so it names its tile; a
                     // reflow moves another person under a still-hovered tile, sending no enter.
                     let key = t.key.clone();
@@ -494,6 +500,120 @@ const GALLERY_GAP: f32 = 10.0;
 const NARROW_TILE: f32 = 160.0;
 pub(crate) const TILE_CHROME: iced::Size = iced::Size::new(12.0, 12.0 + 6.0 + 24.0);
 
+/// The reactions button on your own tile or beside your map avatar.
+fn own_react_button<'a>(m: &Main) -> Element<'a, Message> {
+    let open = m.map_menu == Some(MapMenu::OwnReactions);
+    // On its own card, to stand out on a camera picture or a light floor.
+    tip(
+        container(
+            button(
+                container(icon(Icon::Smile, 18.0, t().foreground))
+                    .center_x(REACT_SIDE - 4.0)
+                    .center_y(REACT_SIDE - 4.0),
+            )
+            .padding(0)
+            .style(theme::floating_button(open))
+            .on_press(Message::ToggleMapMenu(MapMenu::OwnReactions)),
+        )
+        .padding(2)
+        .style(theme::popover(1.0)),
+        "React",
+        tooltip::Position::Bottom,
+    )
+}
+
+/// The side of the reactions button with its card.
+const REACT_SIDE: f32 = 36.0;
+/// From the avatar's edge to the map's reactions button.
+const REACT_GAP: f32 = 6.0;
+
+/// The map's reactions button, just right of your avatar (below its status badge).
+fn map_react_button<'a>(m: &'a Main, view: iced::Size) -> Option<Element<'a, Message>> {
+    let me = m.office.map.me()?;
+    if m.map_card.as_deref() == Some(me.id.as_str()) {
+        return None;
+    }
+    let at = m.camera.to_screen(view, *m.positions.get(&me.id)?);
+    let hit = crate::ui::map::avatar_hit_side(m.camera.zoom) / 2.0;
+    let d = crate::ui::map::avatar_side(m.camera.zoom) / 2.0;
+    let button = iced::Point::new(at.x + d + REACT_GAP, at.y - 4.0);
+    if button.x < 0.0
+        || button.y < 0.0
+        || button.x + REACT_SIDE > view.width
+        || button.y + REACT_SIDE > view.height - 88.0
+    {
+        return None;
+    }
+    // Meets the avatar's right edge along its whole height, so no pointer move between the two finds
+    // neither; the padding has no interaction, so the canvas still sees the avatar under it.
+    let left = (at.x + hit - 4.0).max(0.0);
+    let top = (at.y - hit).clamp(0.0, button.y);
+    let pad = Padding {
+        left: button.x - left,
+        top: button.y - top,
+        bottom: ((at.y + hit).min(view.height) - (button.y + REACT_SIDE)).max(0.0),
+        right: 0.0,
+    };
+    Some(
+        container(
+            mouse_area(container(own_react_button(m)).padding(pad))
+                .on_enter(Message::OwnReactHover(true))
+                .on_exit(Message::OwnReactHover(false)),
+        )
+        .padding(Padding {
+            left,
+            top,
+            ..Padding::ZERO
+        })
+        .into(),
+    )
+}
+
+/// The picker beside your own tile or avatar, or inside the tile's corner when neither side
+/// has room.
+fn own_reactions<'a>(
+    app: &'a App,
+    m: &'a Main,
+    view: iced::Size,
+    gallery_on: bool,
+) -> Option<Element<'a, Message>> {
+    let iced::Size {
+        width: w,
+        height: h,
+    } = crate::ui::reactions::MENU_SIZE;
+    let r = if gallery_on {
+        let key = &app.call.tiles.iter().find(|t| t.is_local)?.key;
+        gallery_rect(app, m, view, key)?
+    } else {
+        let me = m.office.map.me()?;
+        let at = m.camera.to_screen(view, *m.positions.get(&me.id)?);
+        let d = crate::ui::map::avatar_side(m.camera.zoom);
+        iced::Rectangle::new(
+            iced::Point::new(at.x - d / 2.0, at.y - d / 2.0),
+            iced::Size::new(d + REACT_GAP + REACT_SIDE, d),
+        )
+    };
+    let (right, left) = (r.x + r.width + 8.0, r.x - 8.0 - w);
+    let (left, top) = if right + w + 12.0 <= view.width {
+        (right, r.y)
+    } else if left >= 12.0 {
+        (left, r.y)
+    } else {
+        (r.x + r.width - w - 8.0, r.y + 52.0)
+    };
+    let left = left.clamp(12.0, (view.width - w - 12.0).max(12.0));
+    let top = top.clamp(12.0, (view.height - h - 12.0).max(12.0));
+    Some(
+        container(opaque(crate::ui::reactions::menu(m)))
+            .padding(Padding {
+                left,
+                top,
+                ..Padding::ZERO
+            })
+            .into(),
+    )
+}
+
 fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
     let mut best = (1, iced::Size::ZERO);
     for cols in 1..=n.max(1) {
@@ -508,11 +628,13 @@ fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
     best
 }
 
+/// A call tile; `react` is your own tile's reactions button, put beside the raised hand.
 pub(crate) fn gallery_tile<'a>(
     app: &'a App,
     m: &'a Main,
     tile: &'a kumo_core::call::CallTile,
     size: iced::Size,
+    react: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let (w, h) = (size.width, size.height);
     let pinned = m.present.is_pinned(&tile.key);
@@ -583,20 +705,51 @@ pub(crate) fn gallery_tile<'a>(
             },
             ..container::Style::default()
         });
-    match m
-        .office
-        .map
-        .avatars
-        .get(&tile.key)
-        .and_then(|a| a.emoji.as_deref())
-    {
-        Some(emoji) => {
-            let size = (h * 0.2).clamp(16.0, 36.0);
-            let mark = text(emoji).size(size).font(theme::EMOJI);
-            stack![card, container(mark).padding(8)].into()
-        }
-        None => card.into(),
+    let avatar = m.office.map.avatars.get(&tile.key);
+    let mut layers = stack![card];
+    if let Some(emoji) = avatar.and_then(|a| a.emoji.as_deref()) {
+        let size = (h * 0.2).clamp(16.0, 36.0);
+        layers = layers.push(container(text(emoji).size(size).font(theme::EMOJI)).padding(8));
     }
+    // Unlike the map's single badge, a tile shows a hand also when away or deafened.
+    let hand = avatar
+        .is_some_and(|a| a.hand_raised)
+        .then(|| hand_badge((h * 0.16).clamp(20.0, 32.0)));
+    if react.is_some() || hand.is_some() {
+        let corner = row![]
+            .push(react)
+            .push(hand)
+            .spacing(6)
+            .align_y(Alignment::Center);
+        layers = layers.push(
+            container(corner)
+                .width(Length::Fill)
+                .padding(12)
+                .align_x(alignment::Horizontal::Right),
+        );
+    }
+    layers.into()
+}
+
+/// The map's hand badge.
+fn hand_badge<'a>(side: f32) -> Element<'a, Message> {
+    let (bg, fg) = crate::ui::map::HAND_BADGE;
+    tip(
+        container(icon(Icon::Hand, side * 0.56, fg))
+            .center_x(side)
+            .center_y(side)
+            .style(move |_: &iced::Theme| container::Style {
+                background: Some(bg.into()),
+                border: iced::Border {
+                    color: Color::WHITE,
+                    width: 2.0,
+                    radius: (side / 2.0).into(),
+                },
+                ..container::Style::default()
+            }),
+        "Hand raised",
+        tooltip::Position::Bottom,
+    )
 }
 
 fn present_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> {
@@ -1069,6 +1222,13 @@ fn map_view<'a>(
     if let Some(notices) = floor_notices(app, compact) {
         layers.push(notices);
     }
+    // Always a layer, so the ones above keep their state as the button comes and goes.
+    let own_picker = m.map_menu == Some(MapMenu::OwnReactions);
+    let react =
+        (!gallery_on && !m.build.on && (m.own_avatar_hovered || m.own_react_hovered || own_picker))
+            .then(|| map_react_button(m, view_size))
+            .flatten();
+    layers.push(react.unwrap_or_else(|| Space::new().into()));
     if let Some(card) = map_person_card(app, m, view_size, gallery_on) {
         layers.push(card);
     }
@@ -1211,6 +1371,12 @@ fn map_view<'a>(
     }
     if reactions_open {
         layers.push(above_dock(opaque(crate::ui::reactions::menu(m))));
+    }
+    if m.map_menu == Some(MapMenu::OwnReactions)
+        && !m.build.on
+        && let Some(picker) = own_reactions(app, m, view_size, gallery_on)
+    {
+        layers.push(picker);
     }
     let status_t = anim::progress(&m.status_menu, crate::frame_clock::now());
     if status_t > 0.001 && m.status_anchor == Anchor::Dock {

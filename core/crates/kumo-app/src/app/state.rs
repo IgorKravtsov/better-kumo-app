@@ -99,6 +99,8 @@ pub enum Anchor {
 pub enum MapMenu {
     Floors,
     Reactions,
+    /// The reactions menu opened from your own Gallery tile or map avatar, drawn beside it.
+    OwnReactions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +239,12 @@ pub struct Main {
     /// The reactions menu's emoji search and group (see `ui::reactions`).
     pub emote_query: String,
     pub emote_group: usize,
+    /// The pointer is over your own Gallery tile, which then offers a reactions button.
+    pub own_tile_hovered: bool,
+    /// The pointer is over your own avatar on the map, which then offers a reactions button.
+    pub own_avatar_hovered: bool,
+    /// The pointer is over the map's reactions button or the strip that leads to it from your avatar.
+    pub own_react_hovered: bool,
     // Office
     pub office: SpaceState,
     pub camera: Camera,
@@ -387,6 +395,9 @@ impl Main {
             map_menu: None,
             emote_query: String::new(),
             emote_group: 0,
+            own_tile_hovered: false,
+            own_avatar_hovered: false,
+            own_react_hovered: false,
             office: SpaceState::default(),
             camera: Camera {
                 zoom,
@@ -836,6 +847,39 @@ mod tests {
     }
 
     #[test]
+    fn your_reactions_button_and_picker_go_when_the_gallery_comes_or_goes() {
+        let call = kumo_core::call::CallView {
+            phase: kumo_core::call::CallPhase::Joined,
+            tiles: vec![tile("a"), tile("b")],
+            ..kumo_core::call::CallView::idle()
+        };
+        let mut m = acme();
+        m.sync_gallery_card(&call);
+        m.own_avatar_hovered = true;
+        m.own_react_hovered = true;
+        m.map_menu = Some(MapMenu::OwnReactions);
+        m.sync_gallery_card(&call);
+        assert!(
+            m.own_avatar_hovered && m.own_react_hovered,
+            "nothing changed"
+        );
+        m.gallery = true;
+        m.sync_gallery_card(&call);
+        assert!(!m.own_avatar_hovered && !m.own_react_hovered);
+        assert_eq!(m.map_menu, None, "the map's picker went with the map");
+        m.own_tile_hovered = true;
+        m.map_menu = Some(MapMenu::OwnReactions);
+        m.present.pinned.push("b".into());
+        m.sync_gallery_card(&call);
+        assert!(!m.own_tile_hovered, "the tiles moved under the pointer");
+        assert_eq!(
+            m.map_menu,
+            Some(MapMenu::OwnReactions),
+            "the picker follows the tile"
+        );
+    }
+
+    #[test]
     fn the_card_closes_when_the_gallery_comes_goes_or_loses_its_person() {
         let mut call = kumo_core::call::CallView {
             phase: kumo_core::call::CallPhase::Joined,
@@ -888,12 +932,13 @@ mod tests {
         for open in [
             |m: &mut Main, _| m.map_menu = Some(MapMenu::Reactions),
             |m: &mut Main, _| m.map_menu = Some(MapMenu::Floors),
+            |m: &mut Main, _| m.map_menu = Some(MapMenu::OwnReactions),
             |m: &mut Main, _| m.share_picker = Some(Vec::new()),
             |m: &mut Main, now| {
                 m.status_anchor = Anchor::Dock;
                 m.status_menu.go_mut(true, now);
             },
-        ] as [fn(&mut Main, Instant); 4]
+        ] as [fn(&mut Main, Instant); 5]
         {
             open(&mut m, now);
             assert!(m.map_popover_open());
@@ -1015,6 +1060,8 @@ impl Main {
     /// A tile's `mouse_area` tracks hover by its place in the tree, not by person, and sends
     /// no `on_exit` when it goes away: the Gallery coming or going or its person leaving the
     /// call closes the card, and a reflow (a pin, someone joining) treats the pointer as moved.
+    ///
+    /// The same goes for your own tile's and avatar's reactions button.
     pub fn sync_gallery_card(&mut self, call: &kumo_core::call::CallView) {
         let layout = self.gallery_layout_of(call);
         let before = std::mem::replace(&mut self.gallery_layout, layout);
@@ -1028,6 +1075,24 @@ impl Main {
         } else if before != layout {
             self.card_hover.moved();
         }
+        // On a reflow that keeps your tile in place this hides the button until the pointer
+        // comes back; a moved tile would otherwise keep it with no pointer on it.
+        if before != layout || self.build.on {
+            self.own_tile_hovered = false;
+            self.forget_own_hover();
+        }
+        if (before.is_some() != layout.is_some() || self.build.on)
+            && self.map_menu == Some(MapMenu::OwnReactions)
+        {
+            self.map_menu = None;
+        }
+    }
+
+    /// For when your avatar or its reactions button leaves from under the pointer without the
+    /// canvas or the button's `mouse_area` saying so.
+    pub fn forget_own_hover(&mut self) {
+        self.own_avatar_hovered = false;
+        self.own_react_hovered = false;
     }
 
     fn gallery_layout_of(&self, call: &kumo_core::call::CallView) -> Option<u64> {

@@ -254,6 +254,10 @@ pub enum Message {
     SavedEditSave,
     SavedEditCancel,
     Emote(String),
+    /// The pointer entered (`true`) or left your own Gallery tile.
+    OwnTileHover(bool),
+    /// The pointer entered (`true`) or left the reactions button beside your map avatar.
+    OwnReactHover(bool),
     EmoteQuery(String),
     EmoteGroup(usize),
     /// A click outside the open popover.

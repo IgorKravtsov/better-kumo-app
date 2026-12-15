@@ -817,6 +817,8 @@ impl App {
             | Message::SavedEditSave
             | Message::SavedEditCancel
             | Message::Emote(..)
+            | Message::OwnTileHover(..)
+            | Message::OwnReactHover(..)
             | Message::EmoteQuery(..)
             | Message::EmoteGroup(..)
             | Message::CloseMenus

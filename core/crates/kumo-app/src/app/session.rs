@@ -34,6 +34,9 @@ impl App {
             if crate::os::env("KUMO_DEMO_SHOW").is_some_and(|s| s.contains("emote")) {
                 crate::demo::reactions(&mut office);
             }
+            if crate::os::env("KUMO_DEMO_SHOW").is_some_and(|s| s.contains("hands")) {
+                crate::demo::raise_hands(&mut office);
+            }
             self.backend.start_demo(office);
             // Before the new space reads its drafts.
             self.leave_main();
@@ -353,6 +356,29 @@ impl App {
                 self.mark_call_tiles();
                 self.settings.join_calls = true;
                 main.gallery = true;
+            }
+            if show.contains("tilepick") || show.contains("mepick") {
+                // Else the Gallery's first sync forgets the hover set here.
+                main.sync_gallery_card(&self.call);
+                main.own_tile_hovered = true;
+                main.own_avatar_hovered = true;
+                main.map_menu = Some(MapMenu::OwnReactions);
+            }
+            if show.contains("cameras") {
+                // To see the marks over video.
+                for t in self.call.tiles.iter().step_by(2) {
+                    let (w, h) = (320u32, 240u32);
+                    let px: Vec<u8> = (0..w * h)
+                        .flat_map(|i| {
+                            let (x, y) = (i % w, i / w);
+                            [(x * 255 / w) as u8, (y * 255 / h) as u8, 200, 255]
+                        })
+                        .collect();
+                    main.videos.insert(
+                        t.key.clone(),
+                        iced::widget::image::Handle::from_rgba(w, h, px),
+                    );
+                }
             }
             if show.contains("pinned")
                 && let Some(t) = self.call.tiles.iter().find(|t| !t.is_local)
