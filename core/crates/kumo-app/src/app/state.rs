@@ -288,9 +288,14 @@ pub struct Main {
     /// When someone took the drink or food in their hand, by census key: it fades in over
     /// [`DRINK_APPEAR`](crate::ui::map::DRINK_APPEAR).
     pub sips: HashMap<String, Instant>,
-    /// A `join` was sent on this connection: the web protocol sends no Floor until the
-    /// client enters one.
-    pub(super) entered: bool,
+    /// The `SpaceState::connection` Kumo has entered (or sent its `join` on): the server sends
+    /// no Floor until then.
+    pub(super) entered: Option<u64>,
+    /// The connection whose placement was checked against `last_spot`: the entry `join` goes
+    /// out before the server's placement arrives, so `entered` cannot tell.
+    pub(super) placed: Option<u64>,
+    /// Since when a stray reconnect is being taken back to `last_floor` and `last_spot`.
+    pub(super) returning: Option<Instant>,
     /// The Floor to go back to after a reconnect.
     pub(super) last_floor: Option<String>,
     /// Kept here because a reconnect resets the office snapshot.
@@ -427,7 +432,9 @@ impl Main {
             walk_target: None,
             moved_at: None,
             sips: HashMap::new(),
-            entered: false,
+            entered: None,
+            placed: None,
+            returning: None,
             last_floor: None,
             last_spot: None,
             keys_down: HashSet::new(),
@@ -513,6 +520,7 @@ impl Main {
         destination: Option<Position>,
         then: Option<ClientOp>,
     ) {
+        self.returning = None;
         backend.send(ClientOp::Join(JoinData {
             room_name: Some(floor.clone()),
             destination,

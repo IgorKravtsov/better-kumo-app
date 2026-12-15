@@ -131,6 +131,7 @@ impl App {
                 {
                     m.follow();
                     m.walk_target = None;
+                    m.returning = None;
                     m.close_card();
                     self.backend.send(ClientOp::Command(Command::walk(d, true)));
                 }

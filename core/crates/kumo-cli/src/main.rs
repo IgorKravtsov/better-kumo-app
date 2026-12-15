@@ -130,6 +130,16 @@ enum Command {
         space: String,
         floor: String,
     },
+    /// Shows where a reconnect puts you (with `reconnectAs`, with it moved, and without it but
+    /// joining with `destination`). Colleagues see a second you on that Floor meanwhile.
+    PositionProbe {
+        space: String,
+        floor: String,
+        #[arg(long, default_value_t = 10)]
+        wait: u64,
+        #[arg(long, default_value_t = 150.0)]
+        dx: f64,
+    },
 }
 
 #[tokio::main]
@@ -633,6 +643,12 @@ async fn main() -> anyhow::Result<()> {
         Command::StatusProbe { space, floor } => {
             status_probe(&auth, &config, &space, &floor).await?
         }
+        Command::PositionProbe {
+            space,
+            floor,
+            wait,
+            dx,
+        } => position_probe(&auth, &config, &space, &floor, wait, dx).await?,
     }
     Ok(())
 }
@@ -1052,5 +1068,109 @@ async fn status_probe(
         conn.close().await;
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     }
+    Ok(())
+}
+
+fn where_am_i(label: &str, state: &kumo_core::space::session::SpaceState) -> Option<(f64, f64)> {
+    let floor = state.map.current_floor_id();
+    let at = state.map.me().map(|me| (me.x, me.y));
+    eprintln!("{label}: floor={floor:?} at={at:?}");
+    at
+}
+
+async fn position_probe(
+    auth: &Auth,
+    config: &KumoConfig,
+    space: &str,
+    floor: &str,
+    wait: u64,
+    dx: f64,
+) -> anyhow::Result<()> {
+    use kumo_core::ClientOp;
+    use kumo_core::space::session::SpaceState;
+    use kumo_core::ws::{Command as Cmd, JoinData, Position};
+    let params = |reconnect_as: Option<String>| async move {
+        anyhow::Ok(ConnectParams {
+            ws_base_url: config.ws_base_url.clone(),
+            space_name: space.to_string(),
+            id_token: auth.id_token().await?,
+            time_zone: local_time_zone(),
+            platform: Platform::Web,
+            reconnect_as,
+            invite_token: None,
+            name: None,
+        })
+    };
+    let fresh = || SpaceState {
+        connected: true,
+        ..SpaceState::default()
+    };
+    let floor_id = |state: &SpaceState| {
+        state
+            .map
+            .floors
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(floor))
+            .map(|f| f.id.clone())
+            .ok_or_else(|| anyhow::anyhow!("no Floor named {floor}"))
+    };
+    let pause = |secs: u64| tokio::time::sleep(std::time::Duration::from_secs(secs));
+
+    let mut state = fresh();
+    let mut conn = SpaceConnection::connect(&params(None).await?).await?;
+    pump(&mut conn, &mut state, 4).await;
+    let id = floor_id(&state)?;
+    conn.send(&ClientOp::Join(JoinData {
+        room_name: Some(id.clone()),
+        ..JoinData::default()
+    }))
+    .await?;
+    pump(&mut conn, &mut state, 4).await;
+    let entry = where_am_i("entered", &state).ok_or_else(|| anyhow::anyhow!("not placed"))?;
+    conn.send(&ClientOp::Command(Cmd::Destination(Position::new(
+        entry.0 + dx,
+        entry.1,
+    )?)))
+    .await?;
+    pump(&mut conn, &mut state, 6).await;
+    let spot = where_am_i("walked", &state).ok_or_else(|| anyhow::anyhow!("lost"))?;
+    let entity = conn.self_entity();
+    drop(conn);
+
+    for (label, kept) in [
+        ("reconnectAs as kept", entity.clone()),
+        (
+            "reconnectAs moved 100 px down",
+            entity.as_deref().and_then(|e| {
+                let mut v: serde_json::Value = serde_json::from_str(e).ok()?;
+                v["y"] = serde_json::json!(spot.1 + 100.0);
+                Some(v.to_string())
+            }),
+        ),
+    ] {
+        eprintln!("== waiting {wait} s, then {label}");
+        pause(wait).await;
+        let mut state = fresh();
+        let mut conn = SpaceConnection::connect(&params(kept).await?).await?;
+        pump(&mut conn, &mut state, 5).await;
+        where_am_i("  back", &state);
+        drop(conn);
+    }
+
+    eprintln!("== waiting {wait} s, then no reconnectAs, join with destination");
+    pause(wait).await;
+    let mut state = fresh();
+    let mut conn = SpaceConnection::connect(&params(None).await?).await?;
+    pump(&mut conn, &mut state, 4).await;
+    where_am_i("  before join", &state);
+    conn.send(&ClientOp::Join(JoinData {
+        room_name: Some(id),
+        destination: Some(Position::new(spot.0, spot.1)?),
+        ..JoinData::default()
+    }))
+    .await?;
+    pump(&mut conn, &mut state, 5).await;
+    where_am_i("  joined", &state);
+    conn.close().await;
     Ok(())
 }
