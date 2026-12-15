@@ -596,7 +596,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             Message::RelayPane(m) => self.on_relay_pane(*m),
             msg @ (Message::UpdateCheck(..)
-            | Message::UpdateChecked(..)
+            | Message::UpdateChecked { .. }
             | Message::UpdateInstall
             | Message::UpdateProgress(..)
             | Message::UpdateInstalled(..)) => self.on_update_msg(msg),

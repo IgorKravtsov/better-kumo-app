@@ -16,37 +16,39 @@ impl App {
                 if busy || self.update_way == crate::updater::Way::Never {
                     return Task::none();
                 }
-                self.update = U::Checking;
+                // Taken before `Checking` overwrites it: a failed background check restores it.
+                let before = std::mem::replace(&mut self.update, U::Checking);
                 let fut = self
                     .backend
                     .run(crate::updater::latest_version(self.backend.http.clone()));
-                return Task::perform(fut, move |r| Message::UpdateChecked(clicked, r));
+                return Task::perform(fut, move |r| Message::UpdateChecked {
+                    clicked,
+                    before,
+                    result: r,
+                });
             }
-            Message::UpdateChecked(clicked, result) => {
-                use crate::updater::{UpdateState as U, VERSION, is_newer};
-                let before = std::mem::take(&mut self.update);
-                self.update = match result {
-                    Ok(latest) if is_newer(&latest, VERSION) => {
-                        if before != U::Available(latest.clone()) && !clicked {
-                            let title = format!("{} {latest} is available", crate::APP_SHORT);
-                            // Settings exist only inside a space.
-                            if matches!(self.screen, super::Screen::Main(_)) {
-                                self.toast_with(
-                                    title,
-                                    "Click to open Settings → This computer → Updates.",
-                                    Message::ShowUpdates,
-                                );
-                            } else {
-                                self.notice(title, "Settings → This computer → Updates.");
-                            }
-                        }
-                        U::Available(latest)
+            Message::UpdateChecked {
+                clicked,
+                before,
+                result,
+            } => {
+                use crate::updater::UpdateState as U;
+                let next = checked(clicked, &before, result);
+                let announce = announces(clicked, &before, &next);
+                self.update = next;
+                if announce && let U::Available(latest) = &self.update {
+                    let title = format!("{} {latest} is available", crate::APP_SHORT);
+                    // Settings exist only inside a space.
+                    if matches!(self.screen, super::Screen::Main(_)) {
+                        self.toast_with(
+                            title,
+                            "Click to open Settings → This computer → Updates.",
+                            Message::ShowUpdates,
+                        );
+                    } else {
+                        self.notice(title, "Settings → This computer → Updates.");
                     }
-                    Ok(_) => U::UpToDate,
-                    Err(e) if clicked => U::Failed(e),
-                    // A failed background check keeps what was known.
-                    Err(_) => before,
-                };
+                }
             }
             Message::UpdateInstall => {
                 use crate::updater::UpdateState as U;
@@ -101,5 +103,84 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+}
+
+/// A failed background check (no network yet after wake, say) keeps what was known; one the
+/// user asked for says why.
+fn checked(
+    clicked: bool,
+    before: &crate::updater::UpdateState,
+    result: Result<String, String>,
+) -> crate::updater::UpdateState {
+    use crate::updater::{UpdateState as U, VERSION, is_newer};
+    match result {
+        Ok(latest) if is_newer(&latest, VERSION) => U::Available(latest),
+        Ok(_) => U::UpToDate,
+        Err(e) if clicked => U::Failed(e),
+        // `Checking` kept here would make `UpdateCheck` treat every later check as busy.
+        Err(_) if matches!(before, U::Checking) => U::Unknown,
+        Err(_) => before.clone(),
+    }
+}
+
+/// A background check toasts a version once, not every time it finds it again.
+fn announces(
+    clicked: bool,
+    before: &crate::updater::UpdateState,
+    next: &crate::updater::UpdateState,
+) -> bool {
+    !clicked && matches!(next, crate::updater::UpdateState::Available(_)) && next != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{announces, checked};
+    use crate::updater::UpdateState as U;
+
+    fn failed() -> Result<String, String> {
+        Err("cannot reach GitHub".into())
+    }
+
+    #[test]
+    fn a_failed_background_check_keeps_what_was_known() {
+        assert_eq!(checked(false, &U::Unknown, failed()), U::Unknown);
+        assert_eq!(checked(false, &U::UpToDate, failed()), U::UpToDate);
+        let available = U::Available("99.0.0".into());
+        assert_eq!(checked(false, &available, failed()), available);
+    }
+
+    #[test]
+    fn a_failed_background_check_never_stays_checking() {
+        assert_eq!(checked(false, &U::Checking, failed()), U::Unknown);
+    }
+
+    #[test]
+    fn a_failed_check_the_user_asked_for_says_why() {
+        assert_eq!(
+            checked(true, &U::UpToDate, failed()),
+            U::Failed("cannot reach GitHub".into())
+        );
+    }
+
+    #[test]
+    fn a_check_that_answers_says_what_it_found() {
+        assert_eq!(
+            checked(false, &U::Unknown, Ok("99.0.0".into())),
+            U::Available("99.0.0".into())
+        );
+        assert_eq!(checked(true, &U::Unknown, Ok("0.0.1".into())), U::UpToDate);
+    }
+
+    #[test]
+    fn a_version_is_announced_once() {
+        let v = U::Available("99.0.0".into());
+        let w = U::Available("99.0.1".into());
+        assert!(announces(false, &U::Unknown, &v));
+        assert!(announces(false, &U::Failed("x".into()), &v));
+        assert!(announces(false, &v, &w));
+        assert!(!announces(false, &v, &v));
+        assert!(!announces(true, &U::Unknown, &v));
+        assert!(!announces(false, &U::Unknown, &U::UpToDate));
     }
 }
