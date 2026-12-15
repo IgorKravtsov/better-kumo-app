@@ -34,7 +34,11 @@ pub enum Message {
     NotificationsDenied(bool),
     /// Looks for a newer Kumo; `true` when the user asked (a failure is then shown).
     UpdateCheck(bool),
-    UpdateChecked(bool, Result<String, String>),
+    UpdateChecked {
+        clicked: bool,
+        before: crate::updater::UpdateState,
+        result: Result<String, String>,
+    },
     UpdateInstall,
     UpdateProgress(u8),
     UpdateInstalled(Result<(), String>),
