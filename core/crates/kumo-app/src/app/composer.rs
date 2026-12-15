@@ -8,7 +8,7 @@ use kumo_core::chat::{Attachment, OutgoingMessage};
 
 use super::{App, Message, Screen};
 use crate::backend::Backend;
-use crate::composer;
+use crate::composer::{self, Attached};
 use crate::ui;
 
 impl App {
@@ -234,6 +234,7 @@ impl App {
                         .collect();
                     let left_out = m.chat.composer.attach(ok);
                     self.attach_errors(errors, left_out);
+                    return self.want_chat_images();
                 }
                 composer::Clip::Empty => {}
                 // arboard has no clipboard here (Wayland without X): iced's has text.
@@ -269,6 +270,7 @@ impl App {
             Message::FileLoaded(Ok(file)) => {
                 let left_out = m.chat.composer.attach([file]);
                 self.attach_errors(Vec::new(), left_out);
+                return self.want_chat_images();
             }
             Message::FileLoaded(Err(e)) => self.attach_errors(vec![e], 0),
             Message::RemoveFile(i) if i < m.chat.composer.files.len() => {
@@ -282,7 +284,10 @@ impl App {
                 if m.chat.composer.is_empty() {
                     return Task::none();
                 }
-                let files = std::mem::take(&mut m.chat.composer.files);
+                let files = std::mem::take(&mut m.chat.composer.files)
+                    .into_iter()
+                    .map(Attached::into_file)
+                    .collect();
                 m.chat.composer.clear();
                 m.drafts.forget(&url);
                 return Task::batch([

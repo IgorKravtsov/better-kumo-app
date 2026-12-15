@@ -55,10 +55,34 @@ impl App {
         Task::batch(missing.into_iter().map(|key| {
             let loader = self.images.loader();
             let k = key.clone();
-            Task::perform(loader.load(key), move |r| {
-                Message::ImageLoaded(k.clone(), r)
-            })
+            let pending = crate::composer::is_pending(&key.url)
+                .then(|| self.pending_file(&key.url))
+                .flatten();
+            Task::perform(
+                async move {
+                    match pending {
+                        Some(file) => loader.load_pending(key, file).await,
+                        None => loader.load(key).await,
+                    }
+                },
+                move |r| Message::ImageLoaded(k.clone(), r),
+            )
         }))
+    }
+
+    /// The unsent file whose preview is `url`.
+    pub(crate) fn pending_file(
+        &self,
+        url: &str,
+    ) -> Option<std::sync::Arc<kumo_core::chat::Attachment>> {
+        let Screen::Main(m) = &self.screen else {
+            return None;
+        };
+        std::iter::once(&m.chat)
+            .chain(m.popouts.iter().map(|p| &p.pane))
+            .flat_map(|p| p.composer.files.iter())
+            .find(|f| f.preview.as_deref() == Some(url))
+            .map(|f| f.file.clone())
     }
 
     pub(super) fn want_office_images(&mut self) -> Task<Message> {
@@ -91,6 +115,19 @@ impl App {
         // The viewer closed by the screen going (another space, signed out).
         if m.photo_open.is_none() {
             self.images.drop_shape(ui::chat::PHOTO_FULL);
+        }
+        let attached: std::collections::HashSet<&str> = panes()
+            .flat_map(|p| p.composer.files.iter())
+            .filter_map(|f| f.preview.as_deref())
+            .collect();
+        self.images.drop_pending_except(&attached);
+        for f in panes().flat_map(|p| p.composer.files.iter()) {
+            if let Some(url) = f.preview.clone() {
+                keys.push(ImageKey {
+                    url,
+                    shape: ui::chat::ATTACHMENT_THUMB,
+                });
+            }
         }
         for g in panes().filter(|p| p.composer.gifs.open) {
             keys.extend(g.composer.gifs.found.iter().map(|g| ImageKey {
@@ -137,9 +174,18 @@ impl App {
         self.load_images(keys)
     }
 
-    pub(super) fn image_loaded(&mut self, key: ImageKey, result: Result<Loaded, String>) {
+    pub(super) fn image_loaded(
+        &mut self,
+        key: ImageKey,
+        result: Result<Loaded, String>,
+    ) -> Task<Message> {
         // A Floor GIF leaves the cached layers once its frames are in.
         let sprite = matches!(key.shape, Shape::Fit { .. } | Shape::Picture { .. });
+        // An unsent file's viewer waits for this copy to tell whether it needs the full one
+        // (see `ui::chat::wants_full`).
+        let full_next = key.shape == ui::chat::PHOTO
+            && crate::composer::is_pending(&key.url)
+            && matches!(&self.screen, Screen::Main(m) if m.photo_open.as_ref() == Some(&key.url));
         self.images.finish(key, result);
         self.check_floor_ready();
         if let Screen::Main(m) = &self.screen
@@ -147,6 +193,10 @@ impl App {
         {
             m.redraw_floor();
         }
+        if full_next {
+            return self.want_office_images();
+        }
+        Task::none()
     }
 
     /// Redraws (each GIF picks its frame from the clock), loads the frames of a stopped GIF

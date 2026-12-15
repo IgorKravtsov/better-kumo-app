@@ -193,6 +193,9 @@ pub struct App {
     /// The window was put to sleep (not closed by you): it opens again when Kumo is brought
     /// forward.
     slept: bool,
+    /// The conversation (and thread) a notification opened while the main window was closed:
+    /// its field is focused once the window is open, as a focus asked for before finds none.
+    focus_when_open: Option<(String, Option<i64>)>,
     /// Made once the window is open (macOS wants the event loop running).
     tray: Option<crate::tray::Tray>,
     /// Away while nobody is at the computer (see `idle`).
@@ -281,6 +284,7 @@ impl App {
             main_view: None,
             out_of_sight_since: None,
             slept: false,
+            focus_when_open: None,
             tray: None,
             idle: Default::default(),
             update: Default::default(),
@@ -623,10 +627,7 @@ impl App {
                 let task = self.update_build(msg);
                 Task::batch([task, self.want_office_images()])
             }
-            Message::ImageLoaded(key, result) => {
-                self.image_loaded(key, result);
-                Task::none()
-            }
+            Message::ImageLoaded(key, result) => self.image_loaded(key, result),
             Message::AudioFetched(url, result) => self.audio_fetched(url, result),
             Message::GifTick => {
                 self.gif_ticked = Some(Instant::now());

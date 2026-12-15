@@ -50,7 +50,7 @@ impl Candidate {
 pub struct Composer {
     pub editor: text_editor::Content,
     pub picked: Vec<Picked>,
-    pub files: Vec<Attachment>,
+    pub files: Vec<Attached>,
     /// The highlighted autocomplete row.
     pub highlight: usize,
     /// The autocomplete was dismissed (Escape) for the `@` at this byte of this line.
@@ -159,7 +159,7 @@ impl Composer {
         let mut dropped = 0;
         for f in files {
             if self.files.len() < MAX_ATTACHMENTS {
-                self.files.push(f);
+                self.files.push(Attached::new(f));
             } else {
                 dropped += 1;
             }
@@ -205,6 +205,81 @@ pub fn caption<'a>(text: &'a str, file_url: &str, file_name: &str) -> &'a str {
     } else {
         text
     }
+}
+
+/// Unsent previews must bypass the persistent image cache.
+pub const PENDING: &str = "kumo-pending:";
+
+/// A file attached and not sent yet, with the link its preview is cached and opened by.
+#[derive(Debug, Clone)]
+pub struct Attached {
+    /// Shared with the preview's decode, so a large video is not copied for it.
+    pub file: std::sync::Arc<Attachment>,
+    pub preview: Option<String>,
+}
+
+impl Attached {
+    /// The link is a number of its own, not a hash: hashing a large file would stall the UI, and
+    /// a hash could be shared.
+    pub fn new(file: Attachment) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            preview: has_picture(&file)
+                .then(|| format!("{PENDING}{}", NEXT.fetch_add(1, Ordering::Relaxed))),
+            file: std::sync::Arc::new(file),
+        }
+    }
+
+    pub fn into_file(self) -> Attachment {
+        std::sync::Arc::unwrap_or_clone(self.file)
+    }
+}
+
+impl std::ops::Deref for Attached {
+    type Target = Attachment;
+    fn deref(&self) -> &Attachment {
+        &self.file
+    }
+}
+
+/// The same file, whatever its preview link.
+impl PartialEq for Attached {
+    fn eq(&self, other: &Self) -> bool {
+        self.file == other.file
+    }
+}
+
+impl Eq for Attached {}
+
+impl PartialEq<Attachment> for Attached {
+    fn eq(&self, other: &Attachment) -> bool {
+        *self.file == *other
+    }
+}
+
+pub fn is_pending(url: &str) -> bool {
+    url.starts_with(PENDING)
+}
+
+fn kind(f: &Attachment, kind: &str) -> bool {
+    f.mime_type.starts_with(kind) || mime_from_name(&f.name).starts_with(kind)
+}
+
+pub fn is_video(f: &Attachment) -> bool {
+    kind(f, "video/")
+}
+
+fn has_picture(f: &Attachment) -> bool {
+    // The picture decoders cannot draw SVG.
+    let svg = f.mime_type == "image/svg+xml" || mime_from_name(&f.name) == "image/svg+xml";
+    // Typed by its name alone (a PSD or a camera's raw file is sent as octet-stream).
+    let picture_name = f.name.rsplit_once('.').is_some_and(|(_, ext)| {
+        crate::ui::chat::PICTURE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+    });
+    ((kind(f, "image/") || picture_name) && !svg)
+        || (crate::video_preview::SUPPORTED && is_video(f))
+        || (cfg!(target_os = "macos") && kind(f, "application/pdf"))
 }
 
 /// The mention being typed at byte `column` of `line`: the byte where its `@` is and the text
@@ -600,5 +675,37 @@ mod tests {
         assert!(pasted.data.starts_with(b"\x89PNG"));
         assert!(png(2, 2, vec![0; 4]).is_err());
         assert_eq!(size_label(3 * 1024 * 1024 + 400_000), "3.4 MB");
+    }
+
+    #[test]
+    fn pictures_attached_have_a_pending_link() {
+        let file = |name: &str, mime: &str| {
+            Attached::new(Attachment {
+                name: name.into(),
+                mime_type: mime.into(),
+                data: vec![1; 3],
+            })
+        };
+        let photo = file("a.png", "image/png");
+        let url = photo.preview.clone().unwrap();
+        assert!(is_pending(&url));
+        assert_eq!(photo.clone().preview, Some(url.clone()));
+        // The same file attached again is another attachment, with a link of its own.
+        let again = file("a.png", "image/png");
+        assert_ne!(again.preview, Some(url));
+        assert_eq!(again, photo);
+        assert!(file("shot.jpg", "").preview.is_some());
+        assert!(
+            file("IMG_1.DNG", "application/octet-stream")
+                .preview
+                .is_some()
+        );
+        assert!(file("notes.txt", "text/plain").preview.is_none());
+        assert!(file("logo.svg", "image/svg+xml").preview.is_none());
+        assert_eq!(
+            file("clip.mp4", "video/mp4").preview.is_some(),
+            crate::video_preview::SUPPORTED
+        );
+        assert!(!is_pending("https://file.sendbird.com/a.png"));
     }
 }

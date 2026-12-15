@@ -61,17 +61,29 @@ impl App {
         file: crate::attachment::File,
     ) -> Task<Message> {
         let name = crate::attachment::file_name(&file);
-        let bytes = self.images.loader().attachment(file.url);
+        let pending = crate::composer::is_pending(&file.url).then(|| self.pending_file(&file.url));
+        let fetched = self.images.loader().attachment(file.url);
         Task::perform(
             async move {
-                let bytes = bytes.await?;
-                crate::os::blocking(move || match action {
-                    Action::Copy => crate::attachment::copy(&bytes, &name),
-                    Action::Download => crate::attachment::save(&bytes, &name).map(Done::Saved),
-                })
-                .await?
+                let bytes = match pending {
+                    Some(Some(attached)) => {
+                        return crate::os::blocking(move || act(action, &attached.data, &name))
+                            .await?;
+                    }
+                    Some(None) => return Err("The file is no longer attached".to_string()),
+                    None => fetched.await?,
+                };
+                crate::os::blocking(move || act(action, &bytes, &name)).await?
             },
             move |r| Message::AttachmentDone(action, r),
         )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn act(action: Action, bytes: &[u8], name: &str) -> Result<Done, String> {
+    match action {
+        Action::Copy => crate::attachment::copy(bytes, name),
+        Action::Download => crate::attachment::save(bytes, name).map(Done::Saved),
     }
 }

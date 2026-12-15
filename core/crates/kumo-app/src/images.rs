@@ -312,6 +312,13 @@ impl Images {
         self.reload.replace(false)
     }
 
+    /// Forgets the previews of unsent files no longer attached: each attachment has a link of
+    /// its own, so they would never be asked for again (a load still running finishes unkept).
+    pub fn drop_pending_except(&mut self, keep: &std::collections::HashSet<&str>) {
+        self.entries
+            .retain(|k, _| !crate::composer::is_pending(&k.url) || keep.contains(k.url.as_str()));
+    }
+
     /// Drops every image prepared as `shape` (the GIF picker's previews once it closes).
     pub fn drop_shape(&mut self, shape: Shape) {
         self.entries.retain(|k, _| k.shape != shape);
@@ -668,6 +675,24 @@ impl Loader {
             cache_write(&self.dir, &prepared, &loaded.png).await;
         }
         Ok(loaded)
+    }
+
+    /// The preview of a file attached and not sent yet ([`crate::composer::Attached`]).
+    pub async fn load_pending(
+        self,
+        key: Key,
+        file: Arc<kumo_core::chat::Attachment>,
+    ) -> Result<Loaded, String> {
+        let _decode = self.decoders.acquire().await.map_err(|e| e.to_string())?;
+        let shape = key.shape;
+        crate::os::blocking(move || {
+            if crate::composer::is_video(&file) {
+                shrink(crate::video_preview::first_frame(&file.data)?.0, shape)
+            } else {
+                prepare(&file.data, shape)
+            }
+        })
+        .await?
     }
 
     /// A video's first frame. The video itself is not kept: only the frame, its duration

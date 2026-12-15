@@ -160,12 +160,31 @@ impl App {
             if show.contains("mention") {
                 main.chat.composer.paste("Thanks @");
             }
-            if show.contains("attach") {
-                main.chat.composer.attach([Attachment {
-                    name: "Quarterly report.pdf".into(),
-                    mime_type: "application/pdf".into(),
-                    data: vec![0; 180_000],
-                }]);
+            if show.contains("attach") || show.contains("viewermenu") {
+                let picture = Attachment {
+                    name: "Wave.gif".into(),
+                    mime_type: "image/gif".into(),
+                    data: crate::demo::picture(crate::demo::PICTURE_GIF).unwrap_or_default(),
+                };
+                main.chat.composer.attach([
+                    Attachment {
+                        name: "Quarterly report.pdf".into(),
+                        mime_type: "application/pdf".into(),
+                        data: vec![0; 180_000],
+                    },
+                    picture,
+                ]);
+                if show.contains("attachview") || show.contains("viewermenu") {
+                    main.photo_open = main
+                        .chat
+                        .composer
+                        .files
+                        .last()
+                        .and_then(|f| f.preview.clone());
+                }
+                if show.contains("viewermenu") {
+                    main.attachment_menu = Some(crate::ui::chat::VIEWER_MENU.to_string());
+                }
             }
             // `away` / `focusing`: the status banner.
             for (word, availability) in [

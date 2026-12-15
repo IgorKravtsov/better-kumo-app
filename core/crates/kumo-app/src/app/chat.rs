@@ -165,7 +165,12 @@ impl App {
                 if change == ThreadChange::Collapsed {
                     return Task::none();
                 }
-                let focus = iced::widget::operation::focus(m.chat.ids.thread_reply.clone());
+                // Not into a reply field under a dialog: what is typed would go there unseen.
+                let focus = if m.pane_covered(&m.chat) {
+                    Task::none()
+                } else {
+                    iced::widget::operation::focus(m.chat.ids.thread_reply.clone())
+                };
                 if change == ThreadChange::Moved {
                     return focus;
                 }
@@ -444,6 +449,10 @@ impl App {
             return Task::none();
         };
         self.images.drop_shape(crate::ui::chat::PHOTO_FULL);
+        // Its Copy and Download would act on the picture stepped to.
+        if m.attachment_menu.as_deref() == Some(crate::ui::chat::VIEWER_MENU) {
+            m.attachment_menu = None;
+        }
         m.photo_open = Some(next.url);
         self.want_chat_images()
     }
@@ -451,6 +460,9 @@ impl App {
 
 pub(super) fn close_photo(m: &mut super::Main, images: &mut crate::images::Images) {
     m.photo_window = None;
+    if m.attachment_menu.as_deref() == Some(crate::ui::chat::VIEWER_MENU) {
+        m.attachment_menu = None;
+    }
     if m.photo_open.take().is_some() {
         images.drop_shape(crate::ui::chat::PHOTO_FULL);
     }

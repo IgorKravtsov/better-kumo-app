@@ -143,7 +143,6 @@ pub fn view<'a>(images: &'a Images, url: &str, m: &'a MessageRow) -> Element<'a,
 }
 
 /// The first frame and the duration in ms (when the file says), from a whole file.
-#[cfg(test)]
 pub fn first_frame(file: &[u8]) -> Result<(image::RgbaImage, Option<u64>), String> {
     let movie = mp4::parse(file).ok_or(NOT_H264)?;
     let sample = movie.sample_in(file).ok_or(DAMAGED)?;
@@ -410,7 +409,6 @@ mod mp4 {
     }
 
     impl Movie {
-        #[cfg(test)]
         pub fn sample_in<'a>(&self, file: &'a [u8]) -> Option<&'a [u8]> {
             let start = usize::try_from(self.sample.0).ok()?;
             let len = usize::try_from(self.sample.1).ok()?;
@@ -486,7 +484,6 @@ mod mp4 {
         Some((n, entries))
     }
 
-    #[cfg(test)]
     pub fn parse(file: &[u8]) -> Option<Movie> {
         parse_moov(child(file, b"moov")?)
     }

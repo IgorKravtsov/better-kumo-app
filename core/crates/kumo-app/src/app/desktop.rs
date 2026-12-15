@@ -122,6 +122,9 @@ impl App {
                 }
                 LinkAction::OpenChannel { url, parent_id } => {
                     if matches!(self.screen, Screen::Main(_)) {
+                        self.focus_when_open = (self.window.is_none()
+                            && self.popouts_of(&url).is_empty())
+                        .then(|| (url.clone(), parent_id));
                         return self.open_conversation(url, parent_id);
                     }
                 }
@@ -231,6 +234,26 @@ impl App {
         window::close(id)
     }
 
+    /// The field of the conversation (or its thread) a notification opened in the main window,
+    /// if it is still the one shown there and no dialog covers it.
+    fn field_to_focus(&self, url: &str, parent_id: Option<i64>) -> Option<iced::widget::Id> {
+        let Screen::Main(m) = &self.screen else {
+            return None;
+        };
+        if m.chat.open.as_deref() != Some(url) || m.pane_covered(&m.chat) {
+            return None;
+        }
+        match parent_id {
+            None => Some(m.chat.ids.composer.clone()),
+            Some(p) => m
+                .chat
+                .thread
+                .as_ref()
+                .is_some_and(|t| t.parent_id == p)
+                .then(|| m.chat.ids.thread_reply.clone()),
+        }
+    }
+
     /// Puts an unused window to sleep: out of sight (minimized or covered) for
     /// `SLEEP_AFTER`, it is closed as to the tray, its GPU memory freed; it opens again when Kumo
     /// is brought forward (`DesktopEvent::Activated`, the Dock, the tray).
@@ -299,7 +322,12 @@ impl App {
                 } else {
                     Task::none()
                 };
-                let size = Task::batch([size, view, minimize, full]);
+                let focus = self
+                    .focus_when_open
+                    .take()
+                    .and_then(|(url, parent_id)| self.field_to_focus(&url, parent_id))
+                    .map_or_else(Task::none, iced::widget::operation::focus);
+                let size = Task::batch([size, view, minimize, full, focus]);
                 #[cfg(not(target_arch = "wasm32"))]
                 return Task::batch([size, crate::demo::screenshot(id)]);
                 #[cfg(target_arch = "wasm32")]
