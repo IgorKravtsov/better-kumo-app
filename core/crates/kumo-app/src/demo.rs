@@ -695,6 +695,19 @@ pub fn reactions(state: &mut SpaceState) {
     }
 }
 
+/// You and every other person with a hand up (`KUMO_DEMO_SHOW=hands`).
+pub fn raise_hands(state: &mut SpaceState) {
+    let mut ids: Vec<_> = state.map.avatars.keys().cloned().collect();
+    ids.sort();
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(a) = state.map.avatars.get_mut(id)
+            && (a.is_self || i % 2 == 0)
+        {
+            a.hand_raised = true;
+        }
+    }
+}
+
 /// Build mode's catalogs offline: what is on the demo Floor, and two plain rooms (no walls).
 pub fn catalogs(state: &SpaceState) -> crate::build::Catalogs {
     use kumo_core::space::build::{StockFurniture, StockZone};

@@ -266,8 +266,12 @@ impl App {
                 } else {
                     Some(menu)
                 };
-                if m.map_menu == Some(MapMenu::Reactions) {
+                if matches!(m.map_menu, Some(MapMenu::Reactions | MapMenu::OwnReactions)) {
                     m.emote_query.clear();
+                }
+                if m.map_menu == Some(MapMenu::OwnReactions) {
+                    // Your card and the picker take the same place beside you.
+                    m.close_card();
                 }
             }
             Message::StatusNote(s) => {
@@ -433,7 +437,15 @@ impl App {
                     backend.send(ClientOp::SetUserStatus(change));
                 }
             }
-            Message::Emote(emoji) => backend.send(ClientOp::Emote { emoji }),
+            Message::Emote(emoji) => {
+                // Only the dock's picker stays open for another pick.
+                if m.map_menu == Some(MapMenu::OwnReactions) {
+                    m.map_menu = None;
+                }
+                backend.send(ClientOp::Emote { emoji });
+            }
+            Message::OwnTileHover(on) => m.own_tile_hovered = on,
+            Message::OwnReactHover(on) => m.own_react_hovered = on,
             Message::EmoteQuery(q) => m.emote_query = q,
             Message::EmoteGroup(i) => {
                 m.emote_group = i;

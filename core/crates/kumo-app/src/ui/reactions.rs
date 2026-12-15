@@ -13,6 +13,9 @@ use crate::app::{Main, Message};
 use crate::theme;
 use crate::ui::widgets::{subtle, tip};
 
+/// About the size `menu` takes, for placing it.
+pub const MENU_SIZE: iced::Size = iced::Size::new(300.0, 320.0);
+
 /// The quick row.
 pub const QUICK: [&str; 6] = ["👋", "👍", "❤️", "😂", "🎉", "☕"];
 const COLUMNS: usize = 9;

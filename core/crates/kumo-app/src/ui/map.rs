@@ -184,7 +184,7 @@ pub fn badge_for(a: &Avatar) -> Option<Badge> {
 /// The web client's badge colours (CSS `_badge_18gxy`, read 2026-12-02): background, icon.
 const SOUND_OFF_BADGE: (Color, Color) = (color!(0xc37fed), Color::WHITE);
 const AWAY_BADGE: (Color, Color) = (color!(0xdc8250), Color::WHITE);
-const HAND_BADGE: (Color, Color) = (color!(0xe1e51b), Color::BLACK);
+pub(crate) const HAND_BADGE: (Color, Color) = (color!(0xe1e51b), Color::BLACK);
 /// The red dot with a crossed-out microphone on a muted person's name plate (`_isMutedIcon`).
 const MUTED: Color = color!(0xe25e58);
 
@@ -316,6 +316,8 @@ pub enum MapEvent {
     Build(MapAction),
     /// The pointer came onto a person (or off everyone): their card shows if it rests there.
     Hover(Option<String>),
+    /// The pointer came onto your own avatar (off it is a `Hover`): no card, a reactions button.
+    OverMe,
     /// The pointer left this person's Gallery tile; ignored when it is already on another.
     Unhover(String),
     /// The pointer came onto (or left) the person's card.
@@ -553,7 +555,12 @@ fn text_size(px: f32) -> iced::Pixels {
 
 /// An avatar's side on screen at `zoom`.
 pub fn avatar_side(zoom: f32) -> f32 {
-    (AVATAR_SIZE * crate::look::get().scale * zoom).max(16.0)
+    avatar_hit_side(zoom).max(16.0)
+}
+
+/// The side of the square a pointer finds an avatar in (`avatar_under`), on screen.
+pub fn avatar_hit_side(zoom: f32) -> f32 {
+    AVATAR_SIZE * crate::look::get().scale * zoom
 }
 
 fn sprite_image<'a>(
@@ -2474,7 +2481,12 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                     state.hovered_door = door;
                     state.hovered_furniture = furniture;
                     if let Some(person) = person {
-                        return Some(Action::publish(MapEvent::Hover(person)));
+                        let onto_me = me.is_some() && state.hovered.as_deref() == me;
+                        return Some(Action::publish(if onto_me {
+                            MapEvent::OverMe
+                        } else {
+                            MapEvent::Hover(person)
+                        }));
                     }
                     return Some(Action::request_redraw());
                 }

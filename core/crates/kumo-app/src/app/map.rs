@@ -24,6 +24,7 @@ impl App {
                     size,
                 } => {
                     m.card_hover.moved();
+                    m.forget_own_hover();
                     m.map_view.set(size);
                     // Following you would centre you again on the next frame, undoing the zoom.
                     m.free_camera();
@@ -34,6 +35,7 @@ impl App {
                 }
                 MapEvent::Pan(delta) => {
                     m.card_hover.moved();
+                    m.forget_own_hover();
                     m.free_camera();
                     let (camera, goal) = panned(m.camera, m.camera_goal, delta);
                     m.camera = m.clamped(camera);
@@ -65,6 +67,10 @@ impl App {
                     return self.update(Message::Build(crate::build::Msg::Map(action)));
                 }
                 MapEvent::Person(id) => {
+                    if Some(id.as_str()) == m.office.map.me().map(|a| a.id.as_str()) {
+                        // Your card takes the button's place, its `mouse_area` with it.
+                        m.own_react_hovered = false;
+                    }
                     let h = &mut m.card_hover;
                     if m.map_card.as_ref() == Some(&id) && h.opened {
                         // A click on a card that opened by itself keeps it.
@@ -78,7 +84,14 @@ impl App {
                         h.left = None;
                     }
                 }
-                MapEvent::Hover(person) => m.hover(person),
+                MapEvent::Hover(person) => {
+                    m.own_avatar_hovered = false;
+                    m.hover(person);
+                }
+                MapEvent::OverMe => {
+                    m.own_avatar_hovered = true;
+                    m.hover(None);
+                }
                 MapEvent::Unhover(id) => m.unhover(&id),
                 MapEvent::CardPointer(over) => {
                     let h = &mut m.card_hover;

@@ -384,6 +384,11 @@ impl App {
 impl super::state::Main {
     pub(super) fn escape_rest(&mut self) {
         let m = self;
+        // Your own picker closes alone, leaving the Gallery open.
+        if m.map_menu == Some(super::state::MapMenu::OwnReactions) {
+            m.map_menu = None;
+            return;
+        }
         let open = m.selected_person.is_some()
             || m.shown.is_some()
             || m.gallery
@@ -803,6 +808,18 @@ mod tests {
         assert!(m.build.tool.is_none() && m.build.selected.is_some());
         m.escape_rest();
         assert!(m.build.selected.is_none());
+    }
+
+    #[test]
+    fn escape_closes_your_own_picker_alone() {
+        let mut m = main();
+        m.gallery = true;
+        m.map_menu = Some(super::super::state::MapMenu::OwnReactions);
+        m.escape_rest();
+        assert_eq!(m.map_menu, None);
+        assert!(m.gallery, "the Gallery stays");
+        m.escape_rest();
+        assert!(!m.gallery);
     }
 
     #[test]
