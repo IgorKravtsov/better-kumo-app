@@ -50,6 +50,7 @@ impl App {
                             m.walk_sent = Some(Instant::now());
                         }
                         m.walk_target = Some((p, Instant::now()));
+                        m.returning = None;
                         m.close_card();
                     }
                 }

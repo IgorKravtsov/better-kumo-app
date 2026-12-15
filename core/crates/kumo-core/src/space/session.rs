@@ -69,6 +69,9 @@ pub struct CallCredentials {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpaceState {
     pub connected: bool,
+    /// Counts the connections of this session: a new one is a reconnect, even to a UI that
+    /// never saw the disconnected state in between (a sleeping Mac's dark wakes).
+    pub connection: u64,
     pub space_uid: String,
     pub zones: HashMap<String, Zone>,
     pub people: HashMap<String, Person>,
@@ -430,6 +433,8 @@ async fn run(
 ) {
     let mut attempt: u32 = 0;
     let mut reconnect_as: Option<String> = None;
+    let mut silent_closes: u32 = 0;
+    let mut connection: u64 = 0;
     loop {
         if let Ok(id_token) = params.auth.id_token().await {
             let self_uid = params.auth.uid().await.ok();
@@ -450,9 +455,11 @@ async fn run(
             if let Ok(mut conn) = SpaceConnection::connect(&connect).await {
                 conn.tap(tap.lock().ok().and_then(|t| t.clone()));
                 attempt = 0;
+                connection += 1;
                 update(&state, |s| {
                     *s = SpaceState {
                         connected: true,
+                        connection,
                         self_uid,
                         ..SpaceState::default()
                     }
@@ -498,9 +505,10 @@ async fn run(
                         }
                     }
                 }
+                silent_closes = if heard { 0 } else { silent_closes + 1 };
                 reconnect_as = after_connection(
                     reconnect_as,
-                    heard,
+                    silent_closes,
                     conn.saw_entities().then(|| conn.self_entity()),
                 );
             }
@@ -516,17 +524,21 @@ async fn run(
     }
 }
 
-/// `seen` is `None` when no `entities` frame came, and `Some(None)` after leaving the Floor.
+/// `silent_closes` includes this connection. `seen` is `None` when no `entities` frame came,
+/// and `Some(None)` after leaving the Floor.
 fn after_connection(
     before: Option<String>,
-    heard: bool,
+    silent_closes: u32,
     seen: Option<Option<String>>,
 ) -> Option<String> {
-    if !heard {
-        // Closed without a frame: a refused `reconnectAs` must not block reconnecting.
-        return None;
+    match silent_closes {
+        0 => seen.unwrap_or(before),
+        // A computer going to sleep right after the socket opened: the next try still comes
+        // back where you stood.
+        1 => before,
+        // A refused `reconnectAs` must not block reconnecting.
+        _ => None,
     }
-    seen.unwrap_or(before)
 }
 
 fn zone_join(floor_id: &str, zone_id: &str, password: Option<&str>) -> ClientOp {
@@ -1270,11 +1282,16 @@ mod tests {
     #[test]
     fn reconnect_as_follows_the_last_entity_heard() {
         let before = Some("old".to_string());
-        assert_eq!(after_connection(before.clone(), false, None), None);
-        assert_eq!(after_connection(before.clone(), true, None), before);
-        assert_eq!(after_connection(before.clone(), true, Some(None)), None);
         assert_eq!(
-            after_connection(before, true, Some(Some("new".into()))),
+            after_connection(before.clone(), 1, None),
+            before,
+            "one silent close"
+        );
+        assert_eq!(after_connection(before.clone(), 2, None), None, "refused");
+        assert_eq!(after_connection(before.clone(), 0, None), before);
+        assert_eq!(after_connection(before.clone(), 0, Some(None)), None);
+        assert_eq!(
+            after_connection(before, 0, Some(Some("new".into()))),
             Some("new".into())
         );
     }

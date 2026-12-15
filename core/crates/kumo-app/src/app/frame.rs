@@ -123,7 +123,7 @@ impl App {
         self.cards.sweep(now);
         if let Screen::Main(m) = &mut self.screen
             && m.walk_target
-                .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(15))
+                .is_some_and(|(_, at)| at.elapsed() > super::events::WALK_FOR)
         {
             m.walk_target = None;
         }

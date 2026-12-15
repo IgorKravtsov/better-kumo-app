@@ -75,6 +75,41 @@ fn entry_target(
     }
 }
 
+/// Farther than this from where you stood is somewhere else (world pixels).
+const STRAY: f64 = 100.0;
+/// How long a walk's marker shows, and how long the spot a stray reconnect is being taken back
+/// to stays the one to keep.
+pub(super) const WALK_FOR: std::time::Duration = std::time::Duration::from_secs(15);
+
+#[derive(Debug, PartialEq)]
+enum WayBack {
+    /// The server ignores a `join` to the Floor you are on.
+    Walk(Position),
+    Join(String, Position),
+}
+
+fn near(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).hypot(a.1 - b.1) <= STRAY
+}
+
+/// The way back when a connection's first placement is not where you stood, which
+/// `reconnectAs` should have restored.
+fn way_back(
+    floor: &str,
+    here: (f64, f64),
+    last_floor: Option<&str>,
+    last_floor_exists: bool,
+    last_spot: Option<(f64, f64)>,
+) -> Option<WayBack> {
+    let spot = last_spot?;
+    let last_floor = last_floor.filter(|_| last_floor_exists)?;
+    let to = Position::new(spot.0, spot.1).ok()?;
+    if last_floor != floor {
+        return Some(WayBack::Join(last_floor.to_string(), to));
+    }
+    (!near(here, spot)).then_some(WayBack::Walk(to))
+}
+
 impl App {
     pub(super) fn on_backend(&mut self, event: Event) -> Task<Message> {
         match event {
@@ -132,18 +167,71 @@ impl App {
                     m.account.calendar.forget_sent();
                 }
                 let calendar_now = ready && !was_ready;
+                let connection = m.office.connection;
+                let mut walk_back = None;
                 if !m.office.connected {
-                    m.entered = false;
+                    m.entered = None;
                 } else if let Some(floor) = m.office.map.current_floor_id() {
-                    m.entered = true;
-                    m.last_floor = Some(floor.to_string());
-                    m.last_spot = m.office.map.me().map(|me| (me.x, me.y));
+                    let first = m.placed != Some(connection);
+                    m.entered = Some(connection);
+                    m.placed = Some(connection);
+                    let me = m.office.map.me();
+                    let here = me.map(|me| (me.x, me.y));
+                    let following = me.is_some_and(|me| me.following.is_some());
+                    let last_floor_exists = m
+                        .office
+                        .map
+                        .floors
+                        .iter()
+                        .any(|f| Some(&f.id) == m.last_floor.as_ref());
+                    // Until you arrive, a drop mid-way must not make the stray spot yours.
+                    let arrived = m.last_floor.as_deref() == Some(floor)
+                        && here.zip(m.last_spot).is_some_and(|(h, s)| near(h, s));
+                    m.returning = m.returning.filter(|at| at.elapsed() < WALK_FOR && !arrived);
+                    if first {
+                        // A join sent on an earlier connection was lost with it.
+                        m.pending_join = m.pending_join.take().filter(|p| p.floor == floor);
+                    }
+                    // A Floor change of yours in flight lands elsewhere on purpose.
+                    let heading_elsewhere = m
+                        .pending_join
+                        .as_ref()
+                        .is_some_and(|p| Some(&p.floor) != m.last_floor.as_ref());
+                    let back = here
+                        .filter(|_| first && !following && !heading_elsewhere)
+                        .and_then(|here| {
+                            way_back(
+                                floor,
+                                here,
+                                m.last_floor.as_deref(),
+                                last_floor_exists,
+                                m.last_spot,
+                            )
+                        });
+                    let floor = floor.to_string();
+                    match back {
+                        Some(WayBack::Walk(to)) => {
+                            walk_back = m.last_spot;
+                            self.backend
+                                .send(ClientOp::Command(kumo_core::ws::Command::Destination(to)));
+                            m.returning = Some(Instant::now());
+                        }
+                        Some(WayBack::Join(f, to)) => {
+                            m.join_floor(&self.backend, f, Some(to), None);
+                            m.returning = Some(Instant::now());
+                        }
+                        None if m.returning.is_none() => {
+                            m.last_floor = Some(floor);
+                            m.last_spot = here;
+                        }
+                        None => {}
+                    }
                     if let Some(zone_id) = m.invite_zone.take() {
                         self.backend.send(ClientOp::Command(
                             kumo_core::ws::Command::NavigateToZone { zone_id },
                         ));
                     }
-                } else if !m.entered && !m.office.map.floors.is_empty() {
+                } else if m.entered != Some(connection) && !m.office.map.floors.is_empty() {
                     // Enter the office as the web client does: the last Floor after a
                     // reconnect, else the home spot, else the first Floor.
                     let uid = m.office.self_uid.clone().unwrap_or_default();
@@ -163,7 +251,7 @@ impl App {
                         start,
                     );
                     if let Some((floor, spot)) = target {
-                        m.entered = true;
+                        m.entered = Some(connection);
                         self.backend.send(ClientOp::Join(JoinData {
                             room_name: Some(floor),
                             destination: spot.and_then(|(x, y)| Position::new(x, y).ok()),
@@ -189,6 +277,9 @@ impl App {
                     m.walk_target = None;
                     m.follow_me = true;
                     self.floor_notices.clear();
+                }
+                if let Some((x, y)) = walk_back {
+                    m.walk_target = Some((Point::new(x as f32, y as f32), Instant::now()));
                 }
                 if let Some(pending) = &m.pending_join
                     && m.office.map.current_floor_id() == Some(pending.floor.as_str())
@@ -733,6 +824,34 @@ mod tests {
         assert_eq!(
             earshot_sound(&none, &a, true, false, true, &on),
             Some(Sound::RangeEnter)
+        );
+    }
+
+    #[test]
+    fn a_reconnect_placed_elsewhere_goes_back() {
+        let spot = Some((3000.0, 400.0));
+        let back = |floor, here, exists| way_back(floor, here, Some("office"), exists, spot);
+        let to_spot = Position::new(3000.0, 400.0).unwrap();
+        assert_eq!(
+            back("office", (100.0, 5000.0), true),
+            Some(WayBack::Walk(to_spot)),
+            "the entrance of your Floor: walk"
+        );
+        assert_eq!(
+            back("lobby", (100.0, 5000.0), true),
+            Some(WayBack::Join("office".into(), to_spot)),
+            "another Floor: join yours"
+        );
+        assert_eq!(
+            back("office", (3040.0, 430.0), true),
+            None,
+            "where you stood"
+        );
+        assert_eq!(back("lobby", (1.0, 1.0), false), None, "your Floor is gone");
+        assert_eq!(
+            way_back("office", (1.0, 1.0), Some("office"), true, None),
+            None,
+            "no spot yet"
         );
     }
 
