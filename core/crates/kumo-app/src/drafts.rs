@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use iced::widget::text_editor::{self, Action, Motion};
 use kumo_core::chat::Attachment;
 
-use crate::composer::{Composer, Picked};
+use crate::composer::{Attached, Composer, Picked};
 
 /// A conversation's unsent message.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -24,7 +24,7 @@ pub struct Draft {
 /// so entering a space does not read every attachment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DraftFile {
-    Loaded(Attachment),
+    Loaded(Attached),
     Saved {
         name: String,
         mime_type: String,
@@ -71,7 +71,7 @@ fn sample_file(path: &Path) -> std::io::Result<(u64, u64)> {
     Ok((len, fnv(&head) ^ fnv(&tail).rotate_left(1)))
 }
 
-fn signature(files: &[Attachment]) -> Signature {
+fn signature(files: &[Attached]) -> Signature {
     files
         .iter()
         .map(|f| (f.name.clone(), f.data.len() as u64, sample(&f.data)))
@@ -106,11 +106,11 @@ impl Draft {
                     name,
                     mime_type,
                     path,
-                } => Some(Attachment {
+                } => Some(Attached::new(Attachment {
                     name,
                     mime_type,
                     data: std::fs::read(path).ok()?,
-                }),
+                })),
             })
             .collect();
     }
@@ -239,7 +239,7 @@ impl Drafts {
             url.to_string(),
             text,
             picked,
-            c.files.clone(),
+            c.files.iter().map(|f| (*f.file).clone()).collect(),
         ));
     }
 }
@@ -475,13 +475,13 @@ mod tests {
     }
 
     fn loaded(a: Attachment) -> DraftFile {
-        DraftFile::Loaded(a)
+        DraftFile::Loaded(Attached::new(a))
     }
 
     fn composer(text: &str, files: Vec<Attachment>) -> Composer {
         let mut c = Composer::default();
         c.paste(text);
-        c.files = files;
+        c.files = files.into_iter().map(Attached::new).collect();
         c
     }
 

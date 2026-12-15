@@ -304,7 +304,19 @@ impl App {
                 // `OpenThread` toggles: an open thread stays open.
                 let shown = matches!(&self.screen, Screen::Main(m) if m.popouts.iter().any(|w| w.id == id && w.pane.thread.as_ref().is_some_and(|t| t.is_inline(p))));
                 if shown {
-                    open
+                    // Typing would otherwise go to the conversation, not the thread.
+                    let reply = match &self.screen {
+                        Screen::Main(m) => m
+                            .popouts
+                            .iter()
+                            .find(|w| w.id == id && !m.pane_covered(&w.pane))
+                            .map(|w| w.pane.ids.thread_reply.clone()),
+                        _ => None,
+                    };
+                    match reply {
+                        Some(field) => Task::batch([open, iced::widget::operation::focus(field)]),
+                        None => open,
+                    }
                 } else {
                     Task::batch([open, self.on_window_msg(id, Message::OpenThread(p))])
                 }

@@ -45,6 +45,8 @@ pub const PHOTO: Shape = Shape::Animated {
 const PHOTO_BOX: (u32, u32) = (480, 360);
 /// The GIF picker's previews (two columns, drawn 150 wide): Giphy's are 200 wide.
 pub const GIF_PREVIEW: Shape = Shape::Animated { w: 200, h: 200 };
+/// The chip needs only one frame, even for an animated GIF.
+pub const ATTACHMENT_THUMB: Shape = Shape::Video { w: 96, h: 96 };
 /// Bounds the viewer's copy, and with it memory and the GPU texture.
 pub const PHOTO_FULL: Shape = Shape::Animated { w: 3840, h: 2400 };
 /// Messages from the same person within this many ms share one header.
@@ -54,7 +56,7 @@ const BODY: f32 = 14.0;
 /// Picture files by extension, for uploads sent with a generic type (iPhones and mail clients
 /// send HEIC as `application/octet-stream`). Those the image crate cannot read are decoded by
 /// macOS (ImageIO): HEIC/HEIF, AVIF, camera RAW, PSD; elsewhere they show as their file.
-const PICTURE_EXTENSIONS: [&str; 20] = [
+pub(crate) const PICTURE_EXTENSIONS: [&str; 20] = [
     "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "ico", "heic", "heif", "avif",
     "dng", "cr2", "cr3", "nef", "arw", "orf", "raf", "psd",
 ];
@@ -90,7 +92,7 @@ pub fn window<'a>(app: &'a App, m: &'a Main, p: &'a Popout) -> Element<'a, Messa
     if m.photo_window == Some(p.id)
         && let Some(url) = &m.photo_open
     {
-        layers.push(crate::ui::modal(photo_viewer(app, pane, url)));
+        layers.push(crate::ui::modal(photo_viewer(app, m, pane, url)));
     }
     stack(layers)
         .width(Length::Fill)
@@ -188,7 +190,7 @@ fn conversation<'a>(
             .padding(16)
             .into()
     } else {
-        composer_card(pane, title, typing, suggestions.len())
+        composer_card(&app.images, pane, title, typing, suggestions.len())
     };
     // The reaction and emoji pickers, GIFs and mention suggestions float over the messages.
     let popover: Option<Element<_>> = if let Some(p) = pane
@@ -625,13 +627,43 @@ fn gif_picker<'a>(app: &'a App, pane: &'a ChatPane) -> Element<'a, Message> {
     .into()
 }
 
-fn attachment_chips<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
+fn attachment_chips<'a>(images: &'a Images, pane: &'a ChatPane) -> Element<'a, Message> {
     row(pane.composer.files.iter().enumerate().map(|(i, f)| {
+        let url = f.preview.clone();
+        let loaded = url.as_deref().and_then(|u| images.get(u, ATTACHMENT_THUMB));
+        // A file whose preview did not load (an HEVC video) opens nothing.
+        let url = url.filter(|_| loaded.is_some());
+        let thumb: Element<'a, Message> = match loaded {
+            Some(img) => container(
+                image(img.handle.clone())
+                    .content_fit(iced::ContentFit::Cover)
+                    .width(Length::Fixed(CHIP_THUMB))
+                    .height(Length::Fixed(CHIP_THUMB))
+                    .border_radius(4.0),
+            )
+            .into(),
+            None => icon(Icon::File, 13.0, theme::t().muted).into(),
+        };
+        let about = row![
+            thumb,
+            text(&f.name).size(theme::TEXT_SM),
+            subtle(composer::size_label(f.data.len())),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let about: Element<'a, Message> = match url {
+            Some(url) => tip(
+                mouse_area(about)
+                    .on_press(Message::OpenPhoto(url))
+                    .interaction(mouse::Interaction::Pointer),
+                "Preview",
+                Position::Top,
+            ),
+            None => about.into(),
+        };
         container(
             row![
-                icon(Icon::File, 13.0, theme::t().muted),
-                text(&f.name).size(theme::TEXT_SM),
-                subtle(composer::size_label(f.data.len())),
+                about,
                 button(icon(Icon::X, 12.0, theme::t().muted))
                     .padding(2)
                     .style(theme::ghost)
@@ -650,7 +682,10 @@ fn attachment_chips<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
     .into()
 }
 
+const CHIP_THUMB: f32 = 40.0;
+
 fn composer_card<'a>(
+    images: &'a Images,
     pane: &'a ChatPane,
     title: &'a str,
     typing: String,
@@ -678,12 +713,18 @@ fn composer_card<'a>(
         "Enter to send, Shift+Enter for a new line".to_string()
     };
     // A click anywhere above the rule focuses the field.
-    let mut writing = column![].spacing(6);
-    if !pane.composer.files.is_empty() {
-        writing =
-            writing.push(mouse_area(attachment_chips(pane)).interaction(mouse::Interaction::Idle));
-    }
-    writing = writing.push(input);
+    // iced diffs column children by index, so inserting a sibling before the editor loses focus.
+    let chips: Element<'a, Message> = if pane.composer.files.is_empty() {
+        Space::new().into()
+    } else {
+        container(mouse_area(attachment_chips(images, pane)).interaction(mouse::Interaction::Idle))
+            .padding(iced::Padding {
+                bottom: 6.0,
+                ..iced::Padding::ZERO
+            })
+            .into()
+    };
+    let writing = column![chips, input];
     let writing = mouse_area(
         container(writing)
             .width(Length::Fill)
@@ -1275,10 +1316,13 @@ fn is_original(img: &Loaded) -> bool {
 /// Animations skip [`PHOTO_FULL`]: frames that large keep only one or two within the frame
 /// budget, so the chat copy plays scaled up instead.
 pub(crate) fn wants_full(images: &Images, url: &str) -> bool {
+    // An unsent file shows no chat copy first: until one tells, it may be a GIF.
     !images.failed(url, PHOTO)
         && images
             .get(url, PHOTO)
-            .is_none_or(|i| !i.was_animated() && !is_original(i))
+            .map_or(!composer::is_pending(url), |i| {
+                !i.was_animated() && !is_original(i)
+            })
 }
 
 /// A picture or a video the viewer steps through with the arrow keys.
@@ -1288,6 +1332,9 @@ pub struct Media {
     pub url: String,
     /// A video's name and the extension the system's player opens it with.
     pub video: Option<(String, &'static str)>,
+    /// Its name and type as sent (empty when not known), for its menu's Copy and Download.
+    pub name: String,
+    pub mime: String,
 }
 
 /// The pictures and videos of a conversation (or of the thread the viewer was opened from),
@@ -1306,6 +1353,8 @@ pub fn media(app: &App, pane: &ChatPane, current: &str) -> Vec<Media> {
                 list.push(Media {
                     url: authorized(url),
                     video: None,
+                    name: msg.file_name.clone(),
+                    mime: msg.file_type.clone(),
                 });
             } else if let Some(url) = crate::video_preview::video_url(msg) {
                 list.push(Media {
@@ -1314,13 +1363,20 @@ pub fn media(app: &App, pane: &ChatPane, current: &str) -> Vec<Media> {
                         msg.file_name.clone(),
                         crate::video_preview::player_extension(&msg.file_name, &msg.file_type),
                     )),
+                    name: msg.file_name.clone(),
+                    mime: msg.file_type.clone(),
                 });
             }
             list.extend(
                 markdown::parse(&msg.text)
                     .images
                     .into_iter()
-                    .map(|url| Media { url, video: None }),
+                    .map(|url| Media {
+                        name: crate::attachment::name_in_link(&url),
+                        url,
+                        video: None,
+                        mime: String::new(),
+                    }),
             );
         }
         // The viewer knows its item by link alone: a link shown twice is one item, or stepping
@@ -1347,13 +1403,51 @@ pub fn step_media(list: &[Media], current: &str, by: i32) -> Option<Media> {
     list.get(to).cloned()
 }
 
-pub fn photo_viewer<'a>(app: &'a App, pane: &'a ChatPane, url: &'a str) -> Element<'a, Message> {
+pub fn photo_viewer<'a>(
+    app: &'a App,
+    m: &'a Main,
+    pane: &'a ChatPane,
+    url: &'a str,
+) -> Element<'a, Message> {
     use iced::ContentFit::{Contain, ScaleDown};
     let list = media(app, pane, url);
     let at = list.iter().position(|x| x.url == url);
     let video = at.and_then(|i| list[i].video.clone());
+    let pending = composer::is_pending(url);
+    let file = match at {
+        Some(i) => crate::attachment::File {
+            url: url.to_string(),
+            name: list[i].name.clone(),
+            mime: list[i].mime.clone(),
+        },
+        None => {
+            let attached = pending
+                .then(|| {
+                    pane.composer
+                        .files
+                        .iter()
+                        .find(|f| f.preview.as_deref() == Some(url))
+                })
+                .flatten();
+            crate::attachment::File {
+                url: url.to_string(),
+                name: attached
+                    .map_or_else(|| crate::attachment::name_in_link(url), |f| f.name.clone()),
+                mime: attached.map(|f| f.mime_type.clone()).unwrap_or_default(),
+            }
+        }
+    };
+    // A page's Download opens the link, and a file not sent yet has none.
+    let with_menu = !(pending && cfg!(target_arch = "wasm32"));
+    let menu = move |shown: Element<'a, Message>, file: crate::attachment::File| {
+        if with_menu {
+            self::with_menu(m, VIEWER_MENU.to_string(), shown, file)
+        } else {
+            shown
+        }
+    };
     let picture: Element<'a, Message> = if let Some((name, ext)) = video {
-        video_still(app, url, name, ext)
+        menu(video_still(app, url, name, ext), file)
     } else {
         let full = app.images.get(url, PHOTO_FULL);
         let stand_in = app.images.get(url, PHOTO);
@@ -1370,11 +1464,26 @@ pub fn photo_viewer<'a>(app: &'a App, pane: &'a ChatPane, url: &'a str) -> Eleme
             Contain
         };
         match img {
-            Some(img) => image(app.images.moving(img).clone())
-                .content_fit(fit)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
+            // Sized to the fitted picture, so a right click beside it does not open its menu.
+            Some(img) => {
+                let handle = app.images.moving(img).clone();
+                let (w, h) = img.size();
+                let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+                iced::widget::responsive(move |room| {
+                    let mut scale = (room.width / w).min(room.height / h);
+                    if fit == ScaleDown {
+                        scale = scale.min(1.0);
+                    }
+                    let picture = image(handle.clone())
+                        .content_fit(iced::ContentFit::Fill)
+                        .width(w * scale)
+                        .height(h * scale);
+                    container(menu(picture.into(), file.clone()))
+                        .center(Length::Fill)
+                        .into()
+                })
+                .into()
+            }
             None if app.images.failed(url, PHOTO) => text("Could not load the picture")
                 .color(theme::t().muted)
                 .into(),
@@ -1435,23 +1544,24 @@ pub fn photo_viewer<'a>(app: &'a App, pane: &'a ChatPane, url: &'a str) -> Eleme
             .padding([0, 8]),
         );
     }
-    tools = tools
-        .push(tip(
+    if !pending {
+        tools = tools.push(tip(
             button(icon(Icon::Download, 16.0, theme::t().foreground))
                 .padding(8)
                 .style(theme::floating_button(false))
                 .on_press(Message::OpenUrl(url.to_string())),
             "Open in browser",
             Position::Bottom,
-        ))
-        .push(tip(
-            button(icon(Icon::X, 16.0, theme::t().foreground))
-                .padding(8)
-                .style(theme::floating_button(false))
-                .on_press(Message::ClosePhoto),
-            "Close (Esc)",
-            Position::Bottom,
         ));
+    }
+    tools = tools.push(tip(
+        button(icon(Icon::X, 16.0, theme::t().foreground))
+            .padding(8)
+            .style(theme::floating_button(false))
+            .on_press(Message::ClosePhoto),
+        "Close (Esc)",
+        Position::Bottom,
+    ));
     layers
         .push(
             container(opaque(container(tools).padding(3).style(theme::floating)))
@@ -1461,6 +1571,9 @@ pub fn photo_viewer<'a>(app: &'a App, pane: &'a ChatPane, url: &'a str) -> Eleme
         )
         .into()
 }
+
+/// Only one viewer can be open across all windows.
+pub(crate) const VIEWER_MENU: &str = "viewer";
 
 /// A video in the viewer: its first frame, as large as the window allows, and a click plays
 /// it in the system's player.
@@ -1914,6 +2027,8 @@ mod tests {
         let item = |url: &str, video: bool| Media {
             url: url.into(),
             video: video.then(|| ("clip.mp4".to_string(), "mp4")),
+            name: String::new(),
+            mime: String::new(),
         };
         let list = [item("a", false), item("b", true), item("c", false)];
         assert_eq!(step_media(&list, "b", 1), Some(item("c", false)));
