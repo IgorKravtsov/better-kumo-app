@@ -763,10 +763,18 @@ pub fn reaction(mine: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
                 alpha(tk.primary, 0.5),
             )
         } else {
-            (if hovered { tint(0.08) } else { tint(0.04) }, tk.border)
+            (if hovered { tint(0.18) } else { tint(0.12) }, tint(0.24))
         };
         base(Some(bg), tk.foreground, Some(line), 999.0)
     }
+}
+
+/// The "Add reaction" button beside the chips: quieter than a reaction.
+pub fn reaction_add(_: &Theme, status: button::Status) -> button::Style {
+    let tk = t();
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let bg = if hovered { tint(0.08) } else { tint(0.04) };
+    base(Some(bg), tk.foreground, Some(tk.border), 999.0)
 }
 
 pub fn link(_: &Theme, status: button::Status) -> button::Style {
