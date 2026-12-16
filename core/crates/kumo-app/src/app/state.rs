@@ -284,6 +284,7 @@ pub struct Main {
     /// The Gallery's tile order and pins after the last update; `None` when it is not on screen.
     gallery_layout: Option<u64>,
     pub card_hover: CardHover,
+    pub chat_card: crate::person_card::ChatCard,
     pub walk_target: Option<(Point, Instant)>,
     /// When someone took the drink or food in their hand, by census key: it fades in over
     /// [`DRINK_APPEAR`](crate::ui::map::DRINK_APPEAR).
@@ -429,6 +430,7 @@ impl Main {
             map_card: None,
             gallery_layout: None,
             card_hover: CardHover::default(),
+            chat_card: Default::default(),
             walk_target: None,
             moved_at: None,
             sips: HashMap::new(),
@@ -964,6 +966,7 @@ mod tests {
 
 /// A person's card shows after the pointer rests on them for [`CardHover::REST`], as in the
 /// Kumospace app, and goes [`CardHover::GRACE`] after the pointer left both them and the card.
+/// The chat's card ([`crate::person_card::ChatCard`]) keeps the same timing in its own copy.
 #[derive(Debug, Default)]
 pub struct CardHover {
     pub on: Option<(String, Instant)>,

@@ -23,6 +23,14 @@ pub struct Popup<'a, Message> {
     max_height: f32,
     gap: f32,
     at_cursor: bool,
+    beside: Option<Side>,
+}
+
+/// The side of the anchor a card beside it prefers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
 }
 
 /// `anchor` with `panel` (when open) floating under it; `on_dismiss` is published for a click
@@ -40,6 +48,7 @@ pub fn popup<'a, Message>(
         max_height: 320.0,
         gap: 4.0,
         at_cursor: false,
+        beside: None,
     }
 }
 
@@ -54,6 +63,14 @@ impl<Message> Popup<'_, Message> {
     pub fn at_cursor(mut self) -> Self {
         self.at_cursor = true;
         self.gap = 2.0;
+        self
+    }
+
+    /// A card: the panel opens beside the anchor, on `side` where it fits, level with its top.
+    /// It opened by itself, so Escape closes it and still does what it does under it.
+    pub fn beside(mut self, side: Side) -> Self {
+        self.beside = Some(side);
+        self.gap = 8.0;
         self
     }
 
@@ -213,6 +230,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
                 max_height: self.max_height,
                 gap: self.gap,
                 at_cursor: self.at_cursor,
+                beside: self.beside,
             }))),
             _ => {
                 self.anchor
@@ -232,6 +250,31 @@ struct Panel<'a, 'b, Message> {
     max_height: f32,
     gap: f32,
     at_cursor: bool,
+    beside: Option<Side>,
+}
+
+/// A panel beside the anchor: its left edge and the tallest it may be; `None` when neither
+/// side has room.
+fn place_beside(
+    side: Side,
+    anchor: Rectangle,
+    window: Size,
+    width: f32,
+    max_height: f32,
+    gap: f32,
+) -> Option<(f32, f32)> {
+    let right = anchor.x + anchor.width + gap;
+    let left = anchor.x - gap - width;
+    let fits_right = right + width + MARGIN <= window.width;
+    let fits_left = left >= MARGIN;
+    let x = match side {
+        Side::Right if fits_right => right,
+        Side::Left if fits_left => left,
+        _ if fits_right => right,
+        _ if fits_left => left,
+        _ => return None,
+    };
+    Some((x, max_height.min(window.height - 2.0 * MARGIN).max(0.0)))
 }
 
 /// Where the panel goes: under the anchor, or over it when there is more room there; inside
@@ -256,6 +299,29 @@ fn place(anchor: Rectangle, window: Size, width: f32, max_height: f32, gap: f32)
 
 impl<Message: Clone> overlay::Overlay<Message, Theme, Renderer> for Panel<'_, '_, Message> {
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
+        if let Some(side) = self.beside
+            && let Some((x, height)) = place_beside(
+                side,
+                self.anchor,
+                bounds,
+                self.width,
+                self.max_height,
+                self.gap,
+            )
+        {
+            let limits =
+                layout::Limits::new(Size::ZERO, Size::new(self.width, height)).width(self.width);
+            let node = self
+                .panel
+                .as_widget_mut()
+                .layout(self.tree, renderer, &limits);
+            let y = self
+                .anchor
+                .y
+                .min(bounds.height - MARGIN - node.size().height)
+                .max(MARGIN);
+            return node.move_to(Point::new(x, y));
+        }
         let (at, height) = place(self.anchor, bounds, self.width, self.max_height, self.gap);
         let limits =
             layout::Limits::new(Size::ZERO, Size::new(self.width, height)).width(self.width);
@@ -324,7 +390,9 @@ impl<Message: Clone> overlay::Overlay<Message, Theme, Renderer> for Panel<'_, '_
                 ..
             }) => {
                 shell.publish(self.on_dismiss.clone());
-                shell.capture_event();
+                if self.beside.is_none() {
+                    shell.capture_event();
+                }
                 return;
             }
             _ => {}
@@ -377,5 +445,39 @@ mod tests {
         let right = Rectangle::new(Point::new(700.0, 100.0), Size::new(80.0, 30.0));
         let (at, _) = place(right, window, 220.0, 300.0, 4.0);
         assert_eq!(at.x, 800.0 - 220.0 - 8.0);
+    }
+
+    #[test]
+    fn a_card_opens_beside_its_anchor() {
+        let window = Size::new(1000.0, 600.0);
+        let a = Rectangle::new(Point::new(100.0, 100.0), Size::new(32.0, 32.0));
+        assert_eq!(
+            place_beside(Side::Right, a, window, 300.0, 420.0, 8.0),
+            Some((140.0, 420.0))
+        );
+        assert_eq!(
+            place_beside(Side::Left, a, window, 300.0, 420.0, 8.0).map(|p| p.0),
+            Some(140.0),
+            "no room on the left"
+        );
+        let b = Rectangle::new(Point::new(800.0, 100.0), Size::new(32.0, 32.0));
+        assert_eq!(
+            place_beside(Side::Right, b, window, 300.0, 420.0, 8.0).map(|p| p.0),
+            Some(800.0 - 8.0 - 300.0),
+            "no room on the right"
+        );
+        let short = Size::new(1000.0, 300.0);
+        assert_eq!(
+            place_beside(Side::Right, a, short, 300.0, 420.0, 8.0).map(|p| p.1),
+            Some(300.0 - 16.0),
+            "no taller than the window"
+        );
+        let narrow = Size::new(340.0, 600.0);
+        let c = Rectangle::new(Point::new(12.0, 100.0), Size::new(32.0, 32.0));
+        assert_eq!(
+            place_beside(Side::Left, c, narrow, 300.0, 420.0, 8.0),
+            None,
+            "no room on either side: under or over it instead"
+        );
     }
 }

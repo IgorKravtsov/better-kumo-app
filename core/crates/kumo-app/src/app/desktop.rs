@@ -202,6 +202,10 @@ impl App {
         self.closed_windows.insert(id);
         self.main_view = None;
         self.out_of_sight_since = None;
+        // Only the main window's view tells the chat card whether it is still drawn.
+        if let Screen::Main(m) = &mut self.screen {
+            m.chat_card.close();
+        }
         // wgpu's Metal layer outlives its window, with the last frame drawn and the
         // drawable pool: the window is first made invisible and shrunk to 16 px so
         // that last frame is a small one, then its drawables are let go (measured

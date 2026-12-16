@@ -262,6 +262,7 @@ pub enum Message {
     OwnTileHover(bool),
     /// The pointer entered (`true`) or left the reactions button beside your map avatar.
     OwnReactHover(bool),
+    PersonCard(crate::person_card::Msg),
     EmoteQuery(String),
     EmoteGroup(usize),
     /// A click outside the open popover.

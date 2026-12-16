@@ -2017,6 +2017,33 @@ fn map_person_card<'a>(
     };
     let left = left.clamp(12.0, (view.width - MAP_CARD_WIDTH - 12.0).max(12.0));
     let top = top.clamp(12.0, (view.height - MAP_CARD_HEIGHT - 12.0).max(12.0));
+    let card = container(card_content(app, m, p, Message::Map(MapEvent::Blank)))
+        .padding(10)
+        .width(MAP_CARD_WIDTH)
+        .max_height((view.height - top - 12.0).max(120.0))
+        .style(theme::popover(1.0));
+    Some(
+        container(
+            iced::widget::mouse_area(opaque(card))
+                .on_enter(Message::Map(MapEvent::CardPointer(true)))
+                .on_exit(Message::Map(MapEvent::CardPointer(false))),
+        )
+        .padding(Padding {
+            left,
+            top,
+            ..Padding::ZERO
+        })
+        .into(),
+    )
+}
+
+/// The card's inside, shared by the map and the chat.
+fn card_content<'a>(
+    app: &'a App,
+    m: &'a Main,
+    p: &'a Person,
+    close: Message,
+) -> iced::widget::Column<'a, Message> {
     let mic_on = app
         .call
         .tiles
@@ -2039,29 +2066,62 @@ fn map_person_card<'a>(
             .font(theme::SEMIBOLD)
             .wrapping(text::Wrapping::None)
             .width(Length::Fill),
-        crate::ui::widgets::icon_button(Icon::X, Some(Message::Map(MapEvent::Blank)), "Close"),
+        crate::ui::widgets::icon_button(Icon::X, Some(close), "Close"),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
     let body = scrollable(person_card(m, p, viewer.as_deref(), mute, false)).spacing(4);
-    let card = container(column![head, body].spacing(8))
-        .padding(10)
+    column![head, body].spacing(8)
+}
+
+/// `anchor` with the person's card beside it, on `side`, after a rest; `key` tells this place
+/// from the others showing them.
+pub fn chat_person<'a>(
+    app: &'a App,
+    m: &'a Main,
+    anchor: impl Into<Element<'a, Message>>,
+    key: String,
+    uid: &str,
+    side: crate::ui::popup::Side,
+) -> Element<'a, Message> {
+    use crate::person_card::Msg;
+    // Only someone in the office has a card.
+    let panel = m
+        .chat_card
+        .at(&key)
+        .and_then(|uid| m.office.person_by_uid(uid))
+        .filter(|p| !p.pending)
+        .map(|p| {
+            m.chat_card.drawn();
+            let card = container(card_content(app, m, p, Message::PersonCard(Msg::Close)))
+                .padding(10)
+                .width(MAP_CARD_WIDTH)
+                .style(theme::popover(1.0));
+            iced::widget::mouse_area(card)
+                .on_enter(Message::PersonCard(Msg::OverCard(true)))
+                .on_exit(Message::PersonCard(Msg::OverCard(false)))
+                .into()
+        });
+    let enter = Message::PersonCard(Msg::Enter {
+        anchor: key.clone(),
+        uid: uid.to_string(),
+    });
+    let tracked = m.chat_card.tracks(&key);
+    let anchor = iced::widget::mouse_area(anchor)
+        .on_enter(enter.clone())
+        .on_exit(Message::PersonCard(Msg::Exit(key)));
+    // A list reordering under a still pointer reuses this widget for another person, sending
+    // no enter: a move reports them.
+    let anchor = if tracked {
+        anchor
+    } else {
+        anchor.on_move(move |_| enter.clone())
+    };
+    crate::ui::popup::popup(anchor, panel, Message::PersonCard(Msg::Close))
         .width(MAP_CARD_WIDTH)
-        .max_height((view.height - top - 12.0).max(120.0))
-        .style(theme::popover(1.0));
-    Some(
-        container(
-            iced::widget::mouse_area(opaque(card))
-                .on_enter(Message::Map(MapEvent::CardPointer(true)))
-                .on_exit(Message::Map(MapEvent::CardPointer(false))),
-        )
-        .padding(Padding {
-            left,
-            top,
-            ..Padding::ZERO
-        })
-        .into(),
-    )
+        .max_height(420.0)
+        .beside(side)
+        .into()
 }
 
 fn talk(m: &Main) -> Element<'_, Message> {

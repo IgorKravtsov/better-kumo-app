@@ -417,6 +417,20 @@ fn conversation<'a>(
         } else {
             Message::OpenChannel(c.url.clone())
         });
+    let other = (c.category() == ChannelCategory::Direct)
+        .then(|| c.members.iter().find(|x| x.user_id != m.self_id))
+        .flatten();
+    let row_button: Element<'a, Message> = match other {
+        Some(o) => crate::ui::office::chat_person(
+            app,
+            m,
+            row_button,
+            format!("dm:{}", c.url),
+            &o.user_id,
+            crate::ui::popup::Side::Right,
+        ),
+        None => row_button.into(),
+    };
     let has_menu = crate::chat_state::POPOUTS || draft.is_some() || c.unread > 0;
     let row_button =
         mouse_area(row_button).on_right_press(Message::RowMenu(has_menu.then(|| c.url.clone())));

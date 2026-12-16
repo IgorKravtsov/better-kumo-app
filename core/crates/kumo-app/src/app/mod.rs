@@ -38,8 +38,8 @@ use crate::ui;
 
 pub use message::{Message, SettingKey};
 pub use state::{
-    Anchor, Main, MapMenu, PasswordPrompt, Prompt, PromptChoice, PromptKind, Screen, Section,
-    SessionLine, SideTab, SignIn, Spaces, StatusBanner, ThemeDraft, Thread, Toast,
+    Anchor, CardHover, Main, MapMenu, PasswordPrompt, Prompt, PromptChoice, PromptKind, Screen,
+    Section, SessionLine, SideTab, SignIn, Spaces, StatusBanner, ThemeDraft, Thread, Toast,
 };
 
 use crate::chat_state::MESSAGE_PAGE;
@@ -382,20 +382,38 @@ impl App {
         crate::frame_trace::message(&message);
         #[cfg(not(target_arch = "wasm32"))]
         crate::hang_watch::beat();
-        if let Screen::Main(m) = &mut self.screen
-            && matches!(
-                message,
-                Message::OpenDirect(_)
-                    | Message::GoTo(_)
-                    | Message::Follow(_)
-                    | Message::StopFollowing(_)
-                    | Message::RemoveFollower(_)
-                    | Message::RequestFollow(_)
-                    | Message::Nudge(_)
-                    | Message::MuteParticipant(_)
-            )
-        {
-            m.close_card();
+        // A conversation's window sends the card's buttons wrapped.
+        let inner = match &message {
+            Message::Window(_, inner) => inner.as_ref(),
+            other => other,
+        };
+        let person_action = matches!(
+            inner,
+            Message::OpenDirect(_)
+                | Message::GoTo(_)
+                | Message::Follow(_)
+                | Message::StopFollowing(_)
+                | Message::RemoveFollower(_)
+                | Message::RequestFollow(_)
+                | Message::Nudge(_)
+                | Message::MuteParticipant(_)
+        );
+        if let Screen::Main(m) = &mut self.screen {
+            if person_action {
+                m.close_card();
+            }
+            // A click on a row opens or closes its conversation past the card's click-outside;
+            // the row menu hides the card of its row, which would come back after.
+            if person_action
+                || matches!(
+                    inner,
+                    Message::OpenChannel(_)
+                        | Message::CloseConversation
+                        | Message::RowMenu(Some(_))
+                )
+            {
+                m.chat_card.dismiss();
+            }
         }
         let tick = Tick::of(&message);
         let before = tick.map(|t| self.tick_state(t));
@@ -449,6 +467,9 @@ impl App {
         match tick {
             Tick::Heartbeat => (self.slept, self.window).hash(&mut h),
             Tick::Idle => {}
+            Tick::Hover => {
+                m.map(|m| (&m.map_card, m.chat_card.shown())).hash(&mut h);
+            }
             Tick::LocalRecording => {
                 format!("{:?}", m.map(|m| &m.present.local)).hash(&mut h);
             }
@@ -820,6 +841,7 @@ impl App {
             | Message::Emote(..)
             | Message::OwnTileHover(..)
             | Message::OwnReactHover(..)
+            | Message::PersonCard(..)
             | Message::EmoteQuery(..)
             | Message::EmoteGroup(..)
             | Message::CloseMenus
@@ -983,7 +1005,7 @@ impl App {
                         .map(|_| Message::from(crate::relay_pane::Msg::Poll)),
                 );
             }
-            if m.card_waiting() {
+            if m.card_waiting() || m.chat_card.waiting() {
                 subs.push(
                     iced::time::every(Duration::from_millis(100))
                         .map(|_| Message::Map(crate::ui::map::MapEvent::HoverTick)),
@@ -1093,6 +1115,8 @@ enum Tick {
     LocalRecording,
     /// About 15 times a second while someone in the call has a camera on.
     Video,
+    /// Ten times a second while a person's card may open or close.
+    Hover,
 }
 
 impl Tick {
@@ -1102,6 +1126,7 @@ impl Tick {
             Message::IdleCheck | Message::IdleRead(_) => Some(Self::Idle),
             Message::Present(crate::present::Msg::LocalTick) => Some(Self::LocalRecording),
             Message::VideoTick => Some(Self::Video),
+            Message::Map(crate::ui::map::MapEvent::HoverTick) => Some(Self::Hover),
             _ => None,
         }
     }
