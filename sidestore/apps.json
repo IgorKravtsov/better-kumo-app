@@ -11,16 +11,16 @@
       "subtitle": "Kumospace on your iPhone",
       "iconURL": "https://igorkravtsov.github.io/better-kumo-app/sidestore/icon.png",
       "tintColor": "#6B4EFF",
-      "localizedDescription": "Chat, office and calls of Kumospace. Release notes: https://github.com/IgorKravtsov/better-kumo-app/releases/tag/v0.3.10",
+      "localizedDescription": "Chat, office and calls of Kumospace. Release notes: https://github.com/IgorKravtsov/better-kumo-app/releases/tag/v0.3.12",
       "versions": [
         {
-          "version": "0.3.10",
-          "buildVersion": "192",
-          "date": "2026-12-14T11:42:25Z",
-          "size": 19466217,
-          "downloadURL": "https://github.com/IgorKravtsov/better-kumo-app/releases/download/v0.3.10/Better-Kumo-iOS-0.3.10.ipa",
+          "version": "0.3.12",
+          "buildVersion": "199",
+          "date": "2026-12-16T00:15:02Z",
+          "size": 19466524,
+          "downloadURL": "https://github.com/IgorKravtsov/better-kumo-app/releases/download/v0.3.12/Better-Kumo-iOS-0.3.12.ipa",
           "minOSVersion": "17.0",
-          "localizedDescription": "Release notes: https://github.com/IgorKravtsov/better-kumo-app/releases/tag/v0.3.10"
+          "localizedDescription": "Release notes: https://github.com/IgorKravtsov/better-kumo-app/releases/tag/v0.3.12"
         }
       ],
       "appPermissions": {
