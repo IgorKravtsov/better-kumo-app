@@ -10,7 +10,7 @@ use iced::widget::text_editor::{self, Binding, KeyPress};
 use iced::widget::tooltip::Position;
 use iced::widget::{
     Id, Space, button, column, container, float, image, mouse_area, opaque, row, scrollable, stack,
-    text, text_editor as editor, text_input,
+    text, text_editor as editor, text_input, tooltip,
 };
 use iced::{Alignment, Element, Font, Length, Vector, font, mouse};
 use kumo_core::chat::emoji::{self, EmojiGroup};
@@ -697,6 +697,10 @@ fn attachment_chips<'a>(images: &'a Images, pane: &'a ChatPane) -> Element<'a, M
 }
 
 const CHIP_THUMB: f32 = 40.0;
+/// A reaction's emoji on hover, in a tooltip: an overlay, so nothing around it moves.
+const REACTION_ZOOM: f32 = 40.0;
+/// So the large emoji does not flash while the pointer only passes over the chips.
+const REACTION_ZOOM_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
 
 fn composer_card<'a>(
     images: &'a Images,
@@ -1800,9 +1804,9 @@ fn message<'a>(
     if !reactions.is_empty() {
         let chips = row(reactions.into_iter().map(|r| {
             let me = r.user_ids.iter().any(|u| u == &m.self_id);
-            button(
+            let chip = button(
                 row![
-                    text(&r.key).size(13).font(theme::EMOJI),
+                    text(&r.key).size(17).font(theme::EMOJI),
                     text(r.user_ids.len().to_string())
                         .size(theme::TEXT_XS)
                         .font(theme::MEDIUM)
@@ -1810,16 +1814,26 @@ fn message<'a>(
                 .spacing(5)
                 .align_y(Alignment::Center),
             )
-            .padding([2, 8])
+            .padding([1, 8])
             .style(theme::reaction(me))
-            .on_press(Message::React(msg.id, r.key.clone()))
+            .on_press(Message::React(msg.id, r.key.clone()));
+            tooltip(
+                chip,
+                container(text(&r.key).size(REACTION_ZOOM).font(theme::EMOJI))
+                    .padding([6, 10])
+                    .style(theme::popover(1.0)),
+                Position::Top,
+            )
+            .gap(6)
+            .delay(REACTION_ZOOM_DELAY)
             .into()
         }))
         .spacing(4)
+        .align_y(Alignment::Center)
         .push(tip(
             button(icon(Icon::SmilePlus, 14.0, theme::t().muted))
-                .padding([3, 8])
-                .style(theme::reaction(false))
+                .padding([5, 8])
+                .style(theme::reaction_add)
                 .on_press(Message::ToggleReactionPicker(msg.id)),
             "Add reaction",
             Position::Top,
