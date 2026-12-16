@@ -39,7 +39,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Screen::Loading => container(muted("Starting…")).center(Length::Fill).into(),
         Screen::SignIn(form) => sign_in::view(form),
         Screen::Spaces(spaces) => sign_in::spaces(spaces),
-        Screen::Main(main) => shell(app, main),
+        Screen::Main(main) => {
+            main.chat_card.viewed();
+            shell(app, main)
+        }
     };
     let content = container(content)
         .width(Length::Fill)

@@ -54,6 +54,7 @@ mod onboarding;
 mod os;
 mod others_privacy;
 mod paths;
+mod person_card;
 mod pick;
 mod present;
 #[cfg(not(target_arch = "wasm32"))]

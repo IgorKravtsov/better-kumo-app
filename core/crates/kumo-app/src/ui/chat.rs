@@ -24,6 +24,7 @@ use crate::icons::{Icon, icon};
 use crate::images::{Images, Loaded, Shape};
 use crate::theme;
 use crate::ui::keyed::keyed;
+use crate::ui::popup::Side;
 use crate::ui::topbar;
 use crate::ui::widgets::{
     avatar, clock, day, hline, icon_button, muted, same_day, subtle, tip, title,
@@ -113,12 +114,25 @@ pub fn view<'a>(
         Some(ChannelCategory::Channel) | None => icon(Icon::Hash, 16.0, theme::t().subtle).into(),
         Some(_) => {
             let other = channel.and_then(|c| c.members.iter().find(|x| x.user_id != m.self_id));
-            avatar(
+            let picture = avatar(
                 &app.images,
                 other.map_or("", |o| o.profile_url.as_str()),
                 channel.map_or("", |c| c.title.as_str()),
                 24.0,
-            )
+            );
+            match other
+                .filter(|_| channel.map(ChannelRow::category) == Some(ChannelCategory::Direct))
+            {
+                Some(o) => crate::ui::office::chat_person(
+                    app,
+                    m,
+                    picture,
+                    format!("top:{:?}:{url}", pane.window),
+                    &o.user_id,
+                    Side::Left,
+                ),
+                None => picture,
+            }
         }
     };
     let subtitle = channel.map_or(String::new(), |c| {
@@ -1660,12 +1674,30 @@ fn message<'a>(
     echo: bool,
 ) -> Element<'a, Message> {
     let mine = msg.sender_id == m.self_id;
+    // Not yours: the map opens your own card only on a click. Left of the message, not over it.
+    let person = |anchor: Element<'a, Message>, part: &str| -> Element<'a, Message> {
+        if mine {
+            return anchor;
+        }
+        let key = format!(
+            "msg:{:?}:{}:{}:{}:{part}",
+            pane.window,
+            pane.open.as_deref().unwrap_or_default(),
+            msg.id,
+            echo
+        );
+        crate::ui::office::chat_person(app, m, anchor, key, &msg.sender_id, Side::Left)
+    };
     let mut body = column![].spacing(4).width(Length::Fill);
     if !grouped {
         let mut head = row![
-            text(&msg.sender_name)
-                .size(theme::TEXT)
-                .font(theme::SEMIBOLD),
+            person(
+                text(&msg.sender_name)
+                    .size(theme::TEXT)
+                    .font(theme::SEMIBOLD)
+                    .into(),
+                "name"
+            ),
             subtle(clock(msg.created_at)),
         ]
         .spacing(8)
@@ -1837,7 +1869,10 @@ fn message<'a>(
         .padding([3, 0])
         .into()
     } else {
-        avatar(&app.images, &msg.sender_avatar, &msg.sender_name, 32.0)
+        person(
+            avatar(&app.images, &msg.sender_avatar, &msg.sender_name, 32.0),
+            "picture",
+        )
     };
     let line = row![left, body].spacing(12);
     let picking = pane

@@ -446,6 +446,7 @@ impl App {
             }
             Message::OwnTileHover(on) => m.own_tile_hovered = on,
             Message::OwnReactHover(on) => m.own_react_hovered = on,
+            Message::PersonCard(msg) => m.chat_card.update(msg, Instant::now()),
             Message::EmoteQuery(q) => m.emote_query = q,
             Message::EmoteGroup(i) => {
                 m.emote_group = i;
