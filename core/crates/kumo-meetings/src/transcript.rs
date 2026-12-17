@@ -163,6 +163,14 @@ pub fn render(transcript: &Transcript, tz: &TimeZone) -> String {
     out
 }
 
+/// The transcript with `title` as its heading, or None when it has no heading to replace.
+pub fn retitled(text: &str, title: &str) -> Option<String> {
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    first
+        .starts_with("# ")
+        .then(|| format!("# {title}\n{rest}"))
+}
+
 fn local(ms: i64, tz: &TimeZone) -> jiff::Zoned {
     Timestamp::from_millisecond(ms)
         .unwrap_or(Timestamp::UNIX_EPOCH)
@@ -292,6 +300,15 @@ mod tests {
             .map(|l| (l.speaker_id.as_str(), l.me))
             .collect();
         assert_eq!(who, vec![("u-alex-1", true), ("u-alex-2", false)]);
+    }
+
+    #[test]
+    fn a_title_replaces_the_heading() {
+        assert_eq!(
+            retitled("# 2026-12-17 10:00 · Kitchen\n\n- **When:** x\n", "Budget").as_deref(),
+            Some("# Budget\n\n- **When:** x\n")
+        );
+        assert_eq!(retitled("no heading", "Budget"), None);
     }
 
     #[test]

@@ -611,6 +611,13 @@ impl Relay {
             .transcribe_meeting(name)
     }
 
+    pub fn title_meeting(&self, name: &str) -> anyhow::Result<()> {
+        self.meetings
+            .as_ref()
+            .context("meeting recording needs the desktop app")?
+            .title_meeting(name)
+    }
+
     pub fn stop_meeting_transcription(&self, name: &str) -> anyhow::Result<()> {
         self.meetings
             .as_ref()
@@ -689,7 +696,33 @@ impl Relay {
         self.set_meetings_config(config)
     }
 
-    pub fn set_meetings_config(&self, config: MeetingsConfig) -> anyhow::Result<()> {
+    /// From the settings page, which never sets a program to run nor where a key is sent: the
+    /// title command, server and key stay as saved, and so does a provider a command was saved
+    /// for, since the command means something else to another one.
+    pub fn set_meetings_config(&self, mut config: MeetingsConfig) -> anyhow::Result<()> {
+        if let Some(meetings) = &self.meetings {
+            let saved = meetings.config().title;
+            let runs_command = !matches!(
+                config.title.provider,
+                kumo_meetings::TitleProvider::Off | kumo_meetings::TitleProvider::Openai
+            );
+            if !saved.command.is_empty() && runs_command && config.title.provider != saved.provider
+            {
+                anyhow::bail!(
+                    "a title command is saved (\"{}\"): choose {} in Kumo's settings or relay.toml",
+                    saved.command,
+                    config.title.provider.label()
+                );
+            }
+            config.title.command = saved.command;
+            config.title.url = saved.url;
+            config.title.api_key = saved.api_key;
+        }
+        self.set_meetings_config_here(config)
+    }
+
+    /// From Kumo's own settings, in this process: the title command may change too.
+    pub fn set_meetings_config_here(&self, config: MeetingsConfig) -> anyhow::Result<()> {
         let meetings = self
             .meetings
             .as_ref()

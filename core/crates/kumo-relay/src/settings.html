@@ -68,7 +68,7 @@
 .meeting-text{flex:1 1 200px;min-width:0}
 .meeting-title{font-weight:600}
 .meeting small{display:block;margin-top:2px}
-.meeting small.error{color:var(--danger)}
+.meeting small.error,label small.error{color:var(--danger)}
 .meeting-side{display:flex;align-items:center;gap:8px;flex:none}
 .meeting-side button{padding:4px 10px;font-size:13px}
 .person{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
@@ -88,6 +88,8 @@
 .chip{display:flex;align-items:center;gap:6px;padding:3px 4px 3px 10px;border-radius:999px;background:var(--accent-soft);font-size:13px}
 .chip button{padding:0 6px;border:0;background:transparent;color:var(--muted);font-size:15px;line-height:1}
 .rule small{display:block;margin-top:2px}
+.title-opt input{width:260px;max-width:100%}
+.meeting-title-pending{opacity:.6;font-style:italic}
 .row.changed{box-shadow:inset 3px 0 0 var(--warn);padding-left:12px;margin-left:-12px}
 .save-bar{margin-top:12px}
 .save-bar.dirty{position:sticky;bottom:0;margin:12px -18px -16px;padding:12px 18px;background:var(--card);border-top:1px solid var(--warn);border-radius:0 0 12px 12px}
@@ -156,7 +158,7 @@
 
 <section class="pane" id="pane-meetings" hidden>
 <h1>Meetings</h1>
-<p class="lead">Records conversations in Kumospace and transcribes them on this computer with Whisper. Nothing is uploaded.</p>
+<p class="lead">Records conversations in Kumospace and transcribes them on this computer with Whisper. Nothing is uploaded, unless a cloud model names the meetings.</p>
 <section class="card" id="unavailable" hidden>
   <h2>Meetings need the Kumospace desktop app</h2>
   <p class="sub">Open Kumospace on this computer, then come back.</p>
@@ -225,6 +227,33 @@
       <option value="small">Small (490 MB, fast on any computer)</option>
       <option value="base">Base (150 MB, least accurate)</option>
     </select>
+  </div>
+  <div class="row">
+    <label for="title_provider">Name meetings with<small id="title-hint">Once a meeting is transcribed, a language model writes a short title of what was discussed and the meeting's folder is renamed after it.</small></label>
+    <select id="title_provider">
+      <option value="off">Nothing (keep the date and place)</option>
+      <option value="claude">Claude Code</option>
+      <option value="codex">Codex</option>
+      <option value="acp">An ACP agent (Gemini, OpenCode, …)</option>
+      <option value="openai">An OpenAI-compatible server (Ollama, LM Studio, …)</option>
+      <option value="command">A command</option>
+    </select>
+  </div>
+  <div class="row title-opt" data-for="claude codex acp openai">
+    <label for="title_model">Title model<small id="title-model-hint">Empty: the agent's own default.</small></label>
+    <input type="text" id="title_model" spellcheck="false">
+  </div>
+  <div class="row title-opt" data-for="claude codex acp command">
+    <label for="title_command">Command<small id="title-command-hint"></small></label>
+    <input type="text" id="title_command" spellcheck="false" readonly>
+  </div>
+  <div class="row title-opt" data-for="openai">
+    <label for="title_url">Server<small>The API's address up to /v1. Empty: Ollama on this computer. Set it in Kumo's settings or in relay.toml.</small></label>
+    <input type="text" id="title_url" spellcheck="false" placeholder="http://localhost:11434/v1" readonly>
+  </div>
+  <div class="row title-opt" data-for="openai">
+    <label>API key<small>Only for a server that asks for one. Set it in Kumo's settings or in relay.toml.</small></label>
+    <span id="title-key" class="status"></span>
   </div>
   <div class="row">
     <label for="announce">Tell the people nearby<small>Posts a notice to Nearby Chat when a recording starts. Record people only with their consent.</small></label>
@@ -502,7 +531,31 @@
 const $ = (id) => document.getElementById(id);
 const NUMBERS = ["settle_seconds", "alone_stop_seconds", "quiet_stop_seconds", "min_speech_seconds", "audio_days"];
 const SWITCHES = ["announce", "keep_audio", "compress_audio"];
-const FIELDS = [...NUMBERS, ...SWITCHES, "language", "model", "folder"];
+const TITLE_FIELDS = { title_provider: "provider", title_model: "model", title_command: "command", title_url: "url" };
+const FIELDS = [...NUMBERS, ...SWITCHES, "language", "model", "folder", ...Object.keys(TITLE_FIELDS)];
+const fieldOf = (c, k) => (k in TITLE_FIELDS ? (c.title || {})[TITLE_FIELDS[k]] : c[k]);
+const TITLE_COMMAND_HINTS = {
+  claude: "Empty: claude on this computer's PATH. The transcript goes to Anthropic.",
+  codex: "Empty: codex on this computer's PATH. The transcript goes to OpenAI.",
+  acp: "The agent with its arguments, e.g. gemini --experimental-acp or opencode acp.",
+  command: "Gets the prompt on its input and prints the title.",
+};
+const TITLE_MODEL_HINTS = {
+  openai: "As the server names it, e.g. qwen2.5:7b.",
+};
+
+function showTitleOptions() {
+  const provider = $("title_provider").value;
+  for (const row of document.querySelectorAll(".title-opt")) row.hidden = !row.dataset.for.split(" ").includes(provider);
+  $("title-command-hint").textContent = `${TITLE_COMMAND_HINTS[provider] || ""} Set it in Kumo's settings or in relay.toml.`;
+  $("title-model-hint").textContent = TITLE_MODEL_HINTS[provider] || "Empty: the agent's own default.";
+  const saved = config?.title || {};
+  const blocked = saved.command && provider !== saved.provider && !["off", "openai"].includes(provider);
+  $("title-hint").textContent = blocked
+    ? `A title command is saved (${saved.command}): choose this provider in Kumo's settings or relay.toml.`
+    : "Once a meeting is transcribed, a language model writes a short title of what was discussed and the meeting's folder is renamed after it.";
+  $("title-hint").className = blocked ? "error" : "";
+}
 let config = null;
 let filled = false;
 let recording = false;
@@ -574,6 +627,10 @@ function fill(c, defaultFolder) {
   $("model").value = c.model;
   $("folder").value = c.folder || "";
   $("folder").placeholder = defaultFolder;
+  const title = c.title || {};
+  for (const [id, key] of Object.entries(TITLE_FIELDS)) $(id).value = title[key] || "";
+  $("title_provider").value = title.provider || "off";
+  showTitleOptions();
   filled = true;
 }
 
@@ -584,13 +641,15 @@ function form() {
   c.language = $("language").value;
   c.model = $("model").value;
   c.folder = $("folder").value.trim() || null;
+  c.title = { ...(config.title || {}) };
+  for (const [id, key] of Object.entries(TITLE_FIELDS)) c.title[key] = $(id).value.trim();
   return c;
 }
 
 function changedFields() {
   if (!config || !filled) return [];
   const c = form();
-  return FIELDS.filter((k) => (c[k] ?? null) !== (config[k] ?? null));
+  return FIELDS.filter((k) => (fieldOf(c, k) ?? null) !== (fieldOf(config, k) ?? null));
 }
 
 function showDirty() {
@@ -650,6 +709,7 @@ async function refresh() {
     $("record").className = recording ? "danger" : "";
     $("summary").textContent = s.summary;
     $("last").textContent = s.status.last_transcript ? `Last transcript: ${s.status.last_transcript}` : s.folder;
+    $("title-key").textContent = s.title_key_saved ? "Saved" : "None";
     showModule(s.status.module);
   } catch (e) {
     $("module-message").textContent = String(e.message || e);
@@ -681,6 +741,13 @@ $("discard").addEventListener("click", () => {
   $("save-message").textContent = "";
   filled = false;
   refresh();
+});
+$("title_provider").addEventListener("change", () => {
+  // Another provider's model name would only fail.
+  const saved = config?.title || {};
+  $("title_model").value = $("title_provider").value === saved.provider ? saved.model || "" : "";
+  showTitleOptions();
+  showDirty();
 });
 for (const k of FIELDS) {
   $(k).addEventListener("input", showDirty);
@@ -763,10 +830,18 @@ function meetingRow(m) {
   const title = document.createElement("div");
   title.className = "meeting-title";
   const when = new Date(m.started_ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-  title.textContent = m.zones.length ? `${when} · ${m.zones.join(", ")}` : when;
+  const place = m.zones.length ? `${when} · ${m.zones.join(", ")}` : when;
+  title.textContent = m.title || place;
   const details = document.createElement("small");
-  details.textContent = [clock(m.ended_ms - m.started_ms), m.people.join(", ")].filter(Boolean).join(" · ");
-  text.append(title, details);
+  details.textContent = [m.title ? place : "", clock(m.ended_ms - m.started_ms), m.people.join(", ")].filter(Boolean).join(" · ");
+  if (m.naming) {
+    const naming = document.createElement("small");
+    naming.className = "meeting-title-pending";
+    naming.textContent = "Writing a title…";
+    text.append(title, details, naming);
+  } else {
+    text.append(title, details);
+  }
   if (m.state.state === "failed") {
     const error = document.createElement("small");
     error.className = "error";
@@ -832,6 +907,25 @@ function meetingRow(m) {
       }
     });
     side.append(del);
+  }
+  if (state === "done" && !m.naming && config && config.title && config.title.provider !== "off") {
+    const name = document.createElement("button");
+    name.type = "button";
+    name.className = "secondary";
+    name.textContent = m.title ? "New title" : "Add title";
+    name.title = "Asks the title model what this meeting was about and renames its folder";
+    name.addEventListener("click", async () => {
+      name.disabled = true;
+      $("action-message").textContent = "";
+      try {
+        showList(await call({ method: "POST", path: "/settings/meetings/title", body: { name: m.name } }));
+      } catch (e) {
+        name.disabled = false;
+        $("action-message").textContent = String(e.message || e);
+        $("action-message").className = "message error";
+      }
+    });
+    side.append(name);
   }
   if (m.transcript) side.append(button("Open", m.transcript, false));
   side.append(button("Folder", m.dir, true));

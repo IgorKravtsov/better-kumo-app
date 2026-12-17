@@ -8,7 +8,7 @@ use iced::Task;
 use iced::widget::{svg, text_editor};
 use kumo_core::desktop::AiNote;
 use kumo_core::events::{EventKind, Place, WatchRule, WatchRules, Who};
-use kumo_meetings::{AudioUsage, MeetingEntry, MeetingsConfig, MeetingsStatus};
+use kumo_meetings::{AudioUsage, MeetingEntry, MeetingsConfig, MeetingsStatus, TitleProvider};
 use kumo_relay::Relay;
 use kumo_relay::diagnostics::LogsConfig;
 use kumo_relay::mcp_setup::McpSetup;
@@ -101,6 +101,11 @@ pub struct MeetingsDraft {
     pub audio_days: String,
     pub language: String,
     pub model: String,
+    pub title_provider: TitleProvider,
+    pub title_model: String,
+    pub title_command: String,
+    pub title_url: String,
+    pub title_key: String,
 }
 
 impl MeetingsDraft {
@@ -113,6 +118,11 @@ impl MeetingsDraft {
             audio_days: c.audio_days.to_string(),
             language: c.language.clone(),
             model: c.model.clone(),
+            title_provider: c.title.provider,
+            title_model: c.title.model.clone(),
+            title_command: c.title.command.clone(),
+            title_url: c.title.url.clone(),
+            title_key: c.title.api_key.clone(),
         }
     }
 
@@ -133,6 +143,11 @@ impl MeetingsDraft {
         c.audio_days = num(&self.audio_days, 0, 3650, "the days to keep audio (0–3650)")?;
         c.language = self.language.clone();
         c.model = self.model.clone();
+        c.title.provider = self.title_provider;
+        c.title.model = self.title_model.clone();
+        c.title.command = self.title_command.clone();
+        c.title.url = self.title_url.clone();
+        c.title.api_key = self.title_key.clone();
         Ok(c)
     }
 }
@@ -277,6 +292,12 @@ pub enum Msg {
     Quiet(String),
     MinSpeech(String),
     AudioDays(String),
+    TitleProvider(TitleChoice),
+    TitleModel(String),
+    TitleCommand(String),
+    TitleUrl(String),
+    TitleKey(String),
+    NameMeeting(String),
     SaveMeetings,
     DiscardMeetings,
     ChooseFolder,
@@ -364,6 +385,29 @@ pub const MODELS: [Choice; 5] = [
     Choice("medium", "Medium (1.5 GB)"),
     Choice("small", "Small (490 MB, fast)"),
     Choice("base", "Base (150 MB, least accurate)"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TitleChoice(pub TitleProvider);
+
+impl std::fmt::Display for TitleChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.0 {
+            TitleProvider::Off => "Nothing",
+            TitleProvider::Acp => "An ACP agent (Gemini, OpenCode, …)",
+            TitleProvider::Openai => "OpenAI-compatible (Ollama, LM Studio, …)",
+            other => other.label(),
+        })
+    }
+}
+
+pub const TITLE_PROVIDERS: [TitleChoice; 6] = [
+    TitleChoice(TitleProvider::Off),
+    TitleChoice(TitleProvider::Claude),
+    TitleChoice(TitleProvider::Codex),
+    TitleChoice(TitleProvider::Acp),
+    TitleChoice(TitleProvider::Openai),
+    TitleChoice(TitleProvider::Command),
 ];
 
 /// A floor or room for a watch rule.
@@ -731,7 +775,7 @@ impl App {
 
     fn save_meetings(&mut self, config: MeetingsConfig, section: Section) -> Task<Message> {
         self.relay_do(section, move |r| {
-            r.set_meetings_config(config)
+            r.set_meetings_config_here(config)
                 .map(|()| "Saved".into())
                 .map_err(|e| format!("{e:#}"))
         })
@@ -1004,6 +1048,25 @@ impl App {
             Msg::Compress(on) => return self.save_switch(|c| c.compress_audio = on),
             Msg::Language(Choice(v, _)) => (p.draft.language, p.draft_dirty) = (v.into(), true),
             Msg::Model(Choice(v, _)) => (p.draft.model, p.draft_dirty) = (v.into(), true),
+            Msg::TitleProvider(TitleChoice(v)) => {
+                if v != p.draft.title_provider {
+                    // Another provider's model name would only fail, and its command run wrongly.
+                    p.draft.title_model.clear();
+                    p.draft.title_command.clear();
+                }
+                (p.draft.title_provider, p.draft_dirty) = (v, true);
+            }
+            Msg::TitleModel(v) => (p.draft.title_model, p.draft_dirty) = (v, true),
+            Msg::TitleCommand(v) => (p.draft.title_command, p.draft_dirty) = (v, true),
+            Msg::TitleUrl(v) => (p.draft.title_url, p.draft_dirty) = (v, true),
+            Msg::TitleKey(v) => (p.draft.title_key, p.draft_dirty) = (v, true),
+            Msg::NameMeeting(name) => {
+                return self.relay_do(Section::List, move |r| {
+                    r.title_meeting(&name)
+                        .map(|()| String::new())
+                        .map_err(|e| format!("{e:#}"))
+                });
+            }
             Msg::Settle(v)
             | Msg::Alone(v)
             | Msg::Quiet(v)
@@ -1363,6 +1426,8 @@ pub fn demo() -> RelayPane {
     let meeting =
         |name: &str, ago_min: i64, len_min: i64, state: MeetingState, done: bool| MeetingEntry {
             name: name.into(),
+            title: done.then(|| "Sprint planning and the release date".into()),
+            naming: false,
             dir: std::path::PathBuf::from("/tmp").join(name),
             started_ms: now - ago_min * 60_000,
             ended_ms: now - ago_min * 60_000 + len_min * 60_000,

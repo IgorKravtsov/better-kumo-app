@@ -263,7 +263,7 @@ Native code renders, and owns the things that only the OS or a vendor SDK can do
 ## Meetings (kumo-meetings)
 
 Better Kumo can record a conversation and transcribe it on the office computer. Nothing leaves the computer except the
-one-time Whisper model download.
+one-time Whisper model download, and the transcript when the person picks a cloud model to name meetings.
 
 - **Capture.** `page.js` (its own script, `window.__kumoMeet`, injected by the crate) runs in the Desktop app. Every
   Daily audio track it is subscribed to, plus the user's own, goes through a `MediaStreamSource` into an `AudioWorklet`
@@ -304,6 +304,22 @@ one-time Whisper model download.
   the rest* until *Transcribe* on its row (`POST` with `{"name"}`) removes the file. *Delete* on a stopped, failed or untranscribed row
   (`POST /settings/meetings/delete {"name"}`) removes its folder; a transcribed meeting is deleted from its folder by
   hand, since storage upkeep works on those without the lock that guards untranscribed ones.
+- **Titles** (`title.rs`). With `[meetings.title] provider` set, a transcribed Meeting is named: the prompt (the
+  speech of the transcript, without its heading and names, its middle cut past 24,000 characters, in a tag with a random
+  name) goes to Claude Code (`claude -p --tools ""`), Codex (`codex exec
+  --ephemeral -s read-only -c mcp_servers={} --output-last-message`), an ACP agent over stdio (`initialize`,
+  `session/new`, optional `session/set_model`, `session/prompt`; its text chunks are the answer, every
+  `session/request_permission` is answered `cancelled` and every other client method refused, but its own tools stay
+  its own), an OpenAI-compatible `/chat/completions`, or any command (prompt on stdin, title on stdout), with a
+  3-minute limit. Each agent starts in a new private folder under `<data dir>/title-scratch/`, not the shared temp
+  folder, in a process group of its own that is killed when the title is given up on. The model is asked
+  without the job lock; then, under it, the title goes into `meeting.json` (`title`) and the heading of `transcript.md`,
+  and the folder is renamed `<date> <time> <title>` (kept if the rename fails). Bare CLI names are looked up on the
+  login shell's `PATH` (`$SHELL -ilc`, 10 seconds at most), on Windows as `.exe`, `.cmd` or `.bat`. Asking again keeps
+  a folder that already has the title's name, `… (2)` included. *Add title* / *New title* on a transcribed row (`POST /settings/meetings/title {"name"}`) asks
+  again; the list shows `naming` meanwhile. The settings page never sets `command`, `url` or `api_key` (like
+  `transcriber`), never gets the key back, and cannot change the provider of a saved command: only Kumo's own settings
+  (in process) and `relay.toml` do.
 - **Relay.** `kumo-relay` owns one `Meetings` per Desktop bridge (`meetings.rs` adapts `Desktop` to `MeetingPage`).
   The Settings page (`GET /settings`, JSON under `/settings/meetings`) installs or removes the module and edits
   `[meetings]` in `relay.toml`; the Settings window's *Start recording automatically* switch flips `auto_start`, and *Start recording now* / *Stop recording*

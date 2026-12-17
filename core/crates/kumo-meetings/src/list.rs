@@ -25,6 +25,7 @@ pub enum MeetingState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MeetingEntry {
     pub name: String,
+    pub title: Option<String>,
     pub dir: PathBuf,
     pub started_ms: i64,
     pub ended_ms: i64,
@@ -32,6 +33,7 @@ pub struct MeetingEntry {
     pub people: Vec<String>,
     pub state: MeetingState,
     pub transcript: Option<PathBuf>,
+    pub naming: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -40,6 +42,7 @@ pub(crate) struct Jobs {
     pub transcribing: Option<PathBuf>,
     pub queued: HashSet<PathBuf>,
     pub failed: HashMap<PathBuf, String>,
+    pub naming: HashSet<PathBuf>,
 }
 
 impl Jobs {
@@ -104,6 +107,8 @@ fn entry(recorded: RecordedMeeting, jobs: &Jobs) -> MeetingEntry {
             transcript.is_some(),
             recorded.dir.join(STOPPED_FILE).exists(),
         ),
+        title: recorded.meeting.title,
+        naming: jobs.naming.contains(&recorded.dir),
         started_ms: recorded.meeting.started_ms,
         ended_ms: recorded.meeting.ended_ms,
         zones: recorded.meeting.zones,
@@ -139,6 +144,7 @@ mod tests {
                     file: "02-b.wav".into(),
                 },
             ],
+            title: None,
         };
         std::fs::write(
             dir.join(MEETING_FILE),
@@ -168,6 +174,7 @@ mod tests {
             transcribing: Some(running),
             queued: HashSet::from([queued]),
             failed: HashMap::from([(failed, "whisper crashed".to_string())]),
+            naming: HashSet::new(),
         };
 
         let list = list(folder.path(), &jobs).unwrap();

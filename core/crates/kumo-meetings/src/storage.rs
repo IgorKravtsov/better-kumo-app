@@ -271,16 +271,26 @@ fn finish_compressing(recorded: &RecordedMeeting) {
     }
 }
 
-/// Replaces meeting.json with a synced copy through a fresh `.part` file, never a planted link.
-fn write_meeting(dir: &Path, meeting: &MeetingFile) -> anyhow::Result<()> {
+pub(crate) fn write_meeting(dir: &Path, meeting: &MeetingFile) -> anyhow::Result<()> {
+    replace_file(
+        dir,
+        MEETING_FILE,
+        serde_json::to_string_pretty(meeting)?.as_bytes(),
+    )
+}
+
+/// Replaces a meeting's file with a synced copy through a fresh `.part` file, never a planted link.
+pub(crate) fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
-    let partial = dir.join(format!("{MEETING_FILE}.part"));
-    {
-        let mut file = fresh_file(&partial)?;
-        file.write_all(serde_json::to_string_pretty(meeting)?.as_bytes())?;
-        file.sync_all()?;
+    let partial = dir.join(format!("{name}.part"));
+    let written = fresh_file(&partial).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(e) = written.and_then(|()| std::fs::rename(&partial, dir.join(name))) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e.into());
     }
-    std::fs::rename(&partial, dir.join(MEETING_FILE))?;
     Ok(())
 }
 
@@ -506,6 +516,7 @@ mod tests {
                 me: false,
                 file: "01-a.wav".into(),
             }],
+            title: None,
         };
         std::fs::write(
             dir.join(MEETING_FILE),

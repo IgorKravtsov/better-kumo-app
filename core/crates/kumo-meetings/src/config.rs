@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::detector::Rules;
 use crate::model::Model;
+use crate::title::TitleConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +27,7 @@ pub struct MeetingsConfig {
     pub compress_audio: bool,
     pub announce: bool,
     pub transcriber: Option<PathBuf>,
+    pub title: TitleConfig,
 }
 
 impl Default for MeetingsConfig {
@@ -45,6 +47,7 @@ impl Default for MeetingsConfig {
             compress_audio: false,
             announce: true,
             transcriber: None,
+            title: TitleConfig::default(),
         }
     }
 }
@@ -90,6 +93,7 @@ impl MeetingsConfig {
             );
         }
         Model::named(&self.model)?;
+        self.title = self.title.validated()?;
         self.model = self.model.trim().into();
         if self
             .folder

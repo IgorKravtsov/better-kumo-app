@@ -9,8 +9,8 @@ use iced::{Alignment, Element, Font, Length};
 
 use crate::app::{App, Message};
 use crate::relay_pane::{
-    Choice, LANGUAGES, MODELS, Msg, Note, Os, Pairing, PlaceChoice, RelayPane, Search, Snapshot,
-    describe, kind_name, watch_prompt, who_name,
+    Choice, LANGUAGES, MODELS, MeetingsDraft, Msg, Note, Os, Pairing, PlaceChoice, RelayPane,
+    Search, Snapshot, TITLE_PROVIDERS, TitleChoice, describe, kind_name, watch_prompt, who_name,
 };
 use crate::settings_page::Page;
 use crate::theme::{self, t};
@@ -18,7 +18,7 @@ use crate::ui::motion;
 use crate::ui::settings::{section, setting_row};
 use crate::ui::widgets::{label, muted, selectable};
 use kumo_core::events::EventKind;
-use kumo_meetings::{MeetingState, ModuleState};
+use kumo_meetings::{MeetingState, ModuleState, TitleProvider};
 
 fn msg(m: Msg) -> Message {
     m.into()
@@ -386,6 +386,23 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             .style(theme::pick)
             .menu_style(theme::pick_menu),
         ),
+        setting_row(
+            "Name meetings with",
+            "Once a meeting is transcribed, a language model writes a short title of what was \
+             discussed and the meeting's folder is renamed after it.",
+            pick_list(
+                TITLE_PROVIDERS,
+                Some(TitleChoice(d.title_provider)),
+                |c: TitleChoice| msg(Msg::TitleProvider(c)),
+            )
+            .text_size(theme::TEXT)
+            .width(230)
+            .style(theme::pick)
+            .menu_style(theme::pick_menu),
+        ),
+    ];
+    rows.extend(title_rows(d));
+    rows.extend([
         switch(
             "Tell the people nearby",
             "Posts a notice to Nearby Chat when a recording starts. Record people only with \
@@ -428,7 +445,7 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             ]
             .spacing(6),
         ),
-    ];
+    ]);
     if p.draft_dirty {
         rows.push(
             container(
@@ -452,13 +469,84 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         section(
             "Meetings",
             "Records conversations in Kumospace and transcribes them on this computer with \
-             Whisper. Nothing is uploaded.",
+             Whisper. Nothing is uploaded, unless a cloud model names the meetings.",
             module_rows,
         ),
         section("Meeting recording", "", rows),
     ]
     .spacing(24)
     .into()
+}
+
+fn title_rows(d: &MeetingsDraft) -> Vec<Element<'_, Message>> {
+    let field = |placeholder: &'static str, value: &'_ str, on: fn(String) -> Msg| {
+        text_input(placeholder, value)
+            .on_input(move |v| msg(on(v)))
+            .on_submit(msg(Msg::SaveMeetings))
+            .size(theme::TEXT)
+            .padding([5, 8])
+            .width(230)
+            .style(theme::input)
+    };
+    let mut rows = Vec::new();
+    let (model_hint, model_example, command_hint, command_example) = match d.title_provider {
+        TitleProvider::Off => return rows,
+        TitleProvider::Claude => (
+            "Empty: Claude Code's default.",
+            "haiku",
+            "Empty: claude on this computer's PATH. The transcript goes to Anthropic.",
+            "claude",
+        ),
+        TitleProvider::Codex => (
+            "Empty: Codex's default.",
+            "",
+            "Empty: codex on this computer's PATH. The transcript goes to OpenAI.",
+            "codex",
+        ),
+        TitleProvider::Acp => (
+            "Empty: the agent's default.",
+            "",
+            "The agent with its arguments. The transcript goes wherever the agent sends it.",
+            "gemini --experimental-acp",
+        ),
+        TitleProvider::Openai => ("As the server names it.", "qwen2.5:7b", "", ""),
+        TitleProvider::Command => (
+            "",
+            "",
+            "Gets the prompt on its input and prints the title.",
+            "ollama run qwen2.5:7b",
+        ),
+    };
+    if d.title_provider != TitleProvider::Command {
+        rows.push(setting_row(
+            "Title model",
+            model_hint,
+            field(model_example, &d.title_model, Msg::TitleModel),
+        ));
+    }
+    if d.title_provider == TitleProvider::Openai {
+        rows.push(setting_row(
+            "Server",
+            "The API's address up to /v1. Empty: Ollama on this computer.",
+            field(
+                kumo_meetings::title::DEFAULT_OPENAI_URL,
+                &d.title_url,
+                Msg::TitleUrl,
+            ),
+        ));
+        rows.push(setting_row(
+            "API key",
+            "Only for a server that asks for one.",
+            field("", &d.title_key, Msg::TitleKey).secure(true),
+        ));
+    } else {
+        rows.push(setting_row(
+            "Command",
+            command_hint,
+            field(command_example, &d.title_command, Msg::TitleCommand),
+        ));
+    }
+    rows
 }
 
 fn clock(ms: i64) -> String {
@@ -489,13 +577,21 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     if s.list.is_empty() {
         rows.push(block(vec![muted("No recordings yet.").into()]));
     }
+    let titles = s
+        .meetings
+        .as_ref()
+        .is_some_and(|m| m.config.title.enabled());
     for m in &s.list {
-        let title = if m.zones.is_empty() {
+        let place = if m.zones.is_empty() {
             when(m.started_ms)
         } else {
             format!("{} · {}", when(m.started_ms), m.zones.join(", "))
         };
-        let details = [clock(m.ended_ms - m.started_ms), m.people.join(", ")]
+        let (title, place) = match &m.title {
+            Some(title) => (title.clone(), place),
+            None => (place, String::new()),
+        };
+        let details = [place, clock(m.ended_ms - m.started_ms), m.people.join(", ")]
             .into_iter()
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
@@ -513,9 +609,25 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         if let MeetingState::Failed { error } = &m.state {
             info = info.push(text(error).size(theme::TEXT_SM).color(t().destructive));
         }
+        if m.naming {
+            info = info.push(muted("Writing a title…"));
+        }
         let mut side = row![text(state).size(theme::TEXT_SM).color(color)]
             .spacing(6)
             .align_y(Alignment::Center);
+        if titles && !m.naming && m.state == MeetingState::Done {
+            side = side.push(
+                small_button(
+                    if m.title.is_some() {
+                        "New title"
+                    } else {
+                        "Add title"
+                    },
+                    theme::outline,
+                )
+                .on_press(msg(Msg::NameMeeting(m.name.clone()))),
+            );
+        }
         if m.transcript.is_some() {
             side = side.push(
                 small_button("Open", theme::outline)

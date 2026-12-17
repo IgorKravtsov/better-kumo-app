@@ -646,6 +646,39 @@ model are downloaded only if you want them.
 Each recording is transcribed on this computer when it ends. The menu shows what it is doing; **Open** next to the
 folder in Settings → Meetings opens `~/Documents/Better Kumo/Meetings/`, one folder per meeting with `transcript.md`.
 
+**Meeting titles** (optional). With **Name meetings with** set, a language model reads each new transcript and writes a
+short title of what was discussed; the title becomes the heading of `transcript.md`, is saved in `meeting.json`, and the
+meeting's folder is renamed to `<date> <time> <title>`. Settings → Recordings shows the title above the date, place,
+length and the people who took part; **Add title** (or **New title**) asks again, also for meetings transcribed
+before. The model is your choice:
+
+| Name meetings with | What runs | Where the transcript goes |
+|---|---|---|
+| Claude Code | `claude -p`, no tools, in an empty folder; **Title model** e.g. `haiku` | Anthropic |
+| Codex | `codex exec --ephemeral -s read-only`, without your MCP servers; **Title model** e.g. a mini model | OpenAI |
+| An ACP agent | any [Agent Client Protocol](https://agentclientprotocol.com) agent, e.g. `gemini --experimental-acp`, `opencode acp`. It runs with its own settings and tools; only what it asks of Better Kumo (a permission, a file) is refused | wherever the agent sends it |
+| OpenAI-compatible server | `POST <server>/chat/completions`; empty server is Ollama on this computer (`http://localhost:11434/v1`), LM Studio is `http://localhost:1234/v1` | stays on the computer with a local server |
+| A command | any program: gets the prompt on its input, prints the title (e.g. `ollama run qwen2.5:7b`) | up to the program |
+
+`claude`, `codex` and an agent named without its folder are looked up on your login shell's `PATH`, so a CLI installed
+in `~/.local/bin` or by Homebrew is found also when Better Kumo starts from the Dock. Signing in is the CLI's own
+(`claude`, `codex login`, …). A title that fails shows as a problem in the menu; the transcript is unaffected. A
+meeting transcribed while Better Kumo was quitting, or before titles were on, gets one with **Add title**.
+In `relay.toml`:
+
+```toml
+[meetings.title]
+provider = "openai"        # off, claude, codex, acp, openai or command
+model = "qwen2.5:7b"
+url = ""                   # openai: the API up to /v1
+api_key = ""               # openai: only if the server asks for one
+command = ""               # claude/codex: the CLI; acp: the agent and its arguments; command: the command
+```
+
+The settings page in the browser changes the provider and the model only: `command`, `url` and `api_key` are set in
+Kumo's own settings or in `relay.toml`, so a web page can never choose a program to run or where a key is sent, and the
+key is never shown to it. While a `command` is saved, the page cannot switch to another provider either.
+
 When a recording starts, Better Kumo posts a short notice to Nearby Chat, so the people you're talking to know. Record
 people only with their consent.
 
