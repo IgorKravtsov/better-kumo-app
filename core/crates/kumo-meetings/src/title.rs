@@ -18,6 +18,7 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_TRANSCRIPT_CHARS: usize = 24_000;
 const MAX_TITLE_CHARS: usize = 80;
 /// An rc file that waits for input or a network mount must not hold up every title.
+#[cfg(unix)]
 const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Output a grandchild keeps the pipes open for is not waited on past this once the child exits.
 const PIPE_GRACE: Duration = Duration::from_secs(1);
