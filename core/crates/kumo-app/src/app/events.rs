@@ -10,8 +10,10 @@ use kumo_core::chat::ChatEvent;
 use kumo_core::space::{SessionChat, SpaceUpdate};
 use kumo_core::ws::{JoinData, Position};
 
+use super::state::Returning;
 use super::{App, Message, PasswordPrompt, PromptKind, Screen, SessionLine, walk_log};
 use crate::backend::Event;
+use crate::position_log;
 use crate::sound::Sound;
 
 /// `KUMO_START_FLOOR=<Floor name>`: enter that Floor instead of the home spot (for test copies
@@ -77,9 +79,14 @@ fn entry_target(
 
 /// Farther than this from where you stood is somewhere else (world pixels).
 const STRAY: f64 = 100.0;
-/// How long a walk's marker shows, and how long the spot a stray reconnect is being taken back
-/// to stays the one to keep.
+/// How long a walk's marker shows, and how long a way back after a stray reconnect has to
+/// arrive before it is sent again.
 pub(super) const WALK_FOR: std::time::Duration = std::time::Duration::from_secs(15);
+/// Ways back sent on one connection before Kumo stops trying (and still keeps your spot until
+/// you move yourself).
+const TRIES: u8 = 3;
+/// A move this far in one update is a jump (a teleport, a `join`), not a step of a walk.
+const JUMP: f64 = 400.0;
 
 #[derive(Debug, PartialEq)]
 enum WayBack {
@@ -169,6 +176,20 @@ impl App {
                 let calendar_now = ready && !was_ready;
                 let connection = m.office.connection;
                 let mut walk_back = None;
+                if (connection, m.office.connected) != m.logged {
+                    if m.office.connected && connection != m.logged.0 {
+                        position_log::log(format_args!(
+                            "connection {connection}: reconnectAs at {}; before it: {}; kept: Floor {:?} at {}",
+                            position_log::spot(m.office.reconnect_spot),
+                            m.office.previous_close,
+                            m.last_floor,
+                            position_log::spot(m.last_spot),
+                        ));
+                    } else if !m.office.connected {
+                        position_log::log(format_args!("connection {connection} lost"));
+                    }
+                    m.logged = (connection, m.office.connected);
+                }
                 if !m.office.connected {
                     m.entered = None;
                 } else if let Some(floor) = m.office.map.current_floor_id() {
@@ -184,21 +205,47 @@ impl App {
                         .floors
                         .iter()
                         .any(|f| Some(&f.id) == m.last_floor.as_ref());
-                    // Until you arrive, a drop mid-way must not make the stray spot yours.
                     let arrived = m.last_floor.as_deref() == Some(floor)
                         && here.zip(m.last_spot).is_some_and(|(h, s)| near(h, s));
-                    m.returning = m.returning.filter(|at| at.elapsed() < WALK_FOR && !arrived);
+                    if arrived && let Some(r) = m.returning.take() {
+                        position_log::log(format_args!(
+                            "connection {connection}: back at {} after {} tries",
+                            position_log::spot(here),
+                            r.tries
+                        ));
+                    }
                     if first {
                         // A join sent on an earlier connection was lost with it.
                         m.pending_join = m.pending_join.take().filter(|p| p.floor == floor);
+                        if let Some(r) = &mut m.returning {
+                            r.tries = 0;
+                        }
+                    }
+                    // A way back that has not arrived in time goes out again: a stray spot
+                    // never becomes yours on a timer, only when you move yourself.
+                    let retry = !first
+                        && m.returning
+                            .is_some_and(|r| r.since.elapsed() >= WALK_FOR && r.tries < TRIES);
+                    if !first
+                        && let Some(r) = &mut m.returning
+                        && r.tries == TRIES
+                        && r.since.elapsed() >= WALK_FOR
+                    {
+                        r.tries = u8::MAX;
+                        position_log::log(format_args!(
+                            "connection {connection}: not back after {TRIES} tries, at {}; keeping {} until you move",
+                            position_log::spot(here),
+                            position_log::spot(m.last_spot),
+                        ));
                     }
                     // A Floor change of yours in flight lands elsewhere on purpose.
                     let heading_elsewhere = m
                         .pending_join
                         .as_ref()
                         .is_some_and(|p| Some(&p.floor) != m.last_floor.as_ref());
+                    let check = first || retry;
                     let back = here
-                        .filter(|_| first && !following && !heading_elsewhere)
+                        .filter(|_| check && !following && !heading_elsewhere)
                         .and_then(|here| {
                             way_back(
                                 floor,
@@ -208,19 +255,61 @@ impl App {
                                 m.last_spot,
                             )
                         });
+                    if check {
+                        position_log::log(format_args!(
+                            "connection {connection}: {} on Floor {floor} at {}, kept Floor {:?} at {}{}{}: {}",
+                            if first { "placed" } else { "still" },
+                            position_log::spot(here),
+                            m.last_floor,
+                            position_log::spot(m.last_spot),
+                            if following { ", following" } else { "" },
+                            if heading_elsewhere {
+                                ", joining elsewhere"
+                            } else {
+                                ""
+                            },
+                            match &back {
+                                Some(WayBack::Walk(_)) => "walking back",
+                                Some(WayBack::Join(..)) => "joining back",
+                                None => "staying",
+                            },
+                        ));
+                    }
+                    let tries = m.returning.map_or(0, |r| r.tries).saturating_add(1);
                     let floor = floor.to_string();
                     match back {
                         Some(WayBack::Walk(to)) => {
                             walk_back = m.last_spot;
                             self.backend
                                 .send(ClientOp::Command(kumo_core::ws::Command::Destination(to)));
-                            m.returning = Some(Instant::now());
+                            m.returning = Some(Returning {
+                                since: Instant::now(),
+                                tries,
+                            });
                         }
                         Some(WayBack::Join(f, to)) => {
                             m.join_floor(&self.backend, f, Some(to), None);
-                            m.returning = Some(Instant::now());
+                            m.returning = Some(Returning {
+                                since: Instant::now(),
+                                tries,
+                            });
+                        }
+                        // Nothing to go back to (already there, or the Floor is gone).
+                        None if check => {
+                            m.returning = None;
+                            m.last_floor = Some(floor);
+                            m.last_spot = here;
                         }
                         None if m.returning.is_none() => {
+                            if let (Some(h), Some(s)) = (here, m.last_spot)
+                                && (h.0 - s.0).hypot(h.1 - s.1) > JUMP
+                            {
+                                position_log::log(format_args!(
+                                    "connection {connection}: jumped from {} to {} on Floor {floor}",
+                                    position_log::spot(Some(s)),
+                                    position_log::spot(here),
+                                ));
+                            }
                             m.last_floor = Some(floor);
                             m.last_spot = here;
                         }
@@ -251,6 +340,10 @@ impl App {
                         start,
                     );
                     if let Some((floor, spot)) = target {
+                        position_log::log(format_args!(
+                            "connection {connection}: no Floor yet, joining {floor} at {}",
+                            position_log::spot(spot)
+                        ));
                         m.entered = Some(connection);
                         self.backend.send(ClientOp::Join(JoinData {
                             room_name: Some(floor),
