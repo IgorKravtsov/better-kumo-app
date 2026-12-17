@@ -211,6 +211,16 @@ impl crate::app::Main {
         self.present.viewing.is_some() && self.present.place.fills()
     }
 
+    /// A share that fills hides the office's chat: there the chat over the share toggles.
+    pub fn toggle_chat(&mut self, now: Instant) {
+        if self.share_fills() {
+            self.present.place.chat = !self.present.place.chat;
+        } else {
+            let open = !self.chat_panel.value();
+            self.chat_panel.go_mut(open, now);
+        }
+    }
+
     /// The Gallery's faces are on screen: no share covers them.
     pub fn faces_shown(&self) -> bool {
         self.gallery && !self.share_fills()

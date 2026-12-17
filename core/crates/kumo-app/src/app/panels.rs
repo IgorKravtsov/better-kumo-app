@@ -68,10 +68,7 @@ impl App {
                     return operation::focus(id).chain(operation::move_cursor_to_end(id));
                 }
             }
-            Message::ToggleChat => {
-                let open = !m.chat_panel.value();
-                m.chat_panel.go_mut(open, Instant::now());
-            }
+            Message::ToggleChat => m.toggle_chat(Instant::now()),
             Message::CloseConversation => {
                 m.conversation.go_mut(false, Instant::now());
                 m.chat.thread_panel.go_mut(false, Instant::now());

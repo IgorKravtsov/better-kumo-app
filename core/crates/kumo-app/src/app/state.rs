@@ -803,6 +803,46 @@ mod tests {
     }
 
     #[test]
+    fn the_chat_key_opens_the_chat_over_a_share_that_fills() {
+        use crate::present::{ViewMode, Viewing};
+        let now = Instant::now();
+        let mut m = acme();
+        m.toggle_chat(now);
+        assert!(m.chat_panel.value(), "no share: the office's chat");
+        m.toggle_chat(now);
+        m.present.viewing = Some(Viewing {
+            presenter: "p".into(),
+            frame: None,
+            pointer_on: false,
+            drawing: false,
+            hover: None,
+            gone_since: None,
+        });
+        for mode in [ViewMode::App, ViewMode::Screen] {
+            m.present.place.mode = mode;
+            m.toggle_chat(now);
+            assert!(m.present.place.chat, "{mode:?}: the chat over the share");
+            assert!(!m.chat_panel.value(), "{mode:?}: the hidden one stays shut");
+            m.toggle_chat(now);
+            assert!(!m.present.place.chat, "{mode:?}: and closes again");
+        }
+        m.present.place.mode = ViewMode::Window;
+        m.toggle_chat(now);
+        assert!(
+            m.chat_panel.value(),
+            "a share in a window: the office's chat"
+        );
+        assert!(!m.present.place.chat);
+        m.toggle_chat(now);
+        // The mode outlives the share: with none, a filling mode still means the office's chat.
+        m.present.viewing = None;
+        m.present.place.mode = ViewMode::App;
+        m.toggle_chat(now);
+        assert!(m.chat_panel.value(), "share ended: the office's chat");
+        assert!(!m.present.place.chat);
+    }
+
+    #[test]
     fn leaving_a_gallery_tile_late_keeps_the_hover_on_the_next_one() {
         let mut m = acme();
         m.hover(Some("b".into()));
