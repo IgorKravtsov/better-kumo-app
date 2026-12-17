@@ -1,7 +1,5 @@
-//! `position.log` in the data folder: each connection to the office, where it put you and
-//! what Kumo did to keep your spot, so a morning at the Floor's entrance after a night asleep
-//! can be traced. A few lines per connection; at [`MAX`] it starts over, keeping the previous
-//! file as `position.old.log`.
+//! `position.log` in the data folder: what each connection to the office did to your spot.
+//! Floor ids and coordinates only; at [`MAX`] the previous file becomes `position.old.log`.
 
 #[cfg(not(target_arch = "wasm32"))]
 const MAX: u64 = 1 << 20;
@@ -30,7 +28,6 @@ pub fn log(line: impl std::fmt::Display) {
     web_sys::console::log_1(&format!("position: {line}").into());
 }
 
-/// A spot for the log, in whole pixels.
 pub fn spot(s: Option<(f64, f64)>) -> String {
     s.map_or("-".into(), |(x, y)| format!("({x:.0}, {y:.0})"))
 }

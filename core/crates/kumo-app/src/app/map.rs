@@ -50,7 +50,7 @@ impl App {
                             m.walk_sent = Some(Instant::now());
                         }
                         m.walk_target = Some((p, Instant::now()));
-                        m.returning = None;
+                        m.moved_by_user();
                         m.close_card();
                     }
                 }
@@ -162,6 +162,7 @@ impl App {
             }
             Message::ChangeFloor(floor_id) => {
                 m.map_menu = None;
+                m.moved_by_user();
                 m.join_floor(&backend, floor_id, None, None);
             }
             Message::SelectPerson(id) => m.selected_person = id,
@@ -176,6 +177,7 @@ impl App {
                 }
                 let my_floor = m.office.map.current_floor_id().map(str::to_owned);
                 if let Some(mut ops) = m.office.join_person_op(&id, my_floor.as_deref()) {
+                    m.moved_by_user();
                     m.follow();
                     let walk = ops.pop();
                     match ops.pop() {
@@ -191,6 +193,7 @@ impl App {
             Message::Follow(id) => {
                 trace_follow("followUser", &id);
                 backend.send(ClientOp::Command(Command::FollowUser { user_id: id }));
+                m.moved_by_user();
                 m.follow();
             }
             Message::RequestFollow(id) => {
@@ -246,6 +249,7 @@ impl App {
                         backend.send(ClientOp::Command(Command::FollowUser {
                             user_id: prompt.person,
                         }));
+                        m.moved_by_user();
                         m.follow();
                     }
                     (PromptChoice::Accept, PromptKind::Knock { zone, wall }) => {
@@ -287,10 +291,13 @@ impl App {
                     password: Some(std::mem::take(&mut p.draft)),
                     ..JoinData::default()
                 }));
+                m.moved_by_user();
             }
             Message::CancelPassword => {
                 m.password = None;
                 m.pending_join = None;
+                // A way back to that Floor ends here too.
+                m.returning = None;
             }
             Message::GoHome => {
                 let uid = m.office.self_uid.clone().unwrap_or_default();
@@ -298,6 +305,7 @@ impl App {
                 match home {
                     Some(h) => {
                         let spot = Position::new(h.x, h.y).ok();
+                        m.moved_by_user();
                         m.follow();
                         if m.office.map.current_floor_id() == Some(h.floor_id.as_str()) {
                             if let Some(p) = spot {
