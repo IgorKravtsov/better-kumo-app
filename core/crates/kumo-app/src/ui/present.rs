@@ -6,13 +6,15 @@ use web_time::Instant;
 
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Action, Frame, Geometry, Path, Stroke};
-use iced::widget::{Canvas, Space, button, column, container, opaque, row, scrollable, text};
+use iced::widget::{
+    Canvas, Space, button, column, container, opaque, row, scrollable, text, text_input,
+};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 use kumo_core::space::pointer::{PointerStyle, Pointers};
 
 use crate::app::{App, Main, Message};
 use crate::icons::{Icon, icon};
-use crate::present::{COLORS, DockMenu, EMOJI, Msg, PlaceMsg, ViewMode};
+use crate::present::{COLORS, DockMenu, EMOJI, LocalAction, Msg, PlaceMsg, ViewMode};
 use crate::theme::{self, t};
 use crate::ui::widgets::{muted, subtle, tip};
 
@@ -913,15 +915,20 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         ),
         Some(l) => {
             let mut lines: Vec<Element<_>> = vec![
-                text(l.line(now_ms))
+                text(l.phase_line(now_ms))
                     .size(theme::TEXT_SM)
                     .color(if l.recording() {
                         t().destructive
+                    } else if l.paused() {
+                        t().primary
                     } else {
                         t().muted
                     })
                     .into(),
             ];
+            if let Some(percent) = l.model_download {
+                lines.push(subtle(format!("Speech model {percent}%")).into());
+            }
             if l.auto_start {
                 lines.push(subtle("Automatic recording is on").into());
             }
@@ -934,10 +941,21 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                 );
             }
             let busy = p.local_busy;
-            let act = if l.recording() {
-                action("Stop", (!busy).then_some(Msg::StopLocal.into()), true)
+            let on = |m: Msg| (!busy).then_some(Message::from(m));
+            let act: Element<_> = if l.recording() || l.paused() {
+                let (label, step) = if l.paused() {
+                    ("Continue", LocalAction::Continue)
+                } else {
+                    ("Pause", LocalAction::Pause)
+                };
+                row![
+                    action(label, on(Msg::Local(step)), false),
+                    action("Stop", on(Msg::StopLocal), true),
+                ]
+                .spacing(6)
+                .into()
             } else {
-                action("Start", (!busy).then_some(Msg::StartLocal.into()), false)
+                action("Start", on(Msg::StartLocal), false)
             };
             (lines, Some(act))
         }
@@ -953,6 +971,63 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         lines,
         act,
     ));
+    if p.local
+        .as_ref()
+        .is_some_and(|l| l.recording() || l.paused())
+    {
+        list = list.push(
+            container(
+                row![
+                    text_input("A note for the transcript", &p.local_note)
+                        .on_input(|v| Msg::LocalNote(v).into())
+                        .on_submit(Msg::Local(LocalAction::Note(String::new())).into())
+                        .size(theme::TEXT_SM)
+                        .padding([5, 8])
+                        .style(theme::input),
+                    action(
+                        "Add note",
+                        (!p.local_busy && !p.local_note.trim().is_empty())
+                            .then_some(Msg::Local(LocalAction::Note(String::new())).into()),
+                        false,
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([0, 8]),
+        );
+    }
+    if let Some(l) = p
+        .local
+        .as_ref()
+        .filter(|l| l.transcription.is_some() || l.transcription_paused)
+    {
+        let (label, step) = if l.transcription_paused {
+            ("Resume", LocalAction::ResumeTranscription)
+        } else {
+            ("Pause", LocalAction::PauseTranscription)
+        };
+        list = list.push(
+            container(
+                row![
+                    subtle(
+                        l.transcription
+                            .clone()
+                            .unwrap_or_else(|| { "Transcription paused".into() })
+                    )
+                    .width(Length::Fill),
+                    action(
+                        label,
+                        (!p.local_busy).then_some(Msg::Local(step).into()),
+                        false
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 8]),
+        );
+    }
     if p.local.as_ref().is_some_and(|l| l.installed()) {
         list = list.push(
             container(
@@ -991,7 +1066,7 @@ pub fn recording_chip<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Messa
             format!("{who} is recording")
         }
         (None, None) => match &m.present.local {
-            Some(l) if l.recording() => {
+            Some(l) if l.recording() || l.paused() => {
                 format!("Local · {}", l.line(kumo_core::platform::now_ms() as i64))
             }
             _ => return None,

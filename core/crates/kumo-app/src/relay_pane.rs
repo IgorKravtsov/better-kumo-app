@@ -84,6 +84,8 @@ const MCP_EVERY: u32 = 3;
 #[derive(Debug, Clone)]
 pub struct Meetings {
     pub recording: bool,
+    pub paused: bool,
+    pub transcription_paused: bool,
     pub summary: String,
     pub status: MeetingsStatus,
     pub config: MeetingsConfig,
@@ -192,6 +194,8 @@ pub struct RelayPane {
     pub list_note: Note,
     pub confirm_remove: bool,
     pub confirm_delete_audio: bool,
+    pub confirm_delete_meeting: Option<String>,
+    pub meeting_note: String,
     pub agents_note: Note,
     pub note_text: String,
     pub note_text_dirty: bool,
@@ -245,6 +249,7 @@ impl RelayPane {
         self.pairing = Pairing::Hidden;
         self.confirm_remove = false;
         self.confirm_delete_audio = false;
+        self.confirm_delete_meeting = None;
     }
 }
 
@@ -281,6 +286,16 @@ pub enum Msg {
     RemoveModule,
     ConfirmRemove(bool),
     Record,
+    ToggleRecordingPause,
+    MeetingNote(String),
+    AddMeetingNote,
+    ToggleTranscriptionPause,
+    Gentle(bool),
+    StopTranscribing(String),
+    Transcribe(String),
+    ContinueMeeting(String),
+    ConfirmDeleteMeeting(Option<String>),
+    DeleteMeeting(String),
     AutoStart(bool),
     Announce(bool),
     KeepAudio(bool),
@@ -348,6 +363,8 @@ pub enum Msg {
 pub enum Section {
     Module,
     Meetings,
+    /// A note added to the recording: its text is cleared once it is in.
+    MeetingNote,
     Draft,
     List,
     Agents,
@@ -566,6 +583,8 @@ fn snapshot(relay: &Relay, old_codes: Option<Vec<PairCode>>, old_sizes: Option<S
     let config = relay.meetings_config();
     let meetings = status.zip(config).map(|(status, config)| Meetings {
         recording: relay.meeting_recording(),
+        paused: relay.meeting_paused(),
+        transcription_paused: relay.transcription_paused(),
         summary: status.summary(kumo_core::platform::now_ms() as i64),
         folder: config.folder().display().to_string(),
         status,
@@ -1030,7 +1049,7 @@ impl App {
                     .snapshot
                     .as_ref()
                     .and_then(|s| s.meetings.as_ref())
-                    .is_some_and(|m| m.recording);
+                    .is_some_and(|m| m.recording || m.paused);
                 return self.relay_do(Section::Meetings, move |r| {
                     if recording {
                         r.stop_meeting_now();
@@ -1040,6 +1059,81 @@ impl App {
                             .map(|()| String::new())
                             .map_err(|e| format!("{e:#}"))
                     }
+                });
+            }
+            Msg::ToggleRecordingPause => {
+                let paused = p
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.meetings.as_ref())
+                    .is_some_and(|m| m.paused);
+                return self.relay_do(Section::Meetings, move |r| {
+                    if paused {
+                        r.resume_meeting_recording()
+                    } else {
+                        r.pause_meeting_recording()
+                    }
+                    .map(|()| String::new())
+                    .map_err(|e| format!("{e:#}"))
+                });
+            }
+            Msg::MeetingNote(text) => p.meeting_note = text,
+            Msg::AddMeetingNote => {
+                let text = p.meeting_note.trim().to_string();
+                if text.is_empty() {
+                    return Task::none();
+                }
+                return self.relay_do(Section::MeetingNote, move |r| {
+                    r.add_meeting_note(&text)
+                        .map(|()| "Note added".into())
+                        .map_err(|e| format!("{e:#}"))
+                });
+            }
+            Msg::ToggleTranscriptionPause => {
+                let paused = p
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.meetings.as_ref())
+                    .is_some_and(|m| m.transcription_paused);
+                return self.relay_do(Section::List, move |r| {
+                    if paused {
+                        r.resume_transcription()
+                    } else {
+                        r.pause_transcription()
+                    }
+                    .map(|()| String::new())
+                    .map_err(|e| format!("{e:#}"))
+                });
+            }
+            Msg::Gentle(on) => return self.save_switch(|c| c.gentle_transcription = on),
+            Msg::StopTranscribing(name) => {
+                return self.relay_do(Section::List, move |r| {
+                    r.stop_meeting_transcription(&name)
+                        .map(|()| String::new())
+                        .map_err(|e| format!("{e:#}"))
+                });
+            }
+            Msg::Transcribe(name) => {
+                return self.relay_do(Section::List, move |r| {
+                    r.transcribe_meeting(&name)
+                        .map(|()| String::new())
+                        .map_err(|e| format!("{e:#}"))
+                });
+            }
+            Msg::ContinueMeeting(name) => {
+                return self.relay_do(Section::List, move |r| {
+                    r.continue_meeting(&name)
+                        .map(|()| String::new())
+                        .map_err(|e| format!("{e:#}"))
+                });
+            }
+            Msg::ConfirmDeleteMeeting(name) => p.confirm_delete_meeting = name,
+            Msg::DeleteMeeting(name) => {
+                p.confirm_delete_meeting = None;
+                return self.relay_do(Section::List, move |r| {
+                    r.delete_meeting(&name)
+                        .map(|()| String::new())
+                        .map_err(|e| format!("{e:#}"))
                 });
             }
             Msg::AutoStart(on) => return self.save_switch(|c| c.auto_start = on),
@@ -1365,6 +1459,7 @@ impl App {
                 if r.is_ok() {
                     match section {
                         Section::Draft => p.draft_dirty = false,
+                        Section::MeetingNote => p.meeting_note.clear(),
                         Section::Note => p.note_text_dirty = false,
                         Section::AddRule => {
                             p.rule = RuleDraft::default();
@@ -1377,7 +1472,9 @@ impl App {
                 let n = note(r);
                 match section {
                     Section::Module => p.module_note = n,
-                    Section::Meetings | Section::Draft => p.meetings_note = n,
+                    Section::Meetings | Section::Draft | Section::MeetingNote => {
+                        p.meetings_note = n
+                    }
                     Section::List => p.list_note = n,
                     Section::Agents | Section::Note => p.agents_note = n,
                     Section::Watch | Section::AddRule => p.watch_note = n,
@@ -1435,6 +1532,8 @@ pub fn demo() -> RelayPane {
             people: vec!["Amy".into(), "Bob".into()],
             state,
             transcript: done.then(|| std::path::PathBuf::from("/tmp/t.md")),
+            percent: None,
+            can_continue: done,
         };
     let config_m = MeetingsConfig::default();
     let status = MeetingsStatus {
@@ -1451,6 +1550,8 @@ pub fn demo() -> RelayPane {
         phones: 1,
         meetings: Some(Meetings {
             recording: false,
+            paused: false,
+            transcription_paused: false,
             summary: status.summary(now),
             folder: config_m.folder().display().to_string(),
             status,

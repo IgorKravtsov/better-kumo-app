@@ -90,7 +90,11 @@ pub enum Msg {
     /// The bundled Relay's meetings recorder, now (as its Settings page's Start and Stop).
     StartLocal,
     StopLocal,
+    Local(LocalAction),
+    LocalNote(String),
     LocalDone(Result<(), String>),
+    /// A note was saved, or not: the text it was sent with.
+    LocalNoted(Result<(), String>, String),
     /// Reads the local recorder's status again.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     LocalTick,
@@ -278,9 +282,25 @@ pub enum LocalPhase {
     Waiting {
         seconds_left: u64,
     },
+    /// `since_ms` is the start moved later by the pauses, so `now - since_ms` is the time
+    /// recorded.
     Recording {
         since_ms: i64,
     },
+    Paused {
+        since_ms: i64,
+        paused_ms: i64,
+    },
+}
+
+/// What the dock's Record asks the local recorder besides Start and Stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalAction {
+    Pause,
+    Continue,
+    Note(String),
+    PauseTranscription,
+    ResumeTranscription,
 }
 
 /// Someone else's cloud recording. It follows its starter's conversation (the official client
@@ -313,6 +333,9 @@ pub struct LocalRecording {
     pub auto_start: bool,
     /// Meetings being transcribed now.
     pub transcribing: usize,
+    /// What transcription is doing, for people; `None` while there is nothing to transcribe.
+    pub transcription: Option<String>,
+    pub transcription_paused: bool,
     /// The speech model downloading (percent).
     pub model_download: Option<u8>,
     pub problem: Option<String>,
@@ -321,6 +344,10 @@ pub struct LocalRecording {
 impl LocalRecording {
     pub fn recording(&self) -> bool {
         matches!(self.phase, LocalPhase::Recording { .. })
+    }
+
+    pub fn paused(&self) -> bool {
+        matches!(self.phase, LocalPhase::Paused { .. })
     }
 
     pub fn installed(&self) -> bool {
@@ -344,7 +371,25 @@ impl LocalRecording {
 
     /// One line: the phase with its time, then transcriptions and the speech model.
     pub fn line(&self, now_ms: i64) -> String {
-        let mut line = match &self.phase {
+        let mut line = self.phase_line(now_ms);
+        if let Some(p) = self.model_download {
+            line.push_str(&format!(" · speech model {p}%"));
+        }
+        match &self.transcription {
+            Some(t) => {
+                line.push_str(" · ");
+                line.push_str(&t.to_lowercase());
+            }
+            None if self.transcribing > 0 => {
+                line.push_str(&format!(" · transcribing {}…", self.transcribing))
+            }
+            None => {}
+        }
+        line
+    }
+
+    pub fn phase_line(&self, now_ms: i64) -> String {
+        match &self.phase {
             LocalPhase::NoModule { installing: None } => {
                 "The meetings module is not installed".into()
             }
@@ -362,14 +407,14 @@ impl LocalRecording {
                     clock(((now_ms - since_ms).max(0) / 1000) as u64)
                 )
             }
-        };
-        if let Some(p) = self.model_download {
-            line.push_str(&format!(" · speech model {p}%"));
+            LocalPhase::Paused {
+                since_ms,
+                paused_ms,
+            } => format!(
+                "Paused at {}",
+                clock(((paused_ms - since_ms).max(0) / 1000) as u64)
+            ),
         }
-        if self.transcribing > 0 {
-            line.push_str(&format!(" · transcribing {}…", self.transcribing));
-        }
-        line
     }
 }
 
@@ -609,6 +654,7 @@ pub struct Present {
     pub local: Option<LocalRecording>,
     /// A Start or Stop of the local recorder is on its way.
     pub local_busy: bool,
+    pub local_note: String,
 }
 
 impl Present {
@@ -896,6 +942,44 @@ impl App {
                     }),
                     |r| Msg::LocalDone(r.and_then(|r| r)).into(),
                 );
+            }
+            Msg::LocalNote(text) => p.local_note = text,
+            Msg::Local(LocalAction::Note(_)) => {
+                let typed = p.local_note.clone();
+                let text = typed.trim().to_string();
+                if text.is_empty() {
+                    return Task::none();
+                }
+                let bundled = backend.bundled.clone();
+                p.local_busy = true;
+                task = Task::perform(
+                    crate::os::blocking(move || bundled.local_action(LocalAction::Note(text))),
+                    move |r| Msg::LocalNoted(r.and_then(|r| r), typed).into(),
+                );
+            }
+            Msg::Local(action) => {
+                let bundled = backend.bundled.clone();
+                p.local_busy = true;
+                task = Task::perform(
+                    crate::os::blocking(move || bundled.local_action(action)),
+                    |r| Msg::LocalDone(r.and_then(|r| r)).into(),
+                );
+            }
+            Msg::LocalNoted(r, typed) => {
+                // Kept when it failed; what was typed meanwhile stays.
+                if r.is_ok() {
+                    p.local_note = p
+                        .local_note
+                        .strip_prefix(typed.as_str())
+                        .unwrap_or(&p.local_note)
+                        .trim_start()
+                        .to_string();
+                }
+                p.local_busy = false;
+                p.local = backend.bundled.local_recording();
+                if let Err(e) = r {
+                    toast = Some(("Local recording".into(), e));
+                }
             }
             Msg::LocalDone(r) => {
                 p.local_busy = false;
@@ -1518,6 +1602,8 @@ mod tests {
             phase,
             auto_start: false,
             transcribing: 0,
+            transcription: None,
+            transcription_paused: false,
             model_download: None,
             problem: None,
         }
@@ -1598,6 +1684,20 @@ mod tests {
             "Not recording · speech model 30% · transcribing 2…"
         );
         assert!(transcribing.busy() && !transcribing.recording());
+        let paused = LocalRecording {
+            transcribing: 1,
+            transcription: Some("Transcription paused at 40%".into()),
+            transcription_paused: true,
+            ..local(LocalPhase::Paused {
+                since_ms: now - 200_000,
+                paused_ms: now - 100_000,
+            })
+        };
+        assert_eq!(
+            paused.line(now),
+            "Paused at 1:40 · transcription paused at 40%"
+        );
+        assert!(paused.paused() && !paused.recording());
         let clock_skew = local(LocalPhase::Recording { since_ms: now + 5 });
         assert_eq!(clock_skew.line(now), "Recording 0:00");
     }

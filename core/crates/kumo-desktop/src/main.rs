@@ -44,6 +44,8 @@ struct Items {
     open_kumospace: MenuItem,
     restart: MenuItem,
     record_now: MenuItem,
+    pause_recording: MenuItem,
+    pause_transcription: MenuItem,
     mcp_outdated: MenuItem,
     settings: MenuItem,
     guide: MenuItem,
@@ -251,6 +253,8 @@ fn build_menu(updater: &Updater) -> (Menu, Items) {
         open_kumospace: MenuItem::new("Open Kumospace", true, None),
         restart: MenuItem::new("Restart Kumospace for phone control", true, None),
         record_now: MenuItem::new("Start recording now", false, None),
+        pause_recording: MenuItem::new("Pause recording", false, None),
+        pause_transcription: MenuItem::new("Pause transcription", false, None),
         mcp_outdated: MenuItem::new("", true, None),
         settings: MenuItem::new("Settings…", true, None),
         guide: MenuItem::new("Setup guide…", true, None),
@@ -282,6 +286,8 @@ fn build_menu(updater: &Updater) -> (Menu, Items) {
         &PredefinedMenuItem::separator(),
         &items.open_kumospace,
         &items.record_now,
+        &items.pause_recording,
+        &items.pause_transcription,
         &PredefinedMenuItem::separator(),
         &items.settings,
         &help,
@@ -348,11 +354,30 @@ fn refresh(menu: &Menu, items: &Items, status: &Status<Arc<Relay>>, keep_open: b
     });
     let ready = meetings.as_ref().is_some_and(|m| m.module.is_ready());
     let recording = status.relay.as_ref().is_some_and(|r| r.meeting_recording());
+    let paused = status.relay.as_ref().is_some_and(|r| r.meeting_paused());
     items.record_now.set_enabled(ready);
-    items.record_now.set_text(if recording {
+    items.record_now.set_text(if recording || paused {
         "Stop recording"
     } else {
         "Start recording now"
+    });
+    items
+        .pause_recording
+        .set_enabled(ready && (recording || paused));
+    items.pause_recording.set_text(if paused {
+        "Continue recording"
+    } else {
+        "Pause recording"
+    });
+    let transcription_paused = status
+        .relay
+        .as_ref()
+        .is_some_and(|r| r.transcription_paused());
+    items.pause_transcription.set_enabled(ready);
+    items.pause_transcription.set_text(if transcription_paused {
+        "Resume transcription"
+    } else {
+        "Pause transcription"
     });
 }
 
@@ -946,9 +971,31 @@ fn main() {
                 });
             } else if id == items.record_now.id() {
                 if let Some(relay) = &snapshot.relay {
-                    if relay.meeting_recording() {
+                    if relay.meeting_recording() || relay.meeting_paused() {
                         relay.stop_meeting_now();
                     } else if let Err(e) = relay.start_meeting_now() {
+                        eprintln!("meetings: {e:#}");
+                    }
+                }
+            } else if id == items.pause_recording.id() {
+                if let Some(relay) = &snapshot.relay {
+                    let done = if relay.meeting_paused() {
+                        relay.resume_meeting_recording()
+                    } else {
+                        relay.pause_meeting_recording()
+                    };
+                    if let Err(e) = done {
+                        eprintln!("meetings: {e:#}");
+                    }
+                }
+            } else if id == items.pause_transcription.id() {
+                if let Some(relay) = &snapshot.relay {
+                    let done = if relay.transcription_paused() {
+                        relay.resume_transcription()
+                    } else {
+                        relay.pause_transcription()
+                    };
+                    if let Err(e) = done {
                         eprintln!("meetings: {e:#}");
                     }
                 }

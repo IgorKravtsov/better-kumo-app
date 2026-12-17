@@ -28,6 +28,8 @@ pub struct MeetingsConfig {
     pub announce: bool,
     pub transcriber: Option<PathBuf>,
     pub title: TitleConfig,
+    /// Transcribe at low priority on half the cores: slower, but the computer stays responsive.
+    pub gentle_transcription: bool,
 }
 
 impl Default for MeetingsConfig {
@@ -48,6 +50,7 @@ impl Default for MeetingsConfig {
             announce: true,
             transcriber: None,
             title: TitleConfig::default(),
+            gentle_transcription: false,
         }
     }
 }

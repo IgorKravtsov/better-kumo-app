@@ -326,14 +326,53 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
 
     let c = &m.config;
     let d = &p.draft;
-    let record = if m.recording {
+    let record = if m.recording || m.paused {
         small_button("Stop recording", theme::ghost_danger)
     } else {
         small_button("Start recording now", theme::outline)
     }
     .on_press_maybe(ready.then(|| msg(Msg::Record)));
-    let mut rows = vec![
-        setting_row("Recording", m.summary.as_str(), record),
+    let mut record_row = row![].spacing(6).align_y(Alignment::Center);
+    if m.recording || m.paused {
+        record_row = record_row.push(
+            small_button(if m.paused { "Continue" } else { "Pause" }, theme::outline)
+                .on_press_maybe(ready.then(|| msg(Msg::ToggleRecordingPause))),
+        );
+    }
+    record_row = record_row.push(record);
+    let mut rows = vec![setting_row("Recording", m.summary.as_str(), record_row)];
+    if m.recording || m.paused {
+        rows.push(setting_row(
+            "Note",
+            "Goes into the transcript at this moment of the meeting.",
+            row![
+                text_input("A note for the transcript", &p.meeting_note)
+                    .on_input(|v| msg(Msg::MeetingNote(v)))
+                    .on_submit(msg(Msg::AddMeetingNote))
+                    .size(theme::TEXT)
+                    .padding([5, 8])
+                    .width(260)
+                    .style(theme::input),
+                small_button("Add", theme::outline).on_press(msg(Msg::AddMeetingNote)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ));
+    }
+    rows.push(setting_row(
+        "Transcription",
+        m.status.transcription.line(),
+        small_button(
+            if m.transcription_paused {
+                "Resume transcription"
+            } else {
+                "Pause transcription"
+            },
+            theme::outline,
+        )
+        .on_press_maybe(ready.then(|| msg(Msg::ToggleTranscriptionPause))),
+    ));
+    rows.extend([
         setting_row(
             "Start recording automatically",
             "When the same people stay in earshot. A recording started by hand runs until you \
@@ -400,7 +439,7 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             .style(theme::pick)
             .menu_style(theme::pick_menu),
         ),
-    ];
+    ]);
     rows.extend(title_rows(d));
     rows.extend([
         switch(
@@ -423,6 +462,13 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
              the size.",
             c.compress_audio,
             Msg::Compress,
+        ),
+        switch(
+            "Transcribe gently",
+            "Lower priority and half the processor: transcription takes longer, but the \
+             computer stays responsive.",
+            c.gentle_transcription,
+            Msg::Gentle,
         ),
         number(
             "Delete kept audio after",
@@ -598,6 +644,7 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             .join(" · ");
         let (state, color) = match &m.state {
             MeetingState::Recording => ("Recording", t().destructive),
+            MeetingState::Paused => ("Paused", t().primary),
             MeetingState::Transcribing => ("Transcribing", t().primary),
             MeetingState::Queued => ("Waiting in line", t().muted),
             MeetingState::Failed { .. } => ("Failed", t().destructive),
@@ -612,6 +659,10 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         if m.naming {
             info = info.push(muted("Writing a title…"));
         }
+        let state = match m.percent {
+            Some(percent) => format!("{state} {percent}%"),
+            None => state.to_string(),
+        };
         let mut side = row![text(state).size(theme::TEXT_SM).color(color)]
             .spacing(6)
             .align_y(Alignment::Center);
@@ -626,6 +677,56 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                     theme::outline,
                 )
                 .on_press(msg(Msg::NameMeeting(m.name.clone()))),
+            );
+        }
+        let name = || m.name.clone();
+        match &m.state {
+            MeetingState::Transcribing | MeetingState::Queued => {
+                side = side.push(
+                    small_button("Stop transcribing", theme::outline)
+                        .on_press(msg(Msg::StopTranscribing(name()))),
+                );
+            }
+            MeetingState::Stopped => {
+                side = side.push(
+                    small_button("Transcribe", theme::outline)
+                        .on_press(msg(Msg::Transcribe(name()))),
+                );
+            }
+            MeetingState::Paused => {
+                side = side.push(
+                    small_button("Continue", theme::outline)
+                        .on_press(msg(Msg::ToggleRecordingPause)),
+                );
+            }
+            _ => {}
+        }
+        if m.can_continue && !m.naming && m.state != MeetingState::Paused {
+            side = side.push(
+                small_button("Continue recording", theme::outline)
+                    .on_press(msg(Msg::ContinueMeeting(name()))),
+            );
+        }
+        if matches!(
+            m.state,
+            MeetingState::Stopped | MeetingState::Failed { .. } | MeetingState::NotTranscribed
+        ) {
+            side = side.push(
+                if p.confirm_delete_meeting.as_deref() == Some(m.name.as_str()) {
+                    Element::from(
+                        row![
+                            small_button("Delete: its audio is gone for good", theme::ghost_danger)
+                                .on_press(msg(Msg::DeleteMeeting(name()))),
+                            small_button("Cancel", theme::ghost)
+                                .on_press(msg(Msg::ConfirmDeleteMeeting(None))),
+                        ]
+                        .spacing(6),
+                    )
+                } else {
+                    small_button("Delete", theme::ghost_danger)
+                        .on_press(msg(Msg::ConfirmDeleteMeeting(Some(name()))))
+                        .into()
+                },
             );
         }
         if m.transcript.is_some() {
@@ -656,12 +757,36 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     });
     let mut actions =
         row![small_button("Open folder", theme::outline).on_press(msg(Msg::OpenFolder))].spacing(8);
+    if let Some(m) = &s.meetings
+        && (m.status.transcription.busy() || m.transcription_paused)
+    {
+        actions = actions.push(
+            small_button(
+                if m.transcription_paused {
+                    "Resume transcription"
+                } else {
+                    "Pause transcription"
+                },
+                theme::outline,
+            )
+            .on_press(msg(Msg::ToggleTranscriptionPause)),
+        );
+    }
     if pending {
         actions = actions.push(
             small_button("Transcribe the rest", theme::primary).on_press(msg(Msg::TranscribeRest)),
         );
     }
     rows.push(container(actions).padding([10, 16]).into());
+    if let Some(m) = &s.meetings
+        && m.status.transcription.busy()
+    {
+        rows.push(
+            container(muted(m.status.transcription.line()))
+                .padding([0, 16])
+                .into(),
+        );
+    }
     rows.extend(note_line(&p.list_note));
     section(
         "Meeting transcripts",

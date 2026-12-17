@@ -655,6 +655,47 @@ impl Relay {
         }
     }
 
+    fn meetings_service(&self) -> anyhow::Result<&Arc<Meetings>> {
+        self.meetings
+            .as_ref()
+            .context("meeting recording needs the Kumospace app or Kumo")
+    }
+
+    /// Whether a local recording is paused, waiting to be continued or stopped.
+    pub fn meeting_paused(&self) -> bool {
+        self.meetings.as_ref().is_some_and(|m| m.recording_paused())
+    }
+
+    pub fn pause_meeting_recording(&self) -> anyhow::Result<()> {
+        self.meetings_service()?.pause_recording()
+    }
+
+    pub fn resume_meeting_recording(&self) -> anyhow::Result<()> {
+        self.meetings_service()?.resume_recording()
+    }
+
+    pub fn continue_meeting(&self, name: &str) -> anyhow::Result<()> {
+        self.meetings_service()?.continue_meeting(name)
+    }
+
+    pub fn add_meeting_note(&self, text: &str) -> anyhow::Result<()> {
+        self.meetings_service()?.add_note(text)
+    }
+
+    pub fn transcription_paused(&self) -> bool {
+        self.meetings
+            .as_ref()
+            .is_some_and(|m| m.transcription_paused())
+    }
+
+    pub fn pause_transcription(&self) -> anyhow::Result<()> {
+        self.meetings_service()?.pause_transcription()
+    }
+
+    pub fn resume_transcription(&self) -> anyhow::Result<()> {
+        self.meetings_service()?.resume_transcription()
+    }
+
     pub fn meetings_folder(&self) -> Option<PathBuf> {
         self.meetings.as_ref().map(|m| m.folder())
     }

@@ -281,7 +281,22 @@ one-time Whisper model download, and the transcript when the person picks a clou
   audio arrived at all). Stopping an automatic Meeting by hand keeps it only with `min_speech_seconds` of speech, and
   stopping any Meeting by hand while people are around holds automatic start until the Earshot changes.
 - **Recording** (`recording.rs`). One WAV per person under `<meeting>/audio/`, aligned to the Meeting's start (gaps are
-  filled with silence), plus `meeting.json` (times, Zones, people).
+  filled with silence), plus `meeting.json` (times, Zones, people, pauses, notes).
+- **Pause, continue, notes.** *Pause* (`POST /settings/meetings/recording/pause`) ends the current part: its WAVs are
+  closed and `meeting.json` gets `paused_ms`. While a Meeting is paused nothing is recorded, the detector neither
+  starts nor stops anything, the Meeting is not transcribed, and the pause survives leaving the call and restarting
+  the app. *Continue* (`…/recording/resume`, or *Start recording now*) records a new part into the same folder until
+  it is stopped by hand: each part has its own tracks, whose `offset_ms` places them from the Meeting's start, so a
+  pause costs no silence on disk; the pause goes into `pauses`. A continued part is a by-hand recording (it never
+  stops by itself) and is announced in Nearby Chat like any start. *Stop recording* on a paused Meeting queues it for
+  transcription and, like any Stop, keeps automatic recording off until the people in earshot change. *Continue
+  recording* on a listed Meeting (`POST /settings/meetings/continue {"name"}`; not while it is recorded, in the
+  transcription line, being named or its audio tidied) does the same to a finished one: the time since it ended is a
+  pause, its old `transcript.md` becomes `transcript.md.old` until it is written again with the new part (a Meeting
+  with either is deleted only by hand). It keeps its title, and is named again after its new transcript. That needs every old track either in the
+  journal (below) or with its audio, so Meetings transcribed before the journal existed whose audio is gone cannot be
+  continued. *Add note* (`POST /settings/meetings/note {"text"}`) keeps a line of text at this moment (at the pause,
+  while paused); the transcript shows notes and pauses between the lines by time.
 - **Meetings module** (`module.rs`). Whisper is not part of Better Kumo. `better-kumo-transcriber` (crate
   `kumo-transcriber`) is published for every version as `better-kumo-transcriber-<macos-arm64|macos-x64|windows-x64|linux-x64>-<version>[.exe]`
   plus a `.sha256`, in the `release-files` prerelease (with the `.minisig` signatures of in-app updates), so the
@@ -289,21 +304,36 @@ one-time Whisper model download, and the transcript when the person picks a clou
   `<data dir>/meetings-module/`, checks the SHA-256, checks `--version` answers this `PROTOCOL`, and downloads the speech
   model into `<data dir>/models/`. Without it, Meetings stay off and nothing is captured. `[meetings] transcriber` in
   `relay.toml` points at a locally built one instead (development); the Settings page can't change it.
-- **Transcription** (`transcript.rs`, run by the module). The Relay starts
-  `better-kumo-transcriber --model <ggml> --language <code> <meeting folder>`, one Meeting at a time. It cuts each track
-  into speech regions by energy, runs each region through whisper.cpp (Metal on macOS, CPU elsewhere), merges the lines
-  of all tracks by time and writes `transcript.md`. Once the transcriber succeeded, the Relay deletes the audio unless `keep_audio`, or
-  re-encodes kept audio as FLAC if `compress_audio` (off by default); transcribing such a meeting again turns the FLACs
-  back into WAVs first, since the transcriber reads WAV only. An hourly pass deletes kept audio `audio_days` after
-  the Meeting when that is set (`storage.rs`); turning `keep_audio` off never deletes audio kept before. A Meeting left
-  without a transcript (the app quit) is transcribed on the next start, unless the person stopped its transcription:
-  *Stop transcribing* on the Recordings list (`DELETE /settings/meetings/transcribe {"name"}`) kills the transcriber
-  or takes the Meeting out of the line (on a Meeting still being recorded it ends the recording too) and leaves a
-  `transcription-stopped` file in its folder (a transcript written before the stop landed is kept as usual). Such a
-  Meeting keeps its audio, even one too short for an automatic recording to keep, and is skipped on start and by *Transcribe
-  the rest* until *Transcribe* on its row (`POST` with `{"name"}`) removes the file. *Delete* on a stopped, failed or untranscribed row
-  (`POST /settings/meetings/delete {"name"}`) removes its folder; a transcribed meeting is deleted from its folder by
-  hand, since storage upkeep works on those without the lock that guards untranscribed ones.
+- **Transcription** (`transcript.rs`, run by the module). The Relay starts `better-kumo-transcriber --model <ggml>
+  --language <code> --threads <n> <meeting folder>`, one Meeting at a time. It cuts each track into speech regions by
+  energy, and regions longer than 30 s into pieces at their quietest moment past 20 s; runs each piece through
+  whisper.cpp (Metal on macOS, CPU elsewhere), appending what it recognised to `transcribed.jsonl` as it goes; merges
+  the lines of all tracks by time and writes `transcript.md`. It prints `progress <done ms> <total ms>` (speech, not
+  wall time) before the first piece and after each, which the Relay turns into a percentage and, after 30 s, a time
+  left. The journal stays after the transcript is written: a transcription that stops for any reason carries on from
+  the first piece it lacks, and a track marked done there is not read again, so its audio may be gone. The journal
+  notes the model, the language and the way pieces are cut; with another of them, every track whose audio is still
+  there is transcribed again. On macOS and Linux the transcriber exits when the app that started it is gone. **Pause
+  transcription** (`POST` `/settings/meetings/transcription/pause`; `DELETE` resumes) kills the transcriber at once
+  and keeps the whole line waiting until resumed, across restarts (a `.transcription-paused` file in the meetings
+  folder, which moves with it; a synced folder pauses every computer using it). When resumed, the Meeting it stopped
+  in goes on first. The line also waits by itself while a Meeting is being recorded, and carries on when the recording
+  pauses or stops. *Transcribe gently* (`gentle_transcription`, off by default) starts the transcriber at background
+  priority (`PRIO_DARWIN_BG` on macOS, nice 19 on Linux, idle class on Windows) on half the cores, at most 4. A
+  downloaded module that does not start or does not answer this `PROTOCOL` is downloaded again by itself before
+  anything is transcribed; one set by `[meetings] transcriber` is not. Once the transcriber succeeded, the Relay
+  deletes the audio unless `keep_audio`, or re-encodes kept audio as FLAC if `compress_audio` (off by default);
+  transcribing such a meeting again turns the FLACs back into WAVs first, since the transcriber reads WAV only. An
+  hourly pass deletes kept audio `audio_days` after the Meeting when that is set (`storage.rs`); turning `keep_audio`
+  off never deletes audio kept before. A Meeting left without a transcript (the app quit) is transcribed on the next
+  start, unless the person stopped its transcription: *Stop transcribing* on the Recordings list (`DELETE
+  /settings/meetings/transcribe {"name"}`) kills the transcriber or takes the Meeting out of the line (on a Meeting
+  still being recorded it ends the recording too) and leaves a `transcription-stopped` file in its folder (a
+  transcript written before the stop landed is kept as usual). Such a Meeting keeps its audio, even one too short for
+  an automatic recording to keep, and is skipped on start and by *Transcribe the rest* until *Transcribe* on its row
+  (`POST` with `{"name"}`) removes the file. *Delete* on a stopped, failed or untranscribed row (`POST
+  /settings/meetings/delete {"name"}`) removes its folder; a transcribed meeting is deleted from its folder by hand,
+  since storage upkeep works on those without the lock that guards untranscribed ones.
 - **Titles** (`title.rs`). With `[meetings.title] provider` set, a transcribed Meeting is named: the prompt (the
   speech of the transcript, without its heading and names, its middle cut past 24,000 characters, in a tag with a random
   name) goes to Claude Code (`claude -p --tools ""`), Codex (`codex exec

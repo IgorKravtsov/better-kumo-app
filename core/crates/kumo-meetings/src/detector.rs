@@ -221,6 +221,15 @@ impl Detector {
             Phase::Manual { .. } => true,
             _ => return Decision::Wait,
         };
+        self.hold(earshot);
+        Decision::Stop {
+            keep,
+            reason: StopReason::Manual,
+        }
+    }
+
+    /// Nothing starts by itself until the people in earshot change, as after a Stop.
+    pub fn hold(&mut self, earshot: &Group) {
         self.phase = if earshot.is_empty() {
             Phase::Idle
         } else {
@@ -228,10 +237,6 @@ impl Detector {
                 group: earshot.clone(),
             }
         };
-        Decision::Stop {
-            keep,
-            reason: StopReason::Manual,
-        }
     }
 
     pub fn end(&mut self) -> Decision {

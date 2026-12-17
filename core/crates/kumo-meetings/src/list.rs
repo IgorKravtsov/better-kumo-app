@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::Serialize;
 
-use crate::recording::{MEETING_FILE, RecordedMeeting};
-use crate::transcript::TRANSCRIPT_FILE;
+use crate::recording::{AUDIO_DIR, MEETING_FILE, RecordedMeeting};
+use crate::transcript::{JOURNAL_FILE, TRANSCRIPT_FILE};
 
 /// A file, not memory, so a stopped meeting stays stopped across restarts.
 pub const STOPPED_FILE: &str = "transcription-stopped";
@@ -14,9 +14,13 @@ pub const STOPPED_FILE: &str = "transcription-stopped";
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum MeetingState {
     Recording,
+    /// The recording is paused: it waits to be continued or stopped.
+    Paused,
     Transcribing,
     Queued,
-    Failed { error: String },
+    Failed {
+        error: String,
+    },
     Stopped,
     NotTranscribed,
     Done,
@@ -34,6 +38,9 @@ pub struct MeetingEntry {
     pub state: MeetingState,
     pub transcript: Option<PathBuf>,
     pub naming: bool,
+    /// How far its transcription got, while it is queued.
+    pub percent: Option<u8>,
+    pub can_continue: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -43,12 +50,15 @@ pub(crate) struct Jobs {
     pub queued: HashSet<PathBuf>,
     pub failed: HashMap<PathBuf, String>,
     pub naming: HashSet<PathBuf>,
+    pub progress: HashMap<PathBuf, u8>,
 }
 
 impl Jobs {
-    fn state(&self, dir: &Path, done: bool, stopped: bool) -> MeetingState {
+    fn state(&self, dir: &Path, done: bool, stopped: bool, paused: bool) -> MeetingState {
         if self.recording.as_deref() == Some(dir) {
             MeetingState::Recording
+        } else if paused {
+            MeetingState::Paused
         } else if self.transcribing.as_deref() == Some(dir) {
             MeetingState::Transcribing
         } else if self.queued.contains(dir) {
@@ -96,17 +106,29 @@ fn entry(recorded: RecordedMeeting, jobs: &Jobs) -> MeetingEntry {
             people.push(track.name.clone());
         }
     }
+    let state = jobs.state(
+        &recorded.dir,
+        transcript.is_some(),
+        recorded.dir.join(STOPPED_FILE).exists(),
+        recorded.meeting.paused_ms.is_some(),
+    );
+    let can_continue = match state {
+        MeetingState::Paused => true,
+        MeetingState::Recording | MeetingState::Transcribing | MeetingState::Queued => false,
+        // Cheap, for a list asked for every few seconds; Continue checks exactly.
+        _ => recorded.dir.join(AUDIO_DIR).is_dir() || recorded.dir.join(JOURNAL_FILE).is_file(),
+    };
     MeetingEntry {
         name: recorded
             .dir
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        state: jobs.state(
-            &recorded.dir,
-            transcript.is_some(),
-            recorded.dir.join(STOPPED_FILE).exists(),
-        ),
+        percent: matches!(state, MeetingState::Transcribing | MeetingState::Queued)
+            .then(|| jobs.progress.get(&recorded.dir).copied())
+            .flatten(),
+        can_continue,
+        state,
         title: recorded.meeting.title,
         naming: jobs.naming.contains(&recorded.dir),
         started_ms: recorded.meeting.started_ms,
@@ -136,15 +158,17 @@ mod tests {
                     name: "Anna".into(),
                     me: false,
                     file: "01-a.wav".into(),
+                    ..TrackFile::default()
                 },
                 TrackFile {
                     id: "b".into(),
                     name: String::new(),
                     me: true,
                     file: "02-b.wav".into(),
+                    ..TrackFile::default()
                 },
             ],
-            title: None,
+            ..MeetingFile::default()
         };
         std::fs::write(
             dir.join(MEETING_FILE),
@@ -171,10 +195,11 @@ mod tests {
         std::fs::create_dir_all(folder.path().join("not a meeting")).unwrap();
         let jobs = Jobs {
             recording: Some(live),
-            transcribing: Some(running),
+            transcribing: Some(running.clone()),
             queued: HashSet::from([queued]),
             failed: HashMap::from([(failed, "whisper crashed".to_string())]),
             naming: HashSet::new(),
+            progress: HashMap::from([(running.clone(), 40)]),
         };
 
         let list = list(folder.path(), &jobs).unwrap();
@@ -197,6 +222,13 @@ mod tests {
                 ("stopped", &MeetingState::Stopped),
                 ("done", &MeetingState::Done),
             ]
+        );
+        assert_eq!(list[1].percent, Some(40));
+        assert_eq!(list[2].percent, None);
+        assert!(!list[1].can_continue && !list[0].can_continue);
+        assert!(
+            !list.last().unwrap().can_continue,
+            "transcribed with neither a journal nor its audio left"
         );
         let last = list.last().unwrap();
         assert_eq!(last.transcript, Some(done.join(TRANSCRIPT_FILE)));

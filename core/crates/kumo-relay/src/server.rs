@@ -56,6 +56,14 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
             "/settings/meetings/recording",
             post(start_meeting).delete(stop_meeting),
         )
+        .route("/settings/meetings/recording/pause", post(pause_meeting))
+        .route("/settings/meetings/recording/resume", post(resume_meeting))
+        .route("/settings/meetings/note", post(add_meeting_note))
+        .route("/settings/meetings/continue", post(continue_meeting))
+        .route(
+            "/settings/meetings/transcription/pause",
+            post(pause_transcription).delete(resume_transcription),
+        )
         .route("/settings/meetings/folder", post(choose_meetings_folder))
         .route("/settings/meetings/folder/open", post(open_meetings_folder))
         .route("/settings/meetings/list", get(meeting_list))
@@ -357,6 +365,8 @@ fn page_for(html: &str, kumo: bool) -> String {
 struct MeetingsSettings {
     available: bool,
     recording: bool,
+    paused: bool,
+    transcription_paused: bool,
     summary: String,
     status: Option<kumo_meetings::MeetingsStatus>,
     config: Option<kumo_meetings::MeetingsConfig>,
@@ -371,6 +381,8 @@ fn meetings_body(relay: &Relay) -> MeetingsSettings {
     MeetingsSettings {
         available: status.is_some(),
         recording: relay.meeting_recording(),
+        paused: relay.meeting_paused(),
+        transcription_paused: relay.transcription_paused(),
         summary: status
             .as_ref()
             .map(|s| s.summary(kumo_core::platform::now_ms() as i64))
@@ -1130,6 +1142,93 @@ async fn stop_meeting(
     Ok(Json(meetings_body(&s.relay)))
 }
 
+/// Closing WAVs and writing files: off the async workers.
+async fn meetings_action(
+    s: &AppState,
+    peer: &std::net::SocketAddr,
+    headers: &HeaderMap,
+    action: fn(&Relay) -> anyhow::Result<()>,
+) -> LocalResult<Json<MeetingsSettings>> {
+    local_call(peer, headers, s.config.port())?;
+    let relay = s.relay.clone();
+    tokio::task::spawn_blocking(move || action(&relay))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(rejected)?;
+    Ok(Json(meetings_body(&s.relay)))
+}
+
+async fn pause_meeting(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<Json<MeetingsSettings>> {
+    meetings_action(&s, &peer, &headers, Relay::pause_meeting_recording).await
+}
+
+async fn resume_meeting(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<Json<MeetingsSettings>> {
+    meetings_action(&s, &peer, &headers, Relay::resume_meeting_recording).await
+}
+
+async fn pause_transcription(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<Json<MeetingsSettings>> {
+    meetings_action(&s, &peer, &headers, Relay::pause_transcription).await
+}
+
+async fn resume_transcription(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<Json<MeetingsSettings>> {
+    meetings_action(&s, &peer, &headers, Relay::resume_transcription).await
+}
+
+#[derive(serde::Deserialize)]
+struct MeetingNote {
+    text: String,
+}
+
+async fn add_meeting_note(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> LocalResult<Json<MeetingsSettings>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let MeetingNote { text } = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
+    let relay = s.relay.clone();
+    tokio::task::spawn_blocking(move || relay.add_meeting_note(&text))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(rejected)?;
+    Ok(Json(meetings_body(&s.relay)))
+}
+
+async fn continue_meeting(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> LocalResult<Json<Vec<kumo_meetings::MeetingEntry>>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let NamedMeeting { name } = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
+    let relay = s.relay.clone();
+    tokio::task::spawn_blocking(move || relay.continue_meeting(&name))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(rejected)?;
+    Ok(Json(listed(&s.relay).await?))
+}
+
 async fn remove_meetings_module(
     State(s): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
@@ -1588,6 +1687,8 @@ mod tests {
             people: vec![],
             state: kumo_meetings::MeetingState::Done,
             transcript: transcript.map(PathBuf::from),
+            percent: None,
+            can_continue: false,
         };
         let target = crate::meeting_target;
         assert_eq!(

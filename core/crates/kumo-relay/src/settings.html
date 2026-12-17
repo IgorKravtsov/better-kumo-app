@@ -63,6 +63,7 @@
 .badge.added,.badge.done{background:var(--ok-soft);color:var(--ok)}
 .badge.recording,.badge.failed{color:var(--danger)}
 .badge.transcribing{background:var(--accent-soft);color:var(--accent)}
+.badge.paused{background:var(--accent-soft);color:var(--accent)}
 .meeting{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 .meeting:first-child{border-top:0;padding-top:0}
 .meeting-text{flex:1 1 200px;min-width:0}
@@ -181,7 +182,21 @@
 <section class="card" id="settings">
   <div class="row">
     <label>Recording<small id="summary"></small></label>
-    <button id="record">Start recording now</button>
+    <span class="actions">
+      <button type="button" class="secondary" id="pause-recording" hidden>Pause</button>
+      <button id="record">Start recording now</button>
+    </span>
+  </div>
+  <div class="row" id="note-row" hidden>
+    <label for="note-text">Note<small>Goes into the transcript at this moment of the meeting.</small></label>
+    <span class="actions">
+      <input type="text" id="note-text" maxlength="1000" placeholder="A note for the transcript" autocomplete="off">
+      <button type="button" class="secondary" id="add-note">Add note</button>
+    </span>
+  </div>
+  <div class="row">
+    <label>Transcription<small id="transcription-summary"></small></label>
+    <button type="button" class="secondary transcription-pause">Pause transcription</button>
   </div>
   <div class="row">
     <label for="auto_start">Start recording automatically<small>When the same people stay in earshot. A recording started by hand runs until you stop it.</small></label>
@@ -268,6 +283,10 @@
     <input type="checkbox" class="switch" id="compress_audio">
   </div>
   <div class="row">
+    <label for="gentle_transcription">Transcribe gently<small>Lower priority and half the processor: transcription takes longer, but the computer stays responsive.</small></label>
+    <input type="checkbox" class="switch" id="gentle_transcription">
+  </div>
+  <div class="row">
     <label for="audio_days">Delete kept audio after<small>The transcript stays. 0 keeps the audio for good.</small></label>
     <span><input type="number" id="audio_days" min="0" max="3650"> days</span>
   </div>
@@ -300,8 +319,10 @@
   <div id="meeting-list"></div>
   <div class="actions" style="margin-top:12px">
     <button type="button" class="secondary" id="open-recordings-folder">Open folder</button>
+    <button type="button" class="secondary transcription-pause">Pause transcription</button>
     <button id="transcribe" hidden>Transcribe the rest</button>
   </div>
+  <p class="sub" id="list-transcription" style="margin:8px 0 0"></p>
   <div class="message" id="list-message"></div>
   <div class="message" id="action-message"></div>
 </section>
@@ -530,7 +551,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const NUMBERS = ["settle_seconds", "alone_stop_seconds", "quiet_stop_seconds", "min_speech_seconds", "audio_days"];
-const SWITCHES = ["announce", "keep_audio", "compress_audio"];
+const SWITCHES = ["announce", "keep_audio", "compress_audio", "gentle_transcription"];
 const TITLE_FIELDS = { title_provider: "provider", title_model: "model", title_command: "command", title_url: "url" };
 const FIELDS = [...NUMBERS, ...SWITCHES, "language", "model", "folder", ...Object.keys(TITLE_FIELDS)];
 const fieldOf = (c, k) => (k in TITLE_FIELDS ? (c.title || {})[TITLE_FIELDS[k]] : c[k]);
@@ -559,6 +580,8 @@ function showTitleOptions() {
 let config = null;
 let filled = false;
 let recording = false;
+let recordingPaused = false;
+let transcriptionPaused = false;
 
 async function call({ method, path, body }) {
   const res = await fetch(path, {
@@ -705,15 +728,46 @@ async function refresh() {
     $("auto_start").checked = s.config.auto_start;
     showAutoRules(s.config.auto_start);
     recording = s.recording;
-    $("record").textContent = recording ? "Stop recording" : "Start recording now";
-    $("record").className = recording ? "danger" : "";
+    recordingPaused = s.paused;
+    $("record").textContent = recording || recordingPaused ? "Stop recording" : "Start recording now";
+    $("record").className = recording || recordingPaused ? "danger" : "";
+    $("pause-recording").hidden = !recording && !recordingPaused;
+    $("pause-recording").textContent = recordingPaused ? "Continue" : "Pause";
+    $("note-row").hidden = !recording && !recordingPaused;
     $("summary").textContent = s.summary;
+    transcriptionPaused = s.transcription_paused;
+    const line = transcriptionLine(s.status.transcription);
+    $("transcription-summary").textContent = line;
+    $("list-transcription").textContent = line;
+    for (const b of document.querySelectorAll(".transcription-pause")) {
+      b.textContent = transcriptionPaused ? "Resume transcription" : "Pause transcription";
+      b.disabled = s.status.module.state !== "ready";
+    }
     $("last").textContent = s.status.last_transcript ? `Last transcript: ${s.status.last_transcript}` : s.folder;
     $("title-key").textContent = s.title_key_saved ? "Saved" : "None";
     showModule(s.status.module);
   } catch (e) {
     $("module-message").textContent = String(e.message || e);
     $("module-message").className = "message error";
+  }
+}
+
+function eta(seconds) {
+  if (seconds < 60) return `${Math.max(1, Math.ceil(seconds / 10)) * 10} s`;
+  const minutes = Math.ceil(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+function transcriptionLine(t) {
+  switch (t && t.state) {
+    case "running":
+      return t.percent == null ? "Transcribing…" : `Transcribing ${t.percent}%${t.eta_seconds == null ? "" : ` · about ${eta(t.eta_seconds)} left`}`;
+    case "paused":
+      return t.percent == null ? "Paused: nothing is transcribed until you resume" : `Paused at ${t.percent}%: it carries on from there when you resume`;
+    case "waiting_for_recording":
+      return "Waits for the recording to end";
+    default:
+      return "Nothing to transcribe";
   }
 }
 
@@ -772,16 +826,43 @@ $("choose-folder").addEventListener("click", async () => {
     $("choose-folder").disabled = false;
   }
 });
-$("record").addEventListener("click", async () => {
+async function meetingAction(request) {
   $("save-message").textContent = "";
   try {
-    await call({ method: recording ? "DELETE" : "POST", path: "/settings/meetings/recording" });
+    await call(request);
+    return true;
   } catch (e) {
     $("save-message").textContent = String(e.message || e);
     $("save-message").className = "message error";
+    return false;
+  } finally {
+    refresh().then(refreshList);
   }
-  refresh().then(refreshList);
+}
+$("record").addEventListener("click", () =>
+  meetingAction({ method: recording || recordingPaused ? "DELETE" : "POST", path: "/settings/meetings/recording" }));
+$("pause-recording").addEventListener("click", () =>
+  meetingAction({ method: "POST", path: `/settings/meetings/recording/${recordingPaused ? "resume" : "pause"}` }));
+async function addNote() {
+  const text = $("note-text").value.trim();
+  if (!text) return;
+  if (await meetingAction({ method: "POST", path: "/settings/meetings/note", body: { text } })) {
+    $("note-text").value = "";
+    $("save-message").textContent = "Note added";
+    $("save-message").className = "message ok";
+  }
+}
+$("add-note").addEventListener("click", addNote);
+$("note-text").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    addNote();
+  }
 });
+for (const b of document.querySelectorAll(".transcription-pause")) {
+  b.addEventListener("click", () =>
+    meetingAction({ method: transcriptionPaused ? "DELETE" : "POST", path: "/settings/meetings/transcription/pause" }));
+}
 $("install").addEventListener("click", async () => {
   $("module-message").textContent = "";
   try {
@@ -805,6 +886,7 @@ $("remove").addEventListener("click", async () => {
 
 const STATES = {
   recording: "Recording",
+  paused: "Paused",
   transcribing: "Transcribing",
   queued: "Waiting in line",
   failed: "Failed",
@@ -853,6 +935,7 @@ function meetingRow(m) {
   const badge = document.createElement("span");
   badge.className = `badge ${m.state.state}`;
   badge.textContent = STATES[m.state.state] || m.state.state;
+  if (m.percent != null) badge.textContent += ` ${m.percent}%`;
   const button = (label, path, folder) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -888,6 +971,38 @@ function meetingRow(m) {
   if (state === "recording") side.append(transcription("Stop, don't transcribe", "DELETE", "Stops the recording and keeps it without a transcript"));
   if (state === "transcribing" || state === "queued") side.append(transcription("Stop transcribing", "DELETE", "Keeps the recording without a transcript; Transcribe brings it back"));
   if (state === "stopped") side.append(transcription("Transcribe", "POST", "Transcribes this meeting"));
+  if (m.can_continue && !m.naming && state !== "paused") {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "secondary";
+    more.textContent = "Continue recording";
+    more.title = "Records more into this meeting; its transcript is written again with the new part";
+    more.addEventListener("click", async () => {
+      more.disabled = true;
+      $("action-message").textContent = "";
+      try {
+        showList(await call({ method: "POST", path: "/settings/meetings/continue", body: { name: m.name } }));
+        refresh();
+      } catch (e) {
+        more.disabled = false;
+        $("action-message").textContent = String(e.message || e);
+        $("action-message").className = "message error";
+      }
+    });
+    side.append(more);
+  }
+  if (state === "paused") {
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "secondary";
+    go.textContent = "Continue";
+    go.title = "Continues the paused recording";
+    go.addEventListener("click", async () => {
+      await openFrom({ method: "POST", path: "/settings/meetings/recording/resume" });
+      refresh().then(refreshList);
+    });
+    side.append(go);
+  }
   if (state === "stopped" || state === "failed" || state === "not_transcribed") {
     const del = document.createElement("button");
     del.type = "button";
