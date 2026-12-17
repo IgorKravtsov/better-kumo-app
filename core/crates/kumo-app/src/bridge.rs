@@ -456,9 +456,33 @@ impl KumoPage {
     }
 }
 
+fn moves_you(op: &ClientOp) -> bool {
+    use kumo_core::ws::Command;
+    match op {
+        ClientOp::Join(j) => j.room_name.is_some(),
+        ClientOp::Command(c) => matches!(
+            c,
+            Command::Destination(_)
+                | Command::NavigateToZone { .. }
+                | Command::NavigateToUser { .. }
+                | Command::FollowUser { .. }
+                | Command::North { .. }
+                | Command::South { .. }
+                | Command::East { .. }
+                | Command::West { .. }
+        ),
+        _ => false,
+    }
+}
+
 fn send_frame(backend: &Backend, frame: &str) -> bool {
     match serde_json::from_str::<ClientOp>(frame) {
         Ok(op) if backend.space_connected() => {
+            if moves_you(&op) {
+                backend
+                    .remote_moves
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             backend.send(op);
             true
         }

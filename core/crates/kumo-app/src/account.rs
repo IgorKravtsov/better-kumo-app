@@ -766,13 +766,17 @@ impl App {
         match target {
             MeetingTarget::Zone { floor, zone } => {
                 let walk = ClientOp::Command(Command::NavigateToZone { zone_id: zone });
+                m.moved_by_user();
                 m.follow();
                 match floor {
                     Some(f) => m.join_floor(&backend, f, None, Some(walk)),
                     None => backend.send(walk),
                 }
             }
-            MeetingTarget::Floor(f) => m.join_floor(&backend, f, None, None),
+            MeetingTarget::Floor(f) => {
+                m.moved_by_user();
+                m.join_floor(&backend, f, None, None);
+            }
             MeetingTarget::KumospaceUrl(url) | MeetingTarget::Video(url) => {
                 crate::web_link::open(&url);
             }

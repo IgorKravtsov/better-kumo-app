@@ -72,10 +72,9 @@ pub struct SpaceState {
     /// Counts the connections of this session: a new one is a reconnect, even to a UI that
     /// never saw the disconnected state in between (a sleeping Mac's dark wakes).
     pub connection: u64,
-    /// Where this connection's `reconnectAs` put you (`x`, `y`), `None` when it was sent
-    /// without one. For the position log.
+    /// The `x`, `y` this connection's `reconnectAs` asked for (position log).
     pub reconnect_spot: Option<(f64, f64)>,
-    /// How the connection before this one ended, for the position log.
+    /// How the connections before this one ended (position log).
     pub previous_close: String,
     pub space_uid: String,
     pub zones: HashMap<String, Zone>,
@@ -442,7 +441,11 @@ async fn run(
     let mut connection: u64 = 0;
     let mut previous_close = String::new();
     loop {
-        if let Ok(id_token) = params.auth.id_token().await {
+        let id_token = params.auth.id_token().await;
+        if let Err(e) = &id_token {
+            note(&mut previous_close, format!("no id token ({e})"));
+        }
+        if let Ok(id_token) = id_token {
             let self_uid = params.auth.uid().await.ok();
             let connect = ConnectParams {
                 ws_base_url: params.config.ws_base_url.clone(),
@@ -459,10 +462,8 @@ async fn run(
                 name: params.guest_name.clone(),
             };
             let conn = SpaceConnection::connect(&connect).await;
-            if let Err(e) = &conn
-                && previous_close.len() < 2000
-            {
-                previous_close.push_str(&format!("connect failed ({e}); "));
+            if let Err(e) = &conn {
+                note(&mut previous_close, format!("connect failed ({e})"));
             }
             if let Ok(mut conn) = conn {
                 conn.tap(tap.lock().ok().and_then(|t| t.clone()));
@@ -480,14 +481,15 @@ async fn run(
                 });
                 params.listener.on_space(SpaceUpdate::Changed);
                 let mut heard = false;
-                let mut close_code = None;
+                let mut ended = "stream ended".to_string();
+                let mut strayed = false;
                 let stray_at = test_stray().map(|d| web_time::Instant::now() + d);
                 loop {
                     let stray =
                         stray_at.map(|at| at.saturating_duration_since(web_time::Instant::now()));
                     tokio::select! {
                         _ = crate::platform::time::sleep(stray.unwrap_or_default()), if stray.is_some() => {
-                            previous_close = "KUMO_TEST_STRAY, ".into();
+                            strayed = true;
                             reconnect_as = conn.self_entity().and_then(|e| {
                                 let mut v: Value = serde_json::from_str(&e).ok()?;
                                 v.as_object_mut()?.remove("x");
@@ -506,7 +508,7 @@ async fn run(
                                 }
                                 SpaceEvent::Malformed(_) => {}
                                 SpaceEvent::Closed { banned, code } => {
-                                    close_code = Some(code);
+                                    ended = code.map_or("closed without a code".into(), |c| format!("closed {c}"));
                                     if banned {
                                         params.listener.on_space(SpaceUpdate::Error {
                                             code: "BANNED".into(),
@@ -530,14 +532,14 @@ async fn run(
                                 join.invite_token = params.invite_token.clone();
                             }
                             if conn.send(&cmd).await.is_err() {
-                                close_code = Some(None);
-                                previous_close = "send failed, ".into();
+                                ended = "send failed".into();
                                 break;
                             }
                         }
                     }
                 }
-                if previous_close.starts_with("KUMO_TEST_STRAY") {
+                if strayed {
+                    note(&mut previous_close, "KUMO_TEST_STRAY".into());
                     attempt = 0;
                     continue;
                 }
@@ -547,10 +549,12 @@ async fn run(
                     silent_closes,
                     conn.saw_entities().then(|| conn.self_entity()),
                 );
-                previous_close = format!(
-                    "{previous_close}close {close_code:?}, heard {heard}, silent closes {silent_closes}, \
-                     next reconnectAs at {:?}",
-                    reconnect_as.as_deref().and_then(entity_spot)
+                note(
+                    &mut previous_close,
+                    format!(
+                        "{ended}, heard {heard}, silent closes {silent_closes}, next reconnectAs at {:?}",
+                        reconnect_as.as_deref().and_then(entity_spot)
+                    ),
                 );
             }
         }
@@ -565,9 +569,8 @@ async fn run(
     }
 }
 
-/// `KUMO_TEST_STRAY=<seconds>`: each connection ends after that long and comes back with a
-/// `reconnectAs` without `x`/`y`, which the server places at 0,0, as a reconnect that does not
-/// put you back where you stood (for checking the way back on a test copy).
+/// `KUMO_TEST_STRAY=<seconds>`: ends each connection after that long and reconnects without
+/// `x`/`y`, which the server places at 0,0.
 fn test_stray() -> Option<Duration> {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -578,7 +581,14 @@ fn test_stray() -> Option<Duration> {
     None
 }
 
-/// The `x`, `y` of a kept self entity.
+fn note(previous_close: &mut String, line: String) {
+    // Connects that keep failing through a night must not grow it without end.
+    if previous_close.len() < 2000 {
+        previous_close.push_str(&line);
+        previous_close.push_str("; ");
+    }
+}
+
 fn entity_spot(entity: &str) -> Option<(f64, f64)> {
     let v: Value = serde_json::from_str(entity).ok()?;
     Some((v["x"].as_f64()?, v["y"].as_f64()?))

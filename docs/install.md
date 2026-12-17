@@ -1242,7 +1242,7 @@ Updates keep sign-in, chat cache and settings on all platforms.
 | AI agent: "Access for AI agents is turned off" | Turn on *Let AI agents use my chat* in Better Kumo's Settings → AI agents (MCP) or the phone app (§6.6). |
 | AI agent: "runs with --self-only" | The server was added with `--self-only`; add it again without the flag to write to others (§6.6). |
 | AI agent on another computer: 401 or can't connect (kumo-mcp serve-http) | Check that `serve-http` runs on the office computer and the agent sends `kumo-mcp token`'s current value; allow incoming connections for `kumo-mcp` in the macOS firewall (§6.6). |
-| Better Kumo Desktop: after the computer slept you are at the Floor's entrance, not where you stood | `position.log` in Kumo's data folder (macOS: `~/Library/Application Support/Kumo`) has a few lines per connection to the office: what `reconnectAs` asked for, where the server put you and whether Kumo walked you back. Send it along with the report. |
+| Better Kumo Desktop: after the computer slept you are at the Floor's entrance, not where you stood | `position.log` in Kumo's data folder (macOS: `~/Library/Application Support/Kumo`) has a few lines per connection to the office: what `reconnectAs` asked for, where the server put you and whether Kumo walked you back. It holds Floor ids and coordinates only; send it along with the report. |
 | Duplicate notifications | Android with *This phone* while also subscribed to the topic in ntfy: unsubscribe there. Or two relays run (Better Kumo and the §6.4 service, or the old Node watcher `com.kumowatch.service`): keep one. |
 
 ## 11. Files and secrets
@@ -1258,6 +1258,7 @@ Updates keep sign-in, chat cache and settings on all platforms.
 | `~/.local/share/kumowatch-relay/` | relay's Kumospace session, registered devices, webhooks and their secrets, notification settings, meetings module and speech models | office computer |
 | `~/Documents/Better Kumo/Meetings/` | meeting transcripts (and audio with `keep_audio`) | office computer |
 | `~/.config/kumowatch/session.json` | kumo-cli and kumo-mcp session | wherever kumo-cli or kumo-mcp runs |
+| `position.log`, `position.old.log` in Kumo's data folder (macOS: `~/Library/Application Support/Kumo`) | what each connection to the office did to your spot: Floor ids and coordinates, up to 1 MB each | wherever Better Kumo Desktop runs |
 | `~/.local/share/kumowatch-mcp/` | kumo-mcp chat cache and downloaded attachments | wherever kumo-mcp runs |
 | `~/.config/kumowatch/mcp-token` | bearer token of `kumo-mcp serve-http` | office computer |
 | `~/.config/kumowatch/auto-update.json` | the *Install updates automatically* switch (Settings → General) | office computer |

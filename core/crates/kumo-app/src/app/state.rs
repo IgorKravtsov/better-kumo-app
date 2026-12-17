@@ -223,8 +223,14 @@ impl StatusBanner {
 pub(super) struct Returning {
     /// When the last try was sent.
     pub since: Instant,
-    /// Tries sent on this connection.
+    /// Ways back sent on this connection.
     pub tries: u8,
+    /// A `join` to another Floor: a refused one (a password, an error) is not sent again.
+    pub join: bool,
+    /// This connection stopped trying; the spot is still kept.
+    pub gave_up: bool,
+    /// Connections that stopped trying since the way back started: the spot is not kept forever.
+    pub gave_up_connections: u8,
 }
 
 pub struct Main {
@@ -309,6 +315,12 @@ pub struct Main {
     pub(super) returning: Option<Returning>,
     /// The connection whose start went to `position.log`, and whether it was connected.
     pub(super) logged: (u64, bool),
+    /// When this connection first placed you.
+    pub(super) placed_at: Instant,
+    /// When you last moved yourself (see [`Main::moved_by_user`]).
+    pub(super) user_moved_at: Option<Instant>,
+    /// `Backend::remote_moves` as last seen.
+    pub(super) remote_moves: u64,
     /// The Floor to go back to after a reconnect.
     pub(super) last_floor: Option<String>,
     /// Kept here because a reconnect resets the office snapshot.
@@ -450,6 +462,9 @@ impl Main {
             placed: None,
             returning: None,
             logged: (0, false),
+            placed_at: Instant::now(),
+            user_moved_at: None,
+            remote_moves: 0,
             last_floor: None,
             last_spot: None,
             keys_down: HashSet::new(),
@@ -589,10 +604,14 @@ impl Main {
         Some(iced::Size::new(floor.width as f32, floor.height as f32))
     }
 
-    /// Follow you again; from a camera the user moved, glide back rather than jump. Everything
-    /// that moves you on your own asks for this, so it also ends a way back to where you stood.
-    pub fn follow(&mut self) {
+    /// You moved yourself: where you end up is yours, not a stray spot to walk back from.
+    pub fn moved_by_user(&mut self) {
         self.returning = None;
+        self.user_moved_at = Some(Instant::now());
+    }
+
+    /// Follow you again; from a camera the user moved, glide back rather than jump.
+    pub fn follow(&mut self) {
         if self.follow_me {
             return;
         }

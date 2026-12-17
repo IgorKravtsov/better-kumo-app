@@ -97,6 +97,9 @@ pub struct Backend {
     pub calls: Arc<crate::calls::Calls>,
     /// GIF search for the composer, with the official app's Giphy key.
     pub giphy: Arc<kumo_core::chat::gifs::Giphy>,
+    /// Moves the phone's Desktop screen sent through the bridge: yours, though no UI handler
+    /// saw them.
+    pub remote_moves: std::sync::atomic::AtomicU64,
 }
 
 impl Backend {
@@ -135,6 +138,7 @@ impl Backend {
             nearby: Arc::new(crate::bridge::NearbyLog::default()),
             calls: Arc::default(),
             giphy,
+            remote_moves: Default::default(),
         }))
     }
 
