@@ -64,6 +64,7 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
             post(transcribe_meetings).delete(stop_transcribing_meeting),
         )
         .route("/settings/meetings/open", post(open_meeting))
+        .route("/settings/meetings/title", post(title_meeting))
         .route("/settings/meetings/delete", post(delete_meeting))
         .route("/settings/storage", get(storage).put(put_storage))
         .route(
@@ -361,6 +362,7 @@ struct MeetingsSettings {
     config: Option<kumo_meetings::MeetingsConfig>,
     folder: String,
     default_folder: String,
+    title_key_saved: bool,
 }
 
 fn meetings_body(relay: &Relay) -> MeetingsSettings {
@@ -382,8 +384,10 @@ fn meetings_body(relay: &Relay) -> MeetingsSettings {
             .display()
             .to_string(),
         status,
+        title_key_saved: config.as_ref().is_some_and(|c| !c.title.api_key.is_empty()),
         config: config.map(|mut c| {
             c.transcriber = None;
+            c.title.api_key.clear();
             c
         }),
     }
@@ -602,6 +606,19 @@ async fn transcribe_meetings(
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
         s.relay.transcribe_meeting(&name).map_err(rejected)?;
     }
+    Ok(Json(listed(&s.relay).await?))
+}
+
+async fn title_meeting(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> LocalResult<Json<Vec<kumo_meetings::MeetingEntry>>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let NamedMeeting { name } = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
+    s.relay.title_meeting(&name).map_err(rejected)?;
     Ok(Json(listed(&s.relay).await?))
 }
 
@@ -1562,6 +1579,8 @@ mod tests {
         use std::path::PathBuf;
         let meeting = |transcript: Option<&str>| kumo_meetings::MeetingEntry {
             name: "m".into(),
+            title: None,
+            naming: false,
             dir: PathBuf::from("/m"),
             started_ms: 0,
             ended_ms: 0,

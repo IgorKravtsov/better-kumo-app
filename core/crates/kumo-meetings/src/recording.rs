@@ -26,6 +26,8 @@ pub struct MeetingFile {
     pub ended_ms: i64,
     pub zones: Vec<String>,
     pub tracks: Vec<TrackFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +103,7 @@ impl Recording {
                     file: t.file.clone(),
                 })
                 .collect(),
+            title: None,
         }
     }
 

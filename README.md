@@ -35,7 +35,7 @@ control the avatar on your desktop, and sends you the office's notifications.
 | Separate notification switches for Available / Away / Focusing / Unknown | Android | ✅ |
 | Home screen widget: notifications on/off in one tap | Android | ✅ |
 | **Your chat in Claude Code, Codex and other AI agents** (MCP): read everything, threads and images included; reply as you | | ✅ ([`kumo-mcp`](docs/install.md#66-your-kumospace-chat-in-claude-code-codex-and-other-ai-agents)) |
-| **Meetings** (optional module, installed from Settings): records a conversation at the press of a button or automatically once the same people stay in earshot, transcribes it on the computer (Whisper), one Markdown file per meeting | | ✅ |
+| **Meetings** (optional module, installed from Settings): records a conversation at the press of a button or automatically once the same people stay in earshot, transcribes it on the computer (Whisper), one Markdown file per meeting, titled by the model you pick (Claude Code, Codex, any ACP agent, a local Ollama / LM Studio) | | ✅ |
 
 ## Install
 

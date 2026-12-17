@@ -25,6 +25,7 @@ pub const ANNOUNCEMENT: &str =
     "🔴 Better Kumo is recording this conversation to transcribe it for my notes.";
 const PREROLL_SLACK_MS: i64 = 5_000;
 const TIDY_EVERY: Duration = Duration::from_secs(60 * 60);
+const TITLE_PROBLEM: &str = "meeting title: ";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -146,6 +147,7 @@ struct Inner {
     resume: HashSet<PathBuf>,
     transcribing: Option<PathBuf>,
     failed: HashMap<PathBuf, String>,
+    naming: HashSet<PathBuf>,
     earshot: Group,
     people: Vec<String>,
     zone: String,
@@ -177,6 +179,7 @@ impl Meetings {
                 resume: HashSet::new(),
                 transcribing: None,
                 failed: HashMap::new(),
+                naming: HashSet::new(),
                 earshot: Group::new(),
                 people: Vec::new(),
                 zone: String::new(),
@@ -211,6 +214,7 @@ impl Meetings {
                     transcribing: inner.transcribing.clone(),
                     queued: inner.queued.clone(),
                     failed: inner.failed.clone(),
+                    naming: inner.naming.clone(),
                 },
             )
         };
@@ -256,6 +260,85 @@ impl Meetings {
             self.run(recorded);
         }
         Ok(())
+    }
+
+    pub fn title_meeting(self: &Arc<Self>, name: &str) -> anyhow::Result<()> {
+        let dir = self.meeting_dir(name)?;
+        if !dir.join(TRANSCRIPT_FILE).exists() {
+            anyhow::bail!("transcribe the meeting first");
+        }
+        if !self.config().title.enabled() {
+            anyhow::bail!("choose a model for meeting titles first");
+        }
+        self.name_soon(dir);
+        Ok(())
+    }
+
+    fn name_soon(self: &Arc<Self>, dir: PathBuf) {
+        if !self.inner().naming.insert(dir.clone()) {
+            return;
+        }
+        let me = self.clone();
+        self.runtime.spawn(async move {
+            // Takes the meeting off the naming list also when the job panics.
+            let naming = Naming {
+                meetings: me.clone(),
+                dir: dir.clone(),
+            };
+            let result = me.name(&dir).await;
+            let mut inner = me.inner();
+            match result {
+                Ok((title, named)) => {
+                    eprintln!("meetings: \"{title}\" is now {}", named.display());
+                    if inner
+                        .status
+                        .problem
+                        .as_ref()
+                        .is_some_and(|p| p.starts_with(TITLE_PROBLEM))
+                    {
+                        inner.status.problem = None;
+                    }
+                    if let Some(last) = &inner.status.last_transcript
+                        && last.parent() == Some(dir.as_path())
+                    {
+                        inner.status.last_transcript = Some(named.join(TRANSCRIPT_FILE));
+                    }
+                }
+                Err(e) => {
+                    eprintln!("meetings: naming {} failed: {e:#}", dir.display());
+                    // A title matters less than a problem with recording or transcribing.
+                    if inner
+                        .status
+                        .problem
+                        .as_ref()
+                        .is_none_or(|p| p.starts_with(TITLE_PROBLEM))
+                    {
+                        inner.status.problem = Some(format!("{TITLE_PROBLEM}{e:#}"));
+                    }
+                }
+            }
+            drop(inner);
+            drop(naming);
+        });
+    }
+
+    /// The model is asked without the job lock (it may take a minute); the folder changes under
+    /// it, so no transcription, compression or audio delete is working in it meanwhile.
+    async fn name(self: &Arc<Self>, dir: &Path) -> anyhow::Result<(String, PathBuf)> {
+        let config = self.config().title;
+        let transcript = tokio::fs::read_to_string(dir.join(TRANSCRIPT_FILE))
+            .await
+            .with_context(|| format!("cannot read the transcript in {}", dir.display()))?;
+        let scratch = self.models_dir.with_file_name("title-scratch");
+        let title = crate::title::generate(&config, &transcript, &scratch).await?;
+        let job = self.jobs.clone().lock_owned().await;
+        let (folder, dir, named) = (self.folder(), dir.to_path_buf(), title.clone());
+        let renamed = tokio::task::spawn_blocking(move || {
+            let _job = job;
+            apply_title(&folder, &dir, &named)
+        })
+        .await??;
+        Ok((title, renamed))
     }
 
     /// The marker changes only under the lock `claim` checks it under, so the marker, the
@@ -676,6 +759,12 @@ impl Meetings {
                     inner.failed.remove(&dir);
                     inner.status.last_transcript = Some(path);
                     inner.status.problem = None;
+                    if inner.config.title.enabled() {
+                        drop(inner);
+                        me.name_soon(dir.clone());
+                        drop(reservation);
+                        return;
+                    }
                 }
                 Err(e) => {
                     eprintln!("meetings: transcribing {} failed: {e:#}", dir.display());
@@ -955,6 +1044,50 @@ impl Inner {
     }
 }
 
+struct Naming {
+    meetings: Arc<Meetings>,
+    dir: PathBuf,
+}
+
+impl Drop for Naming {
+    fn drop(&mut self) {
+        self.meetings.inner().naming.remove(&self.dir);
+    }
+}
+
+/// A folder that cannot be renamed (a file open in it on Windows) keeps its name.
+fn apply_title(folder: &Path, dir: &Path, title: &str) -> anyhow::Result<PathBuf> {
+    let mut recorded = RecordedMeeting::load(dir)?;
+    recorded.meeting.title = Some(title.to_string());
+    crate::storage::write_meeting(dir, &recorded.meeting)
+        .with_context(|| format!("cannot save the title in {}", dir.display()))?;
+    let transcript = dir.join(TRANSCRIPT_FILE);
+    if let Ok(text) = std::fs::read_to_string(&transcript)
+        && let Some(retitled) = crate::transcript::retitled(&text, title)
+        && let Err(e) = crate::storage::replace_file(dir, TRANSCRIPT_FILE, retitled.as_bytes())
+    {
+        eprintln!(
+            "meetings: cannot put the title in {}: {e}",
+            transcript.display()
+        );
+    }
+    let name = folder_name(recorded.meeting.started_ms, title);
+    if dir.parent() != Some(folder) {
+        return Ok(dir.to_path_buf());
+    }
+    let target = unique_dir_for(folder, &name, Some(dir));
+    if target == dir {
+        return Ok(target);
+    }
+    match std::fs::rename(dir, &target) {
+        Ok(()) => Ok(target),
+        Err(e) => {
+            eprintln!("meetings: cannot rename {}: {e}", dir.display());
+            Ok(dir.to_path_buf())
+        }
+    }
+}
+
 struct ClearDownload<'a>(&'a Meetings);
 
 impl Drop for ClearDownload<'_> {
@@ -1054,13 +1187,13 @@ fn speech_of(chunks: &[Chunk]) -> i64 {
     by_speaker.values().copied().max().unwrap_or(0)
 }
 
-fn folder_name(started_ms: i64, zone: &str) -> String {
+fn folder_name(started_ms: i64, place: &str) -> String {
     let when = Timestamp::from_millisecond(started_ms)
         .unwrap_or(Timestamp::UNIX_EPOCH)
         .to_zoned(TimeZone::system())
         .strftime("%Y-%m-%d %H-%M")
         .to_string();
-    let place: String = zone
+    let place: String = place
         .chars()
         .map(|c| {
             if "/\\:*?\"<>|".contains(c) || c.is_control() {
@@ -1072,6 +1205,8 @@ fn folder_name(started_ms: i64, zone: &str) -> String {
         .take(60)
         .collect();
     let place = place.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Windows drops a folder name's trailing dots.
+    let place = place.trim_end_matches(['.', ' ']);
     if place.is_empty() {
         when
     } else {
@@ -1080,14 +1215,27 @@ fn folder_name(started_ms: i64, zone: &str) -> String {
 }
 
 fn unique_dir(folder: &Path, name: &str) -> PathBuf {
-    let first = folder.join(name);
-    if !first.exists() {
-        return first;
+    unique_dir_for(folder, name, None)
+}
+
+/// `own` counts as free, so naming a folder again never moves it to `… (2)` and back; compared
+/// as the file system sees it, since a name that differs in case alone is the same folder on APFS
+/// and NTFS.
+fn unique_dir_for(folder: &Path, name: &str, own: Option<&Path>) -> PathBuf {
+    let own = own.and_then(|o| std::fs::canonicalize(o).ok().map(|c| (o, c)));
+    let candidates = std::iter::once(folder.join(name))
+        .chain((2..).map(|n| folder.join(format!("{name} ({n})"))));
+    for candidate in candidates.take(10_000) {
+        if let Some((own, canonical)) = &own
+            && std::fs::canonicalize(&candidate).is_ok_and(|c| &c == canonical)
+        {
+            return own.to_path_buf();
+        }
+        if !candidate.exists() {
+            return candidate;
+        }
     }
-    (2..)
-        .map(|n| folder.join(format!("{name} ({n})")))
-        .find(|dir| !dir.exists())
-        .unwrap_or(first)
+    folder.join(name)
 }
 
 #[cfg(test)]
@@ -1323,6 +1471,125 @@ mod tests {
             rig.page.announced.lock().unwrap().as_slice(),
             [ANNOUNCEMENT]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_transcribed_meeting_is_named_and_its_folder_renamed() {
+        let mut rig = Rig::new();
+        let mut config = rig.meetings.config();
+        config.title = crate::title::TitleConfig {
+            provider: crate::title::TitleProvider::Command,
+            command: "sh -c 'grep -q hello && echo \"Title: Greetings/plans: Q1.\"'".into(),
+            ..Default::default()
+        };
+        rig.meetings.set_config(config);
+        for _ in 0..7 {
+            rig.second(&[ANNA], true).await;
+        }
+        rig.second(&[], false).await;
+        rig.second(&[], false).await;
+
+        let mut named = None;
+        for _ in 0..300 {
+            let list = rig.meetings.meetings().unwrap();
+            if let Some(m) = list.first()
+                && m.title.is_some()
+                && !m.naming
+            {
+                named = Some(m.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let m = named.expect("the meeting got a title");
+        assert_eq!(m.title.as_deref(), Some("Greetings/plans: Q1"));
+        assert!(m.name.ends_with(" Greetings plans Q1"), "{}", m.name);
+        assert_eq!(m.people, vec!["Anna".to_string()]);
+        assert_eq!(rig.meeting_dirs(), vec![m.dir.clone()]);
+        let text = std::fs::read_to_string(m.dir.join(TRANSCRIPT_FILE)).unwrap();
+        assert!(text.starts_with("# Greetings/plans: Q1\n"), "{text}");
+        assert!(text.contains("- **Where:** Kitchen"), "{text}");
+        assert_eq!(
+            rig.meetings.status().last_transcript,
+            Some(m.dir.join(TRANSCRIPT_FILE))
+        );
+
+        rig.meetings.title_meeting(&m.name).unwrap();
+        for _ in 0..200 {
+            if !rig.meetings.meetings().unwrap()[0].naming {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(rig.meeting_dirs(), vec![m.dir.clone()]);
+        assert_eq!(rig.meetings.status().problem, None);
+    }
+
+    #[test]
+    fn a_folder_named_again_keeps_its_place_among_others_of_that_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = folder.path().join("X");
+        let second = folder.path().join("X (2)");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        assert_eq!(unique_dir_for(folder.path(), "X", Some(&second)), second);
+        assert_eq!(unique_dir_for(folder.path(), "X", Some(&first)), first);
+        assert_eq!(unique_dir(folder.path(), "X"), folder.path().join("X (3)"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_title_leaves_the_meeting_as_it_was_and_says_so() {
+        let mut rig = Rig::new();
+        let mut config = rig.meetings.config();
+        config.title = crate::title::TitleConfig {
+            provider: crate::title::TitleProvider::Command,
+            command: "sh -c 'echo no model >&2; exit 1'".into(),
+            ..Default::default()
+        };
+        rig.meetings.set_config(config);
+        for _ in 0..7 {
+            rig.second(&[ANNA], true).await;
+        }
+        rig.second(&[], false).await;
+        rig.second(&[], false).await;
+        let mut problem = None;
+        for _ in 0..300 {
+            problem = rig.meetings.status().problem;
+            if problem.is_some() && !rig.meetings.meetings().unwrap()[0].naming {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let problem = problem.expect("the failure is shown");
+        assert!(
+            problem.starts_with(TITLE_PROBLEM) && problem.contains("no model"),
+            "{problem}"
+        );
+        let m = &rig.meetings.meetings().unwrap()[0];
+        assert_eq!(m.title, None);
+        assert!(m.name.ends_with(" Kitchen"), "{}", m.name);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_a_title_model_a_meeting_cannot_be_named() {
+        let mut rig = Rig::new();
+        for _ in 0..7 {
+            rig.second(&[ANNA], true).await;
+        }
+        rig.second(&[], false).await;
+        rig.second(&[], false).await;
+        let transcript = rig.transcribed().await;
+        let name = transcript
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(rig.meetings.title_meeting(&name).is_err());
+        assert_eq!(rig.meetings.meetings().unwrap()[0].title, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1599,6 +1866,7 @@ mod tests {
                 ended_ms: 0,
                 zones: vec![],
                 tracks: vec![],
+                title: None,
             },
         };
         for _ in 0..4 {

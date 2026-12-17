@@ -148,11 +148,40 @@ async fn other_websites_cannot_read_or_change_settings() {
 #[tokio::test]
 async fn saving_checks_the_values_and_never_takes_a_program_path() {
     let page = Page::start().await;
+    let mut here = page.relay.meetings_config().unwrap();
+    here.title = kumo_meetings::TitleConfig {
+        provider: kumo_meetings::TitleProvider::Claude,
+        command: "/opt/claude".into(),
+        url: "http://localhost:1234/v1".into(),
+        api_key: "secret-key".into(),
+        ..Default::default()
+    };
+    page.relay.set_meetings_config_here(here).unwrap();
+    let shown: Value = page
+        .request(reqwest::Method::GET, "/settings/meetings")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        shown["config"]["title"]["api_key"], "",
+        "the key never goes to the page"
+    );
+    assert_eq!(shown["title_key_saved"], true);
     let config = MeetingsConfig {
         auto_start: true,
         settle_seconds: 7,
         language: "uk".into(),
         transcriber: Some(PathBuf::from("/bin/evil")),
+        title: kumo_meetings::TitleConfig {
+            provider: kumo_meetings::TitleProvider::Claude,
+            model: "haiku".into(),
+            command: "/bin/evil".into(),
+            url: "https://evil.example/v1".into(),
+            ..Default::default()
+        },
         ..MeetingsConfig::default()
     };
     let saved = page
@@ -170,6 +199,48 @@ async fn saving_checks_the_values_and_never_takes_a_program_path() {
         on_disk.transcriber,
         Some(page.dir.path().join("better-kumo-transcriber"))
     );
+    assert_eq!(on_disk.title.provider, kumo_meetings::TitleProvider::Claude);
+    assert_eq!(on_disk.title.model, "haiku");
+    assert_eq!(
+        on_disk.title.command, "/opt/claude",
+        "the page cannot name a program to run"
+    );
+    assert_eq!(on_disk.title.url, "http://localhost:1234/v1");
+    assert_eq!(on_disk.title.api_key, "secret-key");
+    let other_provider = page
+        .request(reqwest::Method::PUT, "/settings/meetings")
+        .json(&MeetingsConfig {
+            title: kumo_meetings::TitleConfig {
+                provider: kumo_meetings::TitleProvider::Codex,
+                ..Default::default()
+            },
+            ..on_disk.clone()
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        other_provider.status(),
+        400,
+        "the saved command would run as Codex"
+    );
+    let off = page
+        .request(reqwest::Method::PUT, "/settings/meetings")
+        .json(&MeetingsConfig {
+            title: kumo_meetings::TitleConfig::default(),
+            ..on_disk.clone()
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(off.status(), 200, "turning titles off is always allowed");
+    let titled = page
+        .request(reqwest::Method::POST, "/settings/meetings/title")
+        .json(&json!({ "name": "nope" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(titled.status(), 400);
     assert!(page.relay.meetings_auto_start());
 
     let too_long = page
