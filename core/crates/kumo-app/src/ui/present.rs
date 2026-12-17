@@ -1050,48 +1050,67 @@ fn local_unavailable(app: &App) -> String {
     }
 }
 
-/// Who records the call now: you (with the time) or someone else.
+/// Who records the call now: you (with the time), others, or Better Kumo's local recorder;
+/// the first shows, and the mouse over it unfolds the rest.
 pub fn recording_chip<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
     // Someone else's recording is yours only while its starter is in your earshot: it goes
     // when you walk away and comes back when you return.
-    let other = m
+    let others = m.present.others_recording.iter().filter_map(|r| {
+        let t = r.near(&app.call.tiles)?;
+        let who = if t.name.is_empty() { &r.who } else { &t.name };
+        Some(format!("{who} is recording"))
+    });
+    let mut lines = Vec::new();
+    if let Some(r) = &m.present.recording {
+        lines.push(format!("Recording {}", crate::present::elapsed(r.since)));
+    }
+    lines.extend(others);
+    if let Some(l) = m
         .present
-        .others_recording
-        .iter()
-        .find_map(|r| r.near(&app.call.tiles).map(|t| (r, t)));
-    let line = match (&m.present.recording, other) {
-        (Some(r), _) => format!("Recording {}", crate::present::elapsed(r.since)),
-        (None, Some((r, t))) => {
-            let who = if t.name.is_empty() { &r.who } else { &t.name };
-            format!("{who} is recording")
-        }
-        (None, None) => match &m.present.local {
-            Some(l) if l.recording() || l.paused() => {
-                format!("Local · {}", l.line(kumo_core::platform::now_ms() as i64))
-            }
-            _ => return None,
-        },
-    };
+        .local
+        .as_ref()
+        .filter(|l| l.recording() || l.paused())
+    {
+        lines.push(format!(
+            "Local · {}",
+            l.line(kumo_core::platform::now_ms() as i64)
+        ));
+    }
+    const GAP: f32 = 6.0;
+    let mut lines = lines.into_iter().map(recording_line);
+    let head = lines.next()?;
+    let more: Vec<Element<_>> = lines.collect();
+    if more.is_empty() {
+        return Some(
+            container(head)
+                .padding([6, 12])
+                .style(theme::floating)
+                .into(),
+        );
+    }
     Some(
-        container(
-            row![
-                container(Space::new().width(8).height(8)).style(|_: &Theme| container::Style {
-                    background: Some(t().destructive.into()),
-                    border: iced::Border {
-                        radius: 4.0.into(),
-                        ..iced::Border::default()
-                    },
-                    ..container::Style::default()
-                }),
-                text(line).size(theme::TEXT_SM).font(theme::MEDIUM),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .padding([6, 12])
-        .style(theme::floating)
-        .into(),
+        crate::ui::motion::unfold(head, column(more).spacing(GAP), theme::floating)
+            .padding([6, 12])
+            .spacing(GAP)
+            .into(),
     )
+}
+
+fn recording_line<'a>(line: String) -> Element<'a, Message> {
+    row![
+        container(Space::new().width(8).height(8)).style(|_: &Theme| container::Style {
+            background: Some(t().destructive.into()),
+            border: iced::Border {
+                radius: 4.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        }),
+        text(line).size(theme::TEXT_SM).font(theme::MEDIUM),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// Settings → Recordings: the space's recordings, newest first, to download.
