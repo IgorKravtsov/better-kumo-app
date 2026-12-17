@@ -56,6 +56,7 @@ mod others_privacy;
 mod paths;
 mod person_card;
 mod pick;
+mod position_log;
 mod present;
 #[cfg(not(target_arch = "wasm32"))]
 mod relay_pane;

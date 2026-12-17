@@ -218,6 +218,15 @@ impl StatusBanner {
     }
 }
 
+/// A way back to where you stood after a stray reconnect.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Returning {
+    /// When the last try was sent.
+    pub since: Instant,
+    /// Tries sent on this connection.
+    pub tries: u8,
+}
+
 pub struct Main {
     pub space: SpaceRef,
     /// The chat column (sidebar and conversation); the official app's Chat button.
@@ -295,8 +304,11 @@ pub struct Main {
     /// The connection whose placement was checked against `last_spot`: the entry `join` goes
     /// out before the server's placement arrives, so `entered` cannot tell.
     pub(super) placed: Option<u64>,
-    /// Since when a stray reconnect is being taken back to `last_floor` and `last_spot`.
-    pub(super) returning: Option<Instant>,
+    /// A stray reconnect is being taken back to `last_floor` and `last_spot`: until you arrive
+    /// or move yourself, the stray spot never becomes yours.
+    pub(super) returning: Option<Returning>,
+    /// The connection whose start went to `position.log`, and whether it was connected.
+    pub(super) logged: (u64, bool),
     /// The Floor to go back to after a reconnect.
     pub(super) last_floor: Option<String>,
     /// Kept here because a reconnect resets the office snapshot.
@@ -437,6 +449,7 @@ impl Main {
             entered: None,
             placed: None,
             returning: None,
+            logged: (0, false),
             last_floor: None,
             last_spot: None,
             keys_down: HashSet::new(),
@@ -576,8 +589,10 @@ impl Main {
         Some(iced::Size::new(floor.width as f32, floor.height as f32))
     }
 
-    /// Follow you again; from a camera the user moved, glide back rather than jump.
+    /// Follow you again; from a camera the user moved, glide back rather than jump. Everything
+    /// that moves you on your own asks for this, so it also ends a way back to where you stood.
     pub fn follow(&mut self) {
+        self.returning = None;
         if self.follow_me {
             return;
         }

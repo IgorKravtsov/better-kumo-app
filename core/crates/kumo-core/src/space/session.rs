@@ -72,6 +72,11 @@ pub struct SpaceState {
     /// Counts the connections of this session: a new one is a reconnect, even to a UI that
     /// never saw the disconnected state in between (a sleeping Mac's dark wakes).
     pub connection: u64,
+    /// Where this connection's `reconnectAs` put you (`x`, `y`), `None` when it was sent
+    /// without one. For the position log.
+    pub reconnect_spot: Option<(f64, f64)>,
+    /// How the connection before this one ended, for the position log.
+    pub previous_close: String,
     pub space_uid: String,
     pub zones: HashMap<String, Zone>,
     pub people: HashMap<String, Person>,
@@ -435,6 +440,7 @@ async fn run(
     let mut reconnect_as: Option<String> = None;
     let mut silent_closes: u32 = 0;
     let mut connection: u64 = 0;
+    let mut previous_close = String::new();
     loop {
         if let Ok(id_token) = params.auth.id_token().await {
             let self_uid = params.auth.uid().await.ok();
@@ -452,7 +458,13 @@ async fn run(
                 invite_token: params.invite_token.clone(),
                 name: params.guest_name.clone(),
             };
-            if let Ok(mut conn) = SpaceConnection::connect(&connect).await {
+            let conn = SpaceConnection::connect(&connect).await;
+            if let Err(e) = &conn
+                && previous_close.len() < 2000
+            {
+                previous_close.push_str(&format!("connect failed ({e}); "));
+            }
+            if let Ok(mut conn) = conn {
                 conn.tap(tap.lock().ok().and_then(|t| t.clone()));
                 attempt = 0;
                 connection += 1;
@@ -460,14 +472,31 @@ async fn run(
                     *s = SpaceState {
                         connected: true,
                         connection,
+                        reconnect_spot: reconnect_as.as_deref().and_then(entity_spot),
+                        previous_close: std::mem::take(&mut previous_close),
                         self_uid,
                         ..SpaceState::default()
                     }
                 });
                 params.listener.on_space(SpaceUpdate::Changed);
                 let mut heard = false;
+                let mut close_code = None;
+                let stray_at = test_stray().map(|d| web_time::Instant::now() + d);
                 loop {
+                    let stray =
+                        stray_at.map(|at| at.saturating_duration_since(web_time::Instant::now()));
                     tokio::select! {
+                        _ = crate::platform::time::sleep(stray.unwrap_or_default()), if stray.is_some() => {
+                            previous_close = "KUMO_TEST_STRAY, ".into();
+                            reconnect_as = conn.self_entity().and_then(|e| {
+                                let mut v: Value = serde_json::from_str(&e).ok()?;
+                                v.as_object_mut()?.remove("x");
+                                v.as_object_mut()?.remove("y");
+                                Some(v.to_string())
+                            });
+                            // Dropped without a close, as by a computer going to sleep.
+                            break;
+                        }
                         event = conn.next_event() => {
                             let Some(event) = event else { break };
                             match event {
@@ -476,7 +505,8 @@ async fn run(
                                     apply(&state, op, &params.listener);
                                 }
                                 SpaceEvent::Malformed(_) => {}
-                                SpaceEvent::Closed { banned, .. } => {
+                                SpaceEvent::Closed { banned, code } => {
+                                    close_code = Some(code);
                                     if banned {
                                         params.listener.on_space(SpaceUpdate::Error {
                                             code: "BANNED".into(),
@@ -500,16 +530,27 @@ async fn run(
                                 join.invite_token = params.invite_token.clone();
                             }
                             if conn.send(&cmd).await.is_err() {
+                                close_code = Some(None);
+                                previous_close = "send failed, ".into();
                                 break;
                             }
                         }
                     }
+                }
+                if previous_close.starts_with("KUMO_TEST_STRAY") {
+                    attempt = 0;
+                    continue;
                 }
                 silent_closes = if heard { 0 } else { silent_closes + 1 };
                 reconnect_as = after_connection(
                     reconnect_as,
                     silent_closes,
                     conn.saw_entities().then(|| conn.self_entity()),
+                );
+                previous_close = format!(
+                    "{previous_close}close {close_code:?}, heard {heard}, silent closes {silent_closes}, \
+                     next reconnectAs at {:?}",
+                    reconnect_as.as_deref().and_then(entity_spot)
                 );
             }
         }
@@ -522,6 +563,25 @@ async fn run(
         attempt += 1;
         crate::platform::time::sleep(Duration::from_secs((1u64 << attempt.min(5)).min(30))).await;
     }
+}
+
+/// `KUMO_TEST_STRAY=<seconds>`: each connection ends after that long and comes back with a
+/// `reconnectAs` without `x`/`y`, which the server places at 0,0, as a reconnect that does not
+/// put you back where you stood (for checking the way back on a test copy).
+fn test_stray() -> Option<Duration> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let secs: u64 = std::env::var("KUMO_TEST_STRAY").ok()?.parse().ok()?;
+        Some(Duration::from_secs(secs))
+    }
+    #[cfg(target_arch = "wasm32")]
+    None
+}
+
+/// The `x`, `y` of a kept self entity.
+fn entity_spot(entity: &str) -> Option<(f64, f64)> {
+    let v: Value = serde_json::from_str(entity).ok()?;
+    Some((v["x"].as_f64()?, v["y"].as_f64()?))
 }
 
 /// `silent_closes` includes this connection. `seen` is `None` when no `entities` frame came,

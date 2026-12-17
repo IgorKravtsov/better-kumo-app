@@ -140,6 +140,29 @@ enum Command {
         #[arg(long, default_value_t = 150.0)]
         dx: f64,
     },
+    /// Joins a Floor at its entrance and walks at once, printing where it is every second.
+    /// Colleagues see a second you on that Floor meanwhile.
+    WalkProbe {
+        space: String,
+        floor: String,
+        #[arg(long, value_parser = parse_xy)]
+        to: Option<(f64, f64)>,
+        #[arg(long, default_value_t = 1500.0)]
+        dx: f64,
+        /// Milliseconds between being placed and walking.
+        #[arg(long, default_value_t = 0)]
+        delay: u64,
+        #[arg(long, default_value_t = 30)]
+        secs: u64,
+    },
+}
+
+fn parse_xy(s: &str) -> Result<(f64, f64), String> {
+    let (x, y) = s.split_once(',').ok_or("x,y")?;
+    Ok((
+        x.trim().parse().map_err(|e| format!("{e}"))?,
+        y.trim().parse().map_err(|e| format!("{e}"))?,
+    ))
 }
 
 #[tokio::main]
@@ -649,6 +672,14 @@ async fn main() -> anyhow::Result<()> {
             wait,
             dx,
         } => position_probe(&auth, &config, &space, &floor, wait, dx).await?,
+        Command::WalkProbe {
+            space,
+            floor,
+            to,
+            dx,
+            delay,
+            secs,
+        } => walk_probe(&auth, &config, &space, &floor, to, dx, delay, secs).await?,
     }
     Ok(())
 }
@@ -1173,4 +1204,162 @@ async fn position_probe(
     where_am_i("  joined", &state);
     conn.close().await;
     Ok(())
+}
+
+/// Joins `floor` at its entrance and, as soon as it is placed, walks to `to` (or `dx` right of
+/// the entrance after `delay` ms), printing where it is every second. `PROBE_ZONES` also lists
+/// the Floor's Rooms, `PROBE_RECONNECT` then reconnects with `reconnectAs` and prints each frame
+/// until you are placed, and `PROBE_PEOPLE` only prints where your sessions are.
+#[allow(clippy::too_many_arguments)]
+async fn walk_probe(
+    auth: &Auth,
+    config: &KumoConfig,
+    space: &str,
+    floor: &str,
+    to: Option<(f64, f64)>,
+    dx: f64,
+    delay: u64,
+    secs: u64,
+) -> anyhow::Result<()> {
+    use kumo_core::ClientOp;
+    use kumo_core::space::session::SpaceState;
+    use kumo_core::ws::{Command as Cmd, JoinData, Position};
+    let params = ConnectParams {
+        ws_base_url: config.ws_base_url.clone(),
+        space_name: space.to_string(),
+        id_token: auth.id_token().await?,
+        time_zone: local_time_zone(),
+        platform: Platform::Web,
+        reconnect_as: None,
+        invite_token: None,
+        name: None,
+    };
+    let mut state = SpaceState {
+        connected: true,
+        ..SpaceState::default()
+    };
+    let mut conn = SpaceConnection::connect(&params).await?;
+    pump(&mut conn, &mut state, 4).await;
+    if std::env::var_os("PROBE_PEOPLE").is_some() {
+        let uid = auth.uid().await.unwrap_or_default();
+        for p in state.people.values().filter(|p| p.uid == uid) {
+            eprintln!(
+                "{} floor={:?} zone={:?} away_since={:?}",
+                p.key,
+                p.floor_id
+                    .as_ref()
+                    .and_then(|f| state.map.floors.iter().find(|x| &x.id == f))
+                    .map(|f| &f.name),
+                p.zone_id
+                    .as_ref()
+                    .and_then(|z| state.zones.get(z))
+                    .map(|z| &z.name),
+                p.availability_since
+            );
+        }
+        conn.close().await;
+        return Ok(());
+    }
+    let id = state
+        .map
+        .floors
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case(floor))
+        .map(|f| f.id.clone())
+        .ok_or_else(|| anyhow::anyhow!("no Floor named {floor}"))?;
+    conn.send(&ClientOp::Join(JoinData {
+        room_name: Some(id),
+        ..JoinData::default()
+    }))
+    .await?;
+    let started = std::time::Instant::now();
+    let entry = loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(10), conn.next_event()).await {
+            Ok(Some(SpaceEvent::Op(op))) => {
+                state.apply(op);
+                if state.map.current_floor_id().is_some()
+                    && let Some(me) = state.map.me()
+                {
+                    break (me.x, me.y);
+                }
+            }
+            _ => anyhow::bail!("not placed"),
+        }
+    };
+    eprintln!("placed at {entry:?} after {:?}", started.elapsed());
+    if std::env::var_os("PROBE_ZONES").is_some() {
+        for z in state.map.zones.values() {
+            eprintln!(
+                "  zone {:?} kind={} open={} at ({}, {}) {}x{} door={}",
+                z.name,
+                z.kind,
+                z.open,
+                z.x,
+                z.y,
+                z.width,
+                z.height,
+                z.door().is_some()
+            );
+        }
+    }
+    pump(&mut conn, &mut state, 0).await;
+    if delay > 0 {
+        pump_ms(&mut conn, &mut state, delay).await;
+    }
+    let to = to.unwrap_or((entry.0 + dx, entry.1));
+    conn.send(&ClientOp::Command(Cmd::Destination(Position::new(
+        to.0, to.1,
+    )?)))
+    .await?;
+    eprintln!("walking to {to:?}");
+    for s in 1..=secs {
+        pump(&mut conn, &mut state, 1).await;
+        let at = state.map.me().map(|me| (me.x.round(), me.y.round()));
+        eprintln!("  {s:>3}s at {at:?}");
+    }
+    if std::env::var_os("PROBE_RECONNECT").is_some() {
+        let entity = conn.self_entity();
+        drop(conn);
+        let mut state = SpaceState {
+            connected: true,
+            ..SpaceState::default()
+        };
+        let mut conn = SpaceConnection::connect(&ConnectParams {
+            reconnect_as: entity,
+            ..params
+        })
+        .await?;
+        let started = std::time::Instant::now();
+        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while let Ok(Some(SpaceEvent::Op(op))) =
+            tokio::time::timeout_at(until, conn.next_event()).await
+        {
+            let name = format!("{op:?}");
+            let name = name.split(['(', ' ', '{']).next().unwrap_or("").to_string();
+            state.apply(op);
+            eprintln!(
+                "  {:>5}ms {name}: floors={} placed={:?} at={:?}",
+                started.elapsed().as_millis(),
+                state.map.floors.len(),
+                state.map.current_floor_id().is_some(),
+                state.map.me().map(|m| (m.x.round(), m.y.round()))
+            );
+        }
+        conn.close().await;
+        return Ok(());
+    }
+    conn.close().await;
+    Ok(())
+}
+
+async fn pump_ms(
+    conn: &mut SpaceConnection,
+    state: &mut kumo_core::space::session::SpaceState,
+    ms: u64,
+) {
+    let until = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while let Ok(Some(SpaceEvent::Op(op))) = tokio::time::timeout_at(until, conn.next_event()).await
+    {
+        state.apply(op);
+    }
 }
