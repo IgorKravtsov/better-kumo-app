@@ -75,6 +75,10 @@ impl App {
                 key.to_latin(*physical_key)
                     .and_then(|c| shortcut(&Key::Character(c.to_string().into())))
             }) {
+                // Held down, a toggle would flicker; only the zoom repeats.
+                if *repeat && !matches!(msg, Message::ZoomBy(_)) {
+                    return Task::none();
+                }
                 return self.update(msg);
             }
         }
