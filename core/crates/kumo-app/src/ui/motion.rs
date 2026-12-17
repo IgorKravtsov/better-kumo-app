@@ -1,7 +1,8 @@
-//! Widgets that move: a switch whose knob slides and whose colour fades, and a reveal that
-//! grows and shrinks rows as they open and close. Each keeps its animation in its own widget
-//! state and asks for frames only while it runs (no app-wide frame subscription), and jumps
-//! to the end when the system asks for less motion ([`anim::gentle`]).
+//! Widgets that move: a switch whose knob slides and whose colour fades, a reveal that
+//! grows and shrinks rows as they open and close, and a card that unfolds more under the
+//! mouse. Each keeps its animation in its own widget state and asks for frames only while it
+//! runs (no app-wide frame subscription), and jumps to the end when the system asks for less
+//! motion ([`anim::gentle`]).
 
 use web_time::Instant;
 
@@ -202,27 +203,51 @@ pub fn reveal<'a, Message>(
     }
 }
 
-struct RevealState {
+/// An opening and closing that changes the layout as it moves ([`Reveal`], [`Unfold`]).
+struct Opening {
     open: Animation<bool>,
     now: Instant,
     /// Laid out mid-way: once the animation ends, laid out once more at its end.
     moving: bool,
 }
 
-impl RevealState {
+impl Opening {
+    fn new(open: bool, duration: std::time::Duration) -> Self {
+        Self {
+            open: anim::toggle(open, duration),
+            now: Instant::now(),
+            moving: false,
+        }
+    }
+
     fn shown(&self) -> f32 {
         anim::gentle(&self.open, self.now)
+    }
+
+    fn step<Message>(&mut self, to: bool, event: &Event, shell: &mut Shell<'_, Message>) {
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            self.now = *now;
+            let changed = self.open.value() != to;
+            if changed {
+                self.open.go_mut(to, *now);
+            }
+            let moving = self.open.is_animating(*now) && !anim::reduced();
+            if moving {
+                shell.request_redraw();
+            }
+            if changed || moving || self.moving {
+                shell.invalidate_layout();
+            }
+            self.moving = moving;
+        } else if self.open.value() != to {
+            shell.request_redraw();
+        }
     }
 }
 
 impl<Message> Reveal<'_, Message> {
     /// The cursor as the content sees it: none outside the part shown while it moves.
-    fn cursor(
-        &self,
-        state: &RevealState,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-    ) -> mouse::Cursor {
+    fn cursor(&self, state: &Opening, layout: Layout<'_>, cursor: mouse::Cursor) -> mouse::Cursor {
         if state.shown() < 1.0 && !cursor.is_over(layout.bounds()) {
             mouse::Cursor::Unavailable
         } else {
@@ -233,15 +258,11 @@ impl<Message> Reveal<'_, Message> {
 
 impl<Message> Widget<Message, Theme, Renderer> for Reveal<'_, Message> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<RevealState>()
+        tree::Tag::of::<Opening>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(RevealState {
-            open: anim::toggle(self.open, anim::QUICK),
-            now: Instant::now(),
-            moving: false,
-        })
+        tree::State::new(Opening::new(self.open, anim::QUICK))
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -262,7 +283,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Reveal<'_, Message> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let shown = tree.state.downcast_ref::<RevealState>().shown();
+        let shown = tree.state.downcast_ref::<Opening>().shown();
         let content = self
             .content
             .as_widget_mut()
@@ -278,7 +299,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Reveal<'_, Message> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        if !tree.state.downcast_ref::<RevealState>().open.value() {
+        if !tree.state.downcast_ref::<Opening>().open.value() {
             return;
         }
         let Some(content) = layout.children().next() else {
@@ -300,25 +321,9 @@ impl<Message> Widget<Message, Theme, Renderer> for Reveal<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        let state = tree.state.downcast_mut::<RevealState>();
+        let state = tree.state.downcast_mut::<Opening>();
         let redraw = matches!(event, Event::Window(window::Event::RedrawRequested(_)));
-        if let Event::Window(window::Event::RedrawRequested(now)) = event {
-            state.now = *now;
-            let changed = state.open.value() != self.open;
-            if changed {
-                state.open.go_mut(self.open, *now);
-            }
-            let moving = state.open.is_animating(*now) && !anim::reduced();
-            if moving {
-                shell.request_redraw();
-            }
-            if changed || moving || state.moving {
-                shell.invalidate_layout();
-            }
-            state.moving = moving;
-        } else if state.open.value() != self.open {
-            shell.request_redraw();
-        }
+        state.step(self.open, event, shell);
         if !redraw && !state.open.value() {
             return;
         }
@@ -346,7 +351,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Reveal<'_, Message> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        let state = tree.state.downcast_ref::<RevealState>();
+        let state = tree.state.downcast_ref::<Opening>();
         let Some(content) = layout.children().next() else {
             return mouse::Interaction::default();
         };
@@ -373,7 +378,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Reveal<'_, Message> {
         viewport: &Rectangle,
     ) {
         use iced::advanced::Renderer as _;
-        let state = tree.state.downcast_ref::<RevealState>();
+        let state = tree.state.downcast_ref::<Opening>();
         let shown = state.shown();
         let Some(content) = layout.children().next() else {
             return;
@@ -416,7 +421,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Reveal<'_, Message> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        if !tree.state.downcast_ref::<RevealState>().open.value() {
+        if !tree.state.downcast_ref::<Opening>().open.value() {
             return None;
         }
         let content = layout.children().next()?;
@@ -643,5 +648,233 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for FadeOverlay<'_, Mes
 impl<'a, Message: 'a> From<Fade<'a, Message>> for Element<'a, Message> {
     fn from(f: Fade<'a, Message>) -> Self {
         Element::new(f)
+    }
+}
+
+/// A card that shows `head` and unfolds `more` below it under the mouse; the hover is the
+/// widget's own, so it cannot stick when the card goes away under the mouse. Its contents are
+/// for display only: overlays, focus and their cursors are not passed on.
+pub struct Unfold<'a, Message> {
+    head: Element<'a, Message>,
+    more: Element<'a, Message>,
+    padding: iced::Padding,
+    spacing: f32,
+    style: fn(&Theme) -> iced::widget::container::Style,
+}
+
+pub fn unfold<'a, Message>(
+    head: impl Into<Element<'a, Message>>,
+    more: impl Into<Element<'a, Message>>,
+    style: fn(&Theme) -> iced::widget::container::Style,
+) -> Unfold<'a, Message> {
+    Unfold {
+        head: head.into(),
+        more: more.into(),
+        padding: iced::Padding::ZERO,
+        spacing: 0.0,
+        style,
+    }
+}
+
+impl<Message> Unfold<'_, Message> {
+    pub fn padding(mut self, padding: impl Into<iced::Padding>) -> Self {
+        self.padding = padding.into();
+        self
+    }
+
+    /// The gap between `head` and `more` once unfolded.
+    pub fn spacing(mut self, spacing: f32) -> Self {
+        self.spacing = spacing;
+        self
+    }
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for Unfold<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Opening>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Opening::new(false, anim::PANEL))
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.head), Tree::new(&self.more)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&[&self.head, &self.more]);
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Shrink, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let shown = tree.state.downcast_ref::<Opening>().shown();
+        let pad = self.padding;
+        let inner = limits.shrink(pad).loose();
+        let head = self
+            .head
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, &inner);
+        let more = self
+            .more
+            .as_widget_mut()
+            .layout(&mut tree.children[1], renderer, &inner);
+        let (h, m) = (head.size(), more.size());
+        let width = h.width + (m.width - h.width).max(0.0) * shown;
+        let height = h.height + (self.spacing + m.height) * shown;
+        let head = head.move_to((pad.left, pad.top));
+        let more = more.move_to((pad.left, pad.top + h.height + self.spacing));
+        let size = limits.resolve(
+            Length::Shrink,
+            Length::Shrink,
+            Size::new(width + pad.x(), height + pad.y()),
+        );
+        layout::Node::with_children(size, vec![head, more])
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<Opening>();
+        state.step(cursor.is_over(layout.bounds()), event, shell);
+        let open = state.open.value();
+        let mut parts = layout.children();
+        let (Some(head), Some(more)) = (parts.next(), parts.next()) else {
+            return;
+        };
+        self.head.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            head,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        if open || matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
+            self.more.as_widget_mut().update(
+                &mut tree.children[1],
+                event,
+                more,
+                if open {
+                    cursor
+                } else {
+                    mouse::Cursor::Unavailable
+                },
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+    }
+
+    /// Over the card, the layers under it (the Floor) get neither the hover nor the click.
+    fn mouse_interaction(
+        &self,
+        _: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &Rectangle,
+        _: &Renderer,
+    ) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Idle
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+        let card = (self.style)(theme);
+        let bounds = layout.bounds();
+        iced::widget::container::draw_background(renderer, &card, bounds);
+        let style = renderer::Style {
+            text_color: card.text_color.unwrap_or(style.text_color),
+        };
+        let mut parts = layout.children();
+        let (Some(head), Some(more)) = (parts.next(), parts.next()) else {
+            return;
+        };
+        self.head.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            &style,
+            head,
+            cursor,
+            viewport,
+        );
+        let shown = tree.state.downcast_ref::<Opening>().shown();
+        if shown <= 0.0 {
+            return;
+        }
+        if shown >= 1.0 {
+            self.more.as_widget().draw(
+                &tree.children[1],
+                renderer,
+                theme,
+                &style,
+                more,
+                cursor,
+                viewport,
+            );
+            return;
+        }
+        let clip = Rectangle {
+            x: bounds.x + self.padding.left,
+            y: bounds.y + self.padding.top,
+            width: (bounds.width - self.padding.x()).max(0.0),
+            height: (bounds.height - self.padding.y()).max(0.0),
+        };
+        let style = renderer::Style {
+            text_color: theme::alpha(style.text_color, shown),
+        };
+        renderer.with_layer(clip, |renderer| {
+            theme::with_fade(shown, || {
+                self.more.as_widget().draw(
+                    &tree.children[1],
+                    renderer,
+                    theme,
+                    &style,
+                    more,
+                    cursor,
+                    viewport,
+                );
+            });
+        });
+    }
+}
+
+impl<'a, Message: 'a> From<Unfold<'a, Message>> for Element<'a, Message> {
+    fn from(u: Unfold<'a, Message>) -> Self {
+        Element::new(u)
     }
 }
