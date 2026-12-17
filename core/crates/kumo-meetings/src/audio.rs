@@ -91,6 +91,42 @@ pub fn speech_regions(samples: &[f32]) -> Vec<Region> {
         })
 }
 
+/// Pausing loses at most one piece.
+pub const MAX_PIECE_MS: i64 = 30_000;
+const MIN_PIECE_MS: i64 = 20_000;
+/// Whisper tends to make up words for a very short piece.
+const MIN_TAIL_MS: i64 = 5_000;
+
+/// The same audio gives the same pieces, so done pieces can be skipped. Each is cut at its
+/// quietest moment between [`MIN_PIECE_MS`] and [`MAX_PIECE_MS`], leaving at least
+/// [`MIN_TAIL_MS`] after it.
+pub fn speech_pieces(samples: &[f32]) -> Vec<Region> {
+    let max = ms_to_samples(MAX_PIECE_MS);
+    let min = ms_to_samples(MIN_PIECE_MS);
+    let tail = ms_to_samples(MIN_TAIL_MS);
+    let mut pieces = Vec::new();
+    for region in speech_regions(samples) {
+        let mut start = region.start;
+        while region.end - start > max {
+            let from = (start + min) / FRAME;
+            let to = (start + max).min(region.end - tail) / FRAME;
+            let cut = (from..to)
+                .min_by(|a, b| {
+                    let level = |f: &usize| rms(&samples[f * FRAME..(f + 1) * FRAME]);
+                    level(a).total_cmp(&level(b))
+                })
+                .map_or(start + max, |f| f * FRAME);
+            pieces.push(Region { start, end: cut });
+            start = cut;
+        }
+        pieces.push(Region {
+            start,
+            end: region.end,
+        });
+    }
+    pieces
+}
+
 fn rms(frame: &[f32]) -> f32 {
     if frame.is_empty() {
         return 0.0;
@@ -159,6 +195,43 @@ pub(crate) mod tests {
             tone(1_000, 0.3),
         ]);
         assert_eq!(speech_regions(&audio).len(), 2);
+    }
+
+    #[test]
+    fn long_speech_is_cut_into_pieces_at_its_quietest_moment() {
+        let audio = concat(&[
+            tone(25_000, 0.3),
+            tone(300, 0.05),
+            tone(20_000, 0.3),
+            tone(1_000, 0.0),
+        ]);
+        let pieces = speech_pieces(&audio);
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        let cut = samples_to_ms(pieces[0].end);
+        assert!(
+            (25_000..25_300).contains(&cut),
+            "cut at the quiet bit: {cut}"
+        );
+        assert_eq!(pieces[0].end, pieces[1].start);
+        assert_eq!(
+            pieces,
+            speech_pieces(&audio),
+            "the same audio, the same pieces"
+        );
+        let short = concat(&[tone(1_000, 0.0), tone(5_000, 0.3), tone(1_000, 0.0)]);
+        assert_eq!(speech_pieces(&short), speech_regions(&short));
+        for piece in speech_pieces(&tone(95_000, 0.3)) {
+            assert!(samples_to_ms(piece.end - piece.start) <= MAX_PIECE_MS);
+        }
+        // Just over the limit, with its quietest moment at the very end: no tiny last piece.
+        let over = concat(&[tone(29_900, 0.3), tone(200, 0.05), tone(1_000, 0.0)]);
+        let pieces = speech_pieces(&over);
+        assert!(
+            pieces
+                .iter()
+                .all(|p| samples_to_ms(p.end - p.start) >= MIN_TAIL_MS),
+            "{pieces:?}"
+        );
     }
 
     #[test]

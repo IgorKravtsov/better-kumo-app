@@ -112,6 +112,8 @@ impl App {
                     },
                     auto_start: true,
                     transcribing: 1,
+                    transcription: Some("Transcribing 40% · about 6 min left".into()),
+                    transcription_paused: false,
                     model_download: None,
                     problem: None,
                 });

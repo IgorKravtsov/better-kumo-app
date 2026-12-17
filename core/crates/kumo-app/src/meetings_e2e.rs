@@ -282,13 +282,13 @@ struct Rig {
 }
 
 /// A transcriber program as the meetings module's: `--version`, then `--model M --language L
-/// <meeting>`. It notes what it was given and writes a transcript.
+/// --threads N <meeting>`. It notes what it was given and writes a transcript.
 fn fake_transcriber(dir: &Path, runs: &Path) -> PathBuf {
     let path = dir.join("better-kumo-transcriber");
     let script = format!(
         r#"#!/bin/sh
-if [ "$1" = "--version" ]; then echo "0.0.0-test 1"; exit 0; fi
-meeting="$5"
+if [ "$1" = "--version" ]; then echo "0.0.0-test 2"; exit 0; fi
+for arg; do meeting="$arg"; done
 run="{runs}/$(basename "$meeting")"
 mkdir -p "$run"
 printf '%s\n' "$@" > "$run/args"
@@ -592,6 +592,8 @@ async fn a_conversation_in_earshot_records_itself_and_stops_when_they_leave() {
             &model.display().to_string(),
             "--language",
             "en",
+            "--threads",
+            &kumo_meetings::module::threads(false).to_string(),
             &meeting.display().to_string()
         ]
     );

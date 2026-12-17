@@ -12,15 +12,39 @@ const ALIGN_SAMPLES: u64 = SAMPLE_RATE as u64 / 100;
 pub const MEETING_FILE: &str = "meeting.json";
 pub const AUDIO_DIR: &str = "audio";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TrackFile {
     pub id: String,
     pub name: String,
     pub me: bool,
     pub file: String,
+    /// Where the track starts, from the meeting's start: a meeting continued after a pause gets
+    /// new tracks for each part, so no silence is stored for the pause.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset_ms: i64,
 }
 
+fn is_zero(ms: &i64) -> bool {
+    *ms == 0
+}
+
+/// A time the recording was paused (or stopped and continued later), in Unix milliseconds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub from_ms: i64,
+    pub to_ms: i64,
+}
+
+/// A note written during the recording, at a Unix time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    pub at_ms: i64,
+    pub text: String,
+}
+
+pub const MAX_NOTE_CHARS: usize = 1_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct MeetingFile {
     pub started_ms: i64,
     pub ended_ms: i64,
@@ -28,6 +52,34 @@ pub struct MeetingFile {
     pub tracks: Vec<TrackFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pauses: Vec<Span>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+    /// Set while the recording is paused: the meeting waits to be continued or stopped, and is
+    /// not transcribed meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_ms: Option<i64>,
+}
+
+impl MeetingFile {
+    /// Paused time up to `now_ms`, the current pause included.
+    pub fn paused_for_ms(&self, now_ms: i64) -> i64 {
+        let done: i64 = self
+            .pauses
+            .iter()
+            .map(|p| (p.to_ms - p.from_ms).max(0))
+            .sum();
+        done + self.paused_ms.map_or(0, |from| (now_ms - from).max(0))
+    }
+}
+
+pub fn note_text(text: &str) -> anyhow::Result<String> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        anyhow::bail!("the note is empty");
+    }
+    Ok(text.chars().take(MAX_NOTE_CHARS).collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +101,18 @@ impl RecordedMeeting {
     pub fn track_path(&self, track: &TrackFile) -> PathBuf {
         self.dir.join(AUDIO_DIR).join(&track.file)
     }
+
+    /// Writes meeting.json through a `.part` file, so a crash leaves the old one or the new.
+    pub fn save(&self) -> anyhow::Result<()> {
+        write_meeting(&self.dir, &self.meeting)
+    }
+}
+
+fn write_meeting(dir: &Path, meeting: &MeetingFile) -> anyhow::Result<()> {
+    let partial = dir.join(format!("{MEETING_FILE}.part"));
+    std::fs::write(&partial, serde_json::to_string_pretty(meeting)?)?;
+    std::fs::rename(&partial, dir.join(MEETING_FILE))?;
+    Ok(())
 }
 
 struct Track {
@@ -61,9 +125,17 @@ struct Track {
 pub struct Recording {
     dir: PathBuf,
     started_ms: i64,
+    /// Where this part of the meeting started: after a pause, the new tracks start here.
+    part_ms: i64,
     last_ms: i64,
     zones: Vec<String>,
+    /// Tracks of the parts before this one.
+    earlier: Vec<TrackFile>,
     tracks: BTreeMap<String, Track>,
+    pauses: Vec<Span>,
+    notes: Vec<Note>,
+    /// A continued meeting keeps its title until it is named again.
+    title: Option<String>,
 }
 
 impl Recording {
@@ -73,9 +145,43 @@ impl Recording {
         let recording = Self {
             dir,
             started_ms,
+            part_ms: started_ms,
             last_ms: started_ms,
             zones: Vec::new(),
+            earlier: Vec::new(),
             tracks: BTreeMap::new(),
+            pauses: Vec::new(),
+            notes: Vec::new(),
+            title: None,
+        };
+        recording.save()?;
+        Ok(recording)
+    }
+
+    /// The gap since the last sound becomes a pause, so no silence is written.
+    pub fn resume(dir: &Path, now_ms: i64) -> anyhow::Result<Self> {
+        let recorded = RecordedMeeting::load(dir)?;
+        let meeting = recorded.meeting;
+        std::fs::create_dir_all(dir.join(AUDIO_DIR))
+            .with_context(|| format!("cannot create {}", dir.display()))?;
+        let mut pauses = meeting.pauses;
+        let from_ms = meeting.paused_ms.unwrap_or(meeting.ended_ms);
+        let part_ms = now_ms.max(from_ms);
+        pauses.push(Span {
+            from_ms,
+            to_ms: part_ms,
+        });
+        let recording = Self {
+            dir: dir.to_path_buf(),
+            started_ms: meeting.started_ms,
+            part_ms,
+            last_ms: part_ms,
+            zones: meeting.zones,
+            earlier: meeting.tracks,
+            tracks: BTreeMap::new(),
+            pauses,
+            notes: meeting.notes,
+            title: meeting.title,
         };
         recording.save()?;
         Ok(recording)
@@ -89,29 +195,52 @@ impl Recording {
     }
 
     fn meeting(&self) -> MeetingFile {
+        let offset_ms = self.part_ms - self.started_ms;
+        let mut tracks = self.earlier.clone();
+        tracks.extend(self.tracks.values().map(|t| TrackFile {
+            id: t.speaker.id.clone(),
+            name: t.speaker.name.clone(),
+            me: t.speaker.me,
+            file: t.file.clone(),
+            offset_ms,
+        }));
         MeetingFile {
             started_ms: self.started_ms,
             ended_ms: self.last_ms,
             zones: self.zones.clone(),
-            tracks: self
-                .tracks
-                .values()
-                .map(|t| TrackFile {
-                    id: t.speaker.id.clone(),
-                    name: t.speaker.name.clone(),
-                    me: t.speaker.me,
-                    file: t.file.clone(),
-                })
-                .collect(),
-            title: None,
+            tracks,
+            pauses: self.pauses.clone(),
+            notes: self.notes.clone(),
+            paused_ms: None,
+            title: self.title.clone(),
         }
     }
 
     fn save(&self) -> anyhow::Result<()> {
-        let partial = self.dir.join(format!("{MEETING_FILE}.part"));
-        std::fs::write(&partial, serde_json::to_string_pretty(&self.meeting())?)?;
-        std::fs::rename(&partial, self.dir.join(MEETING_FILE))?;
-        Ok(())
+        write_meeting(&self.dir, &self.meeting())
+    }
+
+    /// The recorded time so far leaves the pauses out: the meeting's start moved later by them.
+    pub fn since_ms(&self) -> i64 {
+        self.started_ms
+            + self
+                .pauses
+                .iter()
+                .map(|p| (p.to_ms - p.from_ms).max(0))
+                .sum::<i64>()
+    }
+
+    /// A continued meeting is kept even if this part is empty.
+    pub fn continued(&self) -> bool {
+        !self.earlier.is_empty() || !self.pauses.is_empty() || !self.notes.is_empty()
+    }
+
+    pub fn add_note(&mut self, at_ms: i64, text: &str) -> anyhow::Result<()> {
+        self.notes.push(Note {
+            at_ms: at_ms.max(self.started_ms),
+            text: note_text(text)?,
+        });
+        self.save()
     }
 
     pub fn dir(&self) -> &Path {
@@ -129,12 +258,12 @@ impl Recording {
     }
 
     pub fn push(&mut self, chunk: &Chunk) -> anyhow::Result<()> {
-        if chunk.end_ms() <= self.started_ms {
+        if chunk.end_ms() <= self.part_ms {
             return Ok(());
         }
-        let skip = ms_to_samples(self.started_ms - chunk.at_ms).min(chunk.samples.len());
+        let skip = ms_to_samples(self.part_ms - chunk.at_ms).min(chunk.samples.len());
         let mut samples = &chunk.samples[skip..];
-        let offset = ms_to_samples(chunk.at_ms - self.started_ms) as u64;
+        let offset = ms_to_samples(chunk.at_ms - self.part_ms) as u64;
         let track = self.track(&chunk.speaker)?;
         if offset > track.written + ALIGN_SAMPLES {
             for _ in track.written..offset {
@@ -153,23 +282,37 @@ impl Recording {
         Ok(())
     }
 
-    pub fn finish(mut self) -> anyhow::Result<RecordedMeeting> {
-        self.checkpoint()?;
-        let meeting = self.meeting();
+    pub fn finish(self) -> anyhow::Result<RecordedMeeting> {
+        self.close(None)
+    }
+
+    pub fn pause(self, now_ms: i64) -> anyhow::Result<RecordedMeeting> {
+        let at = now_ms.max(self.last_ms);
+        self.close(Some(at))
+    }
+
+    fn close(mut self, paused_ms: Option<i64>) -> anyhow::Result<RecordedMeeting> {
+        for track in self.tracks.values_mut() {
+            track.writer.flush()?;
+        }
+        let mut meeting = self.meeting();
+        meeting.paused_ms = paused_ms;
         for (_, track) in std::mem::take(&mut self.tracks) {
             track.writer.finalize()?;
         }
-        Ok(RecordedMeeting {
+        let recorded = RecordedMeeting {
             dir: self.dir,
             meeting,
-        })
+        };
+        recorded.save()?;
+        Ok(recorded)
     }
 
     fn track(&mut self, speaker: &Speaker) -> anyhow::Result<&mut Track> {
         if !self.tracks.contains_key(&speaker.id) {
             let file = format!(
                 "{:02}-{}.wav",
-                self.tracks.len() + 1,
+                self.earlier.len() + self.tracks.len() + 1,
                 file_stem(&speaker.id)
             );
             let spec = hound::WavSpec {

@@ -16,7 +16,7 @@ pub struct Whisper {
 }
 
 impl Whisper {
-    pub fn load(model: &Path, language: &str) -> anyhow::Result<Self> {
+    pub fn load(model: &Path, language: &str, threads: Option<usize>) -> anyhow::Result<Self> {
         whisper_rs::install_logging_hooks();
         let path = model.to_str().context("the model path is not UTF-8")?;
         let context = WhisperContext::new_with_params(path, WhisperContextParameters::default())
@@ -24,9 +24,11 @@ impl Whisper {
         let state = context
             .create_state()
             .context("cannot start the speech model")?;
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get().min(8))
-            .unwrap_or(4) as i32;
+        let threads = threads.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get().min(8))
+                .unwrap_or(4)
+        }) as i32;
         Ok(Self {
             state,
             language: language.trim().to_lowercase(),

@@ -38,6 +38,10 @@ impl Bundled {
         Err("Local recording runs in the desktop app".into())
     }
 
+    pub fn local_action(&self, _action: crate::present::LocalAction) -> Result<(), String> {
+        Err("Local recording runs in the desktop app".into())
+    }
+
     #[allow(dead_code)]
     pub fn running(&self) -> bool {
         false

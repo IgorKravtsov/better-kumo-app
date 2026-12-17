@@ -14,5 +14,8 @@ jiff = "0.2.16"
 kumo-meetings = { path = "../kumo-meetings" }
 whisper-rs = "0.16.0"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16.0", features = ["metal"] }

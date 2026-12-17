@@ -6,7 +6,8 @@ use serde::Serialize;
 
 use crate::model::fetch;
 
-pub const PROTOCOL: u32 = 1;
+/// 2: progress lines on stdout, a journal to carry on from, `--threads`.
+pub const PROTOCOL: u32 = 2;
 /// Service files live in one prerelease, so the release pages list only what people install.
 pub const RELEASES: &str =
     "https://github.com/IgorKravtsov/better-kumo-app/releases/download/release-files";
@@ -185,6 +186,41 @@ pub struct Job<'a> {
     pub model: &'a Path,
     pub language: &'a str,
     pub meeting: &'a Path,
+    pub gentle: bool,
+    pub progress: &'a (dyn Fn(crate::transcript::Progress) + Send + Sync),
+}
+
+pub fn threads(gentle: bool) -> usize {
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    if gentle {
+        (cores / 2).clamp(1, 4)
+    } else {
+        cores.min(8)
+    }
+}
+
+/// Background priority, so a transcription does not slow the computer down.
+fn gentle(command: &mut tokio::process::Command) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        command.pre_exec(|| {
+            libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG);
+            Ok(())
+        });
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    unsafe {
+        command.pre_exec(|| {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            Ok(())
+        });
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+        command.creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS);
+    }
 }
 
 pub trait Transcribe: Send + Sync {
@@ -196,17 +232,48 @@ pub struct ProcessTranscriber;
 impl Transcribe for ProcessTranscriber {
     fn transcribe<'a>(&'a self, job: Job<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
-            let output = command(job.binary)
+            use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+            let mut command = command(job.binary);
+            command
                 .arg("--model")
                 .arg(job.model)
                 .arg("--language")
                 .arg(job.language)
+                .arg("--threads")
+                .arg(threads(job.gentle).to_string())
                 .arg(job.meeting)
-                .output()
-                .await
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            if job.gentle {
+                gentle(&mut command);
+            }
+            let mut child = command
+                .spawn()
                 .with_context(|| format!("cannot start {}", job.binary.display()))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = child.stdout.take().context("no transcriber output")?;
+            let mut stderr = child.stderr.take().context("no transcriber output")?;
+            // Read as bytes: text that is not UTF-8 must not stop the pipes being drained.
+            let errors = async {
+                let mut bytes = Vec::new();
+                let _ = stderr.read_to_end(&mut bytes).await;
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
+            let progress = async {
+                let mut out = BufReader::new(stdout);
+                let mut line = Vec::new();
+                while out.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
+                    if let Some(at) =
+                        crate::transcript::Progress::parse(&String::from_utf8_lossy(&line))
+                    {
+                        (job.progress)(at);
+                    }
+                    line.clear();
+                }
+            };
+            let (stderr, (), status) = tokio::join!(errors, progress, child.wait());
+            let status = status.context("the transcriber did not finish")?;
+            if !status.success() {
                 let last = stderr
                     .lines()
                     .rev()

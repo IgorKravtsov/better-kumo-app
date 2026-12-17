@@ -193,6 +193,19 @@ impl Bundled {
         relay.stop_meeting_now();
         Ok(())
     }
+
+    pub fn local_action(&self, action: crate::present::LocalAction) -> Result<(), String> {
+        use crate::present::LocalAction;
+        let relay = self.relay().ok_or(NOT_RUNNING)?;
+        match action {
+            LocalAction::Pause => relay.pause_meeting_recording(),
+            LocalAction::Continue => relay.resume_meeting_recording(),
+            LocalAction::Note(text) => relay.add_meeting_note(&text),
+            LocalAction::PauseTranscription => relay.pause_transcription(),
+            LocalAction::ResumeTranscription => relay.resume_transcription(),
+        }
+        .map_err(|e| format!("{e:#}"))
+    }
 }
 
 pub const NOT_RUNNING: &str = "Phones and agents (the bundled Relay) are not running";
@@ -221,11 +234,26 @@ fn local_recording(
         Activity::Recording { since_ms, .. } => LocalPhase::Recording {
             since_ms: *since_ms,
         },
+        Activity::Paused {
+            since_ms,
+            paused_ms,
+        } => LocalPhase::Paused {
+            since_ms: *since_ms,
+            paused_ms: *paused_ms,
+        },
     };
     crate::present::LocalRecording {
         phase,
         auto_start,
         transcribing: status.transcribing,
+        transcription: status
+            .transcription
+            .busy()
+            .then(|| status.transcription.line()),
+        transcription_paused: matches!(
+            status.transcription,
+            kumo_meetings::Transcription::Paused { .. }
+        ),
         model_download: status.model_download,
         problem: status.problem.clone(),
     }

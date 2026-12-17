@@ -338,6 +338,7 @@ pub fn compress(recorded: &RecordedMeeting) -> anyhow::Result<()> {
 
 /// Back to WAV before a transcription: the transcriber reads WAV only, and a module installed
 /// before compression existed must still be able to retranscribe. A failure leaves the FLACs.
+/// A track whose audio is gone keeps its name.
 pub fn decompress(recorded: &RecordedMeeting) -> anyhow::Result<RecordedMeeting> {
     let mut meeting = recorded.meeting.clone();
     let mut changed = false;
@@ -350,6 +351,10 @@ pub fn decompress(recorded: &RecordedMeeting) -> anyhow::Result<RecordedMeeting>
         }
         let wav_name = format!("{}.wav", track.file.trim_end_matches(".flac"));
         let wav = recorded.dir.join(AUDIO_DIR).join(&wav_name);
+        // Audio removed after its track was transcribed: the journal has its words.
+        if !wav.is_file() && !recorded.track_path(track).is_file() {
+            continue;
+        }
         // A WAV left beside its FLAC (by a compression that stopped early) is the same audio.
         if !wav.is_file() {
             let partial = wav.with_extension("wav.part");
@@ -515,8 +520,9 @@ mod tests {
                 name: "Amy".into(),
                 me: false,
                 file: "01-a.wav".into(),
+                ..TrackFile::default()
             }],
-            title: None,
+            ..MeetingFile::default()
         };
         std::fs::write(
             dir.join(MEETING_FILE),

@@ -18,14 +18,19 @@ use crate::list::{Jobs, MeetingEntry, STOPPED_FILE, list};
 use crate::model::{Model, download};
 use crate::module::{Job, Module, ModuleState, Transcribe, asset_name};
 use crate::page::{self, MeetingPage, PageTick};
-use crate::recording::{MEETING_FILE, RecordedMeeting, Recording};
-use crate::transcript::TRANSCRIPT_FILE;
+use crate::recording::{MEETING_FILE, MeetingFile, Note, RecordedMeeting, Recording, note_text};
+use crate::transcript::{Journal, OLD_TRANSCRIPT_FILE, Progress, TRANSCRIPT_FILE};
 
 pub const ANNOUNCEMENT: &str =
     "🔴 Better Kumo is recording this conversation to transcribe it for my notes.";
 const PREROLL_SLACK_MS: i64 = 5_000;
 const TIDY_EVERY: Duration = Duration::from_secs(60 * 60);
 const TITLE_PROBLEM: &str = "meeting title: ";
+/// In the meetings folder while transcription is paused by hand, so it stays paused after a
+/// restart.
+pub const PAUSE_FILE: &str = ".transcription-paused";
+/// How long a transcription runs before its time left is guessed from its speed.
+const ETA_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -40,10 +45,36 @@ pub enum Activity {
         people: Vec<String>,
         seconds_left: u64,
     },
+    /// `since_ms` is the meeting's start moved later by its pauses: `now - since_ms` is the time
+    /// recorded.
     Recording {
         since_ms: i64,
         people: Vec<String>,
     },
+    /// The recording is paused at `paused_ms`; `paused_ms - since_ms` was recorded.
+    Paused {
+        since_ms: i64,
+        paused_ms: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Transcription {
+    #[default]
+    Idle,
+    Running {
+        meeting: String,
+        percent: Option<u8>,
+        eta_seconds: Option<u64>,
+    },
+    /// `meeting` and `percent`: where the paused transcription got to.
+    Paused {
+        meeting: Option<String>,
+        percent: Option<u8>,
+    },
+    /// Waits for the recording to end, then carries on by itself.
+    WaitingForRecording,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -54,6 +85,7 @@ pub struct MeetingsStatus {
     pub model_download: Option<u8>,
     pub last_transcript: Option<PathBuf>,
     pub problem: Option<String>,
+    pub transcription: Transcription,
 }
 
 impl MeetingsStatus {
@@ -62,6 +94,16 @@ impl MeetingsStatus {
             (Activity::Recording { since_ms, people }, _) => {
                 let secs = ((now_ms - since_ms).max(0) / 1_000) as u64;
                 format!("recording {}:{:02}{}", secs / 60, secs % 60, with(people))
+            }
+            (
+                Activity::Paused {
+                    since_ms,
+                    paused_ms,
+                },
+                _,
+            ) => {
+                let secs = ((paused_ms - since_ms).max(0) / 1_000) as u64;
+                format!("paused at {}:{:02}", secs / 60, secs % 60)
             }
             (Activity::Off, _) => "start a recording by hand".into(),
             (Activity::NeedsModule, _) => match &self.module {
@@ -87,10 +129,71 @@ impl MeetingsStatus {
         if let Some(percent) = self.model_download {
             line.push_str(&format!(" · speech model {percent}%"));
         }
-        if self.transcribing > 0 {
-            line.push_str(&format!(" · transcribing {}", self.transcribing));
+        match &self.transcription {
+            Transcription::Paused { percent, .. } => {
+                line.push_str(" · transcription paused");
+                if let Some(p) = percent {
+                    line.push_str(&format!(" at {p}%"));
+                }
+            }
+            Transcription::WaitingForRecording => {
+                line.push_str(" · transcription waits for the recording")
+            }
+            Transcription::Running {
+                percent: Some(p),
+                eta_seconds,
+                ..
+            } => {
+                line.push_str(&format!(" · transcribing {p}%"));
+                if let Some(eta) = eta_seconds {
+                    line.push_str(&format!(" ~{}", eta_text(*eta)));
+                }
+            }
+            _ if self.transcribing > 0 => {
+                line.push_str(&format!(" · transcribing {}", self.transcribing))
+            }
+            _ => {}
         }
         line
+    }
+}
+
+impl Transcription {
+    /// One line for people: "Transcribing 43% · about 6 min left", "Paused at 43%", ….
+    pub fn line(&self) -> String {
+        match self {
+            Self::Idle => "Nothing to transcribe".into(),
+            Self::Running { percent: None, .. } => "Transcribing…".into(),
+            Self::Running {
+                percent: Some(p),
+                eta_seconds,
+                ..
+            } => match eta_seconds {
+                Some(eta) => format!("Transcribing {p}% · about {} left", eta_text(*eta)),
+                None => format!("Transcribing {p}%"),
+            },
+            Self::Paused { percent: None, .. } => "Transcription paused".into(),
+            Self::Paused {
+                percent: Some(p), ..
+            } => format!("Transcription paused at {p}%"),
+            Self::WaitingForRecording => "Transcription waits for the recording to end".into(),
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
+/// A time left, roughly: "40 s", "6 min", "1 h 20 min".
+pub fn eta_text(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{} s", seconds.div_ceil(10).max(1) * 10),
+        60..3_600 => format!("{} min", seconds.div_ceil(60)),
+        _ => {
+            let minutes = seconds.div_ceil(60);
+            format!("{} h {} min", minutes / 60, minutes % 60)
+        }
     }
 }
 
@@ -132,12 +235,54 @@ pub struct Meetings {
     stopped: std::sync::atomic::AtomicBool,
     model_lock: tokio::sync::Mutex<()>,
     task: Mutex<Option<JoinHandle<()>>>,
+    gate: watch::Sender<Gate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Gate {
+    paused: bool,
+    recording: bool,
+}
+
+impl Gate {
+    fn open(self) -> bool {
+        !self.paused && !self.recording
+    }
+}
+
+/// The recording that is paused, waiting to be continued or stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Paused {
+    dir: PathBuf,
+    since_ms: i64,
+    paused_ms: i64,
+}
+
+impl Paused {
+    fn of(recorded: &RecordedMeeting) -> Option<Self> {
+        let paused_ms = recorded.meeting.paused_ms?;
+        Some(Self {
+            dir: recorded.dir.clone(),
+            since_ms: recorded.meeting.started_ms + recorded.meeting.paused_for_ms(paused_ms),
+            paused_ms,
+        })
+    }
+}
+
+/// The transcription under way, for its percentage and time left.
+#[derive(Debug, Clone)]
+struct Running {
+    dir: PathBuf,
+    at: Progress,
+    /// When it (re)started and how far it was then: the speed counts this run only.
+    since: Option<(tokio::time::Instant, i64)>,
 }
 
 struct Inner {
     config: MeetingsConfig,
     detector: Detector,
     recording: Option<Recording>,
+    paused: Option<Paused>,
     preroll: VecDeque<Chunk>,
     capturing: bool,
     model_requested: bool,
@@ -146,12 +291,33 @@ struct Inner {
     /// A cancelled reservation must release before a replacement can claim its directory.
     resume: HashSet<PathBuf>,
     transcribing: Option<PathBuf>,
+    progress: HashMap<PathBuf, Progress>,
+    running: Option<Running>,
+    /// The transcription a closed gate stopped mid-way: it goes first when the gate opens.
+    held: Option<PathBuf>,
+    /// Audio storage upkeep at work: no meeting it covers may be continued meanwhile.
+    upkeep: Option<Upkeep>,
     failed: HashMap<PathBuf, String>,
     naming: HashSet<PathBuf>,
     earshot: Group,
     people: Vec<String>,
     zone: String,
     status: MeetingsStatus,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Upkeep {
+    Every,
+    One(PathBuf),
+}
+
+/// Ends the upkeep it was made for when dropped, also when its request is.
+struct UpkeepGuard(Arc<Meetings>);
+
+impl Drop for UpkeepGuard {
+    fn drop(&mut self) {
+        self.0.inner().upkeep = None;
+    }
 }
 
 enum Event {
@@ -162,6 +328,7 @@ enum Event {
 
 impl Meetings {
     pub fn new(deps: MeetingsDeps) -> Arc<Self> {
+        let paused = deps.config.folder().join(PAUSE_FILE).exists();
         Arc::new(Self {
             page: deps.page,
             models_dir: deps.models_dir,
@@ -171,6 +338,7 @@ impl Meetings {
                 detector: Detector::new(deps.config.rules()),
                 config: deps.config,
                 recording: None,
+                paused: None,
                 preroll: VecDeque::new(),
                 capturing: false,
                 model_requested: false,
@@ -178,6 +346,10 @@ impl Meetings {
                 cancels: HashMap::new(),
                 resume: HashSet::new(),
                 transcribing: None,
+                progress: HashMap::new(),
+                running: None,
+                held: None,
+                upkeep: None,
                 failed: HashMap::new(),
                 naming: HashSet::new(),
                 earshot: Group::new(),
@@ -197,11 +369,71 @@ impl Meetings {
             stopped: Default::default(),
             model_lock: tokio::sync::Mutex::new(()),
             task: Mutex::new(None),
+            gate: watch::channel(Gate {
+                paused,
+                recording: false,
+            })
+            .0,
         })
     }
 
     pub fn status(&self) -> MeetingsStatus {
-        self.inner().status.clone()
+        let gate = *self.gate.borrow();
+        let inner = self.inner();
+        let mut status = inner.status.clone();
+        status.transcription = inner.transcription(gate);
+        status
+    }
+
+    pub fn transcription_paused(&self) -> bool {
+        self.gate.borrow().paused
+    }
+
+    /// Also across restarts; the transcription under way is killed and carries on from its journal.
+    pub fn pause_transcription(&self) -> anyhow::Result<()> {
+        let folder = self.folder();
+        std::fs::create_dir_all(&folder)
+            .and_then(|()| std::fs::write(folder.join(PAUSE_FILE), b""))
+            .with_context(|| format!("cannot change {}", folder.display()))?;
+        self.gate
+            .send_if_modified(|g| !std::mem::replace(&mut g.paused, true));
+        Ok(())
+    }
+
+    pub fn resume_transcription(&self) -> anyhow::Result<()> {
+        let folder = self.folder();
+        match std::fs::remove_file(folder.join(PAUSE_FILE)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("cannot change {}", folder.display()));
+            }
+            _ => {}
+        }
+        self.gate
+            .send_if_modified(|g| std::mem::replace(&mut g.paused, false));
+        Ok(())
+    }
+
+    fn sync_gate(&self) {
+        let recording = self.inner().recording.is_some();
+        self.gate
+            .send_if_modified(|g| std::mem::replace(&mut g.recording, recording) != recording);
+    }
+
+    async fn gate_open(&self) -> anyhow::Result<()> {
+        let mut gate = self.gate.subscribe();
+        gate.wait_for(|g| g.open()).await?;
+        Ok(())
+    }
+
+    fn note_progress(&self, dir: &Path, at: Progress) {
+        let mut inner = self.inner();
+        inner.progress.insert(dir.to_path_buf(), at);
+        if let Some(running) = inner.running.as_mut().filter(|r| r.dir == dir) {
+            running.at = at;
+            running
+                .since
+                .get_or_insert((tokio::time::Instant::now(), at.done_ms));
+        }
     }
 
     pub fn meetings(&self) -> anyhow::Result<Vec<MeetingEntry>> {
@@ -215,6 +447,11 @@ impl Meetings {
                     queued: inner.queued.clone(),
                     failed: inner.failed.clone(),
                     naming: inner.naming.clone(),
+                    progress: inner
+                        .progress
+                        .iter()
+                        .map(|(dir, p)| (dir.clone(), p.percent()))
+                        .collect(),
                 },
             )
         };
@@ -332,9 +569,13 @@ impl Meetings {
         let scratch = self.models_dir.with_file_name("title-scratch");
         let title = crate::title::generate(&config, &transcript, &scratch).await?;
         let job = self.jobs.clone().lock_owned().await;
+        // Continued meanwhile: its folder is being recorded into and must not move.
+        let upkeep = self
+            .upkeep(Upkeep::One(dir.to_path_buf()))
+            .context("it is being recorded again")?;
         let (folder, dir, named) = (self.folder(), dir.to_path_buf(), title.clone());
         let renamed = tokio::task::spawn_blocking(move || {
-            let _job = job;
+            let _job = (job, upkeep);
             apply_title(&folder, &dir, &named)
         })
         .await??;
@@ -363,17 +604,21 @@ impl Meetings {
         Ok(())
     }
 
-    /// Only an untranscribed meeting: storage upkeep works on transcribed ones without this lock.
+    /// Only an untranscribed meeting: storage upkeep works on transcribed ones outside `inner`.
     pub fn delete_meeting(&self, name: &str) -> anyhow::Result<()> {
         let dir = self.meeting_dir(name)?;
         {
             let mut inner = self.inner();
+            if inner.paused.as_ref().is_some_and(|p| p.dir == dir) {
+                anyhow::bail!("stop its recording first");
+            }
             if inner.recording.as_ref().is_some_and(|r| r.dir() == dir)
                 || inner.queued.contains(&dir)
             {
                 anyhow::bail!("stop its transcription first");
             }
-            if dir.join(TRANSCRIPT_FILE).exists() {
+            // A continued meeting's earlier transcript waits beside it as `.old`.
+            if dir.join(TRANSCRIPT_FILE).exists() || dir.join(OLD_TRANSCRIPT_FILE).exists() {
                 anyhow::bail!("a transcribed meeting can only be deleted from its folder");
             }
             // Without its meeting.json no claim or list sees the folder while it is deleted.
@@ -406,13 +651,14 @@ impl Meetings {
     /// `folder` is the one shown when the person confirmed; if the setting has moved on since,
     /// nothing is deleted. The guard moves into the blocking work, so a dropped request cannot
     /// let a tidy pass start while files are still being deleted.
-    pub async fn delete_audio(&self, folder: PathBuf) -> anyhow::Result<usize> {
+    pub async fn delete_audio(self: &Arc<Self>, folder: PathBuf) -> anyhow::Result<usize> {
         let job = self.jobs.clone().lock_owned().await;
         if folder != self.folder() {
             anyhow::bail!("the meetings folder has changed since; look at the storage again");
         }
+        let upkeep = self.upkeep(Upkeep::Every);
         tokio::task::spawn_blocking(move || {
-            let _job = job;
+            let _job = (job, upkeep);
             crate::storage::delete_audio(&folder)
         })
         .await?
@@ -451,9 +697,12 @@ impl Meetings {
             if self.stopped.load(Ordering::Acquire) {
                 break;
             }
+            let Some(upkeep) = self.upkeep(Upkeep::One(dir.clone())) else {
+                continue;
+            };
             let (me, folder) = (self.clone(), folder.clone());
             let more = tokio::task::spawn_blocking(move || {
-                let _job = job;
+                let _job = (job, upkeep);
                 let now_ms = Timestamp::now().as_millisecond();
                 crate::storage::tidy_one(&folder, &dir, || me.config(), &me.retention, now_ms)
             })
@@ -463,6 +712,19 @@ impl Meetings {
                 break;
             }
         }
+    }
+
+    /// Only one upkeep runs at a time: each holds `jobs`. None for the meeting being recorded
+    /// or paused.
+    fn upkeep(self: &Arc<Self>, upkeep: Upkeep) -> Option<UpkeepGuard> {
+        let mut inner = self.inner();
+        if let Upkeep::One(dir) = &upkeep
+            && inner.live(dir)
+        {
+            return None;
+        }
+        inner.upkeep = Some(upkeep);
+        Some(UpkeepGuard(self.clone()))
     }
 
     pub fn tidy_soon(self: &Arc<Self>) {
@@ -482,7 +744,20 @@ impl Meetings {
         if config.model != inner.config.model {
             inner.model_requested = false;
         }
+        let (old, new) = (inner.config.folder(), config.folder());
         inner.config = config;
+        drop(inner);
+        // The pause goes with the meetings to their new folder, so it outlasts a restart.
+        if old != new && self.transcription_paused() {
+            match std::fs::create_dir_all(&new)
+                .and_then(|()| std::fs::write(new.join(PAUSE_FILE), b""))
+            {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(old.join(PAUSE_FILE));
+                }
+                Err(e) => eprintln!("meetings: cannot keep the transcription paused: {e}"),
+            }
+        }
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -570,9 +845,10 @@ impl Meetings {
         };
     }
 
-    async fn check_module(&self) {
+    /// Whether the module is being installed again; its install then transcribes what waits.
+    async fn check_module(self: &Arc<Self>) -> bool {
         if self.module.binary().is_none() {
-            return;
+            return false;
         }
         let state = match self.module.installed_version().await {
             Ok(version) => ModuleState::Ready { version },
@@ -580,16 +856,30 @@ impl Meetings {
                 error: format!("{e:#}"),
             },
         };
+        let outdated = matches!(state, ModuleState::Failed { .. })
+            && self.module.override_path.is_none()
+            && self.module.asset_url().is_some();
         self.inner().status.module = state;
+        // A module from an older Better Kumo speaks an older protocol: get the matching one.
+        if outdated {
+            eprintln!("meetings: the module does not answer as expected, installing it again");
+            self.install_module();
+        }
+        outdated
     }
 
     pub fn spawn(self: &Arc<Self>) {
+        let paused = self.folder().join(PAUSE_FILE).exists();
+        self.gate.send_modify(|g| g.paused = paused);
         self.stopped
             .store(false, std::sync::atomic::Ordering::Release);
-        self.recover();
+        self.recover_with(false);
         let me = self.clone();
         let task = self.runtime.spawn(async move {
-            me.check_module().await;
+            // A module too old for this app is replaced before anything is transcribed with it.
+            if !me.check_module().await {
+                me.recover();
+            }
             let mut every = tokio::time::interval(Duration::from_secs(1));
             every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut tidied: Option<tokio::time::Instant> = None;
@@ -622,6 +912,13 @@ impl Meetings {
                 inner.release(&recorded.dir);
             }
         }
+        // The transcriber is killed, not left running: what it did is in its journal, and the
+        // next start carries on from there.
+        for cancel in inner.cancels.values() {
+            cancel.send_replace(true);
+        }
+        drop(inner);
+        self.sync_gate();
     }
 
     pub async fn step(self: &Arc<Self>, now_ms: i64) {
@@ -644,6 +941,8 @@ impl Meetings {
                 inner.preroll.clear();
                 inner.status.activity = if !ready {
                     Activity::NeedsModule
+                } else if let Some(paused) = &inner.paused {
+                    paused.activity()
                 } else {
                     Activity::Off
                 };
@@ -662,6 +961,9 @@ impl Meetings {
     }
 
     pub fn start_now(self: &Arc<Self>) -> anyhow::Result<()> {
+        if self.inner().paused.is_some() {
+            return self.resume_recording();
+        }
         let events = {
             let mut inner = self.inner();
             if !inner.status.module.is_ready() {
@@ -687,8 +989,136 @@ impl Meetings {
     }
 
     pub fn stop_now(self: &Arc<Self>) {
-        let events = self.inner().stop_recording();
+        let events = {
+            let mut inner = self.inner();
+            if inner.recording.is_some() {
+                inner.stop_recording()
+            } else {
+                inner.finish_paused()
+            }
+        };
         self.handle(events);
+    }
+
+    /// Whether a recording is paused.
+    pub fn recording_paused(&self) -> bool {
+        self.inner().paused.is_some()
+    }
+
+    /// Holds automatic recording and this meeting's transcription until it is continued or
+    /// stopped, also across restarts.
+    pub fn pause_recording(self: &Arc<Self>) -> anyhow::Result<()> {
+        let (events, result) = {
+            let mut inner = self.inner();
+            let now_ms = Timestamp::now().as_millisecond();
+            inner.pause(now_ms)
+        };
+        self.handle(events);
+        result
+    }
+
+    pub fn resume_recording(self: &Arc<Self>) -> anyhow::Result<()> {
+        let result = {
+            let mut inner = self.inner();
+            if inner.recording.is_some() {
+                return Ok(());
+            }
+            if !inner.status.module.is_ready() {
+                anyhow::bail!("install the meetings module first");
+            }
+            let paused = inner.paused.clone().context("no recording is paused")?;
+            let now_ms = Timestamp::now().as_millisecond();
+            inner.continue_in(&paused.dir, now_ms)
+        };
+        // The people in earshot may have changed during the pause.
+        self.handle(if result.is_ok() {
+            vec![Event::Announce]
+        } else {
+            Vec::new()
+        });
+        result
+    }
+
+    /// Only the new audio is transcribed; the transcript is written again.
+    pub fn continue_meeting(self: &Arc<Self>, name: &str) -> anyhow::Result<()> {
+        let dir = self.meeting_dir(name)?;
+        if self.inner().paused.as_ref().is_some_and(|p| p.dir == dir) {
+            return self.resume_recording();
+        }
+        {
+            let mut inner = self.inner();
+            if !inner.status.module.is_ready() {
+                anyhow::bail!("install the meetings module first");
+            }
+            if inner.recording.is_some() || inner.paused.is_some() {
+                anyhow::bail!("stop the current recording first");
+            }
+            if inner.queued.contains(&dir) {
+                anyhow::bail!("stop its transcription first");
+            }
+            if inner.naming.contains(&dir) {
+                anyhow::bail!("its title is being written; try again in a moment");
+            }
+            if inner
+                .upkeep
+                .as_ref()
+                .is_some_and(|u| *u == Upkeep::Every || *u == Upkeep::One(dir.clone()))
+            {
+                anyhow::bail!("its audio is being tidied up; try again in a moment");
+            }
+            let recorded = RecordedMeeting::load(&dir)?;
+            if !Journal::can_redo(&recorded) {
+                anyhow::bail!(
+                    "its audio is gone and it was transcribed before Better Kumo kept what it \
+                     recognised, so it cannot be continued"
+                );
+            }
+            // The transcript is written again with the new part; until then the old one stays
+            // beside it. Nothing has changed yet if this fails.
+            let (transcript, old) = (dir.join(TRANSCRIPT_FILE), dir.join(OLD_TRANSCRIPT_FILE));
+            let moved = transcript.exists();
+            let unmarked = |e: std::io::Error| match e.kind() {
+                std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(e),
+            };
+            if moved {
+                std::fs::rename(&transcript, &old)
+                    .with_context(|| format!("cannot change {}", dir.display()))?;
+            }
+            if let Err(e) = inner.continue_in(&dir, Timestamp::now().as_millisecond()) {
+                if moved {
+                    let _ = std::fs::rename(&old, &transcript);
+                }
+                return Err(e);
+            }
+            // Nothing reads the marker before this recording finishes.
+            if let Err(e) = std::fs::remove_file(dir.join(STOPPED_FILE)).or_else(unmarked) {
+                eprintln!("meetings: cannot unmark {}: {e}", dir.display());
+            }
+            inner.failed.remove(&dir);
+            inner.progress.remove(&dir);
+        };
+        self.handle(vec![Event::Announce]);
+        Ok(())
+    }
+
+    /// A note at this moment of the recording, or at the pause of a paused one.
+    pub fn add_note(&self, text: &str) -> anyhow::Result<()> {
+        let mut inner = self.inner();
+        let now_ms = Timestamp::now().as_millisecond();
+        if let Some(recording) = inner.recording.as_mut() {
+            return recording.add_note(now_ms, text);
+        }
+        let paused = inner
+            .paused
+            .clone()
+            .context("start a recording to add a note")?;
+        let mut recorded = RecordedMeeting::load(&paused.dir)?;
+        recorded.meeting.notes.push(Note {
+            at_ms: paused.paused_ms,
+            text: note_text(text)?,
+        });
+        recorded.save()
     }
 
     pub async fn model(self: &Arc<Self>) -> anyhow::Result<PathBuf> {
@@ -735,6 +1165,7 @@ impl Meetings {
                 Event::Transcribe(recorded) => self.run(recorded),
             }
         }
+        self.sync_gate();
     }
 
     fn run(self: &Arc<Self>, recorded: RecordedMeeting) {
@@ -777,13 +1208,67 @@ impl Meetings {
         });
     }
 
+    /// A gate that closes mid-way kills the transcriber; the journal lets it carry on.
     async fn transcribe(
         self: &Arc<Self>,
         recorded: RecordedMeeting,
         cancel: Option<watch::Receiver<bool>>,
     ) -> anyhow::Result<PathBuf> {
-        let _job = until(&cancel, async { Ok(self.jobs.lock().await) }).await?;
-        self.inner().transcribing = Some(recorded.dir.clone());
+        let dir = recorded.dir.clone();
+        let mut recorded = recorded;
+        loop {
+            until(&cancel, self.gate_open()).await?;
+            let job = until(&cancel, async { Ok(self.jobs.lock().await) }).await?;
+            if !self.gate.borrow().open() {
+                continue;
+            }
+            let other_first = {
+                let inner = self.inner();
+                inner
+                    .held
+                    .as_ref()
+                    .is_some_and(|held| *held != dir && inner.queued.contains(held))
+            };
+            if other_first {
+                drop(job);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+            match self.transcribe_once(recorded, &cancel).await {
+                Err(e) if e.is::<Held>() => {
+                    eprintln!("meetings: transcription of {} waits", dir.display());
+                    let mut inner = self.inner();
+                    inner.transcribing = None;
+                    inner.running = None;
+                    inner.held = Some(dir.clone());
+                }
+                done => return done,
+            }
+            drop(job);
+            recorded = RecordedMeeting::load(&dir)?;
+        }
+    }
+
+    async fn transcribe_once(
+        self: &Arc<Self>,
+        recorded: RecordedMeeting,
+        cancel: &Option<watch::Receiver<bool>>,
+    ) -> anyhow::Result<PathBuf> {
+        let cancel = &halts(cancel, self.gate.subscribe());
+        {
+            let mut inner = self.inner();
+            inner.held = None;
+            inner.transcribing = Some(recorded.dir.clone());
+            inner.running = Some(Running {
+                dir: recorded.dir.clone(),
+                at: inner
+                    .progress
+                    .get(&recorded.dir)
+                    .copied()
+                    .unwrap_or_default(),
+                since: None,
+            });
+        }
         // Retranscribing compressed audio: the transcriber reads WAV only.
         let recorded = if recorded
             .meeting
@@ -799,25 +1284,38 @@ impl Meetings {
             .module
             .binary()
             .context("install the meetings module in Settings")?;
-        let model = until(&cancel, self.model()).await?;
+        let model = halt(cancel, self.model()).await?;
         let config = self.config();
         let path = recorded.dir.join(TRANSCRIPT_FILE);
+        let progress = {
+            let me = self.clone();
+            let dir = recorded.dir.clone();
+            move |at: Progress| me.note_progress(&dir, at)
+        };
         // Stopping drops the transcriber's future, which kills its process.
-        let done = until(
-            &cancel,
+        let done = halt(
+            cancel,
             self.transcriber.transcribe(Job {
                 binary: &binary,
                 model: &model,
                 language: &config.language,
                 meeting: &recorded.dir,
+                gentle: config.gentle_transcription,
+                progress: &progress,
             }),
         )
         .await;
         let _ = std::fs::remove_file(recorded.dir.join(format!("{TRANSCRIPT_FILE}.part")));
+        if let Err(e) = &done
+            && e.is::<Held>()
+            && !path.exists()
+        {
+            return done.map(|()| path);
+        }
         // A transcript next to a stop is whole (the transcriber renames it into place): it finished
         // just as it was stopped, so it is kept.
         if let Err(e) = done
-            && !(e.is::<Stopped>() && path.exists())
+            && !((e.is::<Stopped>() || e.is::<Held>()) && path.exists())
         {
             // Whatever a failed transcriber left is incomplete; it must not count as transcribed,
             // which is what lets the audio go.
@@ -836,8 +1334,42 @@ impl Meetings {
     }
 
     fn recover(self: &Arc<Self>) {
-        let candidates = untranscribed(&self.folder());
-        let (empty, pending) = self.inner().claim(candidates);
+        self.recover_with(true);
+    }
+
+    /// `queue`: also transcribe what waits; without it only a paused recording is taken up.
+    fn recover_with(self: &Arc<Self>, queue: bool) {
+        let (candidates, paused) = untranscribed(&self.folder());
+        let (empty, pending) = {
+            let mut inner = self.inner();
+            // One recording waits paused; any other paused one (there should be none) is stopped.
+            // Read again under the lock: a Stop since the scan has unpaused and queued it.
+            let mut paused: Vec<Paused> = paused
+                .iter()
+                .filter(|r| !inner.queued.contains(&r.dir))
+                .filter_map(|r| RecordedMeeting::load(&r.dir).ok())
+                .filter_map(|r| Paused::of(&r))
+                .collect();
+            paused.sort_by_key(|p| p.paused_ms);
+            if inner.paused.is_none() && inner.recording.is_none() {
+                inner.paused = paused.pop();
+                if let Some(paused) = &inner.paused {
+                    inner.status.activity = paused.activity();
+                }
+            }
+            if !queue {
+                return;
+            }
+            let keep = inner.paused.as_ref().map(|p| p.dir.clone());
+            let mut candidates = candidates;
+            for mut recorded in paused_others(paused, keep.as_deref()) {
+                recorded.meeting.paused_ms = None;
+                if recorded.save().is_ok() {
+                    candidates.push(recorded);
+                }
+            }
+            inner.claim(candidates)
+        };
         for dir in empty {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -857,11 +1389,161 @@ impl Meetings {
     }
 }
 
+fn paused_others(paused: Vec<Paused>, keep: Option<&Path>) -> Vec<RecordedMeeting> {
+    paused
+        .into_iter()
+        .filter(|p| Some(p.dir.as_path()) != keep)
+        .filter_map(|p| RecordedMeeting::load(&p.dir).ok())
+        .collect()
+}
+
+impl Paused {
+    fn activity(&self) -> Activity {
+        Activity::Paused {
+            since_ms: self.since_ms,
+            paused_ms: self.paused_ms,
+        }
+    }
+}
+
 impl Inner {
+    /// The meeting being recorded or paused: storage upkeep leaves it alone.
+    fn live(&self, dir: &Path) -> bool {
+        self.recording.as_ref().is_some_and(|r| r.dir() == dir)
+            || self.paused.as_ref().is_some_and(|p| p.dir == dir)
+    }
+
+    fn transcription(&self, gate: Gate) -> Transcription {
+        let name = |dir: &Path| {
+            dir.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        if gate.paused {
+            let held = self.held.as_ref().filter(|dir| self.queued.contains(*dir));
+            return Transcription::Paused {
+                meeting: held.map(|dir| name(dir)),
+                percent: held
+                    .and_then(|dir| self.progress.get(dir))
+                    .map(Progress::percent),
+            };
+        }
+        if self.queued.is_empty() {
+            return Transcription::Idle;
+        }
+        if let Some(running) = &self.running {
+            let eta_seconds = running.since.and_then(|(since, from_ms)| {
+                let elapsed = since.elapsed();
+                let done = running.at.done_ms - from_ms;
+                if elapsed < ETA_AFTER || done <= 0 {
+                    return None;
+                }
+                let left = (running.at.total_ms - running.at.done_ms).max(0) as f64;
+                Some((left / done as f64 * elapsed.as_secs_f64()).ceil() as u64)
+            });
+            return Transcription::Running {
+                meeting: name(&running.dir),
+                percent: (running.at.total_ms > 0).then(|| running.at.percent()),
+                eta_seconds,
+            };
+        }
+        if gate.recording {
+            return Transcription::WaitingForRecording;
+        }
+        Transcription::Running {
+            meeting: self.transcribing.as_deref().map(name).unwrap_or_default(),
+            percent: None,
+            eta_seconds: None,
+        }
+    }
+
+    fn pause(&mut self, now_ms: i64) -> (Vec<Event>, anyhow::Result<()>) {
+        let Some(recording) = self.recording.take() else {
+            return (
+                Vec::new(),
+                Err(anyhow::anyhow!("nothing is being recorded")),
+            );
+        };
+        self.detector.end();
+        self.detector.hold(&self.earshot);
+        self.preroll.clear();
+        let dir = recording.dir().to_path_buf();
+        let recorded = match recording.pause(now_ms) {
+            Ok(recorded) => recorded,
+            Err(e) => {
+                self.status.problem = Some(format!("recording: {e:#}"));
+                self.status.activity = Activity::Listening;
+                // What reached the disk is transcribed like a recording cut off by a crash.
+                let events = match RecordedMeeting::load(&dir) {
+                    Ok(recorded) if self.reserve(&dir) => vec![Event::Transcribe(recorded)],
+                    _ => Vec::new(),
+                };
+                return (events, Err(e));
+            }
+        };
+        eprintln!("meetings: recording paused in {}", recorded.dir.display());
+        let Some(paused) = Paused::of(&recorded) else {
+            return (Vec::new(), Err(anyhow::anyhow!("the pause was not saved")));
+        };
+        self.status.activity = paused.activity();
+        self.paused = Some(paused);
+        (Vec::new(), Ok(()))
+    }
+
+    /// Records a new part into the meeting in `dir`, until it is stopped by hand.
+    fn continue_in(&mut self, dir: &Path, now_ms: i64) -> anyhow::Result<()> {
+        let recording = Recording::resume(dir, now_ms)?;
+        self.detector.start_now(now_ms);
+        self.preroll.clear();
+        eprintln!("meetings: recording continues in {}", dir.display());
+        self.status.activity = Activity::Recording {
+            since_ms: recording.since_ms(),
+            people: self.people.clone(),
+        };
+        self.recording = Some(recording);
+        self.paused = None;
+        Ok(())
+    }
+
+    fn finish_paused(&mut self) -> Vec<Event> {
+        let Some(paused) = self.paused.take() else {
+            return Vec::new();
+        };
+        self.detector.hold(&self.earshot);
+        self.status.activity = Activity::Listening;
+        let mut recorded = match RecordedMeeting::load(&paused.dir) {
+            Ok(recorded) => recorded,
+            Err(e) => {
+                self.status.problem = Some(format!("recording: {e:#}"));
+                return Vec::new();
+            }
+        };
+        recorded.meeting.paused_ms = None;
+        if let Err(e) = recorded.save() {
+            self.status.problem = Some(format!("recording: {e:#}"));
+            return Vec::new();
+        }
+        if recorded.meeting.tracks.is_empty() && recorded.meeting.notes.is_empty() {
+            let _ = std::fs::remove_dir_all(&recorded.dir);
+            return Vec::new();
+        }
+        if recorded.dir.join(STOPPED_FILE).exists() || !self.reserve(&recorded.dir) {
+            return Vec::new();
+        }
+        vec![Event::Transcribe(recorded)]
+    }
+
     fn release(&mut self, dir: &Path) {
         if self.transcribing.as_deref() == Some(dir) {
             self.transcribing = None;
         }
+        if self.running.as_ref().is_some_and(|r| r.dir == dir) {
+            self.running = None;
+        }
+        if self.held.as_deref() == Some(dir) {
+            self.held = None;
+        }
+        self.progress.remove(dir);
         if self.queued.remove(dir) {
             self.cancels.remove(dir);
             self.status.transcribing = self.status.transcribing.saturating_sub(1);
@@ -880,20 +1562,21 @@ impl Inner {
     }
 
     fn claim(&mut self, candidates: Vec<RecordedMeeting>) -> (Vec<PathBuf>, Vec<RecordedMeeting>) {
-        let live = self.recording.as_ref().map(|r| r.dir().to_path_buf());
         let mut empty = Vec::new();
         let mut pending = Vec::new();
         for recorded in candidates {
             let dir = recorded.dir.clone();
-            if Some(&dir) == live.as_ref()
+            if self.live(&dir)
+                || recorded.meeting.paused_ms.is_some()
                 || self.queued.contains(&dir)
                 || !dir.join(MEETING_FILE).exists()
                 || dir.join(STOPPED_FILE).exists()
             {
                 continue;
             }
-            let still_empty = recorded.meeting.tracks.is_empty()
-                && RecordedMeeting::load(&dir).is_ok_and(|now| now.meeting.tracks.is_empty());
+            let empty_meeting = |m: &MeetingFile| m.tracks.is_empty() && m.notes.is_empty();
+            let still_empty = empty_meeting(&recorded.meeting)
+                && RecordedMeeting::load(&dir).is_ok_and(|now| empty_meeting(&now.meeting));
             if still_empty {
                 empty.push(dir);
             } else if self.reserve(&dir) {
@@ -941,6 +1624,11 @@ impl Inner {
                     self.preroll.pop_front();
                 }
             }
+        }
+        // A paused recording waits for its owner: nothing starts or stops by itself meanwhile.
+        if let Some(paused) = &self.paused {
+            self.status.activity = paused.activity();
+            return events;
         }
         let decision = self.detector.tick(Moment {
             now_ms,
@@ -990,6 +1678,9 @@ impl Inner {
     fn finish(&mut self, keep: bool) -> Option<Event> {
         let recording = self.recording.take()?;
         let dir = recording.dir().to_path_buf();
+        // A meeting with earlier parts or notes has something worth keeping, whatever this part
+        // holds.
+        let keep = keep || recording.continued();
         match recording.finish() {
             // Stop transcribing promised to keep it, even one too short for an automatic recording.
             Ok(recorded)
@@ -998,7 +1689,11 @@ impl Inner {
             {
                 None
             }
-            Ok(recorded) if keep && !recorded.meeting.tracks.is_empty() => {
+            Ok(recorded)
+                if keep
+                    && (!recorded.meeting.tracks.is_empty()
+                        || !recorded.meeting.notes.is_empty()) =>
+            {
                 self.reserve(&recorded.dir);
                 Some(Event::Transcribe(recorded))
             }
@@ -1024,9 +1719,12 @@ impl Inner {
         let people: Vec<String> = tick.people.iter().map(|p| p.name.clone()).collect();
         if let Some(recording) = &self.recording {
             return Activity::Recording {
-                since_ms: recording.started_ms(),
+                since_ms: recording.since_ms(),
                 people,
             };
+        }
+        if let Some(paused) = &self.paused {
+            return paused.activity();
         }
         if !reachable {
             return Activity::Unavailable;
@@ -1108,7 +1806,14 @@ impl Drop for Reservation {
             inner.release(&self.dir);
             inner.resume.remove(&self.dir)
         };
-        if again && let Err(e) = self.meetings.transcribe_dir(&self.dir) {
+        let stopped = self
+            .meetings
+            .stopped
+            .load(std::sync::atomic::Ordering::Acquire);
+        if again
+            && !stopped
+            && let Err(e) = self.meetings.transcribe_dir(&self.dir)
+        {
             eprintln!(
                 "meetings: cannot transcribe {} again: {e:#}",
                 self.dir.display()
@@ -1117,9 +1822,9 @@ impl Drop for Reservation {
     }
 }
 
-fn untranscribed(folder: &Path) -> Vec<RecordedMeeting> {
+fn untranscribed(folder: &Path) -> (Vec<RecordedMeeting>, Vec<RecordedMeeting>) {
     let Ok(entries) = std::fs::read_dir(folder) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     entries
         .flatten()
@@ -1130,11 +1835,54 @@ fn untranscribed(folder: &Path) -> Vec<RecordedMeeting> {
                 && !dir.join(STOPPED_FILE).exists()
         })
         .filter_map(|dir| RecordedMeeting::load(&dir).ok())
-        .collect()
+        .partition(|recorded| recorded.meeting.paused_ms.is_none())
 }
 
 #[derive(Debug)]
 struct Stopped;
+
+/// Transcription paused, or a recording started: the job waits and carries on later.
+#[derive(Debug)]
+struct Held;
+
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("transcription held")
+    }
+}
+
+impl std::error::Error for Held {}
+
+/// What stops a transcription mid-way: Stop for this meeting, or the gate closing.
+struct Halts {
+    cancel: Option<watch::Receiver<bool>>,
+    gate: watch::Receiver<Gate>,
+}
+
+fn halts(cancel: &Option<watch::Receiver<bool>>, gate: watch::Receiver<Gate>) -> Halts {
+    Halts {
+        cancel: cancel.clone(),
+        gate,
+    }
+}
+
+async fn halt<T>(
+    halts: &Halts,
+    work: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    let mut gate = halts.gate.clone();
+    let held = async {
+        if gate.wait_for(|g| !g.open()).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        stopped = until(&halts.cancel, std::future::pending::<anyhow::Result<T>>()) => stopped,
+        () = held => Err(Held.into()),
+        done = work => done,
+    }
+}
 
 impl std::fmt::Display for Stopped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1306,11 +2054,12 @@ mod tests {
     impl Transcribe for InProcess {
         fn transcribe<'a>(&'a self, job: Job<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
             Box::pin(async move {
-                let recorded = RecordedMeeting::load(job.meeting)?;
-                let transcript = crate::transcript::transcribe(&recorded, &mut Echo)?;
-                std::fs::write(
-                    job.meeting.join(TRANSCRIPT_FILE),
-                    crate::transcript::render(&transcript, &TimeZone::UTC),
+                crate::transcript::transcribe_dir(
+                    job.meeting,
+                    &mut Echo,
+                    "echo",
+                    &TimeZone::UTC,
+                    &mut |p| (job.progress)(p),
                 )?;
                 Ok(())
             })
@@ -1430,6 +2179,426 @@ mod tests {
     }
 
     const ANNA: (&str, &str) = ("u-anna", "Anna");
+
+    /// Its first transcription gets half way and then never ends; the others run in process.
+    #[derive(Default)]
+    struct HalfWay {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Transcribe for HalfWay {
+        fn transcribe<'a>(&'a self, job: Job<'a>) -> BoxFuture<'a, anyhow::Result<()>> {
+            Box::pin(async move {
+                if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    (job.progress)(Progress {
+                        done_ms: 500,
+                        total_ms: 1_000,
+                    });
+                    std::future::pending::<()>().await;
+                }
+                InProcess.transcribe(job).await
+            })
+        }
+    }
+
+    impl Rig {
+        fn by_hand(engine: Arc<dyn Transcribe>) -> Self {
+            let rig = Self::with(engine);
+            rig.meetings.set_config(MeetingsConfig {
+                auto_start: false,
+                ..rig.meetings.config()
+            });
+            rig
+        }
+
+        /// A recording started and stopped by hand, with Anna talking.
+        async fn record(&mut self, seconds: usize) {
+            self.meetings.start_now().unwrap();
+            self.now_ms = Timestamp::now().as_millisecond();
+            for _ in 0..seconds {
+                self.second(&[ANNA], true).await;
+            }
+            self.meetings.stop_now();
+        }
+
+        async fn status_until(&self, what: &str, ok: impl Fn(&MeetingsStatus) -> bool) {
+            for _ in 0..200 {
+                if ok(&self.meetings.status()) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("never {what}: {:?}", self.meetings.status());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_transcription_paused_by_hand_stops_at_once_and_carries_on_when_resumed() {
+        let engine = Arc::new(HalfWay::default());
+        let mut rig = Rig::by_hand(engine.clone());
+        rig.record(3).await;
+        rig.status_until("half way", |s| {
+            matches!(
+                s.transcription,
+                Transcription::Running {
+                    percent: Some(50),
+                    ..
+                }
+            )
+        })
+        .await;
+        rig.meetings.pause_transcription().unwrap();
+        assert!(rig.folder.join(PAUSE_FILE).exists());
+        rig.status_until("paused at 50%", |s| {
+            matches!(
+                s.transcription,
+                Transcription::Paused {
+                    meeting: Some(_),
+                    percent: Some(50)
+                }
+            )
+        })
+        .await;
+        rig.settled(&MeetingState::Queued).await;
+        assert_eq!(rig.meetings.meetings().unwrap()[0].percent, Some(50));
+        assert!(
+            rig.meetings
+                .status()
+                .summary(0)
+                .contains("transcription paused at 50%")
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(engine.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        rig.meetings.resume_transcription().unwrap();
+        assert!(!rig.folder.join(PAUSE_FILE).exists());
+        let text = std::fs::read_to_string(rig.transcribed().await).unwrap();
+        assert!(text.contains("Anna:** hello"), "{text}");
+        assert_eq!(rig.meetings.status().transcription, Transcription::Idle);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transcription_waits_while_recording_and_a_hand_pause_outlasts_it() {
+        let engine = Arc::new(HalfWay::default());
+        let mut rig = Rig::by_hand(engine.clone());
+        rig.record(3).await;
+        rig.status_until("running", |s| {
+            matches!(
+                s.transcription,
+                Transcription::Running {
+                    percent: Some(_),
+                    ..
+                }
+            )
+        })
+        .await;
+        rig.meetings.start_now().unwrap();
+        rig.status_until("waiting for the recording", |s| {
+            s.transcription == Transcription::WaitingForRecording
+        })
+        .await;
+        rig.meetings.pause_transcription().unwrap();
+        rig.now_ms = Timestamp::now().as_millisecond();
+        for _ in 0..3 {
+            rig.second(&[ANNA], true).await;
+        }
+        rig.meetings.stop_now();
+        rig.status_until("paused by hand", |s| {
+            matches!(s.transcription, Transcription::Paused { .. }) && s.transcribing == 2
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(engine.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        rig.meetings.resume_transcription().unwrap();
+        rig.status_until("both transcribed", |s| s.transcribing == 0)
+            .await;
+        let done = rig
+            .meetings
+            .meetings()
+            .unwrap()
+            .iter()
+            .filter(|m| m.state == MeetingState::Done)
+            .count();
+        assert_eq!(done, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paused_recording_holds_its_meeting_and_its_notes_until_continued() {
+        let mut rig = Rig::new();
+        rig.meetings.start_now().unwrap();
+        rig.now_ms = Timestamp::now().as_millisecond();
+        for _ in 0..3 {
+            rig.second(&[ANNA], true).await;
+        }
+        rig.meetings.add_note("before the break").unwrap();
+        rig.meetings.pause_recording().unwrap();
+        assert!(rig.meetings.recording_paused() && !rig.meetings.recording());
+        assert!(matches!(
+            rig.meetings.status().activity,
+            Activity::Paused { .. }
+        ));
+        for _ in 0..8 {
+            rig.second(&[ANNA], true).await;
+        }
+        assert!(
+            matches!(rig.meetings.status().activity, Activity::Paused { .. }),
+            "nothing starts by itself while paused"
+        );
+        assert_eq!(rig.meeting_dirs().len(), 1);
+        let list = rig.meetings.meetings().unwrap();
+        assert_eq!(list[0].state, MeetingState::Paused);
+        assert!(list[0].can_continue);
+        assert_eq!(
+            rig.meetings.status().transcribing,
+            0,
+            "not transcribed while paused"
+        );
+        rig.meetings.add_note("during the break").unwrap();
+
+        rig.meetings.resume_recording().unwrap();
+        assert!(matches!(
+            rig.meetings.status().activity,
+            Activity::Recording { .. }
+        ));
+        rig.now_ms = Timestamp::now().as_millisecond();
+        for _ in 0..3 {
+            rig.second(&[ANNA], true).await;
+        }
+        rig.meetings.stop_now();
+        let text = std::fs::read_to_string(rig.transcribed().await).unwrap();
+        assert!(text.contains("Note:** before the break"), "{text}");
+        assert!(text.contains("Note:** during the break"), "{text}");
+        assert!(text.contains("_— Paused "), "{text}");
+        let recorded = RecordedMeeting::load(&rig.meeting_dirs()[0]).unwrap();
+        assert_eq!(recorded.meeting.tracks.len(), 2, "a track for each part");
+        assert_eq!(recorded.meeting.paused_ms, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paused_recording_stays_paused_after_a_restart_and_stop_transcribes_it() {
+        let mut rig = Rig::by_hand(Arc::new(InProcess));
+        rig.meetings.start_now().unwrap();
+        rig.now_ms = Timestamp::now().as_millisecond();
+        for _ in 0..3 {
+            rig.second(&[ANNA], true).await;
+        }
+        rig.meetings.pause_recording().unwrap();
+        rig.meetings.pause_transcription().unwrap();
+        rig.meetings.stop();
+
+        let again = Meetings::new(MeetingsDeps {
+            page: rig.page.clone(),
+            config: rig.meetings.config(),
+            models_dir: rig._dir.path().join("models"),
+            module: Module::new(
+                rig._dir.path().join("module"),
+                Some(rig._dir.path().join("better-kumo-transcriber")),
+            ),
+            transcriber: Arc::new(InProcess),
+        });
+        again.spawn();
+        assert!(again.recording_paused());
+        assert!(again.transcription_paused());
+        assert_eq!(again.status().transcribing, 0);
+        assert!(matches!(again.status().activity, Activity::Paused { .. }));
+        again.resume_transcription().unwrap();
+        again.stop_now();
+        assert!(!again.recording_paused());
+        rig.meetings = again;
+        let text = std::fs::read_to_string(rig.transcribed().await).unwrap();
+        assert!(text.contains("Anna:** hello"), "{text}");
+        rig.meetings.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_transcribed_meeting_can_be_continued_even_without_its_audio() {
+        let mut rig = Rig::by_hand(Arc::new(InProcess));
+        rig.record(3).await;
+        let first = rig.transcribed().await;
+        let dir = first.parent().unwrap().to_path_buf();
+        assert!(!dir.join(AUDIO_DIR).exists());
+        // As if it had been compressed before its audio was deleted.
+        let mut compressed = RecordedMeeting::load(&dir).unwrap();
+        for track in &mut compressed.meeting.tracks {
+            track.file = track.file.replace(".wav", ".flac");
+        }
+        compressed.save().unwrap();
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(rig.meetings.meetings().unwrap()[0].can_continue);
+
+        rig.meetings.continue_meeting(&name).unwrap();
+        assert!(
+            !first.exists() && dir.join(OLD_TRANSCRIPT_FILE).exists(),
+            "the transcript is written again at the end"
+        );
+        assert_eq!(
+            rig.meetings.meetings().unwrap()[0].state,
+            MeetingState::Recording
+        );
+        assert!(rig.meetings.start_now().is_ok());
+        assert!(
+            rig.meetings.continue_meeting(&name).is_err(),
+            "already recording"
+        );
+        rig.now_ms = Timestamp::now().as_millisecond() + 60_000;
+        for _ in 0..3 {
+            rig.second(&[("u-bob", "Bob")], true).await;
+        }
+        rig.meetings.stop_now();
+        let mut tries = 0;
+        while !first.exists() && tries < 200 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tries += 1;
+        }
+        let text = std::fs::read_to_string(&first).unwrap();
+        assert!(
+            text.contains("Anna:** hello"),
+            "the first part stays: {text}"
+        );
+        assert!(text.contains("Bob:** hello"), "{text}");
+        assert!(text.contains("_— Paused "), "{text}");
+        assert!(!dir.join(OLD_TRANSCRIPT_FILE).exists());
+        assert_eq!(rig.meeting_dirs().len(), 1);
+    }
+
+    #[cfg(unix)]
+    fn use_titles(rig: &Rig, command: &str) {
+        let mut config = rig.meetings.config();
+        config.title = crate::title::TitleConfig {
+            provider: crate::title::TitleProvider::Command,
+            command: command.into(),
+            ..Default::default()
+        };
+        rig.meetings.set_config(config);
+    }
+
+    #[cfg(unix)]
+    async fn titled(rig: &Rig, title: &str) -> MeetingEntry {
+        for _ in 0..500 {
+            let list = rig.meetings.meetings().unwrap();
+            if let Some(m) = list.first()
+                && m.title.as_deref() == Some(title)
+                && !m.naming
+                && m.state == MeetingState::Done
+            {
+                return m.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "never titled {title}: {:?} {:?}",
+            rig.meetings.meetings(),
+            rig.meetings.status()
+        );
+    }
+
+    #[cfg(unix)]
+    const TITLE_BY_SPEAKERS: &str =
+        "sh -c 'if grep -q Bob; then echo \"Title: Second.\"; else echo \"Title: First.\"; fi'";
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_continued_meeting_keeps_its_title_and_is_named_again() {
+        let mut rig = Rig::by_hand(Arc::new(InProcess));
+        use_titles(&rig, TITLE_BY_SPEAKERS);
+        rig.record(3).await;
+        let m = titled(&rig, "First").await;
+        rig.meetings.continue_meeting(&m.name).unwrap();
+        let live = rig.meetings.meetings().unwrap()[0].clone();
+        assert_eq!(live.title.as_deref(), Some("First"));
+        assert!(m.dir.join(OLD_TRANSCRIPT_FILE).exists());
+        assert!(
+            rig.meetings.title_meeting(&live.name).is_err(),
+            "no transcript now"
+        );
+        rig.now_ms = Timestamp::now().as_millisecond() + 60_000;
+        for _ in 0..3 {
+            rig.second(&[("u-bob", "Bob")], true).await;
+        }
+        assert_eq!(
+            RecordedMeeting::load(&m.dir)
+                .unwrap()
+                .meeting
+                .title
+                .as_deref(),
+            Some("First"),
+            "checkpoints keep the title"
+        );
+        rig.meetings.stop_now();
+        let m2 = titled(&rig, "Second").await;
+        assert!(m2.name.ends_with(" Second"), "{}", m2.name);
+        assert_eq!(rig.meeting_dirs(), vec![m2.dir.clone()]);
+        let text = std::fs::read_to_string(m2.dir.join(TRANSCRIPT_FILE)).unwrap();
+        assert!(text.starts_with("# Second\n"), "{text}");
+        assert!(
+            text.contains("Anna:** hello") && text.contains("Bob:** hello"),
+            "{text}"
+        );
+        assert!(!m2.dir.join(OLD_TRANSCRIPT_FILE).exists());
+        let status = rig.meetings.status();
+        assert_eq!(status.last_transcript, Some(m2.dir.join(TRANSCRIPT_FILE)));
+        assert_eq!(status.problem, None);
+        assert_eq!(status.transcribing, 0);
+        let inner = rig.meetings.inner();
+        assert!(inner.queued.is_empty() && inner.progress.is_empty() && inner.naming.is_empty());
+        drop(inner);
+        assert!(
+            rig.meetings.delete_meeting(&m2.name).is_err(),
+            "a transcribed meeting is deleted by hand"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn continue_is_refused_while_the_title_is_written() {
+        let mut rig = Rig::by_hand(Arc::new(InProcess));
+        use_titles(
+            &rig,
+            "sh -c 'cat >/dev/null; sleep 2; echo \"Title: Slow.\"'",
+        );
+        rig.record(3).await;
+        let mut seen = None;
+        for _ in 0..300 {
+            let list = rig.meetings.meetings().unwrap();
+            if let Some(m) = list.first()
+                && m.naming
+                && m.state == MeetingState::Done
+            {
+                seen = Some(m.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let m = seen.expect("naming seen");
+        let refused = rig.meetings.continue_meeting(&m.name);
+        assert!(refused.is_err());
+        assert!(m.dir.join(TRANSCRIPT_FILE).exists(), "nothing moved");
+        assert!(!m.dir.join(OLD_TRANSCRIPT_FILE).exists());
+        let m2 = titled(&rig, "Slow").await;
+        rig.meetings.continue_meeting(&m2.name).unwrap();
+        rig.meetings.stop_now();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stopping_a_paused_recording_holds_automatic_recording_like_a_stop() {
+        let mut rig = Rig::new();
+        rig.meetings.start_now().unwrap();
+        rig.now_ms = Timestamp::now().as_millisecond();
+        for _ in 0..3 {
+            rig.second(&[ANNA], true).await;
+        }
+        rig.meetings.pause_recording().unwrap();
+        rig.second(&[ANNA], true).await;
+        rig.meetings.stop_now();
+        for _ in 0..8 {
+            rig.second(&[ANNA], true).await;
+        }
+        assert!(
+            matches!(rig.meetings.status().activity, Activity::Listening),
+            "the same people are around: nothing starts again"
+        );
+        assert_eq!(rig.meeting_dirs().len(), 1);
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn records_a_settled_conversation_and_transcribes_it() {
@@ -1866,7 +3035,7 @@ mod tests {
                 ended_ms: 0,
                 zones: vec![],
                 tracks: vec![],
-                title: None,
+                ..crate::recording::MeetingFile::default()
             },
         };
         for _ in 0..4 {
@@ -2118,7 +3287,7 @@ mod tests {
         let rig = Rig::new();
         let name = "2026-11-18 10-00";
         let dir = recorded_meeting(&rig.folder, name);
-        let stale = untranscribed(&rig.folder);
+        let stale = untranscribed(&rig.folder).0;
         let jobs = rig.meetings.jobs.lock().await;
         rig.meetings.recover();
         let error = rig.meetings.delete_meeting(name).unwrap_err();
@@ -2147,7 +3316,7 @@ mod tests {
         let rig = Rig::new();
         let name = "2026-11-18 10-00";
         let dir = recorded_meeting(&rig.folder, name);
-        let stale = untranscribed(&rig.folder);
+        let stale = untranscribed(&rig.folder).0;
         assert_eq!(stale.len(), 1);
         rig.meetings.stop_transcribing(name).unwrap();
         let (empty, pending) = rig.meetings.inner().claim(stale);
