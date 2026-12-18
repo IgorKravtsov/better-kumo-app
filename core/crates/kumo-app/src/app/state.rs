@@ -364,6 +364,8 @@ pub struct Main {
     /// The newest message a card was shown for (or that came in live), by conversation: once
     /// back online, a conversation with unread messages gets a card unless its newest is here.
     pub carded: std::collections::HashMap<String, i64>,
+    /// Reactions told lately, by conversation, message and who reacted.
+    pub reacted: HashMap<(String, i64, String), Instant>,
     pub channels: Vec<ChannelRow>,
     pub chat_query: String,
     /// The open conversation docked beside the map. A conversation popped out into a window of
@@ -380,7 +382,7 @@ pub struct Main {
     pub attachment_menu: Option<String>,
     /// The panel whose edge is being dragged.
     pub resizing: Option<Pane>,
-    pub typing: HashMap<String, Vec<String>>,
+    pub typing: crate::typing::Typing,
     // Floor extras
     pub prompts: Vec<Prompt>,
     /// The call's gallery over the map (the dock's Gallery).
@@ -489,6 +491,7 @@ impl Main {
             self_id: String::new(),
             connection: ConnectionState::Offline,
             carded: Default::default(),
+            reacted: HashMap::new(),
             channels: Vec::new(),
             chat_query: String::new(),
             chat: ChatPane::default(),
@@ -499,7 +502,7 @@ impl Main {
             status_banner: None,
             banner_open: false,
             resizing: None,
-            typing: HashMap::new(),
+            typing: crate::typing::Typing::default(),
             prompts: Vec::new(),
             gallery: false,
             gallery_auto: false,

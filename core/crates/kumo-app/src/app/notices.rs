@@ -105,69 +105,154 @@ impl App {
     /// Someone wrote to you: a card that waits at the top right, plus a system notification
     /// (a click opens the conversation).
     pub(super) fn message_card(&mut self, msg: &kumo_core::chat::IncomingMessage) -> Task<Message> {
-        use kumo_core::chat::ChannelCategory;
-        let Screen::Main(m) = &self.screen else {
-            return Task::none();
-        };
         let row = self
             .backend
             .with_chat(|c| c.store().message(&msg.channel_url, msg.message_id).ok())
             .flatten()
             .flatten();
-        let channel = m.channels.iter().find(|c| c.url == msg.channel_url);
-        let member = |id: &str| {
+        let Some(preview) = self.preview_of(&msg.channel_url, row.as_ref(), &msg.text) else {
+            return Task::none();
+        };
+        self.chat_card(ChatCard {
+            channel_url: &msg.channel_url,
+            channel_title: &msg.channel_title,
+            category: msg.category,
+            parent_id: msg.parent_id,
+            sender_id: &msg.sender_id,
+            sender_name: &msg.sender_name,
+            sender_avatar: row.as_ref().map(|r| r.sender_avatar.as_str()),
+            preview,
+            reaction: false,
+        })
+    }
+
+    /// Someone reacted to a message of yours; a click opens its thread when it is a reply.
+    pub(super) fn reaction_card(
+        &mut self,
+        reaction: &kumo_core::chat::IncomingReaction,
+    ) -> Task<Message> {
+        let now = Instant::now();
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        let key = (
+            reaction.channel_url.clone(),
+            reaction.message_id,
+            reaction.user_id.clone(),
+        );
+        if told_lately(&mut m.reacted, key, now) {
+            return Task::none();
+        }
+        let row = self
+            .backend
+            .with_chat(|c| {
+                c.store()
+                    .message(&reaction.channel_url, reaction.message_id)
+                    .ok()
+            })
+            .flatten()
+            .flatten();
+        let Some(message) = self.preview_of(&reaction.channel_url, row.as_ref(), "") else {
+            return Task::none();
+        };
+        let file = row
+            .as_ref()
+            .filter(|r| r.kind == "FILE" && r.text.trim().is_empty());
+        self.chat_card(ChatCard {
+            channel_url: &reaction.channel_url,
+            channel_title: &reaction.channel_title,
+            category: reaction.category,
+            parent_id: reaction.parent_id,
+            sender_id: &reaction.user_id,
+            sender_name: &reaction.user_name,
+            sender_avatar: None,
+            preview: reaction_preview(&reaction.emoji, &message, file),
+            reaction: true,
+        })
+    }
+
+    /// A message's one line, with mentions by name; `None` outside a space.
+    fn preview_of(
+        &self,
+        channel_url: &str,
+        row: Option<&kumo_core::chat::MessageRow>,
+        fallback: &str,
+    ) -> Option<String> {
+        let Screen::Main(m) = &self.screen else {
+            return None;
+        };
+        let channel = m.channels.iter().find(|c| c.url == channel_url);
+        let name_of = |id: &str| {
             channel
                 .and_then(|c| c.members.iter().find(|x| x.user_id == id))
                 .filter(|x| !x.nickname.trim().is_empty())
-        };
-        let name_of = |id: &str| {
-            member(id)
                 .map(|x| x.nickname.clone())
                 .or_else(|| m.office.person(id).map(|p| p.name.clone()))
         };
-        let text = row.as_ref().map_or(msg.text.as_str(), |r| r.text.as_str());
-        let file = row.as_ref().filter(|r| r.kind == "FILE");
-        let preview = crate::cards::preview(text, file, name_of);
-        let direct = msg.category == ChannelCategory::Direct;
+        let text = row.map_or(fallback, |r| r.text.as_str());
+        let file = row.filter(|r| r.kind == "FILE");
+        Some(crate::cards::preview(text, file, name_of))
+    }
+
+    fn chat_card(&mut self, c: ChatCard<'_>) -> Task<Message> {
+        use kumo_core::chat::ChannelCategory;
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let channel = m.channels.iter().find(|x| x.url == c.channel_url);
+        let member = |id: &str| {
+            channel
+                .and_then(|x| x.members.iter().find(|x| x.user_id == id))
+                .filter(|x| !x.nickname.trim().is_empty())
+        };
+        let sender_name = Some(c.sender_name.to_string())
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| member(c.sender_id).map(|x| x.nickname.clone()))
+            .or_else(|| m.office.person(c.sender_id).map(|p| p.name.clone()))
+            .unwrap_or_else(|| "Someone".into());
+        let direct = c.category == ChannelCategory::Direct;
         if self.posts_to_system() {
             let title = if direct {
-                msg.sender_name.clone()
+                sender_name.clone()
             } else {
-                format!("{} in {}", msg.sender_name, msg.channel_title)
+                format!("{sender_name} in {}", c.channel_title)
             };
-            crate::notify::show_conversation(&title, &preview, &msg.channel_url, msg.parent_id);
+            if c.reaction {
+                crate::notify::show_reaction(&title, &c.preview, c.channel_url, c.parent_id);
+            } else {
+                crate::notify::show_conversation(&title, &c.preview, c.channel_url, c.parent_id);
+            }
         }
         let avatar_url = [
-            row.as_ref().map(|r| r.sender_avatar.clone()),
-            member(&msg.sender_id).map(|x| x.profile_url.clone()),
-            m.office
-                .person(&msg.sender_id)
-                .map(|p| p.avatar_url.clone()),
+            c.sender_avatar.map(str::to_string),
+            member(c.sender_id).map(|x| x.profile_url.clone()),
+            m.office.person(c.sender_id).map(|p| p.avatar_url.clone()),
         ]
         .into_iter()
         .flatten()
         .find(|u| !u.is_empty())
         .unwrap_or_default();
-        let sender_name = if msg.sender_name.trim().is_empty() {
-            name_of(&msg.sender_id).unwrap_or_else(|| "Someone".into())
-        } else {
-            msg.sender_name.clone()
-        };
-        let place = (!direct).then(|| match msg.category {
-            ChannelCategory::Channel => format!("#{}", msg.channel_title),
-            _ => msg.channel_title.clone(),
+        let place = (!direct).then(|| match c.category {
+            ChannelCategory::Channel => format!("#{}", c.channel_title),
+            _ => c.channel_title.to_string(),
         });
-        self.show_card(crate::cards::Note {
+        let note = crate::cards::Note {
             target: crate::cards::Target::Chat {
-                channel_url: msg.channel_url.clone(),
-                parent_id: msg.parent_id,
+                channel_url: c.channel_url.to_string(),
+                parent_id: c.parent_id,
             },
-            sender_id: msg.sender_id.clone(),
+            sender_id: c.sender_id.to_string(),
             sender_name,
             avatar_url,
             place,
-            preview,
-        })
+            preview: c.preview,
+        };
+        if c.reaction {
+            self.cards.push_reaction(note, Instant::now());
+        } else {
+            self.cards.push(note, Instant::now());
+        }
+        self.want_chat_images()
     }
 
     /// Back online (on entering a space, or after the connection dropped): a card for each
@@ -328,11 +413,6 @@ impl App {
             }
             None => open,
         }
-    }
-
-    fn show_card(&mut self, note: crate::cards::Note) -> Task<Message> {
-        self.cards.push(note, Instant::now());
-        self.want_chat_images()
     }
 
     pub(super) fn on_card(&mut self, msg: crate::cards::Msg) -> Task<Message> {
@@ -533,9 +613,83 @@ fn posts_to_system(main_focused: bool, demo: bool, allowed: bool) -> bool {
     !main_focused && !demo && allowed
 }
 
+/// Someone picking through emojis (on, off, another one) is told once in this long.
+const REACTION_QUIET: std::time::Duration = std::time::Duration::from_secs(60);
+
+type ReactionKey = (String, i64, String);
+
+/// Whether this reaction was told less than `REACTION_QUIET` ago; if not, it is told now.
+fn told_lately(
+    told: &mut std::collections::HashMap<ReactionKey, Instant>,
+    key: ReactionKey,
+    now: Instant,
+) -> bool {
+    told.retain(|_, at| now.saturating_duration_since(*at) < REACTION_QUIET);
+    if told.contains_key(&key) {
+        return true;
+    }
+    told.insert(key, now);
+    false
+}
+
+struct ChatCard<'a> {
+    channel_url: &'a str,
+    channel_title: &'a str,
+    category: kumo_core::chat::ChannelCategory,
+    parent_id: Option<i64>,
+    sender_id: &'a str,
+    /// Empty when not known.
+    sender_name: &'a str,
+    sender_avatar: Option<&'a str>,
+    preview: String,
+    reaction: bool,
+}
+
+fn reaction_preview(
+    emoji: &str,
+    message: &str,
+    file: Option<&kumo_core::chat::MessageRow>,
+) -> String {
+    match file {
+        Some(f) if f.file_type.starts_with("image/") && f.file_type != "image/gif" => {
+            format!("Reacted {emoji} to your photo")
+        }
+        Some(f) if f.file_type.starts_with("video/") => format!("Reacted {emoji} to your video"),
+        Some(f) if f.file_type == "image/gif" => format!("Reacted {emoji} to your GIF"),
+        Some(_) => format!("Reacted {emoji} to your file"),
+        None if message.is_empty() => format!("Reacted {emoji} to your message"),
+        None => format!("Reacted {emoji} to \u{201c}{message}\u{201d}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::posts_to_system;
+    use super::{REACTION_QUIET, posts_to_system, reaction_preview, told_lately};
+    use web_time::Instant;
+
+    #[test]
+    fn the_same_reactor_on_the_same_message_is_told_once_a_minute() {
+        let t0 = Instant::now();
+        let mut told = std::collections::HashMap::new();
+        let key = |user: &str| ("c".to_string(), 5, user.to_string());
+        assert!(!told_lately(&mut told, key("amy"), t0));
+        assert!(told_lately(&mut told, key("amy"), t0 + REACTION_QUIET / 2));
+        assert!(!told_lately(&mut told, key("ben"), t0 + REACTION_QUIET / 2));
+        // A fixed window: the reaction in between did not extend it.
+        assert!(!told_lately(&mut told, key("amy"), t0 + REACTION_QUIET));
+    }
+
+    #[test]
+    fn a_reaction_names_the_message_it_is_on() {
+        assert_eq!(
+            reaction_preview("👍", "See you at 3", None),
+            "Reacted 👍 to \u{201c}See you at 3\u{201d}"
+        );
+        assert_eq!(
+            reaction_preview("🎉", "", None),
+            "Reacted 🎉 to your message"
+        );
+    }
 
     #[test]
     fn only_the_background_of_a_real_space_posts_to_the_system_when_allowed() {

@@ -1204,3 +1204,47 @@ async fn an_open_conversation_out_of_sight_stays_unread_until_it_is_seen() {
     .await
     .expect("the conversation is read once seen");
 }
+
+#[tokio::test]
+async fn someone_else_reacting_to_your_message_is_told_and_nothing_else_is() {
+    let remote = remote_with_dm();
+    let mut mine = message(DM, 5, 100, "See you at 3");
+    mine.user = serde_json::from_value(json!({"user_id": "me", "nickname": "Me"})).unwrap();
+    remote.with(|r| {
+        r.messages
+            .insert(DM.into(), vec![mine, message(DM, 6, 200, "Sure")])
+    });
+    let mut h = Harness::new(ChatStore::in_memory().unwrap(), remote);
+    h.start_online().await;
+
+    let react = |id: i64, user: &str, key: &str, op: &str| {
+        live(&format!(
+            r#"MRCT{{"channel_url":"{DM}","msg_id":{id},"reaction":"{key}","user_id":"{user}","operation":"{op}","updated_at":1}}"#
+        ))
+    };
+    for event in [
+        react(6, "me", "👍", "ADD"),     // you, on Amy's message
+        react(5, "me", "👍", "ADD"),     // you, on your own
+        react(5, "amy", "👍", "DELETE"), // taken back
+        react(6, "amy", "🎉", "ADD"),    // Amy, on her own
+        react(5, "amy", "❤️", "ADD"),
+    ] {
+        h.remote.socket(0).send(event).await.unwrap();
+    }
+    let reacted = h
+        .wait_for(|e| match e {
+            ChatEvent::Reacted(r) => Some(r),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        (
+            reacted.message_id,
+            reacted.emoji.as_str(),
+            reacted.user_id.as_str(),
+            reacted.user_name.as_str(),
+            reacted.parent_id,
+        ),
+        (5, "❤️", "amy", "Amy", None)
+    );
+}

@@ -122,7 +122,8 @@ fn card_view<'a>(app: &'a App, card: &'a Card, go_to: bool, p: f32) -> Element<'
                     Msg::Message(id),
                 ));
             }
-            if can_reply(&note.target) {
+            // A reply to a reaction would land in the conversation as a stray message.
+            if can_reply(&note.target) && !card.is_reaction() {
                 actions = actions.push(action(Icon::Reply, "Reply".into(), Msg::Reply(id)));
             }
             if go_to {

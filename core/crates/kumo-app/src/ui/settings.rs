@@ -1690,6 +1690,12 @@ pub(crate) fn notifications_section(app: &App) -> Element<'_, Message> {
                 SettingKey::Mentions,
             ),
             switch(
+                "Reactions",
+                "Someone reacts to one of your messages",
+                s.notify_reactions,
+                SettingKey::Reactions,
+            ),
+            switch(
                 "Nudges and knocks",
                 "Someone nudges you or knocks on your door",
                 s.notify_nudges,

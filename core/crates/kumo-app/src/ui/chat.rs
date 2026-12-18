@@ -188,9 +188,7 @@ fn conversation<'a>(
     let typing = m
         .typing
         .get(url)
-        .filter(|n| !n.is_empty())
-        .map(|names| format!("{} typing…", names.join(", ")))
-        .unwrap_or_default();
+        .map(|(names, lit)| (crate::typing::line(names), lit));
     let title = channel.map_or("", |c| c.title.as_str());
     let frozen = channel.is_some_and(|c| c.frozen);
     let suggestions = if frozen {
@@ -706,7 +704,7 @@ fn composer_card<'a>(
     images: &'a Images,
     pane: &'a ChatPane,
     title: &'a str,
-    typing: String,
+    typing: Option<(String, usize)>,
     suggestions: usize,
 ) -> Element<'a, Message> {
     let can_send = !pane.composer.is_empty();
@@ -723,12 +721,28 @@ fn composer_card<'a>(
         .padding([6, 2])
         .max_height(180.0)
         .style(theme::bare_editor);
-    let hint = if pane.drop_hover {
-        "Drop to attach".to_string()
-    } else if !typing.is_empty() {
-        typing
-    } else {
-        "Enter to send, Shift+Enter for a new line".to_string()
+    let hint: Element<'a, Message> = match typing {
+        // The dots first: a long line of names is clipped, not them.
+        Some((line, lit)) if !pane.drop_hover => row![
+            crate::ui::widgets::typing_dots(lit, theme::t().muted),
+            text(line)
+                .size(theme::TEXT_XS)
+                .font(theme::MEDIUM)
+                .color(theme::t().muted)
+                .wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into(),
+        _ => text(if pane.drop_hover {
+            "Drop to attach"
+        } else {
+            "Enter to send, Shift+Enter for a new line"
+        })
+        .size(theme::TEXT_XS)
+        .color(theme::t().subtle)
+        .wrapping(iced::widget::text::Wrapping::None)
+        .into(),
     };
     // A click anywhere above the rule focuses the field.
     // iced diffs column children by index, so inserting a sibling before the editor loses focus.
@@ -778,15 +792,10 @@ fn composer_card<'a>(
             Message::AttachFiles,
             "Attach photos, videos or files",
         ),
-        container(
-            text(hint)
-                .size(theme::TEXT_XS)
-                .color(theme::t().subtle)
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
-        .padding([0, 6])
-        .width(Length::Fill)
-        .clip(true),
+        container(hint)
+            .padding([0, 6])
+            .width(Length::Fill)
+            .clip(true),
         tool(
             text("GIF")
                 .size(theme::TEXT_XS)

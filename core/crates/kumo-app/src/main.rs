@@ -67,6 +67,7 @@ mod status_note;
 mod theme;
 mod themes;
 mod tray;
+mod typing;
 mod ui;
 #[cfg_attr(target_arch = "wasm32", path = "web_stubs/updater.rs")]
 mod updater;

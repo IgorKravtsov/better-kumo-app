@@ -92,9 +92,15 @@ pub struct Card {
     pub hovered: bool,
     /// The reply being typed: the card stays open while there is one.
     pub reply: Option<text_editor::Content>,
+    /// A reaction's card replaces only another reaction's, never a message's.
+    reaction: bool,
 }
 
 impl Card {
+    pub fn is_reaction(&self) -> bool {
+        self.reaction
+    }
+
     pub fn open(&self) -> bool {
         self.anim.value()
     }
@@ -161,14 +167,24 @@ pub struct Cards {
 }
 
 impl Cards {
-    /// Shows a card on top. A new message in a conversation that already has a card replaces
-    /// that card's text, unless a reply is being typed in it. Every nudge gets a card of its own.
+    /// Shows a card on top. A new message in a conversation that already has a card of the same
+    /// kind replaces that card's text, unless a reply is being typed in it. Every nudge gets a card of its own.
     pub fn push(&mut self, note: Note, now: Instant) -> u64 {
+        self.push_kind(note, now, false)
+    }
+
+    pub fn push_reaction(&mut self, note: Note, now: Instant) -> u64 {
+        self.push_kind(note, now, true)
+    }
+
+    fn push_kind(&mut self, note: Note, now: Instant, reaction: bool) -> u64 {
         if !note.target.is_nudge()
-            && let Some(i) = self
-                .list
-                .iter()
-                .position(|c| c.open() && c.reply.is_none() && c.note.target == note.target)
+            && let Some(i) = self.list.iter().position(|c| {
+                c.open()
+                    && c.reply.is_none()
+                    && c.reaction == reaction
+                    && c.note.target == note.target
+            })
         {
             let mut card = self.list.remove(i);
             card.note = note;
@@ -187,6 +203,7 @@ impl Cards {
                 anim: anim::toggle(false, anim::QUICK).go(true, now),
                 hovered: false,
                 reply: None,
+                reaction,
             },
         );
         let mut open = self.list.iter().filter(|c| c.counts_toward_max()).count();
@@ -448,6 +465,18 @@ mod tests {
             .filter(|c| c.open())
             .map(|c| c.id)
             .collect()
+    }
+
+    #[test]
+    fn a_reaction_never_replaces_a_message_and_the_other_way_round() {
+        let now = Instant::now();
+        let mut cards = Cards::default();
+        let message = cards.push(note("c", "Can you call me?"), now);
+        let reaction = cards.push_reaction(note("c", "Reacted 👍"), now);
+        assert_ne!(message, reaction);
+        assert_eq!(cards.push_reaction(note("c", "Reacted 🎉"), now), reaction);
+        assert_eq!(cards.push(note("c", "Now?"), now), message);
+        assert_eq!(cards.get(reaction).unwrap().note.preview, "Reacted 🎉");
     }
 
     #[test]

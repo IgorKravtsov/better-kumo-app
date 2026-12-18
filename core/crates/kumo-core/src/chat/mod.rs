@@ -8,10 +8,11 @@ pub mod model;
 pub mod notifications;
 pub mod store;
 pub mod transport;
+mod typing;
 
 pub use engine::{
     ChatEngine, ChatEngineDeps, ChatEvent, ChatListener, ConnectionState, IncomingMessage,
-    LoadedPage, OutgoingMessage, ReactionRequest,
+    IncomingReaction, LoadedPage, OutgoingMessage, ReactionRequest,
 };
 pub use model::{
     Attachment, ChannelCategory, ChannelRow, IMAGE_JPEG_QUALITY, IMAGE_MAX_SIDE, MAX_ATTACHMENTS,

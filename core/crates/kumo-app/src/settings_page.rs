@@ -247,7 +247,7 @@ impl Page {
             }
             Page::Chat => "quick reactions emoji react hover message actions",
             Page::Notifications => {
-                "direct messages dms group mentions @here @channel nudges knocks people \
+                "direct messages dms group mentions @here @channel reactions nudges knocks people \
                  joining your floor toasts system notifications"
             }
             Page::Sounds => {

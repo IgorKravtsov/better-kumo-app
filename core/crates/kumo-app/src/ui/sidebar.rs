@@ -390,6 +390,13 @@ fn conversation<'a>(
     let mut r = row![fade(a, lead), fade(a, name)]
         .spacing(10)
         .align_y(Alignment::Center);
+    if let Some((names, lit)) = m.typing.get(&c.url) {
+        r = r.push(tip(
+            fade(a, crate::ui::widgets::typing_dots(lit, theme::t().primary)),
+            crate::typing::line(names),
+            iced::widget::tooltip::Position::Top,
+        ));
+    }
     if draft.is_some() {
         r = r.push(tip(
             icon(Icon::Pencil, 12.0, theme::t().muted),

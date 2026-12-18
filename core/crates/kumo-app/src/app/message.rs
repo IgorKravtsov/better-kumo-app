@@ -338,6 +338,8 @@ pub enum Message {
     BroadcastZoom(bool),
     /// The next frame of the GIFs on screen.
     GifTick,
+    /// The next of the typing dots; forgets typists gone quiet.
+    TypingTick,
     ToggleGifs,
     GifQuery(String),
     /// A page of the GIF picker: the search it answers (stale ones are dropped), and where it
@@ -429,6 +431,7 @@ pub enum Message {
 pub enum SettingKey {
     Messages,
     Mentions,
+    Reactions,
     Nudges,
     FloorEntries,
     SystemNotifications,
