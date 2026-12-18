@@ -103,12 +103,6 @@ pub enum MapMenu {
     OwnReactions,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SideTab {
-    People,
-    Talk,
-}
-
 #[derive(Debug, Clone)]
 pub struct SessionLine {
     pub chat: SessionChat,
@@ -326,11 +320,15 @@ pub struct Main {
     /// Kept here because a reconnect resets the office snapshot.
     pub(super) last_spot: Option<(f64, f64)>,
     pub(super) keys_down: HashSet<Direction>,
-    pub side: SideTab,
     pub people_query: String,
     pub session: Vec<SessionLine>,
-    pub session_draft: String,
+    /// Nearby's, Public's: two chats in the sidebar, so a line is not sent to the wrong one.
+    pub session_drafts: [String; 2],
     pub session_public: bool,
+    /// The conversation pane shows the Floor's chat, not `chat.open`.
+    pub session_open: bool,
+    /// Lines not seen yet: Nearby, Public, private (see `Main::session_unread_of`).
+    pub session_unread: [u64; 3],
     pub status_message: String,
     pub status_menu: Animation<bool>,
     /// The sidebar's sort menu (beside "Direct messages") is open.
@@ -468,11 +466,12 @@ impl Main {
             last_floor: None,
             last_spot: None,
             keys_down: HashSet::new(),
-            side: SideTab::People,
             people_query: String::new(),
             session: Vec::new(),
-            session_draft: String::new(),
+            session_drafts: Default::default(),
             session_public: false,
+            session_open: false,
+            session_unread: [0; 3],
             status_message: String::new(),
             status_menu: anim::toggle(false, anim::QUICK),
             sort_menu: false,
@@ -870,6 +869,59 @@ mod tests {
         m.toggle_chat(now);
         assert!(m.chat_panel.value(), "share ended: the office's chat");
         assert!(!m.present.place.chat);
+    }
+
+    #[test]
+    fn a_floor_chat_counts_what_came_in_while_it_was_not_on_screen() {
+        use kumo_core::space::SessionChat::{Nearby, Private, Public};
+        let now = Instant::now();
+        let mut m = acme();
+        m.session_open = true;
+        m.conversation.go_mut(true, now);
+        assert!(
+            !m.session_line_arrived(Nearby, true),
+            "the chat column is shut"
+        );
+        m.toggle_chat(now);
+        assert_eq!(m.session_unread_of(false), 1);
+        m.sync_session_seen(true);
+        assert_eq!(m.session_unread_of(false), 0, "shown again: seen");
+
+        assert!(m.session_line_arrived(Nearby, true), "on screen");
+        assert!(
+            !m.session_line_arrived(Public, true),
+            "Nearby is the one open"
+        );
+        assert!(
+            !m.session_line_arrived(Nearby, false),
+            "the window is in the back"
+        );
+        m.shortcuts_open = true;
+        assert!(!m.session_line_arrived(Nearby, true), "under a dialog");
+        m.sync_session_seen(true);
+        assert_eq!(m.session_unread_of(false), 2, "still under the dialog");
+        m.shortcuts_open = false;
+        m.sync_session_seen(false);
+        assert_eq!(m.session_unread_of(false), 2, "nor while in the back");
+        m.sync_session_seen(true);
+        assert_eq!(m.session_unread_of(false), 0);
+        assert_eq!(m.session_unread_of(true), 1);
+
+        m.toggle_chat(now);
+        m.session_line_arrived(Private, true);
+        assert_eq!(
+            m.session_unread_of(false),
+            1,
+            "a private line counts under Nearby"
+        );
+        m.session_public = true;
+        m.toggle_chat(now);
+        m.sync_session_seen(true);
+        assert_eq!(m.session_unread, [0; 3], "and is seen in Public Chat too");
+        assert!(
+            m.session_line_arrived(Private, true),
+            "shown in Public Chat"
+        );
     }
 
     #[test]

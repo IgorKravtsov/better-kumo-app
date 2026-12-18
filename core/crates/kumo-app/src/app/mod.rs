@@ -39,7 +39,7 @@ use crate::ui;
 pub use message::{Message, SettingKey};
 pub use state::{
     Anchor, CardHover, Main, MapMenu, PasswordPrompt, Prompt, PromptChoice, PromptKind, Screen,
-    Section, SessionLine, SideTab, SignIn, Spaces, StatusBanner, ThemeDraft, Thread, Toast,
+    Section, SessionLine, SignIn, Spaces, StatusBanner, ThemeDraft, Thread, Toast,
 };
 
 use crate::chat_state::MESSAGE_PAGE;
@@ -408,6 +408,7 @@ impl App {
                 || matches!(
                     inner,
                     Message::OpenChannel(_)
+                        | Message::OpenSession(_)
                         | Message::CloseConversation
                         | Message::RowMenu(Some(_))
                 )
@@ -426,6 +427,12 @@ impl App {
             self.sync_tray();
             self.sync_banner();
             self.sync_seen();
+            let focused = self.main_focused();
+            if let Screen::Main(m) = &mut self.screen
+                && let Some(chat) = m.sync_session_seen(focused)
+            {
+                self.cards.seen_floor(chat, Instant::now());
+            }
             self.sync_capture_hiding();
             if let Screen::Main(m) = &mut self.screen {
                 m.sync_gallery_card(&self.call);
@@ -845,9 +852,8 @@ impl App {
             | Message::EmoteQuery(..)
             | Message::EmoteGroup(..)
             | Message::CloseMenus
-            | Message::Side(..)
             | Message::SessionDraft(..)
-            | Message::SessionPublic(..)
+            | Message::OpenSession(..)
             | Message::SessionSend) => self.update_panels(msg),
             msg @ (Message::OpenDirect(..)
             | Message::DirectOpened(..)

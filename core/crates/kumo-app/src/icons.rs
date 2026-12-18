@@ -100,10 +100,12 @@ pub enum Icon {
     UserPlus,
     ShieldCheck,
     Eye,
+    Megaphone,
+    MessagesSquare,
 }
 
 impl Icon {
-    const ALL: [Icon; 90] = [
+    const ALL: [Icon; 92] = [
         Icon::Airplay,
         Icon::Armchair,
         Icon::Hammer,
@@ -194,6 +196,8 @@ impl Icon {
         Icon::UserPlus,
         Icon::ShieldCheck,
         Icon::Eye,
+        Icon::Megaphone,
+        Icon::MessagesSquare,
     ];
 
     fn bytes(self) -> &'static [u8] {
@@ -237,6 +241,8 @@ impl Icon {
             Icon::Map => include_bytes!("../assets/icons/map.svg"),
             Icon::MessageCircle => include_bytes!("../assets/icons/message-circle.svg"),
             Icon::MessageSquareText => include_bytes!("../assets/icons/message-square-text.svg"),
+            Icon::Megaphone => include_bytes!("../assets/icons/megaphone.svg"),
+            Icon::MessagesSquare => include_bytes!("../assets/icons/messages-square.svg"),
             Icon::Mic => include_bytes!("../assets/icons/mic.svg"),
             Icon::MicOff => include_bytes!("../assets/icons/mic-off.svg"),
             Icon::Minus => include_bytes!("../assets/icons/minus.svg"),

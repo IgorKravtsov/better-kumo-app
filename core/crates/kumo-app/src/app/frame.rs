@@ -35,13 +35,13 @@ impl App {
         {
             m.chat.thread = None;
         }
-        if !m.conversation.value()
-            && !m.conversation.is_animating(now)
-            && let Some(url) = m.chat.open.take()
-        {
-            self.backend.with_chat(|c| c.close(&url));
-            m.drafts.stash(&url, &mut m.chat.composer);
-            m.chat.composer.clear();
+        if !m.conversation.value() && !m.conversation.is_animating(now) {
+            m.session_open = false;
+            if let Some(url) = m.chat.open.take() {
+                self.backend.with_chat(|c| c.close(&url));
+                m.drafts.stash(&url, &mut m.chat.composer);
+                m.chat.composer.clear();
+            }
         }
         // Whole refreshes since the last frame (one for the first after a pause: a camera glide
         // that starts after a while does not leap).

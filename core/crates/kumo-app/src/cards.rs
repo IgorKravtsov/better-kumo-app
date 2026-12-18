@@ -359,6 +359,20 @@ impl Cards {
         }
     }
 
+    /// Closes the cards of Floor chat `chat` (Nearby or Public) and the private ones, which it
+    /// shows too.
+    pub fn seen_floor(&mut self, chat: SessionChat, now: Instant) {
+        for chat in [chat, SessionChat::Private] {
+            let target = Target::Floor {
+                chat,
+                space: String::new(),
+                floor: None,
+                sender: String::new(),
+            };
+            self.seen(&target, now);
+        }
+    }
+
     pub fn clear(&mut self) {
         self.list.clear();
     }

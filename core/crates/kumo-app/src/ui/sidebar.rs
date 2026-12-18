@@ -88,6 +88,21 @@ pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
 
     let shut = &app.settings.sidebar_collapsed;
     let mut list = column![].spacing(1).padding([0, 8]);
+    let floor_chats: Vec<bool> = [false, true]
+        .into_iter()
+        .filter(|&public| {
+            q.is_empty()
+                || crate::ui::session::title(public)
+                    .to_lowercase()
+                    .contains(&q)
+        })
+        .collect();
+    if !floor_chats.is_empty() {
+        for public in floor_chats {
+            list = list.push(floor_chat(m, public));
+        }
+        list = list.push(Space::new().height(8));
+    }
     list = list.push(group(
         shut,
         Section::Channels,
@@ -362,6 +377,51 @@ fn sort_menu<'a>(sort: SidebarSort) -> Element<'a, Message> {
     container(column(SidebarSort::ALL.map(item)).spacing(2))
         .padding(4)
         .style(theme::popover(1.0))
+        .into()
+}
+
+/// Nearby or Public Chat, above the conversations as in the official app.
+fn floor_chat(m: &Main, public: bool) -> Element<'_, Message> {
+    let selected = m.session_open && m.session_public == public && m.conversation.value();
+    let unread = m.session_unread_of(public);
+    let strong = unread > 0;
+    let mut r = row![
+        container(icon(
+            crate::ui::session::glyph(public),
+            14.0,
+            if strong {
+                theme::t().foreground
+            } else {
+                theme::t().subtle
+            },
+        ))
+        .center_x(20)
+        .center_y(20),
+        text(crate::ui::session::title(public))
+            .size(theme::TEXT)
+            .font(if strong { theme::SEMIBOLD } else { theme::FONT })
+            .color(if strong || selected {
+                theme::t().foreground
+            } else {
+                theme::t().muted
+            })
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    if strong {
+        r = r.push(badge(unread, false));
+    }
+    button(r)
+        .width(Length::Fill)
+        .padding([6, 10])
+        .style(theme::conversation_row(selected, strong))
+        .on_press(if selected {
+            Message::CloseConversation
+        } else {
+            Message::OpenSession(public)
+        })
         .into()
 }
 

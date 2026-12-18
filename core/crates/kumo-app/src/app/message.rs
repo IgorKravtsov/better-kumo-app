@@ -10,7 +10,7 @@ use iced::window;
 use kumo_core::chat::Attachment;
 use kumo_core::ws::Availability;
 
-use super::{Anchor, MapMenu, PromptChoice, Section, SideTab};
+use super::{Anchor, MapMenu, PromptChoice, Section};
 use crate::backend::Event;
 use crate::chat_state::Pane;
 use crate::composer;
@@ -267,9 +267,9 @@ pub enum Message {
     EmoteGroup(usize),
     /// A click outside the open popover.
     CloseMenus,
-    Side(SideTab),
     SessionDraft(String),
-    SessionPublic(bool),
+    /// Public Chat (`true`) or Nearby Chat in the conversation pane.
+    OpenSession(bool),
     SessionSend,
     // Floor extras
     ToggleDoor(String, String),

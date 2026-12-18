@@ -19,6 +19,7 @@ pub mod reactions;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod relay_pane;
 pub mod screen_texture;
+pub mod session;
 pub mod settings;
 pub mod sidebar;
 pub mod sign_in;
@@ -122,26 +123,32 @@ fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Me
         sidebar_width,
         app.settings.chat_width,
         app.settings.thread_width,
-        m.chat.open.is_some(),
+        m.chat.open.is_some() || m.session_open,
         m.chat
             .thread
             .as_ref()
             .is_some_and(|t| t.mode == ThreadMode::Panel),
         app.window_width,
     );
-    if m.chat.open.is_some()
+    let pane = if m.session_open {
+        Some(session::view(m, Length::Fixed(chat_width)))
+    } else {
+        m.chat
+            .open
+            .is_some()
+            .then(|| chat::view(app, m, &m.chat, Length::Fixed(chat_width)))
+    };
+    if let Some(pane) = pane
         && chat_width > 0.0
         && let Some(d) = drawer(
             row![
-                container(chat::view(app, m, &m.chat, Length::Fixed(chat_width)))
-                    .height(Length::Fill)
-                    .style(theme::panel),
+                container(pane).height(Length::Fill).style(theme::panel),
                 resize_handle(Pane::Conversation)
             ]
             .into(),
             chat_width + HANDLE,
             conversation_t,
-            m.chat_panel.value() && m.conversation.value(),
+            m.chat_shown() && m.conversation.value(),
         )
     {
         screen.push(d);
@@ -162,7 +169,7 @@ fn chat_panels<'a>(app: &'a App, m: &'a Main, chat_t: f32) -> Vec<Element<'a, Me
             .into(),
             thread_width + HANDLE,
             thread_t,
-            m.chat_panel.value() && m.conversation.value() && m.chat.thread_panel.value(),
+            m.chat_shown() && m.conversation.value() && m.chat.thread_panel.value(),
         )
     {
         screen.push(d);

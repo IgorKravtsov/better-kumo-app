@@ -694,7 +694,8 @@ impl App {
                 text,
             } => {
                 let sender = sender_name.unwrap_or_else(|| "Someone".into());
-                self.chime(Sound::Message, self.settings.sound_floor_chat);
+                let focused = self.main_focused();
+                let mut seen = false;
                 if let Screen::Main(m) = &mut self.screen {
                     m.session.push(SessionLine {
                         chat,
@@ -703,10 +704,15 @@ impl App {
                         at: kumo_core::platform::now_ms() as i64,
                         mine: false,
                     });
+                    seen = m.session_line_arrived(chat, focused);
                     if m.session.len() > 500 {
                         m.session.drain(..100);
                     }
                 }
+                if seen {
+                    return;
+                }
+                self.chime(Sound::Message, self.settings.sound_floor_chat);
                 let title = match chat {
                     SessionChat::Public => format!("{sender} in Public Chat"),
                     SessionChat::Nearby => format!("{sender} nearby"),

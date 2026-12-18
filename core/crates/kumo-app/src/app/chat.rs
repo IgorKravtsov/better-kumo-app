@@ -56,6 +56,7 @@ impl App {
             return super::popout::raise(p, focus);
         }
         close_photo(m, &mut self.images);
+        m.session_open = false;
         if let Some(old) = m.chat.open.replace(url.clone()) {
             backend.with_chat(|c| c.close(&old));
             m.drafts.stash(&old, &mut m.chat.composer);
