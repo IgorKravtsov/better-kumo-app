@@ -61,11 +61,7 @@ impl App {
             backend.with_chat(|c| c.close(&old));
             m.drafts.stash(&old, &mut m.chat.composer);
         }
-        let now = Instant::now();
-        m.conversation.go_mut(true, now);
-        if !m.chat_panel.value() {
-            m.chat_panel.go_mut(true, now);
-        }
+        m.show_conversation(Instant::now());
         m.chat.thread = None;
         m.chat.thread_panel = anim::toggle(false, anim::PANEL);
         m.chat.reaction_picker = None;

@@ -2041,21 +2041,34 @@ fn card_content<'a>(
 }
 
 /// `anchor` with the person's card beside it, on `side`, after a rest; `key` tells this place
-/// from the others showing them.
+/// from the others showing them, and `id` (a user id or a people key) whose card it is.
 pub fn chat_person<'a>(
     app: &'a App,
     m: &'a Main,
     anchor: impl Into<Element<'a, Message>>,
     key: String,
-    uid: &str,
+    id: &str,
     side: crate::ui::popup::Side,
+) -> Element<'a, Message> {
+    person_hover(app, m, anchor, key, id, side, 0.0)
+}
+
+/// [`chat_person`] with the card `reach` farther out on its side.
+pub fn person_hover<'a>(
+    app: &'a App,
+    m: &'a Main,
+    anchor: impl Into<Element<'a, Message>>,
+    key: String,
+    id: &str,
+    side: crate::ui::popup::Side,
+    reach: f32,
 ) -> Element<'a, Message> {
     use crate::person_card::Msg;
     // Only someone in the office has a card.
     let panel = m
         .chat_card
         .at(&key)
-        .and_then(|uid| m.office.person_by_uid(uid))
+        .and_then(|id| m.office.person(id))
         .filter(|p| !p.pending)
         .map(|p| {
             m.chat_card.drawn();
@@ -2070,7 +2083,7 @@ pub fn chat_person<'a>(
         });
     let enter = Message::PersonCard(Msg::Enter {
         anchor: key.clone(),
-        uid: uid.to_string(),
+        id: id.to_string(),
     });
     let tracked = m.chat_card.tracks(&key);
     let anchor = iced::widget::mouse_area(anchor)
@@ -2087,6 +2100,7 @@ pub fn chat_person<'a>(
         .width(MAP_CARD_WIDTH)
         .max_height(420.0)
         .beside(side)
+        .reach(reach)
         .into()
 }
 

@@ -197,9 +197,27 @@ fn people_panel<'a>(app: &'a App, m: &'a Main, width: f32, most: f32) -> Element
         .into()
     } else {
         let rows = tiles.chunks(cols).map(|line| {
-            row(line
-                .iter()
-                .map(|t| crate::ui::office::gallery_tile(app, m, t, size, None)))
+            row(line.iter().enumerate().map(|(i, t)| {
+                let tile = crate::ui::office::gallery_tile(app, m, t, size, None);
+                if t.is_local {
+                    return tile;
+                }
+                let reach = crate::present::people_reach(width, line.len(), i, left);
+                let side = if left {
+                    crate::ui::popup::Side::Right
+                } else {
+                    crate::ui::popup::Side::Left
+                };
+                crate::ui::office::person_hover(
+                    app,
+                    m,
+                    tile,
+                    format!("present:{}", t.key),
+                    &t.key,
+                    side,
+                    reach,
+                )
+            }))
             .spacing(PEOPLE_GAP)
             .into()
         });

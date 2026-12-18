@@ -411,6 +411,10 @@ impl App {
                         | Message::OpenSession(_)
                         | Message::CloseConversation
                         | Message::RowMenu(Some(_))
+                        // They move or swap the tile under the pointer.
+                        | Message::Present(
+                            crate::present::Msg::TogglePin(_) | crate::present::Msg::View(_)
+                        )
                 )
             {
                 m.chat_card.dismiss();

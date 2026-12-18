@@ -212,7 +212,7 @@ impl Shares {
 }
 
 impl crate::app::Main {
-    fn share_fills(&self) -> bool {
+    pub(crate) fn share_fills(&self) -> bool {
         self.present.viewing.is_some() && self.present.place.fills()
     }
 
@@ -223,6 +223,18 @@ impl crate::app::Main {
         } else {
             let open = !self.chat_panel.value();
             self.chat_panel.go_mut(open, now);
+        }
+    }
+
+    /// Shows the open conversation, over a share that fills too (the office's chat is hidden
+    /// under it).
+    pub(crate) fn show_conversation(&mut self, now: Instant) {
+        self.conversation.go_mut(true, now);
+        if !self.chat_panel.value() {
+            self.chat_panel.go_mut(true, now);
+        }
+        if self.share_fills() {
+            self.present.place.chat = true;
         }
     }
 
@@ -535,13 +547,29 @@ pub const PEOPLE_EDGE: f32 = 6.0;
 /// Tiles narrower than this go one under another.
 const PEOPLE_TILE: f32 = 180.0;
 
-/// The people panel's columns and its tiles' picture width, at `width` wide.
-pub fn people_tiles(width: f32) -> (usize, f32) {
+/// The people panel's room inside its padding and edge, its columns, and a tile's outer width.
+fn people_grid(width: f32) -> (f32, usize, f32) {
     let inner = width - 2.0 * PEOPLE_PAD - PEOPLE_EDGE;
     let cols = (((inner + PEOPLE_GAP) / (PEOPLE_TILE + PEOPLE_GAP)).floor() as usize).max(1);
-    let tile = (inner - PEOPLE_GAP * (cols - 1) as f32) / cols as f32
-        - crate::ui::office::TILE_CHROME.width;
-    (cols, tile.max(0.0))
+    let tile = (inner - PEOPLE_GAP * (cols - 1) as f32) / cols as f32;
+    (inner, cols, tile.max(0.0))
+}
+
+/// The people panel's columns and its tiles' picture width, at `width` wide.
+pub fn people_tiles(width: f32) -> (usize, f32) {
+    let (_, cols, tile) = people_grid(width);
+    (cols, (tile - crate::ui::office::TILE_CHROME.width).max(0.0))
+}
+
+/// The distance from the `i`th of `in_row` tiles in a row of the people panel to the panel's side
+/// toward the picture, its left side unless the panel is on the `left`.
+pub fn people_reach(width: f32, in_row: usize, i: usize, left: bool) -> f32 {
+    let (inner, _, tile) = people_grid(width);
+    let row = in_row as f32 * tile + in_row.saturating_sub(1) as f32 * PEOPLE_GAP;
+    // A short last row is centred.
+    let before = (inner - row) / 2.0 + i as f32 * (tile + PEOPLE_GAP);
+    let after = inner - before - tile;
+    PEOPLE_PAD + PEOPLE_EDGE + if left { after } else { before }
 }
 
 /// How a presentation is shown.
@@ -1398,6 +1426,37 @@ pub const TICK: Duration = pointer::SEND_EVERY_DRAWING;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_from_the_people_panel_clears_the_whole_panel() {
+        let (cols, _) = people_tiles(260.0);
+        assert_eq!(cols, 1);
+        assert_eq!(people_reach(260.0, 1, 0, false), PEOPLE_PAD + PEOPLE_EDGE);
+        assert_eq!(people_reach(260.0, 1, 0, true), PEOPLE_PAD + PEOPLE_EDGE);
+        let (cols, _) = people_tiles(400.0);
+        assert_eq!(cols, 2);
+        // Inner 374: two tiles of 183 with a gap of 8.
+        assert_eq!(
+            people_reach(400.0, 2, 0, false),
+            16.0,
+            "the tile beside the edge"
+        );
+        assert_eq!(
+            people_reach(400.0, 2, 1, false),
+            16.0 + 191.0,
+            "past the other tile"
+        );
+        assert_eq!(
+            people_reach(400.0, 2, 0, true),
+            16.0 + 191.0,
+            "a panel on the left"
+        );
+        assert_eq!(
+            people_reach(400.0, 1, 0, false),
+            16.0 + 95.5,
+            "a short row, centred"
+        );
+    }
 
     #[test]
     fn the_presentation_window_moves_and_resizes_and_stays_on_the_map() {

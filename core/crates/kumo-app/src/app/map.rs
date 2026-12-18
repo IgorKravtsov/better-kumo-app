@@ -107,8 +107,8 @@ impl App {
                     let now = Instant::now();
                     // The chat's person card keeps the map card's pace.
                     let office = &m.office;
-                    m.chat_card.tick(now, m.row_menu.is_none(), |uid| {
-                        office.person_by_uid(uid).is_some_and(|p| !p.pending)
+                    m.chat_card.tick(now, m.row_menu.is_none(), |id| {
+                        office.person(id).is_some_and(|p| !p.pending)
                     });
                     let rested = m
                         .card_hover
