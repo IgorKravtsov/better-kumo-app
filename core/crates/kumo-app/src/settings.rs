@@ -559,17 +559,18 @@ impl Settings {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&self, dir: &Path) {
-        if fs::create_dir_all(dir).is_err() {
-            return;
-        }
-        let Ok(text) = serde_json::to_string_pretty(self) else {
-            return;
-        };
+        let _ = self.try_save(dir);
+    }
+
+    /// Saves, and says why not: `kumo-cli desktop` must not report a change it could not keep.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn try_save(&self, dir: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         let path = Self::path(dir);
         let tmp = path.with_extension("json.tmp");
-        if fs::write(&tmp, text).is_ok() {
-            let _ = fs::rename(tmp, path);
-        }
+        fs::write(&tmp, text)?;
+        fs::rename(tmp, path)
     }
 }
 

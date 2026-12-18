@@ -436,7 +436,7 @@ impl App {
         }
     }
 
-    fn mic_on(&mut self) -> Task<Message> {
+    pub(super) fn mic_on(&mut self) -> Task<Message> {
         #[cfg(target_os = "macos")]
         {
             use crate::macos::MicAccess;

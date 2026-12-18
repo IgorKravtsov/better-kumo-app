@@ -10,7 +10,9 @@ apps/
 core/        Rust workspace shared by both mobile apps.
   crates/kumo-core/  Pure Rust: Kumospace REST/WS protocol, Sendbird client, sync engine, state.
   crates/kumo-ffi/   UniFFI layer: the only API Swift and Kotlin see (`KumoApp` object). Also builds uniffi-bindgen.
-  crates/kumo-cli/   Desktop CLI over the core for testing against the real backend (`kumo-cli --help`).
+  crates/kumo-cli/   Desktop CLI over the core for testing against the real backend (`kumo-cli --help`);
+                     `kumo-cli desktop …` drives the running Better Kumo Desktop over its local
+                     control interface (docs/desktop-cli.md).
   crates/kumo-devtools/  Talking to the Kumospace Desktop app over DevTools: page discovery, evaluation, session import. Mac side only; the phones never link it.
   crates/kumo-mcp/   MCP server (stdio or HTTP with a token, rmcp) over `ChatEngine`: gives Claude Code, Codex and other agents the user's chat.
   crates/kumo-meetings/  Meetings: Earshot detector, per-person audio capture from the Desktop app's Daily tracks, recording, the Meetings module's installer and its command-line contract. No Whisper. Office computer only.

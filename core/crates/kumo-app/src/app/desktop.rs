@@ -77,6 +77,10 @@ impl App {
                 return self.show_window();
             }
             DesktopEvent::Activated => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            DesktopEvent::Control(call) => return self.on_control(call),
+            #[cfg(target_arch = "wasm32")]
+            DesktopEvent::Control(_) => {}
             DesktopEvent::Quit => {
                 self.save_drafts();
                 return iced::exit();

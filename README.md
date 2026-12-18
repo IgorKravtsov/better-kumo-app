@@ -132,7 +132,7 @@ More: [architecture](docs/architecture.md) · [design decisions](docs/adr) · [g
 | [`apps/android`](apps/android) | Android app and widget (Jetpack Compose) |
 | [`core`](core) | Rust workspace: `kumo-core` (protocol, chat, office, calls), `kumo-ffi` (UniFFI bindings), `kumo-relay` (relay and desktop bridge), `kumo-desktop` (Better Kumo tray app), `kumo-mcp` (MCP server for AI agents), `kumo-devtools`, `kumo-cli` |
 | [`scripts`](scripts) | build and install scripts |
-| [`docs`](docs) | [install guide](docs/install.md), [architecture](docs/architecture.md), [Kumospace API](docs/kumospace-api.md), [Sendbird protocol](docs/sendbird-protocol.md), [roadmap](docs/roadmap.md) |
+| [`docs`](docs) | [install guide](docs/install.md), [architecture](docs/architecture.md), [desktop CLI](docs/desktop-cli.md), [Kumospace API](docs/kumospace-api.md), [Sendbird protocol](docs/sendbird-protocol.md), [roadmap](docs/roadmap.md) |
 | [`apps/watcher`](apps/watcher) | the first Node prototype; replaced by the relay, kept for reference |
 
 ## Development
@@ -146,6 +146,7 @@ Prerequisites (full list in the [install guide](docs/install.md#2-build-machine-
 ```sh
 cd core && cargo test                                  # the whole core: protocol, chat, relay, calls
 cargo run -p kumo-cli -- --help                        # the core from a terminal: login, channels, tail-chat …
+cargo run -p kumo-cli -- desktop --help                # drive the running Better Kumo Desktop (docs/desktop-cli.md)
 cargo run -p kumo-relay --example demo_relay           # a relay with a made-up office, for UI work and screenshots
 cargo run -p kumo-app                                  # Kumo, the native desktop client (iced), work in progress
 

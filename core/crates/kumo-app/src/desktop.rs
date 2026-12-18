@@ -8,6 +8,11 @@
 //! acts on any `kumospace://` link among them. Windows and Linux open links by starting
 //! `kumo <link>`, so they arrive this way. macOS sends a running app an Apple Event instead
 //! (see `macos.rs`). Another data folder (`KUMO_DATA_DIR`) is another copy.
+//!
+//! **Control.** The same port and secret take `kumo-cli desktop …` requests
+//! (`kumo_core::desktop::control`): each arrives as [`DesktopEvent::Control`], the app does it
+//! with the window's own logic (`app/control.rs`) and answers through [`ControlCall::answer`].
+//! A `watch` request stays open and gets the changes between snapshots, one JSON line each.
 
 // The browser build has one instance per tab and no command line: only the links remain.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, clippy::forget_non_drop))]
@@ -16,9 +21,13 @@ use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
 use iced::futures::Stream;
+use kumo_core::desktop::control::{
+    self, Action, CONTROL_HELLO, ErrorCode, INSTANCE_HELLO, Reply, Request,
+};
 use kumo_core::ws::Availability;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -37,6 +46,76 @@ pub enum DesktopEvent {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Activated,
     Quit,
+    /// A `kumo-cli desktop …` request; answered through [`ControlCall::answer`].
+    Control(ControlCall),
+}
+
+/// A control request and the way back to the connection that sent it. Answered once; a call
+/// dropped unanswered tells the client that the app did not handle it.
+#[derive(Clone)]
+pub struct ControlCall {
+    pub request: Request,
+    state: std::sync::Arc<Mutex<CallState>>,
+}
+
+struct CallState {
+    reply: Option<std::sync::mpsc::Sender<Reply>>,
+    started: bool,
+}
+
+impl ControlCall {
+    pub fn new(request: Request) -> (Self, std::sync::mpsc::Receiver<Reply>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let state = CallState {
+            reply: Some(tx),
+            started: false,
+        };
+        (
+            Self {
+                request,
+                state: std::sync::Arc::new(Mutex::new(state)),
+            },
+            rx,
+        )
+    }
+
+    /// Whether the app may still do it: false once the client was told it timed out before the
+    /// app got to it, so a late request is never done behind its back.
+    pub fn start(&self) -> bool {
+        let Ok(mut s) = self.state.lock() else {
+            return false;
+        };
+        s.started = s.reply.is_some();
+        s.started
+    }
+
+    /// Gives up waiting: whether the app had already started it. A call the app no longer
+    /// holds at all was dropped unanswered: `None`.
+    fn abandon(state: &std::sync::Weak<Mutex<CallState>>) -> Option<bool> {
+        let state = state.upgrade()?;
+        let mut s = state.lock().ok()?;
+        s.reply = None;
+        Some(s.started)
+    }
+
+    pub fn answer(&self, reply: Reply) {
+        if let Some(tx) = self.state.lock().ok().and_then(|mut s| s.reply.take()) {
+            let _ = tx.send(reply);
+        }
+    }
+}
+
+impl std::fmt::Debug for ControlCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the request's text: it may carry a message being sent.
+        write!(f, "ControlCall({})", self.request.action.id())
+    }
+}
+
+impl PartialEq for ControlCall {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.state, &other.state)
+    }
 }
 
 type Channel = (
@@ -123,10 +202,8 @@ pub enum Instance {
     Handed,
 }
 
-const HELLO: &str = "kumo-instance 1";
-
 fn instance_file(dir: &Path) -> PathBuf {
-    dir.join("instance")
+    dir.join(control::INSTANCE_FILE)
 }
 
 /// Hands `args` to a running Kumo, or becomes the running Kumo.
@@ -161,7 +238,7 @@ pub fn claim(dir: &Path, args: &[String]) -> Instance {
             // The owner may still be starting and not yet listening.
             for _ in 0..20 {
                 if let Ok(text) = std::fs::read_to_string(instance_file(dir))
-                    && let Some((port, secret)) = parse_instance(&text)
+                    && let Some((port, secret)) = control::parse_instance(&text)
                     && hand_over(port, secret, args).is_ok()
                 {
                     break;
@@ -177,19 +254,12 @@ pub fn claim(dir: &Path, args: &[String]) -> Instance {
     }
 }
 
-fn parse_instance(text: &str) -> Option<(u16, &str)> {
-    let mut lines = text.lines();
-    let port = lines.next()?.trim().parse().ok()?;
-    let secret = lines.next()?.trim();
-    (!secret.is_empty()).then_some((port, secret))
-}
-
 fn hand_over(port: u16, secret: &str, args: &[String]) -> std::io::Result<()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     let body = serde_json::to_string(args).unwrap_or_else(|_| "[]".into());
-    write!(stream, "{HELLO}\n{secret}\n{body}\n")?;
+    write!(stream, "{INSTANCE_HELLO}\n{secret}\n{body}\n")?;
     stream.flush()?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer)?;
@@ -211,38 +281,73 @@ fn listen(dir: &Path) -> std::io::Result<()> {
         .name("kumo-instance".into())
         .spawn(move || {
             // Each connection on its own thread, a few at once: a client that sends slowly
-            // must not keep a real second launch from getting through.
-            static OPEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            use std::sync::atomic::Ordering::SeqCst;
+            // must not keep a real second launch from getting through. Only the handshake
+            // counts here; control requests and watchers have their own budgets after it.
+            static HANDSHAKES: AtomicUsize = AtomicUsize::new(0);
             for stream in listener.incoming().flatten() {
-                if OPEN.fetch_add(1, SeqCst) >= 4 {
-                    OPEN.fetch_sub(1, SeqCst);
+                let Some(slot) = Slot::take(&HANDSHAKES, MAX_HANDSHAKES) else {
                     continue;
-                }
+                };
                 let secret = secret.clone();
-                let spawned = std::thread::Builder::new()
+                let _ = std::thread::Builder::new()
                     .name("kumo-instance-conn".into())
                     .spawn(move || {
-                        if let Some(args) = receive(stream, &secret) {
-                            for link in links(args) {
-                                send(DesktopEvent::Link(link));
+                        let received = receive(stream, &secret);
+                        drop(slot);
+                        match received {
+                            Some(Received::Args(args)) => {
+                                for link in links(args) {
+                                    send(DesktopEvent::Link(link));
+                                }
+                                send(DesktopEvent::Show);
                             }
-                            send(DesktopEvent::Show);
+                            Some(Received::Control(stream, line)) => serve_control(stream, &line),
+                            None => {}
                         }
-                        OPEN.fetch_sub(1, SeqCst);
                     });
-                if spawned.is_err() {
-                    OPEN.fetch_sub(1, SeqCst);
-                }
             }
         })?;
     Ok(())
 }
 
-fn receive(stream: TcpStream, secret: &str) -> Option<Vec<String>> {
+/// Connections still saying hello.
+const MAX_HANDSHAKES: usize = 8;
+/// Control requests being answered at once.
+const MAX_REQUESTS: usize = 8;
+/// `watch` streams at once.
+const MAX_WATCHERS: usize = 4;
+
+/// One of a budget's places, given back when dropped (a panic included).
+struct Slot(&'static AtomicUsize);
+
+impl Slot {
+    fn take(count: &'static AtomicUsize, max: usize) -> Option<Self> {
+        if count.fetch_add(1, SeqCst) >= max {
+            count.fetch_sub(1, SeqCst);
+            return None;
+        }
+        Some(Self(count))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+
+enum Received {
+    /// A second launch's arguments (already answered "ok").
+    Args(Vec<String>),
+    /// A control request's line, not yet parsed, and the stream to answer on.
+    Control(TcpStream, String),
+}
+
+fn receive(stream: TcpStream, secret: &str) -> Option<Received> {
     // The whole handshake, not each read, must finish within the deadline.
     let deadline = web_time::Instant::now() + Duration::from_secs(2);
-    let mut reader = BufReader::new(stream.take(64 * 1024));
+    // The hello and the secret come before the body.
+    let mut reader = BufReader::new(stream.take(control::MAX_REQUEST + 256));
     let mut line = || {
         let mut s = Vec::new();
         loop {
@@ -263,13 +368,213 @@ fn receive(stream: TcpStream, secret: &str) -> Option<Vec<String>> {
         let s = String::from_utf8(s).ok()?;
         Some(s.trim_end_matches('\r').to_string())
     };
-    if line()? != HELLO || !same(&line()?, secret) {
+    let hello = line()?;
+    if (hello != INSTANCE_HELLO && hello != CONTROL_HELLO) || !same(&line()?, secret) {
         return None;
     }
-    let args: Vec<String> = serde_json::from_str(&line()?).ok()?;
+    let body = line()?;
     let mut stream = reader.into_inner().into_inner();
+    if hello == CONTROL_HELLO {
+        return Some(Received::Control(stream, body));
+    }
+    let args: Vec<String> = serde_json::from_str(&body).ok()?;
     stream.write_all(b"ok\n").ok()?;
-    Some(args)
+    Some(Received::Args(args))
+}
+
+/// Parses a control line: an unknown action is told apart from a malformed request.
+fn parse_request(line: &str) -> Result<Request, Reply> {
+    serde_json::from_str(line).map_err(|e| {
+        let action = serde_json::from_str::<serde_json::Value>(line)
+            .ok()
+            .and_then(|v| v["action"].as_str().map(String::from));
+        match action {
+            Some(a) if !control::ACTIONS.iter().any(|i| i.id == a) => Reply::error(
+                ErrorCode::UnknownAction,
+                format!("unknown action \"{a}\"; `kumo-cli desktop capabilities` lists them"),
+            ),
+            _ => Reply::error(ErrorCode::BadRequest, format!("bad request: {e}")),
+        }
+    })
+}
+
+/// Asks the app and waits for its answer.
+fn ask_app(request: Request, timeout: Duration) -> Reply {
+    let (call, rx) = ControlCall::new(request);
+    // Weak, so that a call the app drops unanswered closes the channel.
+    let state = std::sync::Arc::downgrade(&call.state);
+    send(DesktopEvent::Control(call));
+    let dropped = || {
+        Reply::error(
+            ErrorCode::Failed,
+            "Better Kumo Desktop did not handle the request (it may be quitting)",
+        )
+    };
+    match rx.recv_timeout(timeout) {
+        Ok(reply) => reply,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => dropped(),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let started = ControlCall::abandon(&state);
+            // An answer that came between the timeout and giving up still counts.
+            if let Ok(reply) = rx.try_recv() {
+                return reply;
+            }
+            match started {
+                None => dropped(),
+                Some(false) => Reply::error_with(
+                    ErrorCode::Timeout,
+                    "Better Kumo Desktop was busy and did not get to the request in time; \
+                     nothing was done and it will not be done later",
+                    serde_json::json!({"started": false}),
+                ),
+                Some(true) => {
+                    let mut reply = control::ClientError::Timeout.reply();
+                    if let Some(e) = reply.error.as_mut() {
+                        e.details = serde_json::json!({"started": true});
+                    }
+                    reply
+                }
+            }
+        }
+    }
+}
+
+fn write_line(stream: &mut TcpStream, value: &impl serde::Serialize) -> std::io::Result<()> {
+    let mut text = serde_json::to_string(value).map_err(std::io::Error::other)?;
+    text.push('\n');
+    stream.write_all(text.as_bytes())?;
+    stream.flush()
+}
+
+fn serve_control(mut stream: TcpStream, line: &str) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let request = match parse_request(line) {
+        Ok(r) => r,
+        Err(reply) => {
+            let _ = write_line(&mut stream, &reply);
+            return;
+        }
+    };
+    let busy = |what: &str| {
+        Reply::error(
+            ErrorCode::Unavailable,
+            format!("Better Kumo Desktop is busy: too many {what} at once; try again"),
+        )
+    };
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    static WATCHERS: AtomicUsize = AtomicUsize::new(0);
+    if let Action::Watch {
+        events,
+        interval_ms,
+    } = &request.action
+    {
+        let filters = match crate::control::watch_filters(events) {
+            Ok(f) => f,
+            Err(reply) => {
+                let _ = write_line(&mut stream, &reply);
+                return;
+            }
+        };
+        let Some(_slot) = Slot::take(&WATCHERS, MAX_WATCHERS) else {
+            let _ = write_line(&mut stream, &busy("watchers"));
+            return;
+        };
+        let every = Duration::from_millis(
+            interval_ms
+                .unwrap_or(1000)
+                .clamp(control::WATCH_MIN_MS, control::WATCH_MAX_MS),
+        );
+        watch(stream, filters, every);
+        return;
+    }
+    let Some(_slot) = Slot::take(&REQUESTS, MAX_REQUESTS) else {
+        let _ = write_line(&mut stream, &busy("requests"));
+        return;
+    };
+    let reply = ask_app(request, control::REPLY_TIMEOUT);
+    let _ = write_line(&mut stream, &reply);
+}
+
+/// Whether the client hung up (a read sees the end) without waiting.
+fn hung_up(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let mut byte = [0u8; 1];
+    let gone = match stream.peek(&mut byte) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+    };
+    let _ = stream.set_nonblocking(false);
+    gone
+}
+
+/// Snapshots every `every`, and the changes between them as JSON lines, until the client hangs
+/// up or the app quits.
+fn watch(mut stream: TcpStream, filters: Vec<String>, every: Duration) {
+    let snapshot = || {
+        ask_app(
+            Request {
+                action: Action::Snapshot,
+                confirm: false,
+            },
+            control::SNAPSHOT_TIMEOUT,
+        )
+    };
+    let first = snapshot();
+    if !first.ok {
+        let _ = write_line(&mut stream, &first);
+        return;
+    }
+    let started = Reply::done(serde_json::json!({
+        "watching": filters,
+        "interval_ms": every.as_millis() as u64,
+    }));
+    if write_line(&mut stream, &started).is_err() {
+        return;
+    }
+    let mut previous = first.result;
+    let mut quiet_since = web_time::Instant::now();
+    let mut missed = 0;
+    loop {
+        std::thread::sleep(every);
+        if hung_up(&stream) {
+            return;
+        }
+        let next = snapshot();
+        let events = if next.ok {
+            missed = 0;
+            let events = crate::control::watch_events(&previous, &next.result, &filters);
+            previous = next.result;
+            events
+        } else {
+            // A busy app (a held menu, a live resize) skips a tick; only one that stays
+            // unanswerable ends the stream.
+            missed += 1;
+            if missed >= 3 {
+                let _ = write_line(
+                    &mut stream,
+                    &serde_json::json!({"event": "closed", "reason": next.error.map(|e| e.message)}),
+                );
+                return;
+            }
+            Vec::new()
+        };
+        for event in &events {
+            if write_line(&mut stream, event).is_err() {
+                return;
+            }
+        }
+        if !events.is_empty() {
+            quiet_since = web_time::Instant::now();
+        } else if quiet_since.elapsed() >= control::HEARTBEAT {
+            quiet_since = web_time::Instant::now();
+            if write_line(&mut stream, &serde_json::json!({"event": "heartbeat"})).is_err() {
+                return;
+            }
+        }
+    }
 }
 
 /// No early exit, so the secret cannot be guessed byte by byte from response times.
@@ -390,9 +695,66 @@ mod tests {
 
         // A wrong secret is turned away and changes nothing.
         let text = std::fs::read_to_string(instance_file(&dir)).unwrap();
-        let (port, _) = parse_instance(&text).unwrap();
+        let (port, _) = control::parse_instance(&text).unwrap();
         assert!(hand_over(port, "wrong", &args).is_err());
         assert_eq!(rx.try_recv().ok(), None);
+
+        // A control request arrives as an event, and its answer goes back to the client.
+        let client_dir = dir.clone();
+        let client = std::thread::spawn(move || {
+            control::request(
+                &client_dir,
+                &Request {
+                    action: Action::SettingsGet {
+                        keys: vec!["own_camera".into()],
+                    },
+                    confirm: false,
+                },
+            )
+        });
+        let Some(DesktopEvent::Control(call)) = got(&mut rx) else {
+            panic!("no control event");
+        };
+        assert_eq!(
+            call.request.action,
+            Action::SettingsGet {
+                keys: vec!["own_camera".into()]
+            }
+        );
+        call.answer(Reply::done(serde_json::json!({"value": "high"})));
+        let reply = client.join().unwrap().unwrap();
+        assert!(reply.ok);
+        assert_eq!(reply.result["value"], "high");
+
+        // An unknown action is refused by the listener, without reaching the app.
+        let mut raw = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let secret = control::parse_instance(&text).unwrap().1.to_string();
+        write!(
+            raw,
+            "{CONTROL_HELLO}\n{secret}\n{{\"action\":\"format_disk\"}}\n"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        raw.read_to_string(&mut answer).unwrap();
+        let reply: Reply = serde_json::from_str(answer.trim()).unwrap();
+        assert_eq!(reply.error.unwrap().code, ErrorCode::UnknownAction);
+        assert_eq!(rx.try_recv().ok(), None);
+
+        // The wrong secret gets nothing at all.
+        let mut raw = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(raw, "{CONTROL_HELLO}\nwrong\n{{\"action\":\"whoami\"}}\n").unwrap();
+        let mut answer = String::new();
+        let _ = raw.read_to_string(&mut answer);
+        assert!(answer.is_empty(), "{answer}");
+        assert_eq!(rx.try_recv().ok(), None);
+
+        // A call the app drops unanswered tells the client so.
+        let (call, reply_rx) = ControlCall::new(Request {
+            action: Action::Whoami,
+            confirm: false,
+        });
+        drop(call);
+        assert!(reply_rx.recv().is_err());
 
         let _ = std::fs::remove_dir_all(dir);
 
@@ -402,6 +764,45 @@ mod tests {
         std::fs::write(instance_file(&stale), "1\nsecret\n").unwrap();
         assert!(matches!(claim(&stale, &[]), Instance::First));
         let _ = std::fs::remove_dir_all(stale);
+    }
+
+    #[test]
+    fn a_call_given_up_on_before_it_started_is_never_done() {
+        let request = Request {
+            action: Action::Whoami,
+            confirm: false,
+        };
+        let (call, rx) = ControlCall::new(request.clone());
+        let state = std::sync::Arc::downgrade(&call.state);
+        assert_eq!(ControlCall::abandon(&state), Some(false), "not started yet");
+        assert!(!call.start(), "the app must drop it");
+        call.answer(Reply::done(serde_json::Value::Null));
+        assert!(rx.try_recv().is_err());
+
+        let (call, rx) = ControlCall::new(request);
+        let state = std::sync::Arc::downgrade(&call.state);
+        assert!(call.start());
+        assert_eq!(
+            ControlCall::abandon(&state),
+            Some(true),
+            "already under way"
+        );
+        call.answer(Reply::done(serde_json::Value::Null));
+        assert!(rx.try_recv().is_err());
+        drop(call);
+        assert_eq!(ControlCall::abandon(&state), None, "dropped unanswered");
+    }
+
+    #[test]
+    fn slots_are_given_back_when_dropped() {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let a = Slot::take(&COUNT, 2).unwrap();
+        let b = Slot::take(&COUNT, 2).unwrap();
+        assert!(Slot::take(&COUNT, 2).is_none());
+        drop(a);
+        let c = Slot::take(&COUNT, 2).unwrap();
+        drop((b, c));
+        assert_eq!(COUNT.load(SeqCst), 0);
     }
 
     #[test]

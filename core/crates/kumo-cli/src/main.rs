@@ -1,3 +1,4 @@
+mod desktop;
 mod session_file;
 
 use std::path::PathBuf;
@@ -23,7 +24,8 @@ use session_file::FileSessionStore;
 #[derive(Parser)]
 #[command(
     name = "kumo",
-    about = "Kumospace client CLI over the kumowatch Rust core"
+    about = "Kumospace client CLI over the kumowatch Rust core",
+    long_about = "Kumospace client CLI over the kumowatch Rust core.\n\n`kumo-cli desktop …` drives the running Better Kumo Desktop (its own session and window). The other commands open a session of their own, separate from the app (a second you, for testing)."
 )]
 struct Cli {
     #[arg(long, global = true)]
@@ -34,6 +36,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Controls the running Better Kumo Desktop in its own session (settings, status, office,
+    /// call, chat). Never opens a second session, starts the app or reads its files.
+    Desktop(desktop::Desktop),
     Login {
         #[arg(long, conflicts_with = "email")]
         from_desktop: bool,
@@ -168,6 +173,11 @@ fn parse_xy(s: &str) -> Result<(f64, f64), String> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    // The app does the work: no session, network or config of this CLI is touched.
+    let command = match cli.command {
+        Command::Desktop(args) => std::process::exit(desktop::run(args)),
+        other => other,
+    };
     let config = KumoConfig::default();
     let store = Arc::new(FileSessionStore::new(
         cli.session
@@ -178,7 +188,8 @@ async fn main() -> anyhow::Result<()> {
     let auth = Arc::new(Auth::new(FirebaseAuth::new(http.clone()), store.clone()));
     let api = KumoApi::new(http, config.api_base_url.clone(), auth.clone());
 
-    match cli.command {
+    match command {
+        Command::Desktop(_) => unreachable!("handled above"),
         Command::Login {
             from_desktop,
             port,

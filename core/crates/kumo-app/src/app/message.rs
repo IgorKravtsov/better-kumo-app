@@ -24,6 +24,21 @@ pub enum Message {
     Backend(Event),
     /// The tray, a second launch or a `kumospace://` link (see `desktop`).
     Desktop(crate::desktop::DesktopEvent),
+    /// `kumo-cli desktop device-set`: the device list was read; the names are checked against it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ControlDevices(
+        crate::desktop::ControlCall,
+        Option<String>,
+        Option<String>,
+        (Vec<String>, Vec<String>),
+    ),
+    /// `kumo-cli desktop settings set … camera_background=picture`: the stored picture was read.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ControlSettings(
+        crate::desktop::ControlCall,
+        Vec<kumo_core::desktop::control::KeyValue>,
+        Result<std::sync::Arc<image::RgbaImage>, String>,
+    ),
     WindowOpened(window::Id),
     CloseRequested(window::Id),
     IdleCheck,

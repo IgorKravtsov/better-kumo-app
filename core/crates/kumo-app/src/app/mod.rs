@@ -6,6 +6,9 @@ mod call;
 mod camera_background;
 mod chat;
 mod composer;
+// The browser has no local control interface (no listener, no `kumo-cli`).
+#[cfg(not(target_arch = "wasm32"))]
+mod control;
 mod desktop;
 mod events;
 mod frame;
@@ -580,6 +583,16 @@ impl App {
                 Task::batch([task, self.close_pip_after_call()])
             }
             Message::Desktop(event) => self.on_desktop(event),
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::ControlDevices(call, mic, speaker, devices) => {
+                self.control_devices(call, mic, speaker, devices)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::ControlSettings(call, values, picture) => {
+                self.control_settings(call, &values, picture)
+            }
+            #[cfg(target_arch = "wasm32")]
+            Message::ControlDevices(..) | Message::ControlSettings(..) => Task::none(),
             msg @ (Message::WindowOpened(..)
             | Message::CloseRequested(..)
             | Message::MainView(..)
