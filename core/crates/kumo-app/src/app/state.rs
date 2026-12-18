@@ -875,6 +875,36 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_opened_over_a_share_that_fills_shows_the_chat_over_it() {
+        use crate::present::{ViewMode, Viewing};
+        let now = Instant::now();
+        let mut m = acme();
+        m.present.viewing = Some(Viewing {
+            presenter: "amy".into(),
+            frame: None,
+            pointer_on: false,
+            drawing: false,
+            hover: None,
+            gone_since: None,
+        });
+        m.chat.open = Some("c".into());
+        m.show_conversation(now);
+        assert!(
+            m.present.place.chat,
+            "the person card's Message, over the share"
+        );
+        assert_eq!(m.chat_field(), Some(m.chat.ids.composer.clone()));
+        m.present.place.chat = false;
+        m.present.place.mode = ViewMode::Window;
+        m.show_conversation(now);
+        assert!(
+            !m.present.place.chat,
+            "a share in a window: the office's chat"
+        );
+        assert!(m.chat_panel.value());
+    }
+
+    #[test]
     fn a_floor_chat_counts_what_came_in_while_it_was_not_on_screen() {
         use kumo_core::space::SessionChat::{Nearby, Private, Public};
         let now = Instant::now();

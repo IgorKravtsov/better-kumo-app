@@ -9,9 +9,10 @@ use crate::app::CardHover;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    /// `id`: the person's user id or people key.
     Enter {
         anchor: String,
-        uid: String,
+        id: String,
     },
     Exit(String),
     OverCard(bool),
@@ -21,7 +22,7 @@ pub enum Msg {
 
 #[derive(Debug, Default)]
 pub struct ChatCard {
-    /// The anchor under the pointer, its person's user id, since when.
+    /// The anchor under the pointer, its person's id, since when.
     on: Option<(String, String, Instant)>,
     /// The shown card's anchor and person.
     shown: Option<(String, String)>,
@@ -42,7 +43,7 @@ pub struct ChatCard {
 impl ChatCard {
     pub fn update(&mut self, msg: Msg, now: Instant) {
         match msg {
-            Msg::Enter { anchor, uid } => self.enter(anchor, uid, now),
+            Msg::Enter { anchor, id } => self.enter(anchor, id, now),
             Msg::Exit(anchor) => self.exit(&anchor, now),
             Msg::OverCard(over) => {
                 self.over_card = over;
@@ -88,7 +89,7 @@ impl ChatCard {
     }
 
     /// `may_open` is false while something else (a menu) is open over the chat; `has_card` says
-    /// whether a user id has a card (someone not in the office has none).
+    /// whether a person's id has a card (someone not in the office has none).
     pub fn tick(&mut self, now: Instant, may_open: bool, has_card: impl Fn(&str) -> bool) {
         // Both flags are read every tick: a stale pair from before the card opened must not
         // judge the card.
@@ -194,7 +195,7 @@ mod tests {
         c.update(
             Msg::Enter {
                 anchor: anchor.into(),
-                uid: format!("u-{anchor}"),
+                id: format!("u-{anchor}"),
             },
             now,
         );

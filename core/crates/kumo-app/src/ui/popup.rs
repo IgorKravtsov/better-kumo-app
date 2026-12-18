@@ -24,6 +24,7 @@ pub struct Popup<'a, Message> {
     gap: f32,
     at_cursor: bool,
     beside: Option<Side>,
+    reach: f32,
 }
 
 /// The side of the anchor a card beside it prefers.
@@ -49,6 +50,7 @@ pub fn popup<'a, Message>(
         gap: 4.0,
         at_cursor: false,
         beside: None,
+        reach: 0.0,
     }
 }
 
@@ -71,6 +73,12 @@ impl<Message> Popup<'_, Message> {
     pub fn beside(mut self, side: Side) -> Self {
         self.beside = Some(side);
         self.gap = 8.0;
+        self
+    }
+
+    /// A card this much farther out on its side, clear of what lies beside the anchor there.
+    pub fn reach(mut self, reach: f32) -> Self {
+        self.reach = reach;
         self
     }
 
@@ -231,6 +239,7 @@ impl<Message: Clone> Widget<Message, Theme, Renderer> for Popup<'_, Message> {
                 gap: self.gap,
                 at_cursor: self.at_cursor,
                 beside: self.beside,
+                reach: self.reach,
             }))),
             _ => {
                 self.anchor
@@ -251,6 +260,23 @@ struct Panel<'a, 'b, Message> {
     gap: f32,
     at_cursor: bool,
     beside: Option<Side>,
+    reach: f32,
+}
+
+/// `anchor` stretched `reach` toward `side`: only the card's placement beside it uses this, so the
+/// fallback under it and a click outside still go by the anchor itself.
+fn reached(anchor: Rectangle, side: Side, reach: f32) -> Rectangle {
+    match side {
+        Side::Left => Rectangle {
+            x: anchor.x - reach,
+            width: anchor.width + reach,
+            ..anchor
+        },
+        Side::Right => Rectangle {
+            width: anchor.width + reach,
+            ..anchor
+        },
+    }
 }
 
 /// A panel beside the anchor: its left edge and the tallest it may be; `None` when neither
@@ -302,7 +328,7 @@ impl<Message: Clone> overlay::Overlay<Message, Theme, Renderer> for Panel<'_, '_
         if let Some(side) = self.beside
             && let Some((x, height)) = place_beside(
                 side,
-                self.anchor,
+                reached(self.anchor, side, self.reach),
                 bounds,
                 self.width,
                 self.max_height,
@@ -479,5 +505,31 @@ mod tests {
             None,
             "no room on either side: under or over it instead"
         );
+    }
+
+    #[test]
+    fn a_card_reaches_past_what_lies_beside_its_anchor() {
+        let window = Size::new(1000.0, 600.0);
+        // A tile at 607 in a panel whose outer edge is at 400.
+        let tile = Rectangle::new(Point::new(607.0, 100.0), Size::new(183.0, 150.0));
+        let left = |reach| {
+            place_beside(
+                Side::Left,
+                reached(tile, Side::Left, reach),
+                window,
+                300.0,
+                420.0,
+                8.0,
+            )
+        };
+        assert_eq!(left(207.0).map(|p| p.0), Some(400.0 - 8.0 - 300.0));
+        assert_eq!(left(0.0).map(|p| p.0), Some(607.0 - 8.0 - 300.0));
+        assert_eq!(
+            reached(tile, Side::Left, 207.0).x + reached(tile, Side::Left, 207.0).width,
+            tile.x + tile.width,
+            "the other side's edge stays"
+        );
+        let right = reached(tile, Side::Right, 100.0);
+        assert_eq!((right.x, right.width), (607.0, 283.0));
     }
 }
