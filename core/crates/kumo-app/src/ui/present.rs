@@ -197,9 +197,26 @@ fn people_panel<'a>(app: &'a App, m: &'a Main, width: f32, most: f32) -> Element
         .into()
     } else {
         let rows = tiles.chunks(cols).map(|line| {
-            row(line
-                .iter()
-                .map(|t| crate::ui::office::gallery_tile(app, m, t, size, None)))
+            row(line.iter().map(|t| {
+                let tile = crate::ui::office::gallery_tile(app, m, t, size, None);
+                // Their card on a rest over them, as in the chat; beside the panel, toward the
+                // picture.
+                match m.office.person(&t.key).filter(|_| !t.is_local) {
+                    Some(p) => crate::ui::office::chat_person(
+                        app,
+                        m,
+                        tile,
+                        format!("present:{}", t.key),
+                        &p.uid,
+                        if left {
+                            crate::ui::popup::Side::Right
+                        } else {
+                            crate::ui::popup::Side::Left
+                        },
+                    ),
+                    None => tile,
+                }
+            }))
             .spacing(PEOPLE_GAP)
             .into()
         });
