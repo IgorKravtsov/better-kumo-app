@@ -39,12 +39,16 @@ pub enum ConnectionState {
 pub enum ChatEvent {
     ChannelsChanged,
     Incoming(IncomingMessage),
+    /// Someone else reacted to one of your messages.
+    Reacted(IncomingReaction),
     MessagesChanged {
         channel_url: String,
     },
     Typing {
         channel_url: String,
         user_names: Vec<String>,
+        /// How long ago the latest of them was heard.
+        quiet_ms: u64,
     },
     Connection(ConnectionState),
     Error(String),
@@ -88,11 +92,22 @@ pub struct IncomingMessage {
     pub channel_is_open: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingReaction {
+    pub channel_url: String,
+    pub channel_title: String,
+    pub category: ChannelCategory,
+    pub message_id: i64,
+    /// The thread the message is a reply in.
+    pub parent_id: Option<i64>,
+    pub user_id: String,
+    pub user_name: String,
+    pub emoji: String,
+}
+
 pub trait ChatListener: crate::platform::MaybeSend + crate::platform::MaybeSync {
     fn on_event(&self, event: ChatEvent);
 }
-
-type TypingUsers = HashMap<String, (String, u64)>;
 
 #[derive(Clone, Default)]
 struct Session {
@@ -130,7 +145,9 @@ struct Inner {
     also_open: Mutex<Vec<String>>,
     /// The open conversations the user can see now (see [`ChatEngine::set_seen`]); `None`: all.
     seen: Mutex<Option<Vec<String>>>,
-    typing: Mutex<HashMap<String, TypingUsers>>,
+    typing: Mutex<HashMap<String, super::typing::Typists>>,
+    /// Per conversation, whether this client last said typing and when.
+    typing_sent: Mutex<HashMap<String, (bool, u64)>>,
     last_read_sent: Mutex<HashMap<String, u64>>,
     directory: Mutex<Option<HashMap<String, DirectoryUser>>>,
     generation: AtomicU64,
@@ -159,6 +176,7 @@ impl ChatEngine {
                 also_open: Mutex::new(Vec::new()),
                 seen: Mutex::new(None),
                 typing: Mutex::new(HashMap::new()),
+                typing_sent: Mutex::new(HashMap::new()),
                 last_read_sent: Mutex::new(HashMap::new()),
                 directory: Mutex::new(None),
                 generation: AtomicU64::new(0),
@@ -718,10 +736,22 @@ impl ChatEngine {
         Ok(())
     }
 
+    /// The composer calls this on every edit; Sendbird hears a repeat at most once a second.
     pub async fn set_typing(&self, channel_url: &str, typing: bool) {
-        if let Some(link) = self.inner.session().live_link() {
-            let _ = link.typing(channel_url, typing).await;
+        let Some(link) = self.inner.session().live_link() else {
+            return;
+        };
+        let now = now_ms();
+        {
+            let Ok(mut sent) = self.inner.typing_sent.lock() else {
+                return;
+            };
+            if !super::typing::should_send(sent.get(channel_url).copied(), typing, now) {
+                return;
+            }
+            sent.insert(channel_url.to_string(), (typing, now));
         }
+        let _ = link.typing(channel_url, typing).await;
     }
 
     pub async fn mark_read(&self, channel_url: &str) -> Result<()> {
@@ -1202,9 +1232,15 @@ impl Inner {
                 self.on_typing(&channel_url, &user_id, started);
                 Ok(())
             }
-            SbEvent::Reaction { channel_url, .. } | SbEvent::ThreadInfo { channel_url, .. } => {
-                self.refresh_recent(&channel_url).await
+            SbEvent::Reaction {
+                channel_url,
+                message_id,
+                payload,
+            } => {
+                self.on_reaction(&channel_url, message_id, &payload, &self_id)
+                    .await
             }
+            SbEvent::ThreadInfo { channel_url, .. } => self.refresh_recent(&channel_url).await,
             SbEvent::Channel { channel_url, .. } if !channel_url.is_empty() => {
                 self.refresh_channel(&channel_url).await
             }
@@ -1254,6 +1290,69 @@ impl Inner {
         Ok(())
     }
 
+    /// The `MRCT` payload is inferred from the official app, not yet seen live
+    /// (docs/sendbird-protocol.md). Only messages in the store are known to be yours: a
+    /// reaction to an older one, or to a reply in a thread never opened here, goes untold.
+    async fn on_reaction(
+        &self,
+        channel_url: &str,
+        message_id: i64,
+        payload: &serde_json::Value,
+        self_id: &str,
+    ) -> Result<()> {
+        let refreshed = self.refresh_recent(channel_url).await;
+        self.tell_reaction(channel_url, message_id, payload, self_id)?;
+        refreshed
+    }
+
+    fn tell_reaction(
+        &self,
+        channel_url: &str,
+        message_id: i64,
+        payload: &serde_json::Value,
+        self_id: &str,
+    ) -> Result<()> {
+        let user_id = payload["user_id"].as_str().unwrap_or_default();
+        let key = payload["reaction"].as_str().unwrap_or_default();
+        let added = payload["operation"]
+            .as_str()
+            .is_some_and(|op| op.eq_ignore_ascii_case("add"));
+        if !added
+            || key.is_empty()
+            || user_id.is_empty()
+            || self_id.is_empty()
+            || user_id == self_id
+        {
+            return Ok(());
+        }
+        let Some(message) = self.store.message(channel_url, message_id)? else {
+            return Ok(());
+        };
+        if message.sender_id != self_id {
+            return Ok(());
+        }
+        let Some(channel) = self.store.channel(channel_url)? else {
+            return Ok(());
+        };
+        let user_name = channel
+            .members
+            .iter()
+            .find(|m| m.user_id == user_id)
+            .map(|m| m.nickname.clone())
+            .unwrap_or_default();
+        self.emit(ChatEvent::Reacted(IncomingReaction {
+            channel_url: channel_url.to_string(),
+            channel_title: channel.compute_title(self_id),
+            category: channel.category(),
+            message_id,
+            parent_id: Some(message.parent_id).filter(|id| *id > 0),
+            user_id: user_id.to_string(),
+            user_name,
+            emoji: key.to_string(),
+        }));
+        Ok(())
+    }
+
     async fn refresh_channel(&self, channel_url: &str) -> Result<()> {
         let channel = self.link()?.channel(channel_url).await?;
         self.store.upsert_channels(std::slice::from_ref(&channel))?;
@@ -1277,34 +1376,33 @@ impl Inner {
         if user_id.is_empty() || user_id == self.session().self_id {
             return;
         }
-        let names = {
+        let name = || {
+            self.store
+                .channel(channel_url)
+                .ok()
+                .flatten()
+                .and_then(|c| c.members.into_iter().find(|m| m.user_id == user_id))
+                .map(|m| m.nickname)
+                .unwrap_or_default()
+        };
+        let (user_names, quiet_ms) = {
             let Ok(mut typing) = self.typing.lock() else {
                 return;
             };
-            let entry = typing.entry(channel_url.to_string()).or_default();
-            let changed = if started {
-                let name = self
-                    .store
-                    .channel(channel_url)
-                    .ok()
-                    .flatten()
-                    .and_then(|c| c.members.into_iter().find(|m| m.user_id == user_id))
-                    .map(|m| m.nickname)
-                    .unwrap_or_default();
-                entry
-                    .insert(user_id.to_string(), (name, now_ms()))
-                    .is_none()
-            } else {
-                entry.remove(user_id).is_some()
-            };
-            if !changed {
+            let Some(told) = typing.entry(channel_url.to_string()).or_default().heard(
+                user_id,
+                name,
+                started,
+                now_ms(),
+            ) else {
                 return;
-            }
-            entry.values().map(|(n, _)| n.clone()).collect::<Vec<_>>()
+            };
+            told
         };
         self.emit(ChatEvent::Typing {
             channel_url: channel_url.to_string(),
-            user_names: names,
+            user_names,
+            quiet_ms,
         });
     }
 }

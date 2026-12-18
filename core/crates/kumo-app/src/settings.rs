@@ -47,6 +47,7 @@ pub struct Settings {
     pub space: Option<SpaceRef>,
     pub notify_messages: bool,
     pub notify_mentions: bool,
+    pub notify_reactions: bool,
     pub notify_nudges: bool,
     pub notify_floor_entries: bool,
     /// Alerts also go to the system's notifications while Kumo is in the background.
@@ -251,6 +252,7 @@ impl Default for Settings {
             space: None,
             notify_messages: true,
             notify_mentions: true,
+            notify_reactions: true,
             notify_nudges: true,
             notify_floor_entries: false,
             system_notifications: true,

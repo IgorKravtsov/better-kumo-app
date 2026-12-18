@@ -895,9 +895,14 @@ impl App {
             ChatEvent::Typing {
                 channel_url,
                 user_names,
+                quiet_ms,
             } => {
                 if let Screen::Main(m) = &mut self.screen {
-                    m.typing.insert(channel_url, user_names);
+                    let now = Instant::now();
+                    let heard = now
+                        .checked_sub(std::time::Duration::from_millis(quiet_ms))
+                        .unwrap_or(now);
+                    m.typing.set(channel_url, user_names, heard);
                 }
             }
             ChatEvent::Connection(state) => {
@@ -933,6 +938,13 @@ impl App {
                 }
                 if wanted && !watching {
                     return self.message_card(&msg);
+                }
+            }
+            ChatEvent::Reacted(reaction) => {
+                if self.settings.notify_reactions
+                    && !self.seen_channels().contains(&reaction.channel_url)
+                {
+                    return self.reaction_card(&reaction);
                 }
             }
             ChatEvent::Error(_) => {}

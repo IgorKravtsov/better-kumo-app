@@ -226,6 +226,7 @@ impl App {
                 let flag = match key {
                     SettingKey::Messages => &mut s.notify_messages,
                     SettingKey::Mentions => &mut s.notify_mentions,
+                    SettingKey::Reactions => &mut s.notify_reactions,
                     SettingKey::Nudges => &mut s.notify_nudges,
                     SettingKey::FloorEntries => &mut s.notify_floor_entries,
                     SettingKey::SystemNotifications => &mut s.system_notifications,

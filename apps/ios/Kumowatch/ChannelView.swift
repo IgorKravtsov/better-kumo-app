@@ -359,10 +359,10 @@ struct ChannelView: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(RoundedRectangle(cornerRadius: 18).stroke(Color(.separator)))
                 .disabled(!enabled)
-                .onChange(of: draft) { old, new in
-                    if old.isEmpty != new.isEmpty {
-                        Task { await model.core.setTyping(channelUrl: channelUrl, typing: !new.isEmpty) }
-                    }
+                // Every edit: the core repeats "typing" once a second, and others stop showing it
+                // after 10 s without one.
+                .onChange(of: draft) { _, new in
+                    Task { await model.core.setTyping(channelUrl: channelUrl, typing: !new.isEmpty) }
                 }
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill").font(.title)

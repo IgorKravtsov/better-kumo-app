@@ -77,6 +77,29 @@ pub fn dot<'a, M: 'a>(color: Color, size: f32, ring: Color) -> Element<'a, M> {
         .into()
 }
 
+const TYPING_DOT: f32 = 4.0;
+const TYPING_DOT_GAP: f32 = 2.5;
+const TYPING_DOT_DIM: f32 = 0.3;
+
+/// Three dots, the `lit` one bright: someone is typing (see `crate::typing`).
+pub fn typing_dots<'a, M: 'a>(lit: usize, color: Color) -> Element<'a, M> {
+    let faint = Color {
+        a: color.a * TYPING_DOT_DIM,
+        ..color
+    };
+    let size = TYPING_DOT;
+    row((0..3).map(|i| {
+        dot(
+            if i == lit { color } else { faint },
+            size,
+            Color::TRANSPARENT,
+        )
+    }))
+    .spacing(TYPING_DOT_GAP)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 /// An avatar with an availability dot in its corner, ringed in `surface`.
 pub fn avatar_with_status<'a, M: 'a>(
     images: &'a Images,
@@ -153,7 +176,7 @@ pub fn vline<'a, M: 'a>() -> Element<'a, M> {
 /// A tooltip in a popover bubble.
 pub fn tip<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
-    hint: &'a str,
+    hint: impl text::IntoFragment<'a>,
     position: tooltip::Position,
 ) -> Element<'a, M> {
     tooltip(

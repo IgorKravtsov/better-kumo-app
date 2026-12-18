@@ -657,6 +657,12 @@ impl App {
             }
             Message::ImageLoaded(key, result) => self.image_loaded(key, result),
             Message::AudioFetched(url, result) => self.audio_fetched(url, result),
+            Message::TypingTick => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.typing.tick(Instant::now());
+                }
+                Task::none()
+            }
             Message::GifTick => {
                 self.gif_ticked = Some(Instant::now());
                 self.gif_tick()
@@ -964,6 +970,15 @@ impl App {
             let frames = m.animating(now) || m.last_frame.is_none();
             if frames {
                 subs.push(window::frames().map(Message::Frame));
+            }
+            // Behind other windows the dots need not move, but typists gone quiet still go.
+            if m.typing.any() {
+                let every = if self.focused {
+                    crate::typing::DOT_STEP
+                } else {
+                    crate::typing::STALE / 2
+                };
+                subs.push(iced::time::every(every).map(|_| Message::TypingTick));
             }
             // The calendar: fetched every 5 minutes, the current meeting checked every minute.
             subs.push(

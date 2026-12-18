@@ -369,9 +369,11 @@ fun ChannelScreen(
                 canSend = if (editing != null) draft.text.isNotBlank() else (draft.text.isNotBlank() || attachments.isNotEmpty()) && preparing == 0,
                 placeholder = if (channel?.frozen == true) "Chat closed" else if (thread != null) "Reply in thread" else "Message ${channel?.title ?: ""}",
                 onValueChange = {
-                    val wasEmpty = draft.text.isEmpty()
+                    // Every edit: the core repeats "typing" once a second, and others stop showing
+                    // it after 10 s without one.
+                    val edited = draft.text != it.text
                     draft = it
-                    if (wasEmpty != it.text.isEmpty()) scope.launch { state.core.setTyping(channelUrl, it.text.isNotEmpty()) }
+                    if (edited) scope.launch { state.core.setTyping(channelUrl, it.text.isNotEmpty()) }
                 },
                 onAttach = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                 canGif = editing == null,

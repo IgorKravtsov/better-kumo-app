@@ -37,12 +37,32 @@ fn plain(title: &str, body: &str) {
 /// the thread for a reply in one.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn show_conversation(title: &str, body: &str, channel_url: &str, parent_id: Option<i64>) {
-    let link = conversation_link(channel_url, parent_id);
+    post_conversation(title, body, channel_url, parent_id, false);
+}
+
+/// A reaction's notification has an id of its own, so it never replaces a message's.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn show_reaction(title: &str, body: &str, channel_url: &str, parent_id: Option<i64>) {
+    post_conversation(title, body, channel_url, parent_id, true);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn post_conversation(
+    title: &str,
+    body: &str,
+    channel_url: &str,
+    parent_id: Option<i64>,
+    reaction: bool,
+) {
+    let mut link = conversation_link(channel_url, parent_id);
+    if reaction {
+        link.push_str("&about=reaction");
+    }
     #[cfg(target_os = "macos")]
     if center::available() {
-        // A thread's notification has an id of its own: withdrawing the conversation's must
+        // A thread's or a reaction's notification has an id of its own: withdrawing the conversation's must
         // find it too (the conversation's, and one per thread).
-        if parent_id.is_some()
+        if (parent_id.is_some() || reaction)
             && let Ok(mut posted) = POSTED.lock()
         {
             posted
@@ -55,7 +75,7 @@ pub fn show_conversation(title: &str, body: &str, channel_url: &str, parent_id: 
     conversation_waiting_for_click(title, body, link);
 }
 
-/// The ids of the threads' notifications posted, by conversation.
+/// The ids of the thread and reaction notifications posted, by conversation.
 #[cfg(target_os = "macos")]
 static POSTED: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
@@ -365,6 +385,11 @@ mod center {
 /// In the browser: a plain notification.
 #[cfg(target_arch = "wasm32")]
 pub fn show_conversation(title: &str, body: &str, _channel_url: &str, _parent_id: Option<i64>) {
+    show(title, body);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn show_reaction(title: &str, body: &str, _channel_url: &str, _parent_id: Option<i64>) {
     show(title, body);
 }
 

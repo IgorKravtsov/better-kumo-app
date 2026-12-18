@@ -352,6 +352,7 @@ impl From<ChatEvent> for AppEvent {
             ChatEvent::Typing {
                 channel_url,
                 user_names,
+                ..
             } => AppEvent::Typing {
                 channel_url,
                 user_names,
@@ -366,6 +367,10 @@ impl From<ChatEvent> for AppEvent {
             },
             ChatEvent::Error(message) => AppEvent::Error { message },
             ChatEvent::Incoming(_) => AppEvent::ChannelsChanged,
+            // Dropped by `ListenerAdapter`; here only to keep the match total.
+            ChatEvent::Reacted(r) => AppEvent::MessagesChanged {
+                channel_url: r.channel_url,
+            },
         }
     }
 }

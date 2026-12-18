@@ -131,6 +131,10 @@ impl ChatListener for ListenerAdapter {
             }
             return;
         }
+        // `refresh_recent` has already said the messages changed.
+        if matches!(event, ChatEvent::Reacted(_)) {
+            return;
+        }
         self.listener.on_event(AppEvent::from(event));
     }
 }
