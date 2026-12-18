@@ -273,8 +273,8 @@ pub struct Main {
     pub videos: HashMap<String, iced::widget::image::Handle>,
     /// The Broadcast window (see `crate::broadcast`).
     pub broadcast: crate::broadcast::Overlay,
-    /// Its newest picture and the engine peer it came from.
-    pub broadcast_frame: Option<(iced::widget::image::Handle, String)>,
+    /// Its newest picture, the engine peer it came from and the width it was asked at.
+    pub broadcast_frame: Option<(iced::widget::image::Handle, String, u32)>,
     pub positions: HashMap<String, Point>,
     /// How each avatar gets from one server position to the next (see `glide`).
     pub(super) glides: crate::glide::Glides,

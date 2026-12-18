@@ -54,9 +54,9 @@ pub struct Calls {
     heard: Arc<heard::Listener>,
     #[cfg(feature = "calls")]
     camera: Mutex<Option<crate::camera::Capture>>,
-    /// The last remote frame shown per tile (and `screen:<peer>`), to skip ones already shown.
+    /// The last remote frame shown per tile (and screen and Broadcast), to skip ones already shown.
     #[cfg(feature = "calls")]
-    seen: Mutex<std::collections::HashMap<String, u64>>,
+    seen: Mutex<Seen>,
     /// Broadcasts watched as Agora audience, by `crate::broadcast::Wanted::key`, with their
     /// client's generation; dropping one leaves its channel.
     #[cfg(feature = "calls")]
@@ -134,18 +134,7 @@ impl Calls {
             let Ok(mut seen) = self.seen.lock() else {
                 return out;
             };
-            seen.retain(|key, _| match key.strip_prefix("screen:") {
-                Some(peer) => {
-                    view.tiles
-                        .iter()
-                        .any(|t| t.participant_id.as_deref() == Some(peer))
-                        || view.beyond.iter().any(|b| b.participant_id == peer)
-                }
-                None => {
-                    view.tiles.iter().any(|t| t.key == *key)
-                        || view.beyond.iter().any(|b| b.key == *key)
-                }
-            });
+            seen.keep_in(view);
             let engine = self.engine.lock().ok().and_then(|e| e.clone());
             if let Some(engine) = engine {
                 let near = view
@@ -162,7 +151,7 @@ impl Calls {
                     let Some(frame) = engine.latest_frame(peer, "cam-video") else {
                         continue;
                     };
-                    if seen.insert(key.clone(), frame.seq) == Some(frame.seq) {
+                    if !seen.fresh(key, frame.seq, false) {
                         continue;
                     }
                     if let Some((side, mut px)) =
@@ -584,28 +573,33 @@ impl Calls {
     }
 
     /// The latest frame of your own screen share, as [`Self::screen_frame`].
-    pub fn own_screen_frame(&self, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+    pub fn own_screen_frame(&self, max_width: u32, again: bool) -> Option<(u32, u32, Vec<u8>)> {
         #[cfg(feature = "calls")]
         {
-            self.screen_frame(webrtc_engine_libwebrtc::LOCAL_PEER, max_width)
+            self.screen_frame(webrtc_engine_libwebrtc::LOCAL_PEER, max_width, again)
         }
         #[cfg(not(feature = "calls"))]
         {
-            let _ = max_width;
+            let _ = (max_width, again);
             None
         }
     }
 
     /// The latest frame of someone's screen share (their Daily participant id), at most
-    /// `max_width` pixels wide: `(width, height, rgba)`.
-    pub fn screen_frame(&self, peer: &str, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+    /// `max_width` pixels wide, when it is a new one (or, `again`, the caller has none to show):
+    /// `(width, height, rgba)`.
+    pub fn screen_frame(
+        &self,
+        peer: &str,
+        max_width: u32,
+        again: bool,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         #[cfg(feature = "calls")]
         {
             let engine = self.engine.lock().ok().and_then(|e| e.clone())?;
             let frame = engine.latest_frame(peer, "screen-video")?;
-            let key = format!("screen:{peer}");
             if let Ok(mut seen) = self.seen.lock()
-                && seen.insert(key, frame.seq) == Some(frame.seq)
+                && !seen.fresh(&format!("{SCREEN}{peer}"), frame.seq, again)
             {
                 return None;
             }
@@ -613,8 +607,16 @@ impl Calls {
         }
         #[cfg(not(feature = "calls"))]
         {
-            let _ = (peer, max_width);
+            let _ = (peer, max_width, again);
             None
+        }
+    }
+
+    /// Forgets which frames were shown, so each picture asked for next is given, changed or not.
+    pub fn forget_frames(&self) {
+        #[cfg(feature = "calls")]
+        if let Ok(mut seen) = self.seen.lock() {
+            *seen = Seen::default();
         }
     }
 
@@ -744,14 +746,20 @@ impl Calls {
     }
 
     /// A Broadcast presenter's newest picture (their engine peer id), at most `max_width`
-    /// wide, when it is a new one: `(width, height, rgba)`.
-    pub fn broadcast_frame(&self, peer: &str, max_width: u32) -> Option<(u32, u32, Vec<u8>)> {
+    /// wide, when it is a new one (or, `again`, the caller has none of theirs to show):
+    /// `(width, height, rgba)`.
+    pub fn broadcast_frame(
+        &self,
+        peer: &str,
+        max_width: u32,
+        again: bool,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         #[cfg(feature = "calls")]
         {
             let engine = self.engine.lock().ok().and_then(|e| e.clone())?;
             let frame = engine.latest_frame(peer, agora_audience::client::VIDEO_TAG)?;
             if let Ok(mut seen) = self.seen.lock()
-                && seen.insert(format!("broadcast:{peer}"), frame.seq) == Some(frame.seq)
+                && !seen.fresh(&format!("{BROADCAST}{peer}"), frame.seq, again)
             {
                 return None;
             }
@@ -759,7 +767,7 @@ impl Calls {
         }
         #[cfg(not(feature = "calls"))]
         {
-            let _ = (peer, max_width);
+            let _ = (peer, max_width, again);
             None
         }
     }
@@ -811,6 +819,63 @@ fn viewer_event(e: agora_audience::AudienceEvent) -> Option<crate::broadcast::Vi
     })
 }
 
+/// `Seen`'s keys of screens (`screen:<Daily participant id>`; yours `screen:`, as the engine's
+/// `LOCAL_PEER` is empty) and Broadcast pictures (`broadcast:<engine peer id>`); a camera's is its
+/// census key.
+#[cfg(feature = "calls")]
+const SCREEN: &str = "screen:";
+#[cfg(feature = "calls")]
+const BROADCAST: &str = "broadcast:";
+
+/// The engine's frame number last handed out per picture, so an unchanged frame is not scaled
+/// (and drawn) again at each video tick. Frame numbers are unique across tracks, so a restarted
+/// share or a new track (of any size) always comes as new.
+#[cfg(feature = "calls")]
+#[derive(Default)]
+struct Seen(std::collections::HashMap<String, u64>);
+
+#[cfg(feature = "calls")]
+impl Seen {
+    /// Whether frame `seq` under `key` is to be handed out: a new one, or `again` (the caller
+    /// has nothing of it to show, as when a view opens). Remembered as handed out.
+    fn fresh(&mut self, key: &str, seq: u64, again: bool) -> bool {
+        match self.0.get_mut(key) {
+            Some(last) if *last == seq => again,
+            Some(last) => {
+                *last = seq;
+                true
+            }
+            None => {
+                self.0.insert(key.to_string(), seq);
+                true
+            }
+        }
+    }
+
+    /// Keeps the cameras and screens of the people in `view`, your own screen (`LOCAL_PEER` is
+    /// no one in `view`) and Broadcasts (few and small: they stay until `forget_frames`).
+    fn keep_in(&mut self, view: &CallView) {
+        self.0.retain(|key, _| {
+            if key.starts_with(BROADCAST) {
+                return true;
+            }
+            match key.strip_prefix(SCREEN) {
+                Some(webrtc_engine_libwebrtc::LOCAL_PEER) => true,
+                Some(peer) => {
+                    view.tiles
+                        .iter()
+                        .any(|t| t.participant_id.as_deref() == Some(peer))
+                        || view.beyond.iter().any(|b| b.participant_id == peer)
+                }
+                None => {
+                    view.tiles.iter().any(|t| t.key == *key)
+                        || view.beyond.iter().any(|b| b.key == *key)
+                }
+            }
+        });
+    }
+}
+
 /// A screen or a window that Present can share.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareSource {
@@ -827,13 +892,8 @@ pub fn square_thumb(width: u32, height: u32, rgba: &[u8], max: u32) -> Option<(u
     if side == 0 || rgba.len() < (width * height * 4) as usize {
         return None;
     }
-    let (x0, y0) = ((width - side) / 2, (height - side) / 2);
-    let mut square = Vec::with_capacity((side * side * 4) as usize);
-    for y in y0..y0 + side {
-        let row = ((y * width + x0) * 4) as usize;
-        square.extend_from_slice(&rgba[row..row + (side * 4) as usize]);
-    }
-    let (out, _, pixels) = scaled(side, side, &square, max)?;
+    let at = ((width - side) / 2, (height - side) / 2);
+    let (out, _, pixels) = scaled_part(width, rgba, at, (side, side), max);
     Some((out, pixels))
 }
 
@@ -844,12 +904,34 @@ pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u
     if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
         return None;
     }
+    Some(scaled_part(width, rgba, (0, 0), (width, height), max_width))
+}
+
+/// [`scaled`] of the `size` part at `at` of a frame `stride` pixels wide, so a part needs no copy
+/// first. The caller checks that the part is inside the frame and not empty.
+#[cfg_attr(not(feature = "calls"), allow(dead_code))]
+fn scaled_part(
+    stride: u32,
+    rgba: &[u8],
+    at: (u32, u32),
+    size: (u32, u32),
+    max_width: u32,
+) -> (u32, u32, Vec<u8>) {
+    let ((x_at, y_at), (width, height)) = (at, size);
+    debug_assert!(
+        x_at + width <= stride
+            && (y_at + height) as usize * stride as usize * 4 <= rgba.len()
+            && width > 0
+            && height > 0
+    );
+    let row_of = |y: u32| ((y_at + y) as usize * stride as usize + x_at as usize) * 4;
     if width <= max_width {
-        return Some((
-            width,
-            height,
-            rgba[..(width * height * 4) as usize].to_vec(),
-        ));
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            let row = row_of(y);
+            pixels.extend_from_slice(&rgba[row..row + width as usize * 4]);
+        }
+        return (width, height, pixels);
     }
     let (w, h) = (
         max_width,
@@ -867,7 +949,7 @@ pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u
             let (x0, x1) = span(x, w, width);
             let mut sum = [0u32; 4];
             for sy in y0..y1 {
-                let row = (sy * width) as usize * 4;
+                let row = row_of(sy);
                 for sx in x0..x1 {
                     let i = row + sx as usize * 4;
                     for c in 0..4 {
@@ -879,7 +961,7 @@ pub fn scaled(width: u32, height: u32, rgba: &[u8], max_width: u32) -> Option<(u
             pixels.extend(sum.iter().map(|v| ((v + n / 2) / n) as u8));
         }
     }
-    Some((w, h, pixels))
+    (w, h, pixels)
 }
 
 /// The side of a video thumbnail; avatars are 80 px on screen at most, so 2× for retina.
@@ -1022,6 +1104,59 @@ mod tests {
         let (side, out) = square_thumb(640, 480, &big, 160).unwrap();
         assert_eq!((side, out.len()), (160, 160 * 160 * 4));
         assert!(square_thumb(4, 4, &[0; 3], 160).is_none());
+    }
+
+    #[test]
+    fn a_part_scales_as_a_copy_of_it_would() {
+        let (w, h) = (37u32, 23u32);
+        let px: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let (at, size) = ((5, 3), (17, 17));
+        let mut part = Vec::new();
+        for y in at.1..at.1 + size.1 {
+            let row = ((y * w + at.0) * 4) as usize;
+            part.extend_from_slice(&px[row..row + (size.0 * 4) as usize]);
+        }
+        for max in [5, 16, 17, 40] {
+            assert_eq!(
+                scaled_part(w, &px, at, size, max),
+                scaled(size.0, size.1, &part, max).unwrap(),
+                "at most {max} wide"
+            );
+        }
+    }
+
+    /// Your own screen's frames are kept under `screen:` (the engine's `LOCAL_PEER` is ""), a
+    /// key no one in the call has: forgotten at each tick, the same frame was scaled again and
+    /// drawn as new 15 times a second while you presented. Broadcasts' alike.
+    #[cfg(feature = "calls")]
+    #[test]
+    fn an_unchanged_frame_of_your_screen_or_a_broadcast_is_not_handed_out_again() {
+        let view = CallView::default();
+        let own = format!("{SCREEN}{}", webrtc_engine_libwebrtc::LOCAL_PEER);
+        let broadcast = format!("{BROADCAST}agora-7");
+        let mut seen = Seen::default();
+        for key in [&own, &broadcast] {
+            assert!(seen.fresh(key, 10, false), "{key}: the first frame");
+            seen.keep_in(&view);
+            assert!(
+                !seen.fresh(key, 10, false),
+                "{key}: the same frame, a tick later"
+            );
+            assert!(
+                seen.fresh(key, 10, true),
+                "{key}: again, for a view just opened"
+            );
+            seen.keep_in(&view);
+            assert!(seen.fresh(key, 11, false), "{key}: a new frame");
+        }
+        seen.fresh("screen:gone", 3, false);
+        seen.fresh("cam-of-someone-gone", 3, false);
+        seen.keep_in(&view);
+        assert!(
+            seen.fresh("screen:gone", 3, false),
+            "a peer gone is forgotten"
+        );
+        assert!(seen.fresh("cam-of-someone-gone", 3, false));
     }
 
     #[test]

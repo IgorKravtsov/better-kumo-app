@@ -1279,8 +1279,9 @@ impl App {
         self.update(Message::ToggleSetting(crate::app::SettingKey::Calls))
     }
 
-    /// The presentation's newest frame, while one is watched; closes it once the share ended.
-    pub fn update_presentation_frame(&mut self) -> Option<Task<Message>> {
+    /// The presentation's newest frame, while one is watched and `in_sight` (see
+    /// `sync_pictures_sight`); closes it once the share ended, in sight or not.
+    pub fn update_presentation_frame(&mut self, in_sight: bool) -> Option<Task<Message>> {
         let Screen::Main(m) = &mut self.screen else {
             return None;
         };
@@ -1301,6 +1302,9 @@ impl App {
                 m.present.viewing = None;
                 return None;
             }
+            if !in_sight {
+                return None;
+            }
             let (w, h) = (2560u32, 1656u32);
             let shift = (start.elapsed().as_millis() / 16) as u32;
             let mut px = vec![0u8; (w * h * 4) as usize];
@@ -1311,8 +1315,16 @@ impl App {
             v.show(w, h, px);
             return None;
         }
+        // None yet (a view just opened, or its picture let go in the tray): the latest frame,
+        // even one handed out before.
+        let again = v.frame.is_none();
         if m.office.map.self_id.as_ref() == Some(&v.presenter) {
-            if let Some((w, h, px)) = self.backend.calls.own_screen_frame(PRESENTATION_WIDTH) {
+            if in_sight
+                && let Some((w, h, px)) = self
+                    .backend
+                    .calls
+                    .own_screen_frame(PRESENTATION_WIDTH, again)
+            {
                 v.show(w, h, px);
             }
             return None;
@@ -1337,8 +1349,12 @@ impl App {
         if v.ended(peer.is_some(), Instant::now()) {
             return Some(self.update_present(Msg::CloseView));
         }
-        if let Some(peer) = peer
-            && let Some((w, h, px)) = self.backend.calls.screen_frame(&peer, PRESENTATION_WIDTH)
+        if in_sight
+            && let Some(peer) = peer
+            && let Some((w, h, px)) =
+                self.backend
+                    .calls
+                    .screen_frame(&peer, PRESENTATION_WIDTH, again)
         {
             v.show(w, h, px);
         }

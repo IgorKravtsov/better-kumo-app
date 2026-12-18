@@ -16,7 +16,12 @@ use webrtc_engine_libwebrtc::WebRtcEngine;
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 
-type Thumb = Arc<std::sync::Mutex<Option<(u32, Vec<u8>)>>>;
+/// Your own picture for the UI, with when it was made.
+type Thumb = Arc<std::sync::Mutex<Option<(std::time::Instant, u32, Vec<u8>)>>>;
+
+/// A waiting picture older than this is replaced by the next frame's: nobody took it for a while
+/// (out of sight, the call reconnecting, a busy UI), and the next take must get a current one.
+const THUMB_STALE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Capture threads one after another. Stopping one never waits for it (it can sit in the macOS
 /// permission prompt or a blocking frame read, which must not freeze the UI); the next one takes
@@ -126,10 +131,12 @@ impl Capture {
         }
     }
 
-    /// The newest picture of you since the last take, if any; later ones are cut to `side`.
+    /// The picture of you waiting since the last take, if any (see [`put_thumb`]); later ones
+    /// are cut to `side`.
     pub fn take_thumb(&self, side: u32) -> Option<(u32, Vec<u8>)> {
         self.side.store(side, Ordering::Relaxed);
-        self.thumb.lock().ok()?.take()
+        let (_, side, px) = self.thumb.lock().ok()?.take()?;
+        Some((side, px))
     }
 }
 
@@ -185,15 +192,35 @@ fn run(
         let (w, h) = image.dimensions();
         background.apply(&crate::camera_effect::wanted(), w, h, &mut image);
         engine.push_camera_frame(w, h, image.as_raw());
-        if let Some(t) =
+        put_thumb(thumb, std::time::Instant::now(), || {
             crate::calls::square_thumb(w, h, image.as_raw(), side.load(Ordering::Relaxed))
-            && let Ok(mut slot) = thumb.lock()
-        {
-            *slot = Some(t);
-        }
+        });
     }
     let _ = camera.stop_stream();
     Ok(())
+}
+
+/// Makes your own picture for the UI with `make` at `now`, only once the last one was taken or
+/// went stale: the camera gives up to 30 frames a second, the UI takes 15 at most, and none out of
+/// sight. The cost: the picture shown is up to a camera frame older. Made with the lock let go,
+/// so a take never waits.
+fn put_thumb(
+    thumb: &Thumb,
+    now: std::time::Instant,
+    make: impl FnOnce() -> Option<(u32, Vec<u8>)>,
+) {
+    let waiting = |slot: &Option<(std::time::Instant, u32, Vec<u8>)>| {
+        slot.as_ref()
+            .is_some_and(|(made, ..)| now.saturating_duration_since(*made) <= THUMB_STALE)
+    };
+    if thumb.lock().map_or(true, |slot| waiting(&slot)) {
+        return;
+    }
+    if let Some((side, px)) = make()
+        && let Ok(mut slot) = thumb.lock()
+    {
+        *slot = Some((now, side, px));
+    }
 }
 
 /// macOS asks the user once; the answer comes back on another thread.
@@ -268,6 +295,37 @@ mod tests {
         release_a.send(()).unwrap();
         let order: Vec<_> = (0..3).map_while(|_| log.recv_timeout(wait).ok()).collect();
         assert_eq!(order, ["A done", "B ran", "C ran"]);
+    }
+
+    #[test]
+    fn your_picture_is_made_once_the_last_one_was_taken_or_went_stale() {
+        let thumb = Thumb::default();
+        let made = std::cell::Cell::new(0);
+        let make = || {
+            made.set(made.get() + 1);
+            Some((1, vec![made.get() as u8; 4]))
+        };
+        let t0 = std::time::Instant::now();
+        let take = || thumb.lock().unwrap().take().map(|(_, side, px)| (side, px));
+        put_thumb(&thumb, t0, make);
+        put_thumb(&thumb, t0, make);
+        assert_eq!(
+            made.get(),
+            1,
+            "the second frame waits for the first to be taken"
+        );
+        assert_eq!(take(), Some((1, vec![1; 4])));
+        put_thumb(&thumb, t0, make);
+        assert_eq!(made.get(), 2, "taken: the next frame makes one");
+        put_thumb(&thumb, t0 + THUMB_STALE, make);
+        assert_eq!(made.get(), 2, "not stale yet: it stays");
+        put_thumb(&thumb, t0 + THUMB_STALE * 2, make);
+        assert_eq!(made.get(), 3, "one left waiting too long is replaced");
+        assert_eq!(
+            take(),
+            Some((1, vec![3; 4])),
+            "so a take gets a current one"
+        );
     }
 
     #[test]

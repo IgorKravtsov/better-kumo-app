@@ -149,7 +149,7 @@ impl App {
         self.privacy_hidden = hidden;
         self.call = self.call_view();
         self.mark_call_tiles();
-        self.update_videos();
+        self.update_videos(self.pictures_drawn.cameras);
         if broadcasts_changed {
             self.sync_broadcasts();
             // A camera presenter is silenced in the call only while their Broadcast plays.
@@ -220,13 +220,18 @@ impl App {
         let Some(peer) = m.broadcast.shown().and_then(|s| s.video_peer) else {
             return;
         };
-        if let Some((w, h, px)) = self
-            .backend
-            .calls
-            // Sharp at the window's size on a Retina screen.
-            .broadcast_frame(&peer, (m.broadcast.width * 2.0) as u32)
-        {
-            m.broadcast_frame = Some((iced::widget::image::Handle::from_rgba(w, h, px), peer));
+        // Sharp at the window's size on a Retina screen.
+        let width = (m.broadcast.width * 2.0) as u32;
+        let again = m
+            .broadcast_frame
+            .as_ref()
+            .is_none_or(|(_, p, w)| *p != peer || *w != width);
+        if let Some((w, h, px)) = self.backend.calls.broadcast_frame(&peer, width, again) {
+            m.broadcast_frame = Some((
+                iced::widget::image::Handle::from_rgba(w, h, px),
+                peer,
+                width,
+            ));
         }
     }
 
@@ -304,7 +309,57 @@ impl App {
                 || self.call.beyond.iter().any(|b| b.has_camera))
     }
 
-    pub(super) fn update_videos(&mut self) {
+    /// Where call pictures can be seen now. The main window counts while it is open and (macOS)
+    /// neither minimized nor covered: a covered window that is itself being captured (a
+    /// recording of it) then shows still pictures, until `sleep_window` closes it.
+    fn pictures_in_sight(&self) -> Sight {
+        #[cfg(target_os = "macos")]
+        let covered = self.main_view.is_some_and(crate::macos::out_of_sight);
+        #[cfg(not(target_os = "macos"))]
+        let covered = false;
+        Sight::of(self.window.is_some(), covered, self.pip.is_some())
+    }
+
+    /// Makes no call picture where none can be seen, lets the held ones go with the window, and
+    /// forgets what was shown when pictures come back in sight, so each comes anew.
+    fn sync_pictures_sight(&mut self) -> Sight {
+        let sight = self.pictures_in_sight();
+        let was = std::mem::replace(&mut self.pictures_drawn, sight);
+        if sight != was {
+            if std::env::var_os("KUMO_MEM_LOG").is_some()
+                || std::env::var_os("DAILY_SFU_TRACE").is_some()
+            {
+                eprintln!("kumo: call pictures {sight:?}");
+            }
+            if sight.back_from(was) {
+                self.backend.calls.forget_frames();
+            }
+        }
+        if self.window.is_none() {
+            self.let_pictures_go();
+        }
+        sight
+    }
+
+    /// The main window is gone: its presentation and Broadcast pictures go, and the cameras'
+    /// too unless the call's pop-out shows them. Marked out of sight at once, so a window opened
+    /// again before the next tick still has every picture given anew.
+    pub(super) fn let_pictures_go(&mut self) {
+        self.pictures_drawn.main = false;
+        self.pictures_drawn.cameras &= self.pip.is_some();
+        let Screen::Main(m) = &mut self.screen else {
+            return;
+        };
+        m.broadcast_frame = None;
+        if let Some(v) = m.present.viewing.as_mut() {
+            v.frame = None;
+        }
+        if self.pip.is_none() {
+            m.videos.clear();
+        }
+    }
+
+    pub(super) fn update_videos(&mut self, in_sight: bool) {
         let Screen::Main(m) = &mut self.screen else {
             return;
         };
@@ -317,6 +372,9 @@ impl App {
                     eprintln!("demo-video: stopped");
                 }
                 m.videos.clear();
+                return;
+            }
+            if !in_sight {
                 return;
             }
             let shift = (start.elapsed().as_millis() / 16) as u32;
@@ -348,17 +406,19 @@ impl App {
         } else {
             video_size(false, m.camera.zoom)
         };
-        for (key, side, pixels) in self.backend.calls.video_frames(
-            &self.call,
-            me.as_deref(),
-            side,
-            self.settings.own_camera.max_side(),
-            self.settings.mirror_videos,
-        ) {
-            m.videos.insert(
-                key,
-                iced::widget::image::Handle::from_rgba(side, side, pixels),
-            );
+        if in_sight {
+            for (key, side, pixels) in self.backend.calls.video_frames(
+                &self.call,
+                me.as_deref(),
+                side,
+                self.settings.own_camera.max_side(),
+                self.settings.mirror_videos,
+            ) {
+                m.videos.insert(
+                    key,
+                    iced::widget::image::Handle::from_rgba(side, side, pixels),
+                );
+            }
         }
         let camera_on = self.backend.calls.camera_on();
         let call = &self.call;
@@ -518,9 +578,12 @@ impl App {
                 if let Some(task) = self.share_live() {
                     return task;
                 }
-                self.update_videos();
-                let ended = self.update_presentation_frame();
-                self.update_broadcast_frame();
+                let sight = self.sync_pictures_sight();
+                self.update_videos(sight.cameras);
+                let ended = self.update_presentation_frame(sight.main);
+                if sight.main {
+                    self.update_broadcast_frame();
+                }
                 if let Some(task) = ended {
                     return task;
                 }
@@ -749,6 +812,66 @@ mod tests {
         assert_eq!(mic_off, vec!["me", "bob", "dan"]);
         call.phase = CallPhase::Joining;
         assert_eq!(call_marks(&call), (vec![], vec![]));
+    }
+
+    #[test]
+    fn cameras_show_in_the_pop_out_and_the_rest_only_in_the_main_window() {
+        let tray = Sight::of(false, false, false);
+        assert_eq!(
+            tray,
+            Sight {
+                cameras: false,
+                main: false
+            }
+        );
+        let tray_pip = Sight::of(false, false, true);
+        assert_eq!(
+            tray_pip,
+            Sight {
+                cameras: true,
+                main: false
+            }
+        );
+        let covered_pip = Sight::of(true, true, true);
+        assert_eq!(covered_pip, tray_pip);
+        let shown = Sight::of(true, false, true);
+        assert_eq!(
+            shown,
+            Sight {
+                cameras: true,
+                main: true
+            }
+        );
+        assert!(
+            shown.back_from(covered_pip),
+            "uncovered with the pop-out open"
+        );
+        assert!(tray_pip.back_from(tray), "the pop-out opened in the tray");
+        assert!(!tray.back_from(shown) && !covered_pip.back_from(shown));
+    }
+}
+
+/// Where call pictures can be seen (see `App::pictures_in_sight`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Sight {
+    /// Cameras: in the main window or the call's pop-out.
+    pub cameras: bool,
+    /// The presentation and the Broadcast: only in the main window.
+    pub main: bool,
+}
+
+impl Sight {
+    fn of(window_open: bool, covered: bool, pip: bool) -> Self {
+        let main = window_open && !covered;
+        Self {
+            cameras: main || pip,
+            main,
+        }
+    }
+
+    /// Some pictures not drawn under `was` are drawn now: what was shown must be forgotten.
+    fn back_from(self, was: Self) -> bool {
+        (self.cameras && !was.cameras) || (self.main && !was.main)
     }
 }
 

@@ -190,6 +190,8 @@ pub struct App {
     main_view: Option<usize>,
     /// Since when the main window has been out of sight (`sleep_window`).
     out_of_sight_since: Option<Instant>,
+    /// Where call pictures were last known in sight (see `sync_pictures_sight`).
+    pictures_drawn: call::Sight,
     /// The window was put to sleep (not closed by you): it opens again when Kumo is brought
     /// forward.
     slept: bool,
@@ -283,6 +285,10 @@ impl App {
             window_opening: false,
             main_view: None,
             out_of_sight_since: None,
+            pictures_drawn: call::Sight {
+                cameras: true,
+                main: true,
+            },
             slept: false,
             focus_when_open: None,
             tray: None,
@@ -491,7 +497,7 @@ impl App {
                     videos.hash(&mut h);
                     m.broadcast_frame
                         .as_ref()
-                        .map(|(f, p)| (f.id(), p))
+                        .map(|(f, p, _)| (f.id(), p))
                         .hash(&mut h);
                     m.present
                         .viewing
@@ -1004,8 +1010,16 @@ impl App {
                 subs.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::GifTick));
             }
             if self.wants_video() {
-                // About 15 pictures a second: enough for faces in avatar circles.
-                subs.push(iced::time::every(Duration::from_millis(66)).map(|_| Message::VideoTick));
+                // About 15 pictures a second: enough for faces in avatar circles. In the tray the
+                // tick only follows the call (a share ending or going live, cameras to receive).
+                let every = if self.window.is_some() || self.pip.is_some() {
+                    66
+                } else {
+                    500
+                };
+                subs.push(
+                    iced::time::every(Duration::from_millis(every)).map(|_| Message::VideoTick),
+                );
             }
             if self.update_way != crate::updater::Way::Never {
                 subs.push(
