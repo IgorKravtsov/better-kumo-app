@@ -202,6 +202,7 @@ impl App {
         self.closed_windows.insert(id);
         self.main_view = None;
         self.out_of_sight_since = None;
+        self.let_pictures_go();
         // Only the main window's view tells the chat card whether it is still drawn.
         if let Screen::Main(m) = &mut self.screen {
             m.chat_card.close();

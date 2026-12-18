@@ -115,7 +115,7 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
     let header = drag(container(header).width(Length::Fill).into());
 
     let picture: Element<_> = match (&m.broadcast_frame, &shown.video_peer) {
-        (Some((handle, peer)), Some(want)) if peer == want => image(handle.clone())
+        (Some((handle, peer, _)), Some(want)) if peer == want => image(handle.clone())
             .content_fit(ContentFit::Contain)
             .width(Length::Fill)
             .height(picture_height)

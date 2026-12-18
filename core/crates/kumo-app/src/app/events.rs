@@ -564,7 +564,7 @@ impl App {
                 }
                 self.mark_call_tiles();
                 let opened = self.open_started_share(was_joined);
-                self.update_videos();
+                self.update_videos(self.pictures_drawn.cameras);
                 if close_view {
                     return close;
                 }
