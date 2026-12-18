@@ -307,16 +307,8 @@ impl App {
                 let Some(saved) = self.settings.saved_statuses.get(i) else {
                     return Task::none();
                 };
-                m.status_edits += 1;
-                // Text only during an idle Away counts as being back (Available).
-                let from = owner(m);
-                let change = saved.change(from);
-                if change.availability != from {
-                    m.status_messages.set(from, &m.status_message);
-                }
-                m.status_messages.set(change.availability, &change.message);
-                m.status_message = change.message.clone();
-                backend.send(ClientOp::SetUserStatus(change));
+                let change = saved.change(owner(m));
+                apply_status(m, &backend, change);
                 m.close_status_menu(Instant::now());
             }
             Message::RemoveSavedStatus(i) if i < self.settings.saved_statuses.len() => {
@@ -483,48 +475,11 @@ impl App {
                 }
             }
             Message::SessionSend => {
-                let text = m.session_drafts[usize::from(m.session_public)]
-                    .trim()
-                    .to_string();
-                if text.is_empty() {
-                    return Task::none();
+                let public = m.session_public;
+                let text = std::mem::take(&mut m.session_drafts[usize::from(public)]);
+                if !send_floor_chat(m, &backend, public, &text) {
+                    m.session_drafts[usize::from(public)] = text;
                 }
-                let map = &m.office.map;
-                let mut participants: Vec<String> = map
-                    .in_earshot()
-                    .iter()
-                    .map(|a| crate::bridge::uid_of(&m.office, a))
-                    .filter(|u| !u.is_empty())
-                    .collect();
-                participants.sort();
-                participants.dedup();
-                let (range, zone_id, chat) = if m.session_public {
-                    ("space", None, SessionChat::Public)
-                } else {
-                    (
-                        "nearby",
-                        map.me().and_then(|me| me.zone_id.clone()),
-                        SessionChat::Nearby,
-                    )
-                };
-                backend.send(ClientOp::Chat(SessionChatData {
-                    message: text.clone(),
-                    range: range.into(),
-                    participant_ids: if m.session_public {
-                        Vec::new()
-                    } else {
-                        participants
-                    },
-                    zone_id,
-                }));
-                m.session.push(SessionLine {
-                    chat,
-                    sender: "You".into(),
-                    text,
-                    at: kumo_core::platform::now_ms() as i64,
-                    mine: true,
-                });
-                m.session_drafts[usize::from(m.session_public)].clear();
             }
             _ => {}
         }
@@ -565,7 +520,79 @@ fn typed(m: &mut super::Main, backend: &crate::backend::Backend) -> Task<Message
     )
 }
 
-fn owner(m: &super::Main) -> kumo_core::ws::Availability {
+/// Sets your status as a saved status does: the message of the status you leave is kept for
+/// when it comes back.
+pub(super) fn apply_status(
+    m: &mut super::Main,
+    backend: &crate::backend::Backend,
+    change: kumo_core::ws::UserStatusChange,
+) {
+    m.status_edits += 1;
+    // Closed, the menu's field may hold an old text: the message set now is the one left.
+    if !m.status_open() {
+        m.status_message = m
+            .office
+            .me()
+            .map(|p| p.status_message.clone())
+            .unwrap_or_default();
+    }
+    let from = owner(m);
+    if change.availability != from {
+        m.status_messages.set(from, &m.status_message);
+    }
+    m.status_messages.set(change.availability, &change.message);
+    m.status_message = change.message.clone();
+    backend.send(ClientOp::SetUserStatus(change));
+}
+
+/// Sends `text` to Nearby Chat (the people in earshot) or Public Chat and shows it as yours;
+/// false when there is nothing to send.
+pub(super) fn send_floor_chat(
+    m: &mut super::Main,
+    backend: &crate::backend::Backend,
+    public: bool,
+    text: &str,
+) -> bool {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return false;
+    }
+    let map = &m.office.map;
+    let mut participants: Vec<String> = map
+        .in_earshot()
+        .iter()
+        .map(|a| crate::bridge::uid_of(&m.office, a))
+        .filter(|u| !u.is_empty())
+        .collect();
+    participants.sort();
+    participants.dedup();
+    let (range, zone_id, chat) = if public {
+        ("space", None, SessionChat::Public)
+    } else {
+        (
+            "nearby",
+            map.me().and_then(|me| me.zone_id.clone()),
+            SessionChat::Nearby,
+        )
+    };
+    backend.send(ClientOp::Chat(SessionChatData {
+        message: text.clone(),
+        range: range.into(),
+        participant_ids: if public { Vec::new() } else { participants },
+        zone_id,
+    }));
+    m.session.push(SessionLine {
+        chat,
+        sender: "You".into(),
+        text,
+        at: kumo_core::platform::now_ms() as i64,
+        mine: true,
+    });
+    true
+}
+
+/// Your availability as the status menu counts it: an idle Away belongs to Available.
+pub(super) fn owner(m: &super::Main) -> kumo_core::ws::Availability {
     let me = m.office.me();
     crate::status_note::owner(
         me.map_or("", |p| p.availability.as_str()),

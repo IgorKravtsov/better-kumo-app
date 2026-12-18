@@ -1,6 +1,7 @@
 mod agents;
 mod api;
 mod client;
+pub mod control;
 mod framing;
 mod local_mcp;
 mod nearby;

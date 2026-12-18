@@ -27,6 +27,7 @@ mod camera_effect;
 mod cards;
 mod chat_state;
 mod composer;
+mod control;
 mod demo;
 mod desktop;
 mod drafts;
