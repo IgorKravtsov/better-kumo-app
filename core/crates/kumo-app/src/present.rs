@@ -225,6 +225,23 @@ impl crate::app::Main {
         }
     }
 
+    /// The field of the conversation shown in the chat, for C to type in at once.
+    pub fn chat_field(&self) -> Option<iced::widget::Id> {
+        let shown = if self.share_fills() {
+            self.present.place.chat
+        } else {
+            self.chat_panel.value()
+        };
+        (shown
+            && self.chat.open.is_some()
+            && self.conversation.value()
+            && !self.pane_covered(&self.chat))
+        .then(|| match self.chat.edit {
+            Some(_) => self.chat.ids.edit.clone(),
+            None => self.chat.ids.composer.clone(),
+        })
+    }
+
     /// The Gallery's faces are on screen: no share covers them.
     pub fn faces_shown(&self) -> bool {
         self.gallery && !self.share_fills()
