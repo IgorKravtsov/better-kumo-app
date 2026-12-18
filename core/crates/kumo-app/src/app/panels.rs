@@ -8,6 +8,7 @@ use kumo_core::space::SessionChat;
 use kumo_core::ws::SessionChatData;
 
 use super::{App, MapMenu, Message, Screen, SessionLine};
+use crate::anim;
 
 impl App {
     pub(super) fn update_panels(&mut self, message: Message) -> Task<Message> {
@@ -450,11 +451,41 @@ impl App {
                 m.emote_query.clear();
             }
             Message::CloseMenus => m.close_menus(Instant::now()),
-            Message::Side(side) => m.side = side,
-            Message::SessionDraft(s) => m.session_draft = s,
-            Message::SessionPublic(public) => m.session_public = public,
+            Message::SessionDraft(s) => m.session_drafts[usize::from(m.session_public)] = s,
+            Message::OpenSession(public) => {
+                super::chat::close_photo(m, &mut self.images);
+                m.row_menu = None;
+                if let Some(old) = m.chat.open.take() {
+                    backend.with_chat(|c| c.close(&old));
+                    m.drafts.stash(&old, &mut m.chat.composer);
+                    m.chat.composer.clear();
+                }
+                m.chat.thread = None;
+                m.chat.thread_panel = anim::toggle(false, anim::PANEL);
+                m.chat.reaction_picker = None;
+                m.chat.edit = None;
+                m.session_public = public;
+                m.session_open = true;
+                let now = Instant::now();
+                let chat = if public {
+                    SessionChat::Public
+                } else {
+                    SessionChat::Nearby
+                };
+                self.cards.seen_floor(chat, now);
+                m.conversation.go_mut(true, now);
+                if !m.chat_shown() {
+                    m.toggle_chat(now);
+                }
+                // Not into a field under a dialog: what is typed would go there unseen.
+                if !m.modal_open() {
+                    return iced::widget::operation::focus(crate::ui::session::INPUT);
+                }
+            }
             Message::SessionSend => {
-                let text = m.session_draft.trim().to_string();
+                let text = m.session_drafts[usize::from(m.session_public)]
+                    .trim()
+                    .to_string();
                 if text.is_empty() {
                     return Task::none();
                 }
@@ -493,7 +524,7 @@ impl App {
                     at: kumo_core::platform::now_ms() as i64,
                     mine: true,
                 });
-                m.session_draft.clear();
+                m.session_drafts[usize::from(m.session_public)].clear();
             }
             _ => {}
         }

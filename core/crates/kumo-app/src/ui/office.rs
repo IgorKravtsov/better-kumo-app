@@ -10,13 +10,13 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Length, Padding, Vector, alignment, color};
 use kumo_core::calendar::MeetingTarget;
-use kumo_core::space::{Person, SessionChat};
+use kumo_core::space::Person;
 use kumo_core::ws::AccessDecision;
 
 use crate::anim;
 use crate::app::{
     Anchor, App, Main, MapMenu, Message, PasswordPrompt, Prompt, PromptChoice, PromptKind,
-    SettingKey, SideTab,
+    SettingKey,
 };
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
@@ -997,7 +997,7 @@ fn map_view<'a>(
         .push(card(view_button(
             Icon::Users,
             Some(Message::TogglePeople),
-            "People and Nearby Chat",
+            "People",
             people_open,
         )))
         .push(card(view_button(
@@ -1432,7 +1432,7 @@ fn floor_notices(app: &App, compact: bool) -> Option<Element<'_, Message>> {
 /// Bottom left: the official app's Chat button, here showing and hiding the chat column.
 fn chat_button(m: &Main) -> Element<'_, Message> {
     let open = m.chat_panel.value();
-    let unread = m.unread_total();
+    let unread = m.unread_total() + m.session_unread_of(false) + m.session_unread_of(true);
     let mentions: u64 = m.channels.iter().map(|c| c.mentions).sum();
     // A fixed box: the icon stays centred and the count sits on its top-right corner.
     let mut glyph = stack![
@@ -1479,41 +1479,7 @@ fn chat_button(m: &Main) -> Element<'_, Message> {
 }
 
 fn panel<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
-    let tab = |label: &'static str, side: SideTab| {
-        button(
-            text(label)
-                .size(theme::TEXT_SM)
-                .font(theme::MEDIUM)
-                .width(Length::Fill)
-                .center(),
-        )
-        .width(Length::Fill)
-        .padding([5, 8])
-        .style(theme::segment(m.side == side))
-        .on_press(Message::Side(side))
-    };
-    let tabs = container(
-        row![
-            tab("People", SideTab::People),
-            tab("Nearby & Public", SideTab::Talk)
-        ]
-        .spacing(2),
-    )
-    .padding(2)
-    .style(|_| container::Style {
-        background: Some(theme::tint(0.03).into()),
-        border: iced::Border {
-            color: theme::t().border,
-            width: 1.0,
-            radius: theme::RADIUS.into(),
-        },
-        ..container::Style::default()
-    });
-    let body = match m.side {
-        SideTab::People => people(app, m),
-        SideTab::Talk => talk(m),
-    };
-    container(column![tabs, body].spacing(12))
+    container(people(app, m))
         .width(theme::PANEL_WIDTH - 1.0)
         .height(Length::Fill)
         .padding(12)
@@ -2122,81 +2088,6 @@ pub fn chat_person<'a>(
         .max_height(420.0)
         .beside(side)
         .into()
-}
-
-fn talk(m: &Main) -> Element<'_, Message> {
-    let public = m.session_public;
-    let wanted = if public {
-        SessionChat::Public
-    } else {
-        SessionChat::Nearby
-    };
-    let lines = column(
-        m.session
-            .iter()
-            .filter(|l| l.chat == wanted || l.chat == SessionChat::Private)
-            .map(|l| {
-                column![
-                    row![
-                        text(&l.sender)
-                            .size(theme::TEXT)
-                            .font(theme::SEMIBOLD)
-                            .color(if l.mine {
-                                theme::t().primary_hover
-                            } else {
-                                theme::t().foreground
-                            }),
-                        subtle(clock(l.at)),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                    label(&l.text),
-                ]
-                .spacing(2)
-                .into()
-            }),
-    )
-    .spacing(12);
-    let earshot = m.office.map.in_earshot().len();
-    let hint = if public {
-        "Everyone in the space sees Public Chat. Nothing is kept."
-    } else if earshot == 0 {
-        "Nobody is in earshot. Walk up to someone or into their room."
-    } else {
-        "People in earshot see Nearby Chat. Nothing is kept."
-    };
-    let seg = |label: &'static str, on: bool| {
-        button(text(label).size(theme::TEXT_SM).font(theme::MEDIUM))
-            .padding([4, 10])
-            .style(theme::segment(on == public))
-            .on_press(Message::SessionPublic(on))
-    };
-    column![
-        row![seg("Nearby", false), seg("Public", true)].spacing(4),
-        subtle(hint),
-        scrollable(lines)
-            .height(Length::Fill)
-            .anchor_bottom()
-            .style(theme::scrollbar),
-        container(
-            text_input(
-                if public {
-                    "Message everyone"
-                } else {
-                    "Message people nearby"
-                },
-                &m.session_draft
-            )
-            .on_input(Message::SessionDraft)
-            .on_submit(Message::SessionSend)
-            .size(theme::TEXT)
-            .padding([9, 12])
-            .style(theme::bare_input)
-        )
-        .style(theme::composer),
-    ]
-    .spacing(10)
-    .into()
 }
 
 /// Under "where you are": whom you follow, and who follows you, with a way out of each.

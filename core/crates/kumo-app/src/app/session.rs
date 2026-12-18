@@ -269,6 +269,26 @@ impl App {
             if show.contains("delete") {
                 main.chat.delete_confirm = Some(5);
             }
+            if show.contains("nearby") {
+                main.conversation = anim::toggle(true, anim::PANEL);
+                main.session_open = true;
+                main.session_unread = [0, 2, 0];
+                use kumo_core::space::SessionChat::{Nearby, Public};
+                for (chat, sender, text, mine) in [
+                    (Nearby, "Cleo Park", "Anyone up for coffee?", false),
+                    (Nearby, "You", "Sure, in five", true),
+                    (Public, "Amy Lee", "Town hall moved to 4 pm", false),
+                    (Public, "Bob Stone", "Pizza in the Lounge 🍕", false),
+                ] {
+                    main.session.push(super::SessionLine {
+                        chat,
+                        sender: sender.into(),
+                        text: text.into(),
+                        at: kumo_core::platform::now_ms() as i64,
+                        mine,
+                    });
+                }
+            }
             if show.contains("sortmenu") {
                 main.sort_menu = true;
             }

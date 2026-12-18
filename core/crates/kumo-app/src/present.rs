@@ -9,6 +9,7 @@ use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use iced::Task;
 use kumo_core::recording::{self, Recording};
+use kumo_core::space::SessionChat;
 use kumo_core::space::pointer::{self, CursorThrottle, PointerStyle, Pointers};
 use kumo_core::ws::{ClientOp, Presenter};
 
@@ -234,6 +235,72 @@ impl crate::app::Main {
     pub fn people_shown(&self) -> bool {
         let p = &self.present.place;
         self.share_fills() && p.people && !(p.chat && p.people_left)
+    }
+
+    /// Over a share that fills, the chat over it.
+    pub fn chat_shown(&self) -> bool {
+        if self.share_fills() {
+            self.present.place.chat
+        } else {
+            self.chat_panel.value()
+        }
+    }
+
+    /// Public Chat (`public`) or Nearby Chat is in the conversation pane, on screen.
+    pub fn session_shown(&self, public: bool) -> bool {
+        self.session_open
+            && self.session_public == public
+            && self.conversation.value()
+            && self.chat_shown()
+    }
+
+    /// What the row of Public Chat (`public`) or Nearby Chat counts: private lines show in both,
+    /// and under Nearby until one of them is seen.
+    pub fn session_unread_of(&self, public: bool) -> u64 {
+        let u = &self.session_unread;
+        if public { u[1] } else { u[0] + u[2] }
+    }
+
+    /// A Floor chat line came in; `focused`: the main window has the keys. Whether it was seen
+    /// (no chime or card then, as for a conversation you are reading).
+    pub fn session_line_arrived(&mut self, chat: SessionChat, focused: bool) -> bool {
+        let seen = focused
+            && !self.modal_open()
+            && match chat {
+                SessionChat::Public => self.session_shown(true),
+                SessionChat::Nearby => self.session_shown(false),
+                SessionChat::Private => self.session_shown(true) || self.session_shown(false),
+            };
+        if !seen {
+            self.session_unread[session_slot(chat)] += 1;
+        }
+        seen
+    }
+
+    /// Clears the count of the Floor chat on screen, and returns it (its cards go too); run after
+    /// every update, since it comes back on screen in many ways (the C key, a share, the
+    /// window's focus, a dialog closing).
+    pub fn sync_session_seen(&mut self, focused: bool) -> Option<SessionChat> {
+        let public = self.session_public;
+        if !(focused && !self.modal_open() && self.session_shown(public)) {
+            return None;
+        }
+        let chat = if public {
+            SessionChat::Public
+        } else {
+            SessionChat::Nearby
+        };
+        self.session_unread[session_slot(chat)] = 0;
+        self.session_unread[session_slot(SessionChat::Private)] = 0;
+        Some(chat)
+    }
+}
+
+fn session_slot(chat: SessionChat) -> usize {
+    match chat {
+        SessionChat::Nearby => 0,
+        SessionChat::Public => 1,
+        SessionChat::Private => 2,
     }
 }
 

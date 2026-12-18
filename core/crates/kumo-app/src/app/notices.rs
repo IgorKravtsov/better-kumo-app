@@ -6,7 +6,7 @@ use iced::Task;
 use kumo_core::chat::OutgoingMessage;
 use kumo_core::space::SessionChat;
 
-use super::{App, Message, Screen, SideTab, Toast};
+use super::{App, Message, Screen, Toast};
 use crate::anim;
 use crate::ui;
 
@@ -364,16 +364,11 @@ impl App {
                     } => return self.open_conversation(channel_url, parent_id),
                     Target::Nudge { .. } => {}
                     Target::Floor { chat, .. } => {
-                        if let Screen::Main(m) = &mut self.screen {
-                            super::chat::close_photo(m, &mut self.images);
-                            m.side = SideTab::Talk;
-                            if !m.people_panel.value() {
-                                m.people_panel.go_mut(true, now);
-                            }
-                            if chat != SessionChat::Private {
-                                m.session_public = chat == SessionChat::Public;
-                            }
-                        }
+                        let public = match &self.screen {
+                            Screen::Main(m) if chat == SessionChat::Private => m.session_public,
+                            _ => chat == SessionChat::Public,
+                        };
+                        return self.update_main(Message::OpenSession(public));
                     }
                 }
             }
@@ -433,29 +428,29 @@ impl App {
                         && m.office.map.current_floor_id().map(str::to_owned) == floor;
                     let sender_near = chat != SessionChat::Nearby
                         || m.office.map.in_earshot().iter().any(|a| a.id == sender);
+                    let public = chat == SessionChat::Public;
+                    let slot = usize::from(public);
                     if !same_place || !sender_near {
-                        if m.session_draft.trim().is_empty() {
-                            m.session_draft = text;
-                            m.session_public = chat == SessionChat::Public;
+                        let draft = &mut m.session_drafts[slot];
+                        *draft = if draft.trim().is_empty() {
+                            text
                         } else {
-                            m.session_draft = format!("{}\n{text}", m.session_draft.trim_end());
-                        }
-                        m.side = SideTab::Talk;
+                            format!("{}\n{text}", draft.trim_end())
+                        };
                         self.toast(
                             "Reply not sent",
                             "You are not where the message reached you anymore: your reply is in the Floor chat to check before sending.",
                         );
-                        return Task::none();
+                        return self.update_main(Message::OpenSession(public));
                     }
                     // The Floor chat's own send, with the reply as its text; the draft and
                     // Public/Nearby choice you had stay.
-                    let draft = std::mem::replace(&mut m.session_draft, text);
-                    let public =
-                        std::mem::replace(&mut m.session_public, chat == SessionChat::Public);
+                    let draft = std::mem::replace(&mut m.session_drafts[slot], text);
+                    let was = std::mem::replace(&mut m.session_public, public);
                     let task = self.update_main(Message::SessionSend);
                     if let Screen::Main(m) = &mut self.screen {
-                        m.session_draft = draft;
-                        m.session_public = public;
+                        m.session_drafts[slot] = draft;
+                        m.session_public = was;
                     }
                     return task;
                 }

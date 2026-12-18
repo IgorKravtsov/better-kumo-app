@@ -7,7 +7,7 @@ use kumo_core::ClientOp;
 use kumo_core::ws::{Command, JoinData, Position};
 
 use super::state::CardHover;
-use super::{App, Main, Message, PromptChoice, PromptKind, Screen, SideTab, walk_log};
+use super::{App, Main, Message, PromptChoice, PromptKind, Screen, walk_log};
 use crate::ui::map::{Camera, MapEvent};
 
 impl App {
@@ -319,7 +319,6 @@ impl App {
                 }
             }
             Message::FindPeople => {
-                m.side = SideTab::People;
                 if !m.people_panel.value() {
                     m.people_panel.go_mut(true, Instant::now());
                 }

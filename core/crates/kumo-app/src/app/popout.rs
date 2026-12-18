@@ -279,6 +279,7 @@ impl App {
         p.pane.window = None;
         let ids = p.pane.ids.clone();
         m.chat = p.pane;
+        m.session_open = false;
         let now = web_time::Instant::now();
         m.conversation.go_mut(true, now);
         if !m.chat_panel.value() {
