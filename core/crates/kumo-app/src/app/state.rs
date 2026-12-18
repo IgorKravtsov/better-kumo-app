@@ -803,6 +803,28 @@ mod tests {
     }
 
     #[test]
+    fn the_chat_field_is_the_shown_conversations() {
+        let now = Instant::now();
+        let mut m = acme();
+        m.toggle_chat(now);
+        assert_eq!(m.chat_field(), None, "no conversation: the sidebar alone");
+        m.chat.open = Some("c".into());
+        m.conversation.go_mut(true, now);
+        assert_eq!(m.chat_field(), Some(m.chat.ids.composer.clone()));
+        m.chat.edit = Some(crate::composer::InlineEdit::new(1, "x", |_| None));
+        assert_eq!(m.chat_field(), Some(m.chat.ids.edit.clone()), "the edit");
+        m.chat.edit = None;
+        m.shortcuts_open = true;
+        assert_eq!(m.chat_field(), None, "not under a dialog");
+        m.shortcuts_open = false;
+        m.chat.delete_confirm = Some(1);
+        assert_eq!(m.chat_field(), None, "nor under the delete dialog");
+        m.chat.delete_confirm = None;
+        m.toggle_chat(now);
+        assert_eq!(m.chat_field(), None, "closed");
+    }
+
+    #[test]
     fn the_chat_key_opens_the_chat_over_a_share_that_fills() {
         use crate::present::{ViewMode, Viewing};
         let now = Instant::now();
@@ -818,13 +840,21 @@ mod tests {
             hover: None,
             gone_since: None,
         });
+        m.chat.open = Some("c".into());
+        m.conversation.go_mut(true, now);
         for mode in [ViewMode::App, ViewMode::Screen] {
             m.present.place.mode = mode;
             m.toggle_chat(now);
             assert!(m.present.place.chat, "{mode:?}: the chat over the share");
             assert!(!m.chat_panel.value(), "{mode:?}: the hidden one stays shut");
+            assert_eq!(
+                m.chat_field(),
+                Some(m.chat.ids.composer.clone()),
+                "{mode:?}"
+            );
             m.toggle_chat(now);
             assert!(!m.present.place.chat, "{mode:?}: and closes again");
+            assert_eq!(m.chat_field(), None, "{mode:?}: closed");
         }
         m.present.place.mode = ViewMode::Window;
         m.toggle_chat(now);

@@ -79,7 +79,16 @@ impl App {
                 if *repeat && !matches!(msg, Message::ZoomBy(_)) {
                     return Task::none();
                 }
-                return self.update(msg);
+                // Only the key: the Chat button leaves the keys to walking.
+                let toggles_chat = matches!(msg, Message::ToggleChat);
+                let task = self.update(msg);
+                if toggles_chat
+                    && let Screen::Main(m) = &self.screen
+                    && let Some(id) = m.chat_field()
+                {
+                    return Task::batch([task, iced::widget::operation::focus(id)]);
+                }
+                return task;
             }
         }
         let Screen::Main(m) = &mut self.screen else {
