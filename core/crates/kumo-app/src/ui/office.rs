@@ -996,8 +996,10 @@ fn map_view<'a>(
     ))];
     let unread = m.inbox.unread();
     if unread > 0 {
+        // In the bell's own box, not a `float`: an overlay would show through a full-window
+        // presentation or a dialog.
         bell = bell.push(
-            container(float(badge(unread as u64, true)).translate(|_, _| Vector::new(8.0, -6.0)))
+            container(badge(unread as u64, true))
                 .width(Length::Fixed(38.0))
                 .align_x(alignment::Horizontal::Right),
         );

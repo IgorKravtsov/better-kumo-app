@@ -98,7 +98,6 @@ pub enum Anchor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapMenu {
     Floors,
-    /// The notification center.
     Notifications,
     Reactions,
     /// The reactions menu opened from your own Gallery tile or map avatar, drawn beside it.
@@ -1322,6 +1321,8 @@ impl Main {
             self.map_card.as_ref() != Some(id)
                 && (self.map_card.is_none() || h.opened)
                 && !self.settings_dialog.value()
+                // Your card would open where your reactions picker is.
+                && self.map_menu != Some(MapMenu::OwnReactions)
         })
     }
 

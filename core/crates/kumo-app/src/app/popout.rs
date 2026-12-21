@@ -248,6 +248,7 @@ impl App {
             }
         }
         crate::drafts::flush();
+        crate::inbox::flush();
     }
 
     /// Back beside the map from window `id`, as it is; the window closes.

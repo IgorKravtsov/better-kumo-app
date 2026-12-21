@@ -103,6 +103,16 @@ impl App {
         for card in &self.cards.list {
             keys.push(ui::map::avatar_key(&self.images, &card.note.avatar_url));
         }
+        if m.map_menu == Some(crate::app::MapMenu::Notifications) {
+            for e in m
+                .inbox
+                .entries()
+                .iter()
+                .filter(|e| !e.avatar_url.is_empty())
+            {
+                keys.push(ui::map::avatar_key(&self.images, &e.avatar_url));
+            }
+        }
         for c in &m.channels {
             for member in c.members.iter().filter(|x| x.user_id != m.self_id).take(1) {
                 keys.push(ui::map::list_avatar_key(&self.images, &member.profile_url));

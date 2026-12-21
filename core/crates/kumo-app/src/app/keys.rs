@@ -398,8 +398,11 @@ impl App {
 impl super::state::Main {
     pub(super) fn escape_rest(&mut self) {
         let m = self;
-        // Your own picker closes alone, leaving the Gallery open.
-        if m.map_menu == Some(super::state::MapMenu::OwnReactions) {
+        // Your own picker and the notifications close alone, leaving the Gallery open.
+        if matches!(
+            m.map_menu,
+            Some(super::state::MapMenu::OwnReactions | super::state::MapMenu::Notifications)
+        ) {
             m.map_menu = None;
             return;
         }

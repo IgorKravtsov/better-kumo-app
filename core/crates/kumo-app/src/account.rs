@@ -742,8 +742,13 @@ impl App {
             let title = e.title_for(None);
             let line = e.reminder_line(now, &tz);
             let target = e.target(&m.space.name, floor.as_deref());
+            let ends = kumo_core::calendar::parse_time(&e.end_time).map(|t| t.as_millisecond());
             let action = target.clone().map_or(crate::inbox::Action::None, |t| {
-                crate::inbox::Action::Meeting(t.into())
+                crate::inbox::Action::Meeting {
+                    event: e.id.clone(),
+                    target: t.into(),
+                    ends,
+                }
             });
             m.push_prompt(
                 PromptKind::Meeting {
@@ -756,7 +761,7 @@ impl App {
             notices.push((format!("\u{1f4c5} {title}"), line, action));
         }
         for (title, line, action) in notices {
-            self.notify_as(title, line, false, action);
+            self.notify_logged(line, false, crate::inbox::Item::new(title, action));
         }
     }
 

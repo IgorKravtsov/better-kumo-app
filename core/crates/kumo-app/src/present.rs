@@ -1324,7 +1324,7 @@ impl App {
         }
         self.mark_call_tiles();
         match toast {
-            Some((title, body)) if theirs => self.notice(title, body),
+            Some((title, body)) if theirs => self.notice_logged(title, body),
             Some((title, body)) => self.toast(title, body),
             None => {}
         }

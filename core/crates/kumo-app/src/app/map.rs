@@ -249,9 +249,12 @@ impl App {
                     return Task::none();
                 };
                 let prompt = m.prompts.remove(i);
-                m.inbox.mark_read_where(
-                    |a| matches!(a, crate::inbox::Action::Person { key } if *key == prompt.person),
-                );
+                // A meeting's `person` is its event id.
+                m.inbox.mark_read_where(|a| match a {
+                    crate::inbox::Action::Person { key } => *key == prompt.person,
+                    crate::inbox::Action::Meeting { event, .. } => *event == prompt.person,
+                    _ => false,
+                });
                 match (choice, &prompt.kind) {
                     (PromptChoice::Accept, PromptKind::Follow) => {
                         backend.send(ClientOp::Command(Command::FollowUser {

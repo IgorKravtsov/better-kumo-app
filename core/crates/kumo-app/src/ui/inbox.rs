@@ -34,6 +34,7 @@ pub fn panel<'a>(app: &'a App, m: &'a Main, height: f32) -> Element<'a, Message>
         head = head.push(small("Clear all", Msg::Clear));
     }
     let now = kumo_core::platform::now_ms() as i64;
+    let tz = jiff::tz::TimeZone::system();
     let body: Element<_> = if inbox.entries().is_empty() {
         container(muted(
             "Nothing yet. Messages, nudges, knocks and recordings that come for you are kept \
@@ -43,7 +44,7 @@ pub fn panel<'a>(app: &'a App, m: &'a Main, height: f32) -> Element<'a, Message>
         .into()
     } else {
         scrollable(
-            column(inbox.entries().iter().map(|e| item(app, e, now)))
+            column(inbox.entries().iter().map(|e| item(app, e, now, &tz)))
                 .spacing(2)
                 .padding(iced::Padding {
                     right: 10.0,
@@ -61,14 +62,19 @@ pub fn panel<'a>(app: &'a App, m: &'a Main, height: f32) -> Element<'a, Message>
         .into()
 }
 
-fn item<'a>(app: &'a App, e: &'a Entry, now: i64) -> Element<'a, Message> {
+fn item<'a>(app: &'a App, e: &'a Entry, now: i64, tz: &jiff::tz::TimeZone) -> Element<'a, Message> {
     const SIDE: f32 = 32.0;
     let face: Element<_> = if !e.avatar_url.is_empty() || !e.sender_id.is_empty() {
-        avatar(&app.images, &e.avatar_url, &e.title, SIDE)
+        let name = if e.sender_name.is_empty() {
+            &e.title
+        } else {
+            &e.sender_name
+        };
+        avatar(&app.images, &e.avatar_url, name, SIDE)
     } else {
         let glyph = match e.action {
             Action::Recording { .. } => Icon::Disc,
-            Action::Meeting(_) => Icon::Calendar,
+            Action::Meeting { .. } => Icon::Calendar,
             Action::Person { .. } => Icon::Hand,
             Action::People => Icon::Users,
             Action::Updates => Icon::Download,
@@ -105,7 +111,7 @@ fn item<'a>(app: &'a App, e: &'a Entry, now: i64) -> Element<'a, Message> {
     if !e.body.is_empty() {
         words = words.push(muted(&e.body).wrapping(text::Wrapping::WordOrGlyph));
     }
-    words = words.push(subtle(when(e.at, now)));
+    words = words.push(subtle(when(e.at, now, tz)));
     if let Action::Recording { .. } = e.action {
         words = words.push(
             button(
@@ -148,7 +154,7 @@ fn item<'a>(app: &'a App, e: &'a Entry, now: i64) -> Element<'a, Message> {
 }
 
 /// "now", "5 min ago", "3 h ago", then the day and time.
-fn when(at: i64, now: i64) -> String {
+fn when(at: i64, now: i64, tz: &jiff::tz::TimeZone) -> String {
     let mins = (now - at).max(0) / 60_000;
     match mins {
         0 => "now".into(),
@@ -156,7 +162,7 @@ fn when(at: i64, now: i64) -> String {
         60..=719 => format!("{} h ago", mins / 60),
         _ => jiff::Timestamp::from_millisecond(at)
             .map(|ts| {
-                ts.to_zoned(jiff::tz::TimeZone::system())
+                ts.to_zoned(tz.clone())
                     .strftime("%b %-d, %-I:%M %p")
                     .to_string()
             })
@@ -169,9 +175,10 @@ mod tests {
     #[test]
     fn says_how_long_ago() {
         let now = 1_000_000_000_000;
-        assert_eq!(super::when(now - 20_000, now), "now");
-        assert_eq!(super::when(now - 5 * 60_000, now), "5 min ago");
-        assert_eq!(super::when(now - 3 * 3_600_000, now), "3 h ago");
-        assert!(!super::when(now - 30 * 3_600_000, now).contains("ago"));
+        let tz = jiff::tz::TimeZone::UTC;
+        assert_eq!(super::when(now - 20_000, now, &tz), "now");
+        assert_eq!(super::when(now - 5 * 60_000, now, &tz), "5 min ago");
+        assert_eq!(super::when(now - 3 * 3_600_000, now, &tz), "3 h ago");
+        assert!(!super::when(now - 30 * 3_600_000, now, &tz).contains("ago"));
     }
 }

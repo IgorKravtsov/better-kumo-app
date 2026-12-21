@@ -4,37 +4,14 @@ use iced::Task;
 use web_time::Instant;
 
 use super::{App, Message, Screen};
-use crate::inbox::{Action, Msg};
+use crate::inbox::{Action, FloorChat, Item, Msg};
 
 impl App {
     /// Keeps what just popped up in the space's notification center.
-    pub(crate) fn log(
-        &mut self,
-        title: impl Into<String>,
-        body: impl Into<String>,
-        sender_id: impl Into<String>,
-        avatar_url: impl Into<String>,
-        action: Action,
-    ) {
+    pub(crate) fn log(&mut self, new: Item) {
         if let Screen::Main(m) = &mut self.screen {
-            m.inbox.push(title, body, sender_id, avatar_url, action);
+            m.inbox.push(new);
         }
-    }
-
-    /// [`Self::log`] unless the same is kept already.
-    pub(crate) fn log_once(
-        &mut self,
-        title: impl Into<String>,
-        body: impl Into<String>,
-        sender_id: impl Into<String>,
-        avatar_url: impl Into<String>,
-        action: Action,
-    ) {
-        let body = body.into();
-        if matches!(&self.screen, Screen::Main(m) if m.inbox.has(&action, &body)) {
-            return;
-        }
-        self.log(title, body, sender_id, avatar_url, action);
     }
 
     /// What `opened` opens was seen elsewhere: its entries are read.
@@ -91,7 +68,24 @@ impl App {
                 }
                 self.open_conversation(channel_url, parent_id)
             }
-            Action::Floor { public } => self.update_main(Message::OpenSession(public)),
+            Action::Floor { chat, floor } => {
+                let here = m.office.map.current_floor_id().map(str::to_owned);
+                if floor.is_some() && floor != here {
+                    let name = floor
+                        .as_ref()
+                        .and_then(|f| m.office.map.floors.iter().find(|x| &x.id == f))
+                        .map_or("another Floor".to_string(), |f| f.name.clone());
+                    self.toast("Not on this Floor", format!("That was said on {name}."));
+                    return Task::none();
+                }
+                // A private message opens the tab that is current, as its card does.
+                let public = match chat {
+                    FloorChat::Public => true,
+                    FloorChat::Nearby => false,
+                    FloorChat::Private => m.session_public,
+                };
+                self.update_main(Message::OpenSession(public))
+            }
             Action::Direct { uid } => self.update_main(Message::OpenDirect(uid)),
             Action::Person { key } => {
                 if m.office.person(&key).is_none() {
@@ -99,15 +93,20 @@ impl App {
                     return Task::none();
                 }
                 m.people_panel.go_mut(true, Instant::now());
-                m.selected_person = Some(key);
-                Task::none()
+                // Else a filtered list may not show them.
+                m.people_query.clear();
+                self.update(Message::SelectPerson(Some(key)))
             }
             Action::People => {
                 m.people_panel.go_mut(true, Instant::now());
                 Task::none()
             }
             Action::Recording { id } => self.open_recording(id, None),
-            Action::Meeting(target) => {
+            Action::Meeting { target, ends, .. } => {
+                if ends.is_some_and(|end| kumo_core::platform::now_ms() as i64 > end) {
+                    self.toast("This meeting is over", "");
+                    return Task::none();
+                }
                 self.go_to_meeting(target.into());
                 Task::none()
             }

@@ -671,8 +671,20 @@ impl App {
                         if self.settings.notify_nudges {
                             self.system_notification(&title, "");
                         }
-                        let action = crate::inbox::Action::Person { key: person_key };
-                        self.log(title, "", "", "", action);
+                        let avatar = match &self.screen {
+                            Screen::Main(m) => {
+                                m.office.person(&person_key).map(|p| p.avatar_url.clone())
+                            }
+                            _ => None,
+                        };
+                        let action = crate::inbox::Action::Person {
+                            key: person_key.clone(),
+                        };
+                        self.log(crate::inbox::Item::new(title, action).from(
+                            person_key,
+                            who.clone(),
+                            avatar.unwrap_or_default(),
+                        ));
                     }
                     _ => {}
                 }
@@ -685,12 +697,18 @@ impl App {
                 if let Screen::Main(m) = &mut self.screen {
                     m.push_prompt(PromptKind::Follow, requester_id.clone(), who.clone());
                 }
-                self.notify_as(
+                let avatar = match &self.screen {
+                    Screen::Main(m) => m.office.person(&requester_id).map(|p| p.avatar_url.clone()),
+                    _ => None,
+                };
+                let new = crate::inbox::Item::new(
                     format!("{who} requested you to follow"),
-                    String::new(),
-                    false,
-                    crate::inbox::Action::Person { key: requester_id },
-                );
+                    crate::inbox::Action::Person {
+                        key: requester_id.clone(),
+                    },
+                )
+                .from(requester_id, who.clone(), avatar.unwrap_or_default());
+                self.notify_logged(String::new(), false, new);
             }
             SpaceUpdate::SessionMessage {
                 chat,
@@ -757,7 +775,7 @@ impl App {
                     place: Some(place.into()),
                     preview: crate::cards::preview(&text, None, |_| None),
                 };
-                self.log_note(&note, false);
+                self.log_note(&note, None);
                 self.cards.push(note, Instant::now());
             }
             SpaceUpdate::FloorEntry { message } => {
@@ -796,21 +814,22 @@ impl App {
                 } else {
                     "Turn on Watch Broadcasts in Settings to see it here."
                 };
-                self.notify(format!("{who} {what}"), body.into(), true);
+                let new =
+                    crate::inbox::Item::new(format!("{who} {what}"), crate::inbox::Action::None);
+                self.notify_logged(body.into(), true, new);
             }
             SpaceUpdate::AccessRequest { name, .. } => {
                 let admin = matches!(&self.screen, Screen::Main(m) if kumo_core::admin::is_admin(m.office.my_role()));
                 if admin {
                     self.chime(Sound::Knock, self.settings.sound_knocks);
-                    self.notify_as(
+                    let new = crate::inbox::Item::new(
                         format!("{name} is asking to join"),
-                        "Let them in from People.".into(),
-                        true,
                         crate::inbox::Action::People,
                     );
+                    self.notify_logged("Let them in from People.".into(), true, new);
                 }
             }
-            SpaceUpdate::Notice(text) => self.notice(text, ""),
+            SpaceUpdate::Notice(text) => self.notice_logged(text, ""),
             SpaceUpdate::HostMuted => {
                 // The web client turns the microphone off without a word; Kumo says why.
                 self.backend.calls.set_mic(false);
@@ -822,11 +841,11 @@ impl App {
                     _ => None,
                 };
                 match room {
-                    Some(name) => self.notice(
+                    Some(name) => self.notice_logged(
                         "You were muted",
                         format!("{name} mutes people as they enter. Turn your mic on when you want to talk."),
                     ),
-                    None => self.notice("You were muted", "A host turned your microphone off."),
+                    None => self.notice_logged("You were muted", "A host turned your microphone off."),
                 }
             }
             SpaceUpdate::Error { code, message } => {
