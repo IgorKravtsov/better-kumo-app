@@ -628,6 +628,38 @@ fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
     best
 }
 
+/// A red dot, and "REC" where there is room: this person started a recording.
+fn recording_tag<'a>(wide: bool) -> Element<'a, Message> {
+    let dot =
+        container(Space::new().width(8).height(8)).style(|_: &iced::Theme| container::Style {
+            background: Some(t().destructive.into()),
+            border: iced::Border {
+                radius: 4.0.into(),
+                ..iced::Border::default()
+            },
+            ..container::Style::default()
+        });
+    let tag: Element<_> = if wide {
+        row![
+            dot,
+            text("REC")
+                .size(theme::TEXT_SM)
+                .font(theme::SEMIBOLD)
+                .color(t().destructive)
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        dot.into()
+    };
+    crate::ui::widgets::tip(
+        tag,
+        "Started a recording",
+        iced::widget::tooltip::Position::Top,
+    )
+}
+
 /// A call tile; `react` is your own tile's reactions button, put beside the raised hand.
 pub(crate) fn gallery_tile<'a>(
     app: &'a App,
@@ -679,6 +711,9 @@ pub(crate) fn gallery_tile<'a>(
     .spacing(6)
     .height(24)
     .align_y(Alignment::Center);
+    if app.recording.contains(&tile.key) {
+        name = name.push(recording_tag(w >= NARROW_TILE));
+    }
     if tile.has_screen && !tile.is_local {
         name = name.push(crate::ui::widgets::icon_button(
             Icon::Presentation,
@@ -872,6 +907,7 @@ fn map_view<'a>(
             people: &m.office.people,
             mic_off: &app.mic_off,
             presenting: &app.presenting,
+            recording: &app.recording,
             viewing: m.present.viewing.as_ref().map(|v| v.presenter.as_str()),
             camera: m.camera,
             floor_cache: &m.floor_cache,

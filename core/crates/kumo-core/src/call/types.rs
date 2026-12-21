@@ -56,6 +56,8 @@ pub struct CallView {
     pub network: Option<NetworkQuality>,
     /// The official app shows media from people out of earshot too.
     pub beyond: Vec<FarMedia>,
+    /// Everyone in the call, near or far, as (call session id, census key).
+    pub sessions: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +81,7 @@ impl CallView {
             active_speaker: None,
             network: None,
             beyond: Vec::new(),
+            sessions: Vec::new(),
         }
     }
 }

@@ -1148,9 +1148,9 @@ pub fn recordings() -> Vec<kumo_core::recording::Recording> {
         .map(|d| d.as_secs_f64())
         .unwrap_or_default();
     kumo_core::recording::finished(kumo_core::recording::parse_list(serde_json::json!([
-        {"id": "demo-rec-1", "status": "finished", "startTimestamp": now - 3600.0 * 26.0,
+        {"id": "9b2f4c1a-0d3e-4f5a-8b6c-7d8e9f0a1b2c", "status": "finished", "startTimestamp": now - 3600.0 * 26.0,
          "duration": 1845, "roomId": "demo-floor", "firebaseUid": SELF_ID},
-        {"id": "demo-rec-2", "status": "finished", "startTimestamp": now - 3600.0 * 3.0,
+        {"id": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f", "status": "finished", "startTimestamp": now - 3600.0 * 3.0,
          "duration": 312, "roomId": "demo-floor", "firebaseUid": "demo-amy",
          "sharedWithFirebaseUids": [SELF_ID]},
     ])))

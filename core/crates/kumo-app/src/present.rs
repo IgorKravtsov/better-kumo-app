@@ -101,6 +101,11 @@ pub enum Msg {
     LocalTick,
     Registered(Result<(), String>),
     ToggleRecordings,
+    /// See `App::open_recording`.
+    ShowRecording {
+        id: String,
+        link: Option<String>,
+    },
     RecordingsLoaded(Result<Vec<Recording>, String>),
     Download(String),
     DownloadLink(Result<String, String>),
@@ -761,6 +766,8 @@ pub struct Present {
     pub others_recording: Vec<OtherRecording>,
     pub recordings_open: bool,
     pub recordings: Option<Result<Vec<Recording>, String>>,
+    /// The recording a link or a notification opened Settings → Recordings on: marked there.
+    pub shown_recording: Option<String>,
     pub menu: Option<DockMenu>,
     /// The local recorder, as last read; `None` without the bundled Relay.
     pub local: Option<LocalRecording>,
@@ -1126,12 +1133,41 @@ impl App {
             }
             Msg::ToggleRecordings => {
                 p.recordings_open = !p.recordings_open;
+                p.shown_recording = None;
                 if p.recordings_open {
                     p.recordings = None;
                     task = Task::perform(backend.recordings(m.space.name.clone()), |r| {
                         Msg::RecordingsLoaded(r).into()
                     });
                 }
+            }
+            Msg::ShowRecording { id, link } => {
+                let link_given = link.is_some();
+                // Read again: a recording that just finished is not in a list read before.
+                p.recordings_open = true;
+                p.recordings = None;
+                p.shown_recording = Some(id.clone());
+                let list = Task::perform(backend.recordings(m.space.name.clone()), |r| {
+                    Msg::RecordingsLoaded(r).into()
+                });
+                // Not downloadable here (another space's, a colleague's): the website. The demo's
+                // ids are made up, and a `kumospace://` link has no page.
+                let page = link.filter(|l| l.starts_with("http") && !backend.is_demo());
+                task = match (link_given, page) {
+                    (true, Some(page)) => {
+                        let link = Task::perform(backend.recording_link(id), move |r| {
+                            Msg::DownloadLink(Ok(r.unwrap_or(page))).into()
+                        });
+                        Task::batch([list, link])
+                    }
+                    (true, None) => {
+                        let link = Task::perform(backend.recording_link(id), |r| {
+                            Msg::DownloadLink(r).into()
+                        });
+                        Task::batch([list, link])
+                    }
+                    (false, _) => list,
+                };
             }
             Msg::RecordingsLoaded(r) => {
                 p.recordings = Some(r.map(recording::finished));
@@ -1286,6 +1322,7 @@ impl App {
                 self.settings.sound_recording,
             );
         }
+        self.mark_call_tiles();
         match toast {
             Some((title, body)) if theirs => self.notice(title, body),
             Some((title, body)) => self.toast(title, body),

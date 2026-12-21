@@ -49,10 +49,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::app);
-    if app.toasts.is_empty() && app.cards.is_empty() {
-        return content.into();
-    }
-    stack![content, toasts(app)].into()
+    // Always a stack: a root that changes type as the last card or toast goes makes iced
+    // rebuild every widget's state (focus, scroll).
+    let over: Element<_> = if app.toasts.is_empty() && app.cards.is_empty() {
+        Space::new().into()
+    } else {
+        toasts(app)
+    };
+    stack![content, over].into()
 }
 
 /// A panel that slides in by growing from zero to `width`, clipped while it moves. Once `opening`,
@@ -186,10 +190,12 @@ fn shell_layers<'a>(
     now: web_time::Instant,
 ) -> Element<'a, Message> {
     // A map popover also closes on a click in the chat column (the map has its own scrim).
+    // Always wrapped, as `view`'s stack, so a menu coming or going keeps focus and scrolling.
+    let screen = mouse_area(screen);
     let screen: Element<_> = if m.map_popover_open() {
-        mouse_area(screen).on_press(Message::CloseMenus).into()
+        screen.on_press(Message::CloseMenus).into()
     } else {
-        screen
+        screen.into()
     };
     // Away or focusing: the status bar across the top pushes everything down.
     let screen: Element<_> = if banner {

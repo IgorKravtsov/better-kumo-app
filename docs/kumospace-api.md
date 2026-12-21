@@ -274,6 +274,10 @@ is in a chunk not read; Kumo shows them first, larger, in pin order.
   saved for 30 days". `GET /v1/recordings/{id}` one; **download** `GET /v1/recordings/{id}/accessLink?valid_for_secs=5`
   → `{accessLink}`; **share** `PUT /v1/recordings/{id}/share` (body not read; Kumo does not share). The page
   `/recordings/{id}` downloads through the same link.
+- **Finished** (read 2026-12-21 from the chat store): once a recording is processed, the starter gets a Sendbird admin
+  message (`ADMM`, no sender) in their notes channel (the DM with themselves): "Your recording has completed! Download it
+  here: https://www.kumospace.com/recordings/{id}". Kumo opens that link, and the notification it makes of it, in
+  Settings → Recordings (`kumospace://recordings/{id}`).
 
 ### Space privacy and invites (read 2026-12-01, `SettingsAndPrivacyPage-CQ48hv-G.js`, `BulkInvite-CKSPV4Wn.js`)
 

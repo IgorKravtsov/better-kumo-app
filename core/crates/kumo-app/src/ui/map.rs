@@ -608,6 +608,8 @@ pub struct FloorView<'a> {
     pub mic_off: &'a [String],
     /// Census keys.
     pub presenting: &'a [String],
+    /// Who started a cloud recording running in the call (census keys): a red mark.
+    pub recording: &'a [String],
     /// Census key of the presenter whose screen is open.
     pub viewing: Option<&'a str>,
     pub camera: Camera,
@@ -1713,6 +1715,10 @@ impl<'a> FloorView<'a> {
             };
             status_badge(frame, center, d, bg, fg, glyph);
         }
+        // Under a reaction, which takes the same corner for a moment.
+        if self.recording.contains(&a.id) {
+            recording_mark(frame, center, d);
+        }
         if let Some(e) = &a.emoji {
             reaction(frame, top_left, e, d);
         }
@@ -2209,6 +2215,22 @@ fn readable_on(fill: Color, accent: Color) -> Color {
         ink = theme::mix(ink, Color::BLACK, 0.2);
     }
     ink
+}
+
+/// The red record mark on the avatar's top left, opposite the status badge.
+fn recording_mark(frame: &mut Frame, center: Point, d: f32) {
+    let s = d / AVATAR_SIZE;
+    let at = Point::new(center.x - 72.0 * s, center.y - 72.0 * s);
+    let r = 24.0 * s;
+    for (grow, a) in [(2.0, 0.08), (1.0, 0.12)] {
+        frame.fill(
+            &Path::circle(Point::new(at.x, at.y + 2.0 * s), r + grow * s),
+            theme::faded(Color::BLACK.scale_alpha(a)),
+        );
+    }
+    frame.fill(&Path::circle(at, r), theme::faded(Color::WHITE));
+    frame.fill(&Path::circle(at, r - 2.0 * s), theme::t().destructive);
+    frame.fill(&Path::circle(at, r * 0.4), Color::WHITE);
 }
 
 /// The official app's status badge: a 56 circle, its outer 2 px a white ring, on the avatar's

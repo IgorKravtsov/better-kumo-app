@@ -40,6 +40,9 @@ pub enum Target {
     /// Someone nudged you: Message opens the direct conversation with `uid` (their chat user
     /// id); Go to walks to them (`Note::person_key`).
     Nudge { uid: String },
+    /// The finished-recording message: opens it in Settings → Recordings. `channel` is your
+    /// notes, where it came, marked read once it is seen here.
+    Recording { id: String, channel: String },
 }
 
 impl Target {
@@ -150,6 +153,7 @@ pub fn can_reply(target: &Target) -> bool {
             chat: SessionChat::Private,
             ..
         } | Target::Nudge { .. }
+            | Target::Recording { .. }
     )
 }
 

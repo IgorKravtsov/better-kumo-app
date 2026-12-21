@@ -132,6 +132,7 @@ impl App {
                         return self.open_conversation(url, parent_id);
                     }
                 }
+                LinkAction::Recording(id) => return self.open_recording(id, None),
                 LinkAction::Show => {}
             },
         }
@@ -167,6 +168,48 @@ impl App {
             set_by,
         }));
         Task::none()
+    }
+
+    /// Opens Settings → Recordings on this recording; `link` is the clicked page, downloaded too.
+    pub(super) fn open_recording(&mut self, id: String, link: Option<String>) -> Task<Message> {
+        use crate::settings_page::Page;
+        let Screen::Main(m) = &self.screen else {
+            return Task::none();
+        };
+        let was_open = m.settings_dialog.value();
+        // Only a click in a pop-out needs it; in the main window it would end full screen.
+        let shown = if self.main_focused() {
+            Task::none()
+        } else {
+            self.show_window()
+        };
+        let list = self.update_present(crate::present::Msg::ShowRecording { id, link });
+        if was_open {
+            return Task::batch([
+                shown,
+                list,
+                self.update_panels(Message::SettingsPage(Page::Recordings)),
+            ]);
+        }
+        // Set before opening: `SettingsPage` and then `OpenSettings` would each read the Relay.
+        if let Screen::Main(m) = &mut self.screen {
+            m.settings_page = Page::Recordings;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::relay_pane::Tab;
+            self.relay_pane.tab = if Page::Recordings.relay() {
+                Tab::Relay
+            } else {
+                Tab::Kumo
+            };
+        }
+        let open = self.update_panels(Message::OpenSettings);
+        let top = iced::widget::operation::scroll_to(
+            crate::ui::settings::SETTINGS_SCROLL,
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+        );
+        Task::batch([shown, list, open, top])
     }
 
     /// Brings the window back from the tray, the Dock or behind other windows.
@@ -456,6 +499,19 @@ impl App {
                 for t in self.toasts.iter_mut().filter(|t| t.lasting) {
                     t.at = now;
                 }
+            }
+            Message::OpenUrl(url)
+                if matches!(self.screen, Screen::Main(_))
+                    && let Some(id) = crate::desktop::recording_id(&url) =>
+            {
+                // Opened now: after the link request the browser would block the tab.
+                #[cfg(target_arch = "wasm32")]
+                {
+                    crate::web_link::open(&url);
+                    return self.open_recording(id, None);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                return self.open_recording(id, Some(url));
             }
             Message::OpenUrl(url) => {
                 crate::web_link::open(&url);
