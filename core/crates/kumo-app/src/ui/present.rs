@@ -1152,13 +1152,21 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
             toggle
         ]
         .align_y(Alignment::Center)
+        // In line with the rows, which have room for the mark on the one opened.
+        .padding([0, 8])
     ]
-    .spacing(8);
+    .spacing(2);
     if p.recordings_open {
         match &p.recordings {
-            None => list = list.push(muted("Loading…")),
-            Some(Err(e)) => list = list.push(muted(format!("Could not load recordings: {e}"))),
-            Some(Ok(items)) if items.is_empty() => list = list.push(muted("No Recordings")),
+            None => list = list.push(container(muted("Loading…")).padding([6, 8])),
+            Some(Err(e)) => {
+                list = list.push(
+                    container(muted(format!("Could not load recordings: {e}"))).padding([6, 8]),
+                )
+            }
+            Some(Ok(items)) if items.is_empty() => {
+                list = list.push(container(muted("No Recordings")).padding([6, 8]))
+            }
             Some(Ok(items)) => {
                 let floors = &m.office.map.floors;
                 for r in items {
@@ -1193,21 +1201,45 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
                     }
                     let details: Vec<String> =
                         details.into_iter().filter(|d| !d.is_empty()).collect();
+                    let shown = p.shown_recording.as_deref() == Some(r.id.as_str());
                     list = list.push(
-                        row![
-                            column![
-                                text(when).size(theme::TEXT).font(theme::MEDIUM),
-                                subtle(details.join(" · "))
+                        container(
+                            row![
+                                column![
+                                    text(when).size(theme::TEXT).font(theme::MEDIUM),
+                                    subtle(details.join(" · "))
+                                ]
+                                .spacing(2)
+                                .width(Length::Fill),
+                                crate::ui::widgets::icon_button(
+                                    Icon::Download,
+                                    Some(Msg::Download(r.id.clone()).into()),
+                                    "Download",
+                                )
                             ]
-                            .spacing(2)
-                            .width(Length::Fill),
-                            crate::ui::widgets::icon_button(
-                                Icon::Download,
-                                Some(Msg::Download(r.id.clone()).into()),
-                                "Download",
-                            )
-                        ]
-                        .align_y(Alignment::Center),
+                            .align_y(Alignment::Center),
+                        )
+                        // The one a link or a notification opened this list on.
+                        .padding([6, 8])
+                        .style(move |_: &Theme| container::Style {
+                            background: shown.then(|| t().selected.into()),
+                            border: iced::Border {
+                                radius: 8.0.into(),
+                                ..iced::Border::default()
+                            },
+                            ..container::Style::default()
+                        }),
+                    );
+                }
+                if let Some(id) = &p.shown_recording
+                    && !items.iter().any(|r| &r.id == id)
+                {
+                    list = list.push(
+                        container(muted(
+                            "The recording you opened is not in this space's list: it may be \
+                             another space's, or older than 30 days.",
+                        ))
+                        .padding([6, 8]),
                     );
                 }
             }

@@ -247,6 +247,14 @@ impl CallMachine {
                 Stage::Joined => self.beyond(),
                 _ => Vec::new(),
             },
+            sessions: match self.stage {
+                Stage::Joined => self
+                    .participants
+                    .iter()
+                    .filter_map(|p| Some((p.id.clone(), p.user_id.clone()?)))
+                    .collect(),
+                _ => Vec::new(),
+            },
         }
     }
 

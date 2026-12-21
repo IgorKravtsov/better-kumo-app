@@ -163,6 +163,8 @@ pub enum LinkAction {
     /// `kumospace://chat/channel?channelUrl=…`: open a conversation, and with Kumo's own
     /// `parentMessageId=…` the thread a reply was written in.
     OpenChannel { url: String, parent_id: Option<i64> },
+    /// `kumospace://recordings/<id>`: a finished cloud recording, in Settings → Recordings.
+    Recording(String),
     /// Anything else only brings Kumo to the front.
     Show,
 }
@@ -192,8 +194,41 @@ pub fn link_action(link: &str) -> LinkAction {
             },
             None => LinkAction::Show,
         },
-        _ => LinkAction::Show,
+        other => match other
+            .strip_prefix("recordings/")
+            .filter(|id| is_recording_id(id))
+        {
+            Some(id) => LinkAction::Recording(id.to_string()),
+            None => LinkAction::Show,
+        },
     }
+}
+
+/// The recording a link is to: the page Kumospace's "Your recording has completed!" message
+/// links to (`https://www.kumospace.com/recordings/<id>`), or `kumospace://recordings/<id>`.
+pub fn recording_id(link: &str) -> Option<String> {
+    let url = url::Url::parse(link.trim()).ok()?;
+    if url.scheme().eq_ignore_ascii_case("kumospace") {
+        return match link_action(link) {
+            LinkAction::Recording(id) => Some(id),
+            _ => None,
+        };
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let kumospace = host == "kumospace.com" || host.ends_with(".kumospace.com");
+    if !kumospace || !matches!(url.scheme(), "https" | "http") {
+        return None;
+    }
+    let id = url
+        .path()
+        .strip_prefix("/recordings/")?
+        .trim_end_matches('/');
+    is_recording_id(id).then(|| id.to_string())
+}
+
+/// A recording id: a UUID, so letters, digits and dashes only.
+fn is_recording_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// Whether this process is the one Kumo, or handed its arguments over to it.
@@ -667,6 +702,34 @@ mod tests {
             link_action("https://evil.example/login?token=x"),
             LinkAction::Show
         );
+        assert_eq!(
+            link_action("kumospace://recordings/8edfc733-1b10-4d1b-911e-e738eca8a766"),
+            LinkAction::Recording("8edfc733-1b10-4d1b-911e-e738eca8a766".into())
+        );
+        assert_eq!(link_action("kumospace://recordings/"), LinkAction::Show);
+        assert_eq!(link_action("kumospace://recordings/a/b"), LinkAction::Show);
+    }
+
+    #[test]
+    fn finds_the_recording_a_link_is_to() {
+        let id = "8edfc733-1b10-4d1b-911e-e738eca8a766";
+        for link in [
+            format!("https://www.kumospace.com/recordings/{id}"),
+            format!("https://kumospace.com/recordings/{id}/"),
+            format!("kumospace://recordings/{id}"),
+        ] {
+            assert_eq!(recording_id(&link).as_deref(), Some(id), "{link}");
+        }
+        for link in [
+            format!("https://evil.example/recordings/{id}"),
+            format!("https://kumospace.com.evil.example/recordings/{id}"),
+            "https://www.kumospace.com/recordings/".to_string(),
+            format!("https://www.kumospace.com/recordings/{id}/download"),
+            "https://www.kumospace.com/demo".to_string(),
+            format!("ftp://kumospace.com/recordings/{id}"),
+        ] {
+            assert_eq!(recording_id(&link), None, "{link}");
+        }
     }
 
     #[test]

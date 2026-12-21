@@ -236,7 +236,8 @@ impl App {
     }
 
     /// Who is speaking and whose microphone is off, for the map.
-    pub(super) fn mark_call_tiles(&mut self) {
+    pub(crate) fn mark_call_tiles(&mut self) {
+        self.recording = self.recorders();
         let (speaking, mic_off) = call_marks(&self.call);
         self.speaking = speaking;
         self.mic_off = mic_off;
@@ -260,6 +261,46 @@ impl App {
         } else {
             Vec::new()
         };
+    }
+
+    /// Who started the cloud recordings running in the call, by census key: you for yours
+    /// once Kumospace took it, the others by their call session wherever they are.
+    fn recorders(&self) -> Vec<String> {
+        let Screen::Main(m) = &self.screen else {
+            return Vec::new();
+        };
+        if self.call.phase != kumo_core::call::CallPhase::Joined {
+            return Vec::new();
+        }
+        let call = &self.call;
+        let key_of = |session: &str| {
+            call.sessions
+                .iter()
+                .find(|(s, _)| s == session)
+                .map(|(_, key)| key.clone())
+                .or_else(|| {
+                    call.tiles
+                        .iter()
+                        .find(|t| t.participant_id.as_deref() == Some(session))
+                        .map(|t| t.key.clone())
+                })
+        };
+        let mine = m
+            .present
+            .recording
+            .as_ref()
+            .filter(|r| r.recording_id.is_some())
+            .and_then(|_| m.office.map.self_id.clone());
+        let mut keys: Vec<String> = m
+            .present
+            .others_recording
+            .iter()
+            .filter_map(|r| key_of(r.started_by.as_deref()?))
+            .chain(mine)
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
     }
 
     /// A waiting share has its first picture: you present now and, as in the official app, see

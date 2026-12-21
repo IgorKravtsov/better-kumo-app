@@ -132,6 +132,7 @@ impl App {
                         return self.open_conversation(url, parent_id);
                     }
                 }
+                LinkAction::Recording(id) => return self.open_recording(id, false),
                 LinkAction::Show => {}
             },
         }
@@ -167,6 +168,33 @@ impl App {
             set_by,
         }));
         Task::none()
+    }
+
+    /// Settings → Recordings with this cloud recording marked in the list, and its download
+    /// started when `download` (a click on its link; its notification only shows it).
+    pub(super) fn open_recording(&mut self, id: String, download: bool) -> Task<Message> {
+        let Screen::Main(m) = &mut self.screen else {
+            return Task::none();
+        };
+        m.settings_page = crate::settings_page::Page::Recordings;
+        // As Relay Settings opens: the page's meetings below are read on this tab.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.relay_pane.tab = crate::relay_pane::Tab::Relay;
+        }
+        let list = self.update(crate::present::Msg::ShowRecording { id, download }.into());
+        let open = if matches!(&self.screen, Screen::Main(m) if m.settings_dialog.value()) {
+            self.update(Message::SettingsPage(
+                crate::settings_page::Page::Recordings,
+            ))
+        } else {
+            self.update(Message::OpenSettings)
+        };
+        let top = iced::widget::operation::scroll_to(
+            crate::ui::settings::SETTINGS_SCROLL,
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+        );
+        Task::batch([list, open, top])
     }
 
     /// Brings the window back from the tray, the Dock or behind other windows.
@@ -456,6 +484,13 @@ impl App {
                 for t in self.toasts.iter_mut().filter(|t| t.lasting) {
                     t.at = now;
                 }
+            }
+            // "Your recording has completed! Download it here": in Kumo, not on the website.
+            Message::OpenUrl(url)
+                if matches!(self.screen, Screen::Main(_))
+                    && let Some(id) = crate::desktop::recording_id(&url) =>
+            {
+                return self.open_recording(id, true);
             }
             Message::OpenUrl(url) => {
                 crate::web_link::open(&url);

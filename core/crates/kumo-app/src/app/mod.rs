@@ -168,6 +168,9 @@ pub struct App {
     /// Census keys of the people in the call with their microphone off (yours included).
     pub mic_off: Vec<String>,
     pub presenting: Vec<String>,
+    /// Census keys of the people who started a cloud recording running in the call (you
+    /// too): a red mark on their avatar and Gallery tile.
+    pub recording: Vec<String>,
     pub shares: crate::present::Shares,
     /// The connection quality last told to the office (`setNetworkThreshold`).
     network_sent: Option<kumo_core::call::NetworkQuality>,
@@ -275,6 +278,7 @@ impl App {
             speaking: Vec::new(),
             mic_off: Vec::new(),
             presenting: Vec::new(),
+            recording: Vec::new(),
             shares: Default::default(),
             network_sent: None,
             window: None,

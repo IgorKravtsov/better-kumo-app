@@ -49,10 +49,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::app);
-    if app.toasts.is_empty() && app.cards.is_empty() {
-        return content.into();
-    }
-    stack![content, toasts(app)].into()
+    // Always a stack: were the root to change as the last card or toast goes, iced would make
+    // every widget below anew, and the field a notification's click had just focused (its card
+    // goes with the click) would lose the focus, scrolled lists their place.
+    let over: Element<_> = if app.toasts.is_empty() && app.cards.is_empty() {
+        Space::new().into()
+    } else {
+        toasts(app)
+    };
+    stack![content, over].into()
 }
 
 /// A panel that slides in by growing from zero to `width`, clipped while it moves. Once `opening`,

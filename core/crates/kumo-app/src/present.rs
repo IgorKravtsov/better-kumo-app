@@ -101,6 +101,12 @@ pub enum Msg {
     LocalTick,
     Registered(Result<(), String>),
     ToggleRecordings,
+    /// Settings → Recordings' list, opened (and read again) with this recording marked, and
+    /// downloaded when `download`: a recording's link or its notification.
+    ShowRecording {
+        id: String,
+        download: bool,
+    },
     RecordingsLoaded(Result<Vec<Recording>, String>),
     Download(String),
     DownloadLink(Result<String, String>),
@@ -761,6 +767,8 @@ pub struct Present {
     pub others_recording: Vec<OtherRecording>,
     pub recordings_open: bool,
     pub recordings: Option<Result<Vec<Recording>, String>>,
+    /// The recording a link or a notification opened Settings → Recordings on: marked there.
+    pub shown_recording: Option<String>,
     pub menu: Option<DockMenu>,
     /// The local recorder, as last read; `None` without the bundled Relay.
     pub local: Option<LocalRecording>,
@@ -1126,12 +1134,29 @@ impl App {
             }
             Msg::ToggleRecordings => {
                 p.recordings_open = !p.recordings_open;
+                p.shown_recording = None;
                 if p.recordings_open {
                     p.recordings = None;
                     task = Task::perform(backend.recordings(m.space.name.clone()), |r| {
                         Msg::RecordingsLoaded(r).into()
                     });
                 }
+            }
+            Msg::ShowRecording { id, download } => {
+                // Read again: a recording that just finished is not in a list read before.
+                p.recordings_open = true;
+                p.recordings = None;
+                p.shown_recording = Some(id.clone());
+                let list = Task::perform(backend.recordings(m.space.name.clone()), |r| {
+                    Msg::RecordingsLoaded(r).into()
+                });
+                task = if download {
+                    let link =
+                        Task::perform(backend.recording_link(id), |r| Msg::DownloadLink(r).into());
+                    Task::batch([list, link])
+                } else {
+                    list
+                };
             }
             Msg::RecordingsLoaded(r) => {
                 p.recordings = Some(r.map(recording::finished));
@@ -1286,6 +1311,8 @@ impl App {
                 self.settings.sound_recording,
             );
         }
+        // The mark on whoever started it comes and goes with it.
+        self.mark_call_tiles();
         match toast {
             Some((title, body)) if theirs => self.notice(title, body),
             Some((title, body)) => self.toast(title, body),

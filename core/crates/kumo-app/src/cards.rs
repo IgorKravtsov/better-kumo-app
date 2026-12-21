@@ -40,6 +40,8 @@ pub enum Target {
     /// Someone nudged you: Message opens the direct conversation with `uid` (their chat user
     /// id); Go to walks to them (`Note::person_key`).
     Nudge { uid: String },
+    /// Kumospace's "Your recording has completed!": opens it in Settings → Recordings.
+    Recording { id: String },
 }
 
 impl Target {
@@ -150,6 +152,7 @@ pub fn can_reply(target: &Target) -> bool {
             chat: SessionChat::Private,
             ..
         } | Target::Nudge { .. }
+            | Target::Recording { .. }
     )
 }
 

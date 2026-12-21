@@ -75,6 +75,16 @@ fn post_conversation(
     conversation_waiting_for_click(title, body, link);
 }
 
+/// A notification a click on which opens a `kumospace://` link in Kumo (`desktop::link_action`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn show_link(title: &str, body: &str, link: String) {
+    #[cfg(target_os = "macos")]
+    if center::available() {
+        return center::post(title, body, Some(link));
+    }
+    conversation_waiting_for_click(title, body, link);
+}
+
 /// The ids of the thread and reaction notifications posted, by conversation.
 #[cfg(target_os = "macos")]
 static POSTED: std::sync::LazyLock<
@@ -390,6 +400,11 @@ pub fn show_conversation(title: &str, body: &str, _channel_url: &str, _parent_id
 
 #[cfg(target_arch = "wasm32")]
 pub fn show_reaction(title: &str, body: &str, _channel_url: &str, _parent_id: Option<i64>) {
+    show(title, body);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn show_link(title: &str, body: &str, _link: String) {
     show(title, body);
 }
 

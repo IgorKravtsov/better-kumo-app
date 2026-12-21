@@ -405,6 +405,13 @@ impl App {
                 main.own_avatar_hovered = true;
                 main.map_menu = Some(MapMenu::OwnReactions);
             }
+            if show.contains("tilecard")
+                && let Some(t) = self.call.tiles.iter().find(|t| !t.is_local && t.in_call)
+            {
+                // The pointer resting on someone's tile: their card opens as on the map.
+                main.sync_gallery_card(&self.call);
+                main.hover(Some(t.key.clone()));
+            }
             if show.contains("cameras") {
                 // To see the marks over video.
                 for t in self.call.tiles.iter().step_by(2) {
@@ -465,6 +472,16 @@ impl App {
                     recording_id: Some("demo-rec".into()),
                     since: now - Duration::from_secs(83),
                 });
+                // And someone else's, for the mark on its starter.
+                if let Some(t) = self.call.tiles.iter().find(|t| !t.is_local && t.in_call) {
+                    main.present
+                        .others_recording
+                        .push(crate::present::OtherRecording {
+                            instance_id: "demo-other".into(),
+                            started_by: t.participant_id.clone(),
+                            who: t.name.clone(),
+                        });
+                }
             }
             if show.contains("recordings") {
                 main.present.recordings_open = true;
@@ -509,6 +526,8 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             self.relay_pane.closed();
             self.screen = Screen::Main(Box::new(main));
+            // The marks that read the space's state (who is recording).
+            self.mark_call_tiles();
             let mut calendar = Task::done(Message::Account(crate::account::Msg::CalendarTick));
             if let Some(url) = popout {
                 calendar = Task::batch([calendar, Task::done(Message::PopOut(url))]);

@@ -126,6 +126,29 @@ impl App {
         })
     }
 
+    /// Kumospace's "Your recording has completed!" (an admin message in your notes): a card and
+    /// a notification that open the recording in Settings → Recordings, not the notes.
+    pub(super) fn recording_card(&mut self, id: String) -> Task<Message> {
+        const TITLE: &str = "Your recording is ready";
+        const BODY: &str = "Open it in Settings → Recordings to download it";
+        if self.posts_to_system() {
+            crate::notify::show_link(TITLE, BODY, format!("kumospace://recordings/{id}"));
+        }
+        self.chime(crate::sound::Sound::Message, self.settings.sound_direct);
+        self.cards.push(
+            crate::cards::Note {
+                target: crate::cards::Target::Recording { id },
+                sender_id: String::new(),
+                sender_name: TITLE.into(),
+                avatar_url: String::new(),
+                place: None,
+                preview: BODY.into(),
+            },
+            Instant::now(),
+        );
+        Task::none()
+    }
+
     /// Someone reacted to a message of yours; a click opens its thread when it is a reply.
     pub(super) fn reaction_card(
         &mut self,
@@ -443,6 +466,7 @@ impl App {
                         parent_id,
                     } => return self.open_conversation(channel_url, parent_id),
                     Target::Nudge { .. } => {}
+                    Target::Recording { id } => return self.open_recording(id, false),
                     Target::Floor { chat, .. } => {
                         let public = match &self.screen {
                             Screen::Main(m) if chat == SessionChat::Private => m.session_public,
@@ -535,7 +559,7 @@ impl App {
                     return task;
                 }
                 Some(Reply {
-                    target: Target::Nudge { .. },
+                    target: Target::Nudge { .. } | Target::Recording { .. },
                     ..
                 })
                 | None => {}

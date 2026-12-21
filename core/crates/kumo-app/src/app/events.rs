@@ -922,6 +922,17 @@ impl App {
                     m.carded.insert(msg.channel_url.clone(), msg.message_id);
                 }
                 let watching = self.seen_channels().contains(&msg.channel_url);
+                // Kumospace tells of a finished recording in an admin message (no sender) with
+                // the recording's link, in your notes: always news, and opened as a recording.
+                if msg.sender_id.is_empty()
+                    && let Some(id) = recording_ready(&msg.text)
+                {
+                    return if watching {
+                        Task::none()
+                    } else {
+                        self.recording_card(id)
+                    };
+                }
                 let direct = matches!(
                     msg.category,
                     kumo_core::chat::ChannelCategory::Direct
@@ -953,10 +964,35 @@ impl App {
     }
 }
 
+/// The recording a message's link is to (Kumospace's "Your recording has completed! Download it
+/// here: https://www.kumospace.com/recordings/<id>").
+fn recording_ready(text: &str) -> Option<String> {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>'))
+        .find_map(crate::desktop::recording_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::settings::Settings;
+
+    #[test]
+    fn a_finished_recording_message_names_its_recording() {
+        assert_eq!(
+            recording_ready(
+                "Your recording has completed! Download it here: \
+                 https://www.kumospace.com/recordings/8edfc733-1b10-4d1b-911e-e738eca8a766"
+            )
+            .as_deref(),
+            Some("8edfc733-1b10-4d1b-911e-e738eca8a766")
+        );
+        assert_eq!(
+            recording_ready("[here](https://www.kumospace.com/recordings/abc-1)").as_deref(),
+            Some("abc-1")
+        );
+        assert_eq!(recording_ready("Your recording has completed!"), None);
+        assert_eq!(recording_ready("see https://www.kumospace.com/demo"), None);
+    }
 
     fn set(ids: &[&str]) -> HashSet<String> {
         ids.iter().map(|s| s.to_string()).collect()
