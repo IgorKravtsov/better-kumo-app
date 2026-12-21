@@ -114,7 +114,12 @@ impl App {
     /// [`Self::notify`] of what others did, kept in the notification center as `new`.
     pub(crate) fn notify_logged(&mut self, body: String, toast: bool, new: crate::inbox::Item) {
         let title = new.title.clone();
-        self.log(new.body(body.clone()));
+        let new = if new.body.is_empty() {
+            new.body(body.clone())
+        } else {
+            new
+        };
+        self.log(new);
         self.notify(title, body, toast);
     }
 
@@ -155,7 +160,7 @@ impl App {
         }
         self.chime(crate::sound::Sound::Message, self.settings.sound_direct);
         let note = recording_note(id, channel);
-        self.log_note(&note, None);
+        self.log_note(&note, None, None);
         self.cards.push(note, Instant::now());
         Task::none()
     }
@@ -285,7 +290,7 @@ impl App {
         let key = c
             .message_id
             .map(|id| crate::inbox::message_key(c.channel_url, id));
-        self.log_note(&note, key);
+        self.log_note(&note, key, None);
         if c.reaction {
             self.cards.push_reaction(note, Instant::now());
         } else {
@@ -356,6 +361,7 @@ impl App {
             if !self_id.is_empty() && sender_id == self_id {
                 continue;
             }
+            let sent = Some(c.last_message_at).filter(|t| *t > 0);
             // Finished while Kumo was away.
             if sender_id.is_empty()
                 && c.category() == ChannelCategory::Direct
@@ -364,7 +370,7 @@ impl App {
                         .map_or(c.last_message_text.as_str(), |r| r.text.as_str()),
                 )
             {
-                notes.push((recording_note(id, c.url.clone()), None));
+                notes.push((recording_note(id, c.url.clone()), None, sent));
                 continue;
             }
             let name_of = |id: &str| {
@@ -423,14 +429,15 @@ impl App {
                     preview,
                 },
                 key,
+                sent,
             ));
         }
         if notes.is_empty() {
             return Task::none();
         }
         let now = Instant::now();
-        for (note, key) in notes {
-            self.log_note(&note, key);
+        for (note, key, sent) in notes {
+            self.log_note(&note, key, sent);
             self.cards.push(note, now);
         }
         self.want_chat_images()
@@ -645,9 +652,14 @@ impl App {
         self.update_main(then)
     }
 
-    /// Keeps a card's note in the notification center; `key` names its message, which a
-    /// card at the next start (while still unread) tells again.
-    pub(super) fn log_note(&mut self, note: &crate::cards::Note, key: Option<String>) {
+    /// Keeps a card's note in the notification center; `key` is the message's dedupe key, `at`
+    /// when it was sent (Unix ms), if not now.
+    pub(super) fn log_note(
+        &mut self,
+        note: &crate::cards::Note,
+        key: Option<String>,
+        at: Option<i64>,
+    ) {
         use crate::cards::Target;
         use crate::inbox::{Action, Item};
         let action = match &note.target {
@@ -662,12 +674,16 @@ impl App {
                 chat: (*chat).into(),
                 floor: floor.clone(),
             },
-            Target::Nudge { uid } => Action::Direct { uid: uid.clone() },
+            Target::Nudge { uid } if !uid.is_empty() => Action::Direct { uid: uid.clone() },
+            Target::Nudge { .. } if !note.sender_id.is_empty() => Action::Person {
+                key: note.sender_id.clone(),
+            },
+            Target::Nudge { .. } => Action::None,
             Target::Recording { id, .. } => Action::Recording { id: id.clone() },
         };
         let name = &note.sender_name;
-        // As the system notification says it.
         let title = match (&note.target, &note.place) {
+            // As the system notification says it.
             (Target::Floor { chat, .. }, _) => match chat {
                 SessionChat::Public => format!("{name} in Public Chat"),
                 SessionChat::Nearby => format!("{name} nearby"),
@@ -676,11 +692,17 @@ impl App {
             (_, Some(place)) => format!("{name} in {place}"),
             (_, None) => name.clone(),
         };
-        let mut new = Item::new(title, action).body(note.preview.clone()).from(
+        let mut new = Item::new(title, action).body(note.preview.clone()).sender(
             note.sender_id.clone(),
             name.clone(),
             note.avatar_url.clone(),
         );
+        if let Some(at) = at {
+            new = new.at(at);
+        }
+        if matches!(note.target, Target::Floor { .. }) {
+            new = new.replacing();
+        }
         new.key = key.or_else(|| match &note.target {
             Target::Recording { id, .. } => Some(format!("recording:{id}")),
             _ => None,
@@ -711,7 +733,7 @@ impl App {
             place: None,
             preview: "Nudged you".into(),
         };
-        self.log_note(&note, None);
+        self.log_note(&note, None, None);
         self.cards.push(note, Instant::now());
     }
 

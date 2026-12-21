@@ -104,13 +104,15 @@ impl App {
             keys.push(ui::map::avatar_key(&self.images, &card.note.avatar_url));
         }
         if m.map_menu == Some(crate::app::MapMenu::Notifications) {
-            for e in m
+            let urls: std::collections::HashSet<&str> = m
                 .inbox
                 .entries()
                 .iter()
-                .filter(|e| !e.avatar_url.is_empty())
-            {
-                keys.push(ui::map::avatar_key(&self.images, &e.avatar_url));
+                .map(|e| e.avatar_url.as_str())
+                .filter(|u| !u.is_empty())
+                .collect();
+            for url in urls {
+                keys.push(ui::map::list_avatar_key(&self.images, url));
             }
         }
         for c in &m.channels {

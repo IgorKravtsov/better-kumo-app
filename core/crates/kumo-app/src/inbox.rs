@@ -34,10 +34,12 @@ pub enum Action {
     Person { key: String },
     /// A finished cloud recording, in Settings → Recordings.
     Recording { id: String },
-    /// A meeting reminder's "Go to Room", "Go to" or "Join Meeting", until it ends (Unix ms).
+    /// A meeting reminder's "Go to Room", "Go to" or "Join Meeting" (none for a meeting with
+    /// no place), until it ends (Unix ms).
     Meeting {
         event: String,
-        target: Meeting,
+        #[serde(default)]
+        target: Option<Meeting>,
         #[serde(default)]
         ends: Option<i64>,
     },
@@ -135,7 +137,7 @@ pub struct Entry {
     pub key: Option<String>,
 }
 
-/// An entry to keep.
+/// What a caller hands to `push`.
 #[derive(Debug, Clone, Default)]
 pub struct Item {
     pub title: String,
@@ -144,9 +146,13 @@ pub struct Item {
     pub sender_name: String,
     pub avatar_url: String,
     pub action: Option<Action>,
-    /// Kept once: told again (a message still unread at the next start), or removed, it is
-    /// not kept again.
+    /// Dedupe key: an item whose key is already kept, or was removed, is dropped.
     pub key: Option<String>,
+    /// When it happened (Unix ms), if not now.
+    pub at: Option<i64>,
+    /// Takes the place of an unread entry with the same action, as one card per Floor chat
+    /// does, so a busy chat does not push everything else out.
+    pub replaces: bool,
 }
 
 impl Item {
@@ -163,7 +169,7 @@ impl Item {
         self
     }
 
-    pub fn from(
+    pub fn sender(
         mut self,
         id: impl Into<String>,
         name: impl Into<String>,
@@ -177,6 +183,16 @@ impl Item {
 
     pub fn key(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
+        self
+    }
+
+    pub fn at(mut self, at: i64) -> Self {
+        self.at = Some(at);
+        self
+    }
+
+    pub fn replacing(mut self) -> Self {
+        self.replaces = true;
         self
     }
 }
@@ -196,7 +212,6 @@ pub struct Inbox {
     file: Option<PathBuf>,
 }
 
-/// The key of an entry for a chat message.
 pub fn message_key(channel_url: &str, message_id: i64) -> String {
     format!("chat:{channel_url}:{message_id}")
 }
@@ -228,20 +243,27 @@ pub fn flush() {
 
 impl Inbox {
     pub fn load(file: Option<PathBuf>) -> Self {
+        let Some(path) = file else {
+            return Self::default();
+        };
         // A space left a moment ago may still have its list on the way.
         writer::flush(std::time::Duration::from_secs(1));
-        let bytes = file.as_deref().and_then(|f| std::fs::read(f).ok());
-        let saved = match bytes.map(|b| serde_json::from_slice::<Saved>(&b)) {
-            Some(Ok(saved)) => saved,
-            Some(Err(e)) => {
-                // Set aside, not overwritten by the next entry: a newer Kumo's list, a bad disk.
+        let mut file = Some(path.clone());
+        let saved = match std::fs::read(&path).map(|b| serde_json::from_slice::<Saved>(&b)) {
+            Ok(Ok(saved)) => saved,
+            Ok(Err(e)) => {
+                // Set aside, not overwritten by the next entry: a newer Kumo's list.
                 eprintln!("kumo: notifications not read: {e}");
-                if let Some(f) = &file {
-                    let _ = std::fs::rename(f, f.with_extension("json.bad"));
-                }
+                let _ = std::fs::rename(&path, path.with_extension("json.bad"));
                 Saved::default()
             }
-            None => Saved::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+            Err(e) => {
+                // A list that may be whole is not written over: this session keeps its own.
+                eprintln!("kumo: notifications not read: {e}");
+                file = None;
+                Saved::default()
+            }
         };
         // An entry this Kumo cannot read (a newer kind) is dropped alone.
         let entries: Vec<Entry> = saved
@@ -287,17 +309,27 @@ impl Inbox {
         {
             return;
         }
+        let action = new.action.unwrap_or(Action::None);
+        if new.replaces {
+            self.entries.retain(|e| e.read || e.action != action);
+        }
+        let at = new.at.unwrap_or(now);
+        let i = self
+            .entries
+            .iter()
+            .position(|e| e.at <= at)
+            .unwrap_or(self.entries.len());
         self.entries.insert(
-            0,
+            i,
             Entry {
                 id: self.next_id,
-                at: now,
+                at,
                 title: title.to_string(),
                 body: new.body,
                 sender_id: new.sender_id,
                 sender_name: new.sender_name,
                 avatar_url: new.avatar_url,
-                action: new.action.unwrap_or(Action::None),
+                action,
                 read: false,
                 key: new.key,
             },
@@ -311,7 +343,6 @@ impl Inbox {
         self.change(|e| e.id == id);
     }
 
-    /// Marks read every entry whose action `opened` accepts.
     pub fn mark_read_where(&mut self, opened: impl Fn(&Action) -> bool) {
         self.change(|e| opened(&e.action));
     }
@@ -533,6 +564,42 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_floor_chat_keeps_one_unread_entry() {
+        let mut inbox = Inbox::default();
+        let public = Action::Floor {
+            chat: FloorChat::Public,
+            floor: Some("f".into()),
+        };
+        inbox.push_at(1, Item::new("Amy", public.clone()).replacing());
+        inbox.push_at(2, new("nudge"));
+        inbox.push_at(3, Item::new("Bob", public.clone()).replacing());
+        assert_eq!(titles(&inbox), ["Bob", "nudge"]);
+        inbox.mark_all_read();
+        inbox.push_at(4, Item::new("Cy", public).replacing());
+        assert_eq!(titles(&inbox), ["Cy", "Bob", "nudge"]);
+    }
+
+    #[test]
+    fn an_older_message_goes_in_its_place() {
+        let mut inbox = Inbox::default();
+        inbox.push_at(10, new("new"));
+        inbox.push_at(20, new("old").at(5));
+        assert_eq!(titles(&inbox), ["new", "old"]);
+        assert_eq!(inbox.entries()[1].at, 5);
+    }
+
+    #[test]
+    fn only_the_newest_removed_keys_are_remembered() {
+        let mut inbox = Inbox::default();
+        for i in 0..REMOVED_MAX + 2 {
+            inbox.push_at(1, new("x").key(i.to_string()));
+            inbox.remove(inbox.entries()[0].id);
+        }
+        assert_eq!(inbox.removed.len(), REMOVED_MAX);
+        assert_eq!(inbox.removed[0], "2");
+    }
+
+    #[test]
     fn an_empty_title_is_not_kept() {
         let mut inbox = Inbox::default();
         inbox.push_at(1, new("  "));
@@ -555,10 +622,10 @@ mod tests {
             Action::Recording { id: "r".into() },
             Action::Meeting {
                 event: "e".into(),
-                target: Meeting::Zone {
+                target: Some(Meeting::Zone {
                     floor: None,
                     zone: "z".into(),
-                },
+                }),
                 ends: Some(9),
             },
             Action::People,
@@ -576,9 +643,9 @@ mod tests {
             .unwrap(),
             Action::Meeting {
                 event: "e".into(),
-                target: Meeting::Video {
+                target: Some(Meeting::Video {
                     url: "https://meet".into()
-                },
+                }),
                 ends: None,
             }
         );
@@ -599,7 +666,7 @@ mod tests {
             "Your recording is ready",
             Action::Recording { id: "r".into() },
         ));
-        inbox.push(new("Amy nudged you").from("amy", "Amy", "").key("x"));
+        inbox.push(new("Amy nudged you").sender("amy", "Amy", "").key("x"));
         let first = inbox.entries()[1].id;
         inbox.mark_read(first);
         inbox.remove(inbox.entries()[0].id);

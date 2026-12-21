@@ -36,9 +36,21 @@ impl App {
     /// thread's reply), and a second focus could land after its own.
     pub(super) fn open_channel(&mut self, url: String, focus: bool) -> Task<Message> {
         let backend = self.backend.clone();
-        self.inbox_seen(
-            |a| matches!(a, crate::inbox::Action::Chat { channel_url, .. } if *channel_url == url),
-        );
+        // A nudge's entry is about the direct conversation with the nudger.
+        let other = match &self.screen {
+            Screen::Main(m) => m
+                .channels
+                .iter()
+                .find(|c| c.url == url && c.category() == kumo_core::chat::ChannelCategory::Direct)
+                .and_then(|c| c.members.iter().find(|x| x.user_id != m.self_id))
+                .map(|x| x.user_id.clone()),
+            _ => None,
+        };
+        self.inbox_seen(|a| match a {
+            crate::inbox::Action::Chat { channel_url, .. } => *channel_url == url,
+            crate::inbox::Action::Direct { uid } => other.as_ref() == Some(uid),
+            _ => false,
+        });
         let Screen::Main(m) = &mut self.screen else {
             return Task::none();
         };

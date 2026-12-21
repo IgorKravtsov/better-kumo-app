@@ -1136,12 +1136,13 @@ mod tests {
             |m: &mut Main, _| m.map_menu = Some(MapMenu::Reactions),
             |m: &mut Main, _| m.map_menu = Some(MapMenu::Floors),
             |m: &mut Main, _| m.map_menu = Some(MapMenu::OwnReactions),
+            |m: &mut Main, _| m.map_menu = Some(MapMenu::Notifications),
             |m: &mut Main, _| m.share_picker = Some(Vec::new()),
             |m: &mut Main, now| {
                 m.status_anchor = Anchor::Dock;
                 m.status_menu.go_mut(true, now);
             },
-        ] as [fn(&mut Main, Instant); 5]
+        ] as [fn(&mut Main, Instant); 6]
         {
             open(&mut m, now);
             assert!(m.map_popover_open());
@@ -1321,7 +1322,7 @@ impl Main {
             self.map_card.as_ref() != Some(id)
                 && (self.map_card.is_none() || h.opened)
                 && !self.settings_dialog.value()
-                // Your card would open where your reactions picker is.
+                // Your reactions picker sits where a card opens: none opens over it.
                 && self.map_menu != Some(MapMenu::OwnReactions)
         })
     }

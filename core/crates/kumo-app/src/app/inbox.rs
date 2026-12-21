@@ -5,8 +5,23 @@ use web_time::Instant;
 
 use super::{App, Message, Screen};
 use crate::inbox::{Action, FloorChat, Item, Msg};
+use kumo_core::calendar::MeetingTarget;
 
 impl App {
+    /// Someone's avatar, and the id an entry keeps for them: their chat user id, which
+    /// outlives a census key (a new one after a re-join), when the office knows it.
+    pub(super) fn lasting(&self, key: &str) -> (Option<String>, String) {
+        let person = match &self.screen {
+            Screen::Main(m) => m.office.person(key),
+            _ => None,
+        };
+        let id = person
+            .map(|p| p.uid.clone())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| key.to_string());
+        (person.map(|p| p.avatar_url.clone()), id)
+    }
+
     /// Keeps what just popped up in the space's notification center.
     pub(crate) fn log(&mut self, new: Item) {
         if let Screen::Main(m) = &mut self.screen {
@@ -88,10 +103,10 @@ impl App {
             }
             Action::Direct { uid } => self.update_main(Message::OpenDirect(uid)),
             Action::Person { key } => {
-                if m.office.person(&key).is_none() {
+                let Some(key) = m.office.person(&key).map(|p| p.key.clone()) else {
                     self.toast("Not in the office", "They have left since.");
                     return Task::none();
-                }
+                };
                 m.people_panel.go_mut(true, Instant::now());
                 // Else a filtered list may not show them.
                 m.people_query.clear();
@@ -107,7 +122,20 @@ impl App {
                     self.toast("This meeting is over", "");
                     return Task::none();
                 }
-                self.go_to_meeting(target.into());
+                let Some(target) = target else {
+                    return Task::none();
+                };
+                // Kept with its Floor; walking there from the same Floor is no rejoin.
+                let here = m.office.map.current_floor_id().map(String::from);
+                let target = match target.into() {
+                    MeetingTarget::Zone { floor, zone } => MeetingTarget::Zone {
+                        floor: floor.filter(|f| Some(f) != here.as_ref()),
+                        zone,
+                    },
+                    MeetingTarget::Floor(f) if Some(&f) == here.as_ref() => return Task::none(),
+                    t => t,
+                };
+                self.go_to_meeting(target);
                 Task::none()
             }
             Action::Updates => self.update(Message::ShowUpdates),
