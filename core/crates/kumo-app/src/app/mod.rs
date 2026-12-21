@@ -13,6 +13,7 @@ mod desktop;
 mod events;
 mod frame;
 mod images;
+mod inbox;
 mod keys;
 mod map;
 mod message;
@@ -657,6 +658,7 @@ impl App {
             | Message::UpdateInstalled(..)) => self.on_update_msg(msg),
             Message::Account(msg) => self.update_account(msg),
             Message::Present(msg) => self.update_present(msg),
+            Message::Inbox(msg) => self.on_inbox(msg),
             msg @ (Message::InviteLink(..)
             | Message::GuestName(..)
             | Message::JoinInvite

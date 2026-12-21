@@ -61,6 +61,7 @@ pub enum Message {
     /// Profile, calendar and space administration.
     Account(crate::account::Msg),
     Present(crate::present::Msg),
+    Inbox(crate::inbox::Msg),
     /// The invite link typed on the sign-in or spaces screen.
     InviteLink(String),
     GuestName(String),

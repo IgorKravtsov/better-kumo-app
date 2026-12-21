@@ -165,7 +165,12 @@ impl App {
                 m.moved_by_user();
                 m.join_floor(&backend, floor_id, None, None);
             }
-            Message::SelectPerson(id) => m.selected_person = id,
+            Message::SelectPerson(id) => {
+                if id.is_some() {
+                    m.chat_card.dismiss();
+                }
+                m.selected_person = id;
+            }
             Message::PeopleQuery(q) => m.people_query = q,
             Message::GoTo(id) => {
                 // Following someone holds you beside them: walking elsewhere ends it first.
@@ -244,6 +249,16 @@ impl App {
                     return Task::none();
                 };
                 let prompt = m.prompts.remove(i);
+                // A meeting's `person` is its event id.
+                let office = &m.office;
+                m.inbox.mark_read_where(|a| match a {
+                    crate::inbox::Action::Person { key } => {
+                        *key == prompt.person
+                            || office.person(key).is_some_and(|p| p.key == prompt.person)
+                    }
+                    crate::inbox::Action::Meeting { event, .. } => *event == prompt.person,
+                    _ => false,
+                });
                 match (choice, &prompt.kind) {
                     (PromptChoice::Accept, PromptKind::Follow) => {
                         backend.send(ClientOp::Command(Command::FollowUser {

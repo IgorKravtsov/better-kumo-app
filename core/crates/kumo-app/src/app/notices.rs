@@ -37,6 +37,15 @@ impl App {
         self.push_toast(toast);
     }
 
+    /// A [`Self::notice`] of what others did, kept in the notification center too.
+    pub(crate) fn notice_logged(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        let (title, body) = (title.into(), body.into());
+        self.log(
+            crate::inbox::Item::new(title.clone(), crate::inbox::Action::None).body(body.clone()),
+        );
+        self.notice(title, body);
+    }
+
     pub(crate) fn toast_with(
         &mut self,
         title: impl Into<String>,
@@ -102,6 +111,18 @@ impl App {
         }
     }
 
+    /// [`Self::notify`] of what others did, kept in the notification center as `new`.
+    pub(crate) fn notify_logged(&mut self, body: String, toast: bool, new: crate::inbox::Item) {
+        let title = new.title.clone();
+        let new = if new.body.is_empty() {
+            new.body(body.clone())
+        } else {
+            new
+        };
+        self.log(new);
+        self.notify(title, body, toast);
+    }
+
     /// Someone wrote to you: a card that waits at the top right, plus a system notification
     /// (a click opens the conversation).
     pub(super) fn message_card(&mut self, msg: &kumo_core::chat::IncomingMessage) -> Task<Message> {
@@ -123,6 +144,7 @@ impl App {
             sender_avatar: row.as_ref().map(|r| r.sender_avatar.as_str()),
             preview,
             reaction: false,
+            message_id: Some(msg.message_id),
         })
     }
 
@@ -137,7 +159,9 @@ impl App {
             );
         }
         self.chime(crate::sound::Sound::Message, self.settings.sound_direct);
-        self.cards.push(recording_note(id, channel), Instant::now());
+        let note = recording_note(id, channel);
+        self.log_note(&note, None, None);
+        self.cards.push(note, Instant::now());
         Task::none()
     }
 
@@ -183,6 +207,7 @@ impl App {
             sender_avatar: None,
             preview: reaction_preview(&reaction.emoji, &message, file),
             reaction: true,
+            message_id: None,
         })
     }
 
@@ -262,6 +287,10 @@ impl App {
             place,
             preview: c.preview,
         };
+        let key = c
+            .message_id
+            .map(|id| crate::inbox::message_key(c.channel_url, id));
+        self.log_note(&note, key, None);
         if c.reaction {
             self.cards.push_reaction(note, Instant::now());
         } else {
@@ -332,6 +361,7 @@ impl App {
             if !self_id.is_empty() && sender_id == self_id {
                 continue;
             }
+            let sent = Some(c.last_message_at).filter(|t| *t > 0);
             // Finished while Kumo was away.
             if sender_id.is_empty()
                 && c.category() == ChannelCategory::Direct
@@ -340,7 +370,7 @@ impl App {
                         .map_or(c.last_message_text.as_str(), |r| r.text.as_str()),
                 )
             {
-                notes.push(recording_note(id, c.url.clone()));
+                notes.push((recording_note(id, c.url.clone()), None, sent));
                 continue;
             }
             let name_of = |id: &str| {
@@ -382,26 +412,32 @@ impl App {
                 ChannelCategory::Channel => Some(format!("#{title}")),
                 ChannelCategory::Group | ChannelCategory::Other => Some(title),
             };
-            notes.push(crate::cards::Note {
-                target: crate::cards::Target::Chat {
-                    channel_url: c.url.clone(),
-                    // The store keeps thread replies out of a conversation's newest message, but one
-                    // synced from Sendbird may still be a reply (shown in the channel too): then
-                    // the card opens its thread.
-                    parent_id: row.as_ref().map(|r| r.parent_id).filter(|p| *p > 0),
+            let key = Some(crate::inbox::message_key(&c.url, c.last_message_id));
+            notes.push((
+                crate::cards::Note {
+                    target: crate::cards::Target::Chat {
+                        channel_url: c.url.clone(),
+                        // The store keeps thread replies out of a conversation's newest message, but one
+                        // synced from Sendbird may still be a reply (shown in the channel too): then
+                        // the card opens its thread.
+                        parent_id: row.as_ref().map(|r| r.parent_id).filter(|p| *p > 0),
+                    },
+                    sender_id,
+                    sender_name,
+                    avatar_url,
+                    place,
+                    preview,
                 },
-                sender_id,
-                sender_name,
-                avatar_url,
-                place,
-                preview,
-            });
+                key,
+                sent,
+            ));
         }
         if notes.is_empty() {
             return Task::none();
         }
         let now = Instant::now();
-        for note in notes {
+        for (note, key, sent) in notes {
+            self.log_note(&note, key, sent);
             self.cards.push(note, now);
         }
         self.want_chat_images()
@@ -607,12 +643,71 @@ impl App {
         let then = if go_to {
             Message::GoTo(key)
         } else if !uid.is_empty() {
-            Message::OpenDirect(uid)
+            Message::OpenDirect(uid.clone())
         } else {
             return Task::none();
         };
         self.cards.dismiss_nudges(Some(id), Instant::now());
+        self.inbox_seen(|a| matches!(a, crate::inbox::Action::Direct { uid: u } if *u == uid));
         self.update_main(then)
+    }
+
+    /// Keeps a card's note in the notification center; `key` is the message's dedupe key, `at`
+    /// when it was sent (Unix ms), if not now.
+    pub(super) fn log_note(
+        &mut self,
+        note: &crate::cards::Note,
+        key: Option<String>,
+        at: Option<i64>,
+    ) {
+        use crate::cards::Target;
+        use crate::inbox::{Action, Item};
+        let action = match &note.target {
+            Target::Chat {
+                channel_url,
+                parent_id,
+            } => Action::Chat {
+                channel_url: channel_url.clone(),
+                parent_id: *parent_id,
+            },
+            Target::Floor { chat, floor, .. } => Action::Floor {
+                chat: (*chat).into(),
+                floor: floor.clone(),
+            },
+            Target::Nudge { uid } if !uid.is_empty() => Action::Direct { uid: uid.clone() },
+            Target::Nudge { .. } if !note.sender_id.is_empty() => Action::Person {
+                key: note.sender_id.clone(),
+            },
+            Target::Nudge { .. } => Action::None,
+            Target::Recording { id, .. } => Action::Recording { id: id.clone() },
+        };
+        let name = &note.sender_name;
+        let title = match (&note.target, &note.place) {
+            // As the system notification says it.
+            (Target::Floor { chat, .. }, _) => match chat {
+                SessionChat::Public => format!("{name} in Public Chat"),
+                SessionChat::Nearby => format!("{name} nearby"),
+                SessionChat::Private => format!("{name} (private)"),
+            },
+            (_, Some(place)) => format!("{name} in {place}"),
+            (_, None) => name.clone(),
+        };
+        let mut new = Item::new(title, action).body(note.preview.clone()).sender(
+            note.sender_id.clone(),
+            name.clone(),
+            note.avatar_url.clone(),
+        );
+        if let Some(at) = at {
+            new = new.at(at);
+        }
+        if matches!(note.target, Target::Floor { .. }) {
+            new = new.replacing();
+        }
+        new.key = key.or_else(|| match &note.target {
+            Target::Recording { id, .. } => Some(format!("recording:{id}")),
+            _ => None,
+        });
+        self.log(new);
     }
 
     /// Someone nudged you: a card that stays until closed, with Message and Go to.
@@ -638,6 +733,7 @@ impl App {
             place: None,
             preview: "Nudged you".into(),
         };
+        self.log_note(&note, None, None);
         self.cards.push(note, Instant::now());
     }
 
@@ -685,6 +781,8 @@ struct ChatCard<'a> {
     sender_avatar: Option<&'a str>,
     preview: String,
     reaction: bool,
+    /// The message, for a new one (not a reaction).
+    message_id: Option<i64>,
 }
 
 fn reaction_preview(

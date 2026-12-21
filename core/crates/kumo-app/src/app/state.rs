@@ -98,6 +98,7 @@ pub enum Anchor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapMenu {
     Floors,
+    Notifications,
     Reactions,
     /// The reactions menu opened from your own Gallery tile or map avatar, drawn beside it.
     OwnReactions,
@@ -374,6 +375,8 @@ pub struct Main {
     pub popouts: Vec<Popout>,
     /// Unsent messages of the conversations not open (see `drafts`).
     pub drafts: crate::drafts::Drafts,
+    /// The notification center's entries (see `inbox`).
+    pub inbox: crate::inbox::Inbox,
     /// The conversation whose menu (right click in the sidebar) is open.
     pub row_menu: Option<String>,
     /// The chat attachment whose menu (right click) is open (see `ui::chat::menu_key`).
@@ -496,6 +499,7 @@ impl Main {
             chat: ChatPane::default(),
             popouts: Vec::new(),
             drafts: crate::drafts::Drafts::load(drafts),
+            inbox: crate::inbox::Inbox::default(),
             row_menu: None,
             attachment_menu: None,
             status_banner: None,
@@ -1132,12 +1136,13 @@ mod tests {
             |m: &mut Main, _| m.map_menu = Some(MapMenu::Reactions),
             |m: &mut Main, _| m.map_menu = Some(MapMenu::Floors),
             |m: &mut Main, _| m.map_menu = Some(MapMenu::OwnReactions),
+            |m: &mut Main, _| m.map_menu = Some(MapMenu::Notifications),
             |m: &mut Main, _| m.share_picker = Some(Vec::new()),
             |m: &mut Main, now| {
                 m.status_anchor = Anchor::Dock;
                 m.status_menu.go_mut(true, now);
             },
-        ] as [fn(&mut Main, Instant); 5]
+        ] as [fn(&mut Main, Instant); 6]
         {
             open(&mut m, now);
             assert!(m.map_popover_open());
@@ -1317,6 +1322,8 @@ impl Main {
             self.map_card.as_ref() != Some(id)
                 && (self.map_card.is_none() || h.opened)
                 && !self.settings_dialog.value()
+                // Your reactions picker sits where a card opens: none opens over it.
+                && self.map_menu != Some(MapMenu::OwnReactions)
         })
     }
 

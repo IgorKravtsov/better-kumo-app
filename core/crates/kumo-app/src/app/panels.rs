@@ -272,6 +272,9 @@ impl App {
                     // Your card and the picker take the same place beside you.
                     m.close_card();
                 }
+                if m.map_menu == Some(MapMenu::Notifications) {
+                    return self.want_chat_images();
+                }
             }
             Message::StatusNote(s) => {
                 if s.trim().is_empty() {
@@ -435,7 +438,17 @@ impl App {
                 }
                 backend.send(ClientOp::Emote { emoji });
             }
-            Message::OwnTileHover(on) => m.own_tile_hovered = on,
+            Message::OwnTileHover(on) => {
+                m.own_tile_hovered = on;
+                // Your card opens beside your tile after a rest, as others' do.
+                if let Some(me) = m.office.map.me().map(|a| a.id.clone()) {
+                    if on {
+                        m.hover(Some(me));
+                    } else {
+                        m.unhover(&me);
+                    }
+                }
+            }
             Message::OwnReactHover(on) => m.own_react_hovered = on,
             Message::PersonCard(msg) => m.chat_card.update(msg, Instant::now()),
             Message::EmoteQuery(q) => m.emote_query = q,
@@ -446,6 +459,13 @@ impl App {
             Message::CloseMenus => m.close_menus(Instant::now()),
             Message::SessionDraft(s) => m.session_drafts[usize::from(m.session_public)] = s,
             Message::OpenSession(public) => {
+                let here = m.office.map.current_floor_id().map(String::from);
+                m.inbox.mark_read_where(|a| {
+                    matches!(a, crate::inbox::Action::Floor { chat, floor }
+                        if (floor.is_none() || *floor == here)
+                            && ((*chat == crate::inbox::FloorChat::Public) == public
+                                || *chat == crate::inbox::FloorChat::Private))
+                });
                 super::chat::close_photo(m, &mut self.images);
                 m.row_menu = None;
                 if let Some(old) = m.chat.open.take() {

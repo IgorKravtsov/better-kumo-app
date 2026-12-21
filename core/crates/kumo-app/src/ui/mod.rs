@@ -8,6 +8,7 @@ pub mod drinks;
 pub mod floor_map;
 pub mod grab;
 pub mod guide;
+pub mod inbox;
 pub mod keyed;
 pub mod layered;
 pub mod map;

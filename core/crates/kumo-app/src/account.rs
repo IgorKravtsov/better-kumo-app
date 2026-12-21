@@ -742,6 +742,13 @@ impl App {
             let title = e.title_for(None);
             let line = e.reminder_line(now, &tz);
             let target = e.target(&m.space.name, floor.as_deref());
+            // Opened later, maybe from another Floor: its Floor is kept.
+            let action = crate::inbox::Action::Meeting {
+                event: e.id.clone(),
+                target: e.target(&m.space.name, None).map(Into::into),
+                ends: e.end().map(|t| t.as_millisecond()),
+            };
+            let key = format!("meeting:{}:{}", e.id, e.start_time);
             m.push_prompt(
                 PromptKind::Meeting {
                     line: line.clone(),
@@ -750,10 +757,18 @@ impl App {
                 e.id.clone(),
                 title.clone(),
             );
-            notices.push((format!("\u{1f4c5} {title}"), line));
+            notices.push((format!("\u{1f4c5} {title}"), line, action, key));
         }
-        for (title, line) in notices {
-            self.notify(title, line, false);
+        for (title, line, action, key) in notices {
+            // Kept for days: "(in 4m)" would soon be wrong.
+            let body = match line.find(" (") {
+                Some(i) if let Some(j) = line[i..].find(')') => {
+                    format!("{}{}", &line[..i], &line[i + j + 1..])
+                }
+                _ => line.clone(),
+            };
+            let new = crate::inbox::Item::new(title, action).body(body).key(key);
+            self.notify_logged(line, false, new);
         }
     }
 

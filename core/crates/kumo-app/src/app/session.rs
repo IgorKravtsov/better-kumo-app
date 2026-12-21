@@ -46,6 +46,8 @@ impl App {
                 crate::drafts::dir(&self.backend.data_dir, crate::demo::SELF_ID, &space.uid),
             );
             main.self_id = crate::demo::SELF_ID.into();
+            // In memory: a screenshot run must not show an earlier run's.
+            main.inbox = crate::inbox::Inbox::default();
             // `KUMO_DEMO_ZOOM=<zoom>`: the Floor from near or far, for screenshots.
             if let Some(zoom) = crate::os::env("KUMO_DEMO_ZOOM").and_then(|z| z.parse().ok()) {
                 main.camera.zoom = zoom;
@@ -289,6 +291,39 @@ impl App {
                     });
                 }
             }
+            if show.split(',').any(|w| w == "inbox") {
+                use crate::inbox::{Action, Item};
+                let amy = others.first().map(|(id, _)| id.clone()).unwrap_or_default();
+                // In memory: a second screenshot run must not show the first's.
+                main.inbox = crate::inbox::Inbox::default();
+                let rec = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f".into();
+                main.inbox.push(
+                    Item::new("Your recording is ready", Action::Recording { id: rec })
+                        .body("Open it in Settings → Recordings to download it"),
+                );
+                main.inbox.push(
+                    Item::new(
+                        "Amy Lee knocked on the Door",
+                        Action::Person { key: amy.clone() },
+                    )
+                    .sender(amy.clone(), "Amy Lee", ""),
+                );
+                main.inbox.push(
+                    Item::new(
+                        "Amy Lee",
+                        Action::Direct {
+                            uid: "u-amy".into(),
+                        },
+                    )
+                    .body("Can you look at the floor plan before 3?")
+                    .sender(amy, "Amy Lee", ""),
+                );
+                main.inbox
+                    .push(Item::new("Bob Stone started recording", Action::None));
+                let knock = main.inbox.entries()[2].id;
+                main.inbox.mark_read(knock);
+                main.map_menu = Some(MapMenu::Notifications);
+            }
             if show.contains("sortmenu") {
                 main.sort_menu = true;
             }
@@ -410,6 +445,25 @@ impl App {
             {
                 main.sync_gallery_card(&self.call);
                 main.hover(Some(t.key.clone()));
+            }
+            // `KUMO_DEMO_CARD=<place>:<who>`: the pointer resting on someone (`me` or the first
+            // other in the call) in a list's place (`present`, `people`), for screenshots.
+            if let Some((place, who)) = crate::os::env("KUMO_DEMO_CARD")
+                .as_deref()
+                .and_then(|v| v.split_once(':'))
+                && let Some(t) = self
+                    .call
+                    .tiles
+                    .iter()
+                    .find(|t| t.in_call && t.is_local == (who == "me"))
+            {
+                main.chat_card.update(
+                    crate::person_card::Msg::Enter {
+                        anchor: format!("{place}:{}", t.key),
+                        id: t.key.clone(),
+                    },
+                    now - Duration::from_secs(1),
+                );
             }
             if show.contains("cameras") {
                 // To see the marks over video.
@@ -673,6 +727,12 @@ impl App {
             main.invite_zone = g.zone_id;
         }
         main.self_id = self.backend.session().map(|s| s.uid).unwrap_or_default();
+        main.inbox = crate::inbox::Inbox::load(
+            self.backend
+                .session()
+                .filter(|s| !s.is_anonymous())
+                .and_then(|s| crate::inbox::file(&self.backend.data_dir, &s.uid, &space.uid)),
+        );
         main.channels = self
             .backend
             .with_chat(|c| c.channels().unwrap_or_default())
@@ -821,8 +881,10 @@ impl App {
                 // Later stashes (leaving the screen, autosaves) stay in memory, after the wipe.
                 if let Screen::Main(m) = &mut self.screen {
                     m.drafts = crate::drafts::Drafts::default();
+                    m.inbox = crate::inbox::Inbox::default();
                 }
                 crate::drafts::remove_all(&self.backend.data_dir);
+                crate::inbox::remove_all(&self.backend.data_dir);
                 self.settings.space = None;
                 self.settings.save(&self.backend.data_dir);
                 return Task::perform(self.backend.sign_out(), |_| Message::SignedOut);
