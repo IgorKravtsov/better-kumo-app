@@ -30,20 +30,20 @@ impl App {
         self.push_toast(toast);
     }
 
-    /// A toast that tells of others or the system (see [`Toast::lasting`]), kept in the
-    /// notification center.
+    /// A toast that tells of others or the system (see [`Toast::lasting`]).
     pub(crate) fn notice(&mut self, title: impl Into<String>, body: impl Into<String>) {
-        let (title, body) = (title.into(), body.into());
-        self.log(
-            title.clone(),
-            body.clone(),
-            "",
-            "",
-            crate::inbox::Action::None,
-        );
-        let mut toast = self.new_toast(title, body);
+        let mut toast = self.new_toast(title.into(), body.into());
         toast.lasting = true;
         self.push_toast(toast);
+    }
+
+    /// A [`Self::notice`] of what others did, kept in the notification center too.
+    pub(crate) fn notice_logged(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        let (title, body) = (title.into(), body.into());
+        self.log(
+            crate::inbox::Item::new(title.clone(), crate::inbox::Action::None).body(body.clone()),
+        );
+        self.notice(title, body);
     }
 
     pub(crate) fn toast_with(
@@ -105,24 +105,17 @@ impl App {
 
     /// `toast`: a notice in Kumo too, which waits there while Kumo is in the background.
     pub(crate) fn notify(&mut self, title: String, body: String, toast: bool) {
-        self.notify_as(title, body, toast, crate::inbox::Action::None);
+        self.system_notification(&title, &body);
+        if toast {
+            self.notice(title, body);
+        }
     }
 
-    /// [`Self::notify`], kept in the notification center as `action`.
-    pub(crate) fn notify_as(
-        &mut self,
-        title: String,
-        body: String,
-        toast: bool,
-        action: crate::inbox::Action,
-    ) {
-        self.system_notification(&title, &body);
-        self.log(title.clone(), body.clone(), "", "", action);
-        if toast {
-            let mut toast = self.new_toast(title, body);
-            toast.lasting = true;
-            self.push_toast(toast);
-        }
+    /// [`Self::notify`] of what others did, kept in the notification center as `new`.
+    pub(crate) fn notify_logged(&mut self, body: String, toast: bool, new: crate::inbox::Item) {
+        let title = new.title.clone();
+        self.log(new.body(body.clone()));
+        self.notify(title, body, toast);
     }
 
     /// Someone wrote to you: a card that waits at the top right, plus a system notification
@@ -146,6 +139,7 @@ impl App {
             sender_avatar: row.as_ref().map(|r| r.sender_avatar.as_str()),
             preview,
             reaction: false,
+            message_id: Some(msg.message_id),
         })
     }
 
@@ -161,7 +155,7 @@ impl App {
         }
         self.chime(crate::sound::Sound::Message, self.settings.sound_direct);
         let note = recording_note(id, channel);
-        self.log_note(&note, true);
+        self.log_note(&note, None);
         self.cards.push(note, Instant::now());
         Task::none()
     }
@@ -208,6 +202,7 @@ impl App {
             sender_avatar: None,
             preview: reaction_preview(&reaction.emoji, &message, file),
             reaction: true,
+            message_id: None,
         })
     }
 
@@ -287,7 +282,10 @@ impl App {
             place,
             preview: c.preview,
         };
-        self.log_note(&note, false);
+        let key = c
+            .message_id
+            .map(|id| crate::inbox::message_key(c.channel_url, id));
+        self.log_note(&note, key);
         if c.reaction {
             self.cards.push_reaction(note, Instant::now());
         } else {
@@ -366,7 +364,7 @@ impl App {
                         .map_or(c.last_message_text.as_str(), |r| r.text.as_str()),
                 )
             {
-                notes.push(recording_note(id, c.url.clone()));
+                notes.push((recording_note(id, c.url.clone()), None));
                 continue;
             }
             let name_of = |id: &str| {
@@ -408,27 +406,31 @@ impl App {
                 ChannelCategory::Channel => Some(format!("#{title}")),
                 ChannelCategory::Group | ChannelCategory::Other => Some(title),
             };
-            notes.push(crate::cards::Note {
-                target: crate::cards::Target::Chat {
-                    channel_url: c.url.clone(),
-                    // The store keeps thread replies out of a conversation's newest message, but one
-                    // synced from Sendbird may still be a reply (shown in the channel too): then
-                    // the card opens its thread.
-                    parent_id: row.as_ref().map(|r| r.parent_id).filter(|p| *p > 0),
+            let key = Some(crate::inbox::message_key(&c.url, c.last_message_id));
+            notes.push((
+                crate::cards::Note {
+                    target: crate::cards::Target::Chat {
+                        channel_url: c.url.clone(),
+                        // The store keeps thread replies out of a conversation's newest message, but one
+                        // synced from Sendbird may still be a reply (shown in the channel too): then
+                        // the card opens its thread.
+                        parent_id: row.as_ref().map(|r| r.parent_id).filter(|p| *p > 0),
+                    },
+                    sender_id,
+                    sender_name,
+                    avatar_url,
+                    place,
+                    preview,
                 },
-                sender_id,
-                sender_name,
-                avatar_url,
-                place,
-                preview,
-            });
+                key,
+            ));
         }
         if notes.is_empty() {
             return Task::none();
         }
         let now = Instant::now();
-        for note in notes {
-            self.log_note(&note, true);
+        for (note, key) in notes {
+            self.log_note(&note, key);
             self.cards.push(note, now);
         }
         self.want_chat_images()
@@ -634,19 +636,20 @@ impl App {
         let then = if go_to {
             Message::GoTo(key)
         } else if !uid.is_empty() {
-            Message::OpenDirect(uid)
+            Message::OpenDirect(uid.clone())
         } else {
             return Task::none();
         };
         self.cards.dismiss_nudges(Some(id), Instant::now());
+        self.inbox_seen(|a| matches!(a, crate::inbox::Action::Direct { uid: u } if *u == uid));
         self.update_main(then)
     }
 
-    /// Keeps a card's note in the notification center; `once` when it may be made again for
-    /// the same message (at the next start, while still unread).
-    pub(super) fn log_note(&mut self, note: &crate::cards::Note, once: bool) {
+    /// Keeps a card's note in the notification center; `key` names its message, which a
+    /// card at the next start (while still unread) tells again.
+    pub(super) fn log_note(&mut self, note: &crate::cards::Note, key: Option<String>) {
         use crate::cards::Target;
-        use crate::inbox::Action;
+        use crate::inbox::{Action, Item};
         let action = match &note.target {
             Target::Chat {
                 channel_url,
@@ -655,22 +658,34 @@ impl App {
                 channel_url: channel_url.clone(),
                 parent_id: *parent_id,
             },
-            Target::Floor { chat, .. } => Action::Floor {
-                public: *chat == SessionChat::Public,
+            Target::Floor { chat, floor, .. } => Action::Floor {
+                chat: (*chat).into(),
+                floor: floor.clone(),
             },
             Target::Nudge { uid } => Action::Direct { uid: uid.clone() },
             Target::Recording { id, .. } => Action::Recording { id: id.clone() },
         };
-        let title = match &note.place {
-            Some(place) => format!("{} in {place}", note.sender_name),
-            None => note.sender_name.clone(),
+        let name = &note.sender_name;
+        // As the system notification says it.
+        let title = match (&note.target, &note.place) {
+            (Target::Floor { chat, .. }, _) => match chat {
+                SessionChat::Public => format!("{name} in Public Chat"),
+                SessionChat::Nearby => format!("{name} nearby"),
+                SessionChat::Private => format!("{name} (private)"),
+            },
+            (_, Some(place)) => format!("{name} in {place}"),
+            (_, None) => name.clone(),
         };
-        let (sender, avatar) = (note.sender_id.clone(), note.avatar_url.clone());
-        if once {
-            self.log_once(title, note.preview.clone(), sender, avatar, action);
-        } else {
-            self.log(title, note.preview.clone(), sender, avatar, action);
-        }
+        let mut new = Item::new(title, action).body(note.preview.clone()).from(
+            note.sender_id.clone(),
+            name.clone(),
+            note.avatar_url.clone(),
+        );
+        new.key = key.or_else(|| match &note.target {
+            Target::Recording { id, .. } => Some(format!("recording:{id}")),
+            _ => None,
+        });
+        self.log(new);
     }
 
     /// Someone nudged you: a card that stays until closed, with Message and Go to.
@@ -696,7 +711,7 @@ impl App {
             place: None,
             preview: "Nudged you".into(),
         };
-        self.log_note(&note, false);
+        self.log_note(&note, None);
         self.cards.push(note, Instant::now());
     }
 
@@ -744,6 +759,8 @@ struct ChatCard<'a> {
     sender_avatar: Option<&'a str>,
     preview: String,
     reaction: bool,
+    /// The message, for a new one (not a reaction).
+    message_id: Option<i64>,
 }
 
 fn reaction_preview(

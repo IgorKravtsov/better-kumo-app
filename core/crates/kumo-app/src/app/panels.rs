@@ -272,6 +272,9 @@ impl App {
                     // Your card and the picker take the same place beside you.
                     m.close_card();
                 }
+                if m.map_menu == Some(MapMenu::Notifications) {
+                    return self.want_chat_images();
+                }
             }
             Message::StatusNote(s) => {
                 if s.trim().is_empty() {
@@ -456,9 +459,11 @@ impl App {
             Message::CloseMenus => m.close_menus(Instant::now()),
             Message::SessionDraft(s) => m.session_drafts[usize::from(m.session_public)] = s,
             Message::OpenSession(public) => {
-                m.inbox.mark_read_where(
-                    |a| matches!(a, crate::inbox::Action::Floor { public: p } if *p == public),
-                );
+                m.inbox.mark_read_where(|a| {
+                    matches!(a, crate::inbox::Action::Floor { chat, .. }
+                        if (*chat == crate::inbox::FloorChat::Public) == public
+                            || *chat == crate::inbox::FloorChat::Private)
+                });
                 super::chat::close_photo(m, &mut self.images);
                 m.row_menu = None;
                 if let Some(old) = m.chat.open.take() {

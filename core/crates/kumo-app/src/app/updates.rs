@@ -40,7 +40,10 @@ impl App {
                     let title = format!("{} {latest} is available", crate::APP_SHORT);
                     // Settings exist only inside a space.
                     if matches!(self.screen, super::Screen::Main(_)) {
-                        self.log(title.clone(), "", "", "", crate::inbox::Action::Updates);
+                        self.log(
+                            crate::inbox::Item::new(title.clone(), crate::inbox::Action::Updates)
+                                .key(format!("update:{latest}")),
+                        );
                         self.toast_with(
                             title,
                             "Click to open Settings → This computer → Updates.",

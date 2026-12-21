@@ -1,7 +1,6 @@
 //! The notification center: every card, notice and notification that came for you in a space,
 //! kept after the pop-up goes, newest first. Kept on this computer per account and space in
 //! `notifications/<key>.json` for 30 days, at most 500; in the browser in memory only.
-#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub const KEEP_DAYS: i64 = 30;
 pub const KEEP_MAX: usize = 500;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Keys of removed entries, so an unread message's card at the next start does not bring
+/// them back.
+const REMOVED_MAX: usize = 1000;
 
 /// What a click on an entry does: what its card or prompt did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,22 +22,50 @@ pub enum Action {
         channel_url: String,
         parent_id: Option<i64>,
     },
-    /// The Floor's Public or Nearby chat.
-    Floor { public: bool },
+    /// The Floor's chat (`public`, `nearby` or `private`) on the Floor it came on.
+    Floor {
+        chat: FloorChat,
+        #[serde(default)]
+        floor: Option<String>,
+    },
     /// The direct conversation with someone (by chat user id): a nudge.
     Direct { uid: String },
     /// Someone in the office (census key): a knock, a follow request.
     Person { key: String },
     /// A finished cloud recording, in Settings → Recordings.
     Recording { id: String },
-    /// A meeting reminder's "Go to Room", "Go to" or "Join Meeting".
-    Meeting(Meeting),
+    /// A meeting reminder's "Go to Room", "Go to" or "Join Meeting", until it ends (Unix ms).
+    Meeting {
+        event: String,
+        target: Meeting,
+        #[serde(default)]
+        ends: Option<i64>,
+    },
     /// Someone asking to join: People, where they are let in.
     People,
     /// A new version: Settings → This computer → Updates.
     Updates,
     /// Nothing more to open.
     None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FloorChat {
+    Public,
+    Nearby,
+    Private,
+}
+
+impl From<kumo_core::space::SessionChat> for FloorChat {
+    fn from(c: kumo_core::space::SessionChat) -> Self {
+        use kumo_core::space::SessionChat as S;
+        match c {
+            S::Public => Self::Public,
+            S::Nearby => Self::Nearby,
+            S::Private => Self::Private,
+        }
+    }
 }
 
 /// [`kumo_core::calendar::MeetingTarget`], kept on disk.
@@ -71,7 +101,6 @@ impl From<Meeting> for kumo_core::calendar::MeetingTarget {
     }
 }
 
-/// The center's buttons.
 #[derive(Debug, Clone)]
 pub enum Msg {
     Open(u64),
@@ -93,21 +122,87 @@ pub struct Entry {
     /// Whose avatar it shows (a census key or chat user id), when someone's.
     #[serde(default)]
     pub sender_id: String,
+    /// For the avatar's initials.
+    #[serde(default)]
+    pub sender_name: String,
     #[serde(default)]
     pub avatar_url: String,
     pub action: Action,
     #[serde(default)]
     pub read: bool,
+    /// What it is about (a message, a recording, a version), when it can be told again.
+    #[serde(default)]
+    pub key: Option<String>,
+}
+
+/// An entry to keep.
+#[derive(Debug, Clone, Default)]
+pub struct Item {
+    pub title: String,
+    pub body: String,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub avatar_url: String,
+    pub action: Option<Action>,
+    /// Kept once: told again (a message still unread at the next start), or removed, it is
+    /// not kept again.
+    pub key: Option<String>,
+}
+
+impl Item {
+    pub fn new(title: impl Into<String>, action: Action) -> Self {
+        Self {
+            title: title.into(),
+            action: Some(action),
+            ..Self::default()
+        }
+    }
+
+    pub fn body(mut self, body: impl Into<String>) -> Self {
+        self.body = body.into();
+        self
+    }
+
+    pub fn from(
+        mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        avatar: impl Into<String>,
+    ) -> Self {
+        self.sender_id = id.into();
+        self.sender_name = name.into();
+        self.avatar_url = avatar.into();
+        self
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Saved {
+    entries: Vec<serde_json::Value>,
+    #[serde(default)]
+    removed: Vec<String>,
 }
 
 #[derive(Debug, Default)]
 pub struct Inbox {
     entries: Vec<Entry>,
+    removed: Vec<String>,
     next_id: u64,
     file: Option<PathBuf>,
 }
 
+/// The key of an entry for a chat message.
+pub fn message_key(channel_url: &str, message_id: i64) -> String {
+    format!("chat:{channel_url}:{message_id}")
+}
+
 /// The file an account's notifications in a space are kept in.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub fn file(data_dir: &Path, user_uid: &str, space_uid: &str) -> Option<PathBuf> {
     if cfg!(target_arch = "wasm32") || space_uid.is_empty() || user_uid.is_empty() {
         return None;
@@ -116,6 +211,7 @@ pub fn file(data_dir: &Path, user_uid: &str, space_uid: &str) -> Option<PathBuf>
     Some(root(data_dir).join(format!("{key}.json")))
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn root(data_dir: &Path) -> PathBuf {
     data_dir.join("notifications")
 }
@@ -125,16 +221,38 @@ pub fn remove_all(data_dir: &Path) {
     writer::send(writer::Job::Remove(root(data_dir)));
 }
 
+/// Waits (a little) for the lists still being written, before Kumo quits.
+pub fn flush() {
+    writer::flush(std::time::Duration::from_secs(3));
+}
+
 impl Inbox {
     pub fn load(file: Option<PathBuf>) -> Self {
-        let entries: Vec<Entry> = file
-            .as_deref()
-            .and_then(|f| std::fs::read(f).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        // A space left a moment ago may still have its list on the way.
+        writer::flush(std::time::Duration::from_secs(1));
+        let bytes = file.as_deref().and_then(|f| std::fs::read(f).ok());
+        let saved = match bytes.map(|b| serde_json::from_slice::<Saved>(&b)) {
+            Some(Ok(saved)) => saved,
+            Some(Err(e)) => {
+                // Set aside, not overwritten by the next entry: a newer Kumo's list, a bad disk.
+                eprintln!("kumo: notifications not read: {e}");
+                if let Some(f) = &file {
+                    let _ = std::fs::rename(f, f.with_extension("json.bad"));
+                }
+                Saved::default()
+            }
+            None => Saved::default(),
+        };
+        // An entry this Kumo cannot read (a newer kind) is dropped alone.
+        let entries: Vec<Entry> = saved
+            .entries
+            .into_iter()
+            .filter_map(|v| serde_json::from_value(v).ok())
+            .collect();
         let mut inbox = Self {
             next_id: entries.iter().map(|e| e.id).max().unwrap_or(0) + 1,
             entries,
+            removed: saved.removed,
             file,
         };
         inbox.prune(kumo_core::platform::now_ms() as i64);
@@ -154,56 +272,46 @@ impl Inbox {
         self.entries.iter().find(|e| e.id == id)
     }
 
-    pub fn push(
-        &mut self,
-        title: impl Into<String>,
-        body: impl Into<String>,
-        sender_id: impl Into<String>,
-        avatar_url: impl Into<String>,
-        action: Action,
-    ) {
-        self.push_at(
-            kumo_core::platform::now_ms() as i64,
-            Entry {
-                id: 0,
-                at: 0,
-                title: title.into(),
-                body: body.into(),
-                sender_id: sender_id.into(),
-                avatar_url: avatar_url.into(),
-                action,
-                read: false,
-            },
-        );
+    pub fn push(&mut self, new: Item) {
+        self.push_at(kumo_core::platform::now_ms() as i64, new);
     }
 
-    fn push_at(&mut self, now: i64, mut entry: Entry) {
-        let title = entry.title.trim();
+    fn push_at(&mut self, now: i64, new: Item) {
+        let title = new.title.trim();
         if title.is_empty() {
             return;
         }
-        entry.title = title.to_string();
-        entry.id = self.next_id;
-        entry.at = now;
+        if let Some(key) = &new.key
+            && (self.removed.contains(key)
+                || self.entries.iter().any(|e| e.key.as_ref() == Some(key)))
+        {
+            return;
+        }
+        self.entries.insert(
+            0,
+            Entry {
+                id: self.next_id,
+                at: now,
+                title: title.to_string(),
+                body: new.body,
+                sender_id: new.sender_id,
+                sender_name: new.sender_name,
+                avatar_url: new.avatar_url,
+                action: new.action.unwrap_or(Action::None),
+                read: false,
+                key: new.key,
+            },
+        );
         self.next_id += 1;
-        self.entries.insert(0, entry);
         self.prune(now);
         self.save();
-    }
-
-    /// Whether an entry with this action and body is kept already: a conversation still
-    /// unread at the next start makes its card again, not a second entry.
-    pub fn has(&self, action: &Action, body: &str) -> bool {
-        self.entries
-            .iter()
-            .any(|e| e.action == *action && e.body == body)
     }
 
     pub fn mark_read(&mut self, id: u64) {
         self.change(|e| e.id == id);
     }
 
-    /// Every entry `action` opens is read: its conversation was opened, its recording shown.
+    /// Marks read every entry whose action `opened` accepts.
     pub fn mark_read_where(&mut self, opened: impl Fn(&Action) -> bool) {
         self.change(|e| opened(&e.action));
     }
@@ -224,21 +332,32 @@ impl Inbox {
     }
 
     pub fn remove(&mut self, id: u64) {
-        let before = self.entries.len();
-        self.entries.retain(|e| e.id != id);
-        if self.entries.len() != before {
-            self.save();
-        }
+        let Some(i) = self.entries.iter().position(|e| e.id == id) else {
+            return;
+        };
+        let gone = self.entries.remove(i);
+        self.forget(gone.key);
+        self.save();
     }
 
     pub fn clear(&mut self) {
-        if !self.entries.is_empty() {
-            self.entries.clear();
-            self.save();
+        if self.entries.is_empty() {
+            return;
+        }
+        for e in std::mem::take(&mut self.entries) {
+            self.forget(e.key);
+        }
+        self.save();
+    }
+
+    fn forget(&mut self, key: Option<String>) {
+        if let Some(key) = key {
+            self.removed.push(key);
+            let over = self.removed.len().saturating_sub(REMOVED_MAX);
+            self.removed.drain(..over);
         }
     }
 
-    /// Drops what is older than [`KEEP_DAYS`] and beyond [`KEEP_MAX`].
     fn prune(&mut self, now: i64) {
         let oldest = now - KEEP_DAYS * DAY_MS;
         self.entries.retain(|e| e.at >= oldest);
@@ -249,7 +368,8 @@ impl Inbox {
         let Some(file) = self.file.clone() else {
             return;
         };
-        match serde_json::to_vec(&self.entries) {
+        let saved = serde_json::json!({ "entries": self.entries, "removed": self.removed });
+        match serde_json::to_vec(&saved) {
             Ok(bytes) => writer::send(writer::Job::Save(file, bytes)),
             Err(e) => eprintln!("kumo: notifications not saved: {e}"),
         }
@@ -265,6 +385,8 @@ mod writer {
     pub enum Job {
         Save(PathBuf, Vec<u8>),
         Remove(PathBuf),
+        /// Answers once every job before it is done.
+        Flush(mpsc::Sender<()>),
     }
 
     static QUEUE: LazyLock<Mutex<mpsc::Sender<Job>>> = LazyLock::new(|| {
@@ -296,6 +418,10 @@ mod writer {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
             },
+            Job::Flush(done) => {
+                let _ = done.send(());
+                Ok(())
+            }
         };
         if let Err(e) = done {
             eprintln!("kumo: notifications not saved: {e}");
@@ -317,46 +443,49 @@ mod writer {
             let _ = q.send(job);
         }
     }
+
+    pub fn flush(wait: std::time::Duration) {
+        let (tx, rx) = mpsc::channel();
+        send(Job::Flush(tx));
+        let _ = rx.recv_timeout(wait);
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 mod writer {
+    #[allow(dead_code)]
     pub enum Job {
         Save(std::path::PathBuf, Vec<u8>),
         Remove(std::path::PathBuf),
     }
 
     pub fn send(_: Job) {}
+
+    pub fn flush(_: std::time::Duration) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn entry(title: &str, action: Action) -> Entry {
-        Entry {
-            id: 0,
-            at: 0,
-            title: title.into(),
-            body: String::new(),
-            sender_id: String::new(),
-            avatar_url: String::new(),
-            action,
-            read: false,
-        }
+    fn new(title: &str) -> Item {
+        Item::new(title, Action::None)
+    }
+
+    fn titles(inbox: &Inbox) -> Vec<&str> {
+        inbox.entries().iter().map(|e| e.title.as_str()).collect()
     }
 
     #[test]
     fn newest_first_and_only_a_month_and_500_kept() {
         let mut inbox = Inbox::default();
         let now = 100 * DAY_MS;
-        inbox.push_at(now - 31 * DAY_MS, entry("old", Action::None));
-        inbox.push_at(now - DAY_MS, entry("yesterday", Action::None));
-        inbox.push_at(now, entry("now", Action::None));
-        let titles: Vec<_> = inbox.entries().iter().map(|e| e.title.as_str()).collect();
-        assert_eq!(titles, ["now", "yesterday"]);
+        inbox.push_at(now - 31 * DAY_MS, new("old"));
+        inbox.push_at(now - DAY_MS, new("yesterday"));
+        inbox.push_at(now, new("now"));
+        assert_eq!(titles(&inbox), ["now", "yesterday"]);
         for i in 0..KEEP_MAX + 5 {
-            inbox.push_at(now, entry(&format!("n{i}"), Action::None));
+            inbox.push_at(now, new(&format!("n{i}")));
         }
         assert_eq!(inbox.entries().len(), KEEP_MAX);
         assert_eq!(inbox.entries()[0].title, format!("n{}", KEEP_MAX + 4));
@@ -369,9 +498,9 @@ mod tests {
             channel_url: url.into(),
             parent_id: None,
         };
-        inbox.push_at(1, entry("a", chat("a")));
-        inbox.push_at(2, entry("b", chat("b")));
-        inbox.push_at(3, entry("a again", chat("a")));
+        inbox.push_at(1, Item::new("a", chat("a")));
+        inbox.push_at(2, Item::new("b", chat("b")));
+        inbox.push_at(3, Item::new("a again", chat("a")));
         assert_eq!(inbox.unread(), 3);
         inbox.mark_read_where(
             |a| matches!(a, Action::Chat { channel_url, .. } if channel_url == "a"),
@@ -387,48 +516,127 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_title_is_not_kept() {
+    fn a_message_told_again_or_removed_is_kept_once() {
         let mut inbox = Inbox::default();
-        inbox.push_at(1, entry("  ", Action::None));
+        inbox.push_at(1, new("Amy").body("ok").key("chat:c:1"));
+        inbox.push_at(2, new("Amy").body("ok").key("chat:c:1"));
+        // The same words in a new message are a new entry.
+        inbox.push_at(3, new("Amy").body("ok").key("chat:c:2"));
+        assert_eq!(inbox.entries().len(), 2);
+        let first = inbox.entries()[1].id;
+        inbox.remove(first);
+        inbox.push_at(4, new("Amy").body("ok").key("chat:c:1"));
+        assert_eq!(inbox.entries().len(), 1);
+        inbox.clear();
+        inbox.push_at(5, new("Amy").body("ok").key("chat:c:2"));
         assert!(inbox.entries().is_empty());
     }
 
     #[test]
-    fn survives_a_restart() {
-        let dir = std::env::temp_dir().join(format!("kumo-inbox-{}", std::process::id()));
-        let file = dir.join("n.json");
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut inbox = Inbox::load(Some(file.clone()));
-        inbox.push(
-            "Your recording is ready",
-            "",
-            "",
-            "",
-            Action::Recording { id: "r".into() },
-        );
-        inbox.push(
-            "Amy nudged you",
-            "",
-            "amy",
-            "",
-            Action::Direct {
-                uid: "u-amy".into(),
+    fn an_empty_title_is_not_kept() {
+        let mut inbox = Inbox::default();
+        inbox.push_at(1, new("  "));
+        assert!(inbox.entries().is_empty());
+    }
+
+    #[test]
+    fn every_action_is_kept_as_written() {
+        let actions = [
+            Action::Chat {
+                channel_url: "c".into(),
+                parent_id: Some(4),
             },
+            Action::Floor {
+                chat: FloorChat::Nearby,
+                floor: Some("f".into()),
+            },
+            Action::Direct { uid: "u".into() },
+            Action::Person { key: "k".into() },
+            Action::Recording { id: "r".into() },
+            Action::Meeting {
+                event: "e".into(),
+                target: Meeting::Zone {
+                    floor: None,
+                    zone: "z".into(),
+                },
+                ends: Some(9),
+            },
+            Action::People,
+            Action::Updates,
+            Action::None,
+        ];
+        for a in actions {
+            let json = serde_json::to_string(&a).unwrap();
+            assert_eq!(serde_json::from_str::<Action>(&json).unwrap(), a, "{json}");
+        }
+        assert_eq!(
+            serde_json::from_str::<Action>(
+                r#"{"kind":"meeting","event":"e","target":{"to":"video","url":"https://meet"}}"#
+            )
+            .unwrap(),
+            Action::Meeting {
+                event: "e".into(),
+                target: Meeting::Video {
+                    url: "https://meet".into()
+                },
+                ends: None,
+            }
         );
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kumo-inbox-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn survives_a_restart() {
+        let dir = temp("restart");
+        let file = dir.join("n.json");
+        let mut inbox = Inbox::load(Some(file.clone()));
+        inbox.push(Item::new(
+            "Your recording is ready",
+            Action::Recording { id: "r".into() },
+        ));
+        inbox.push(new("Amy nudged you").from("amy", "Amy", "").key("x"));
         let first = inbox.entries()[1].id;
         inbox.mark_read(first);
-        // The writer thread runs the jobs in order; wait for the file to reflect them.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let again = loop {
-            let again = Inbox::load(Some(file.clone()));
-            if again.entries() == inbox.entries() || std::time::Instant::now() > deadline {
-                break again;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
+        inbox.remove(inbox.entries()[0].id);
+        let again = Inbox::load(Some(file.clone()));
         assert_eq!(again.entries(), inbox.entries());
-        assert_eq!(again.unread(), 1);
+        assert_eq!(again.removed, ["x"]);
         assert!(again.next_id > inbox.entries()[0].id);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_entry_drops_alone_and_a_bad_file_is_set_aside() {
+        let dir = temp("bad");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("n.json");
+        std::fs::write(
+            &file,
+            r#"{"entries":[{"id":1,"at":1,"title":"new kind","action":{"kind":"future"}},
+                {"id":2,"at":9999999999999,"title":"kept","action":{"kind":"none"}}]}"#,
+        )
+        .unwrap();
+        let inbox = Inbox::load(Some(file.clone()));
+        assert_eq!(titles(&inbox), ["kept"]);
+        std::fs::write(&file, "not json").unwrap();
+        assert!(Inbox::load(Some(file.clone())).entries().is_empty());
+        assert!(file.with_extension("json.bad").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_queued_before_sign_out_leaves_nothing() {
+        let dir = temp("signout");
+        let mut inbox = Inbox::load(Some(dir.join("n.json")));
+        inbox.push(new("a"));
+        inbox.push(new("b"));
+        writer::send(writer::Job::Remove(dir.clone()));
+        flush();
+        assert!(!dir.exists());
     }
 }

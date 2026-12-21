@@ -295,36 +295,36 @@ impl App {
                 }
             }
             if show.split(',').any(|w| w == "inbox") {
-                use crate::inbox::Action;
+                use crate::inbox::{Action, Item};
                 let amy = others.first().map(|(id, _)| id.clone()).unwrap_or_default();
+                // In memory: a second screenshot run must not show the first's.
+                main.inbox = crate::inbox::Inbox::default();
+                let rec = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f".into();
                 main.inbox.push(
-                    "Your recording is ready",
-                    "Open it in Settings → Recordings to download it",
-                    "",
-                    "",
-                    Action::Recording {
-                        id: "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f".into(),
-                    },
+                    Item::new("Your recording is ready", Action::Recording { id: rec })
+                        .body("Open it in Settings → Recordings to download it"),
                 );
                 main.inbox.push(
-                    "Amy Lee knocked on the Door",
-                    "",
-                    "",
-                    "",
-                    Action::Person { key: amy.clone() },
+                    Item::new(
+                        "Amy Lee knocked on the Door",
+                        Action::Person { key: amy.clone() },
+                    )
+                    .from(amy.clone(), "Amy Lee", ""),
                 );
                 main.inbox.push(
-                    "Amy Lee",
-                    "Can you look at the floor plan before 3?",
-                    amy,
-                    "",
-                    Action::Direct {
-                        uid: "u-amy".into(),
-                    },
+                    Item::new(
+                        "Amy Lee",
+                        Action::Direct {
+                            uid: "u-amy".into(),
+                        },
+                    )
+                    .body("Can you look at the floor plan before 3?")
+                    .from(amy, "Amy Lee", ""),
                 );
                 main.inbox
-                    .push("Bob Stone started recording", "", "", "", Action::None);
-                main.inbox.mark_read(2);
+                    .push(Item::new("Bob Stone started recording", Action::None));
+                let knock = main.inbox.entries()[2].id;
+                main.inbox.mark_read(knock);
                 main.map_menu = Some(MapMenu::Notifications);
             }
             if show.contains("sortmenu") {
@@ -730,7 +730,6 @@ impl App {
             main.invite_zone = g.zone_id;
         }
         main.self_id = self.backend.session().map(|s| s.uid).unwrap_or_default();
-        // A guest's visit is not kept, as its drafts.
         main.inbox = crate::inbox::Inbox::load(
             self.backend
                 .session()
