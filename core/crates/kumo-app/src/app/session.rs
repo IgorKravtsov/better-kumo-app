@@ -524,7 +524,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             self.relay_pane.closed();
             self.screen = Screen::Main(Box::new(main));
-            // The marks that read the space's state (who is recording).
+            // `recorders` reads `Main`, which exists only now.
             self.mark_call_tiles();
             let mut calendar = Task::done(Message::Account(crate::account::Msg::CalendarTick));
             if let Some(url) = popout {

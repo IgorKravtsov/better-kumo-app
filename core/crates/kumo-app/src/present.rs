@@ -101,8 +101,7 @@ pub enum Msg {
     LocalTick,
     Registered(Result<(), String>),
     ToggleRecordings,
-    /// Settings → Recordings' list, opened (and read again) with this recording marked, and
-    /// downloaded when `link` (the link clicked): a recording's link or its notification.
+    /// See `App::open_recording`.
     ShowRecording {
         id: String,
         link: Option<String>,
@@ -1143,6 +1142,7 @@ impl App {
                 }
             }
             Msg::ShowRecording { id, link } => {
+                let link_given = link.is_some();
                 // Read again: a recording that just finished is not in a list read before.
                 p.recordings_open = true;
                 p.recordings = None;
@@ -1150,16 +1150,23 @@ impl App {
                 let list = Task::perform(backend.recordings(m.space.name.clone()), |r| {
                     Msg::RecordingsLoaded(r).into()
                 });
-                task = match link {
-                    // One Kumo cannot download (another space's, a colleague's) opens on the
-                    // website, as it did before Kumo took these links.
-                    Some(page) => {
+                // Not downloadable here (another space's, a colleague's): the website. The demo's
+                // ids are made up, and a `kumospace://` link has no page.
+                let page = link.filter(|l| l.starts_with("http") && !backend.is_demo());
+                task = match (link_given, page) {
+                    (true, Some(page)) => {
                         let link = Task::perform(backend.recording_link(id), move |r| {
                             Msg::DownloadLink(Ok(r.unwrap_or(page))).into()
                         });
                         Task::batch([list, link])
                     }
-                    None => list,
+                    (true, None) => {
+                        let link = Task::perform(backend.recording_link(id), |r| {
+                            Msg::DownloadLink(r).into()
+                        });
+                        Task::batch([list, link])
+                    }
+                    (false, _) => list,
                 };
             }
             Msg::RecordingsLoaded(r) => {

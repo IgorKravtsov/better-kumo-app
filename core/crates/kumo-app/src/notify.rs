@@ -75,7 +75,7 @@ fn post_conversation(
     waiting_for_click(title, body, link);
 }
 
-/// A notification a click on which opens a `kumospace://` link in Kumo (`desktop::link_action`).
+/// A notification whose click opens a `kumospace://` link in Kumo (`desktop::link_action`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn show_link(title: &str, body: &str, link: String) {
     #[cfg(target_os = "macos")]

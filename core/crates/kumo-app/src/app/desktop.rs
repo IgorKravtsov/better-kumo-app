@@ -170,19 +170,46 @@ impl App {
         Task::none()
     }
 
-    /// Settings → Recordings with this cloud recording marked in the list, and its download
-    /// started when `link` (the clicked link; its notification only shows it).
+    /// Opens Settings → Recordings on this recording; `link` is the clicked page, downloaded too.
     pub(super) fn open_recording(&mut self, id: String, link: Option<String>) -> Task<Message> {
-        if !matches!(self.screen, Screen::Main(_)) {
+        use crate::settings_page::Page;
+        let Screen::Main(m) = &self.screen else {
             return Task::none();
-        }
-        let shown = self.show_window();
+        };
+        let was_open = m.settings_dialog.value();
+        // Only a click in a pop-out needs it; in the main window it would end full screen.
+        let shown = if self.main_focused() {
+            Task::none()
+        } else {
+            self.show_window()
+        };
         let list = self.update_present(crate::present::Msg::ShowRecording { id, link });
-        let page = self.update_panels(Message::SettingsPage(
-            crate::settings_page::Page::Recordings,
-        ));
+        if was_open {
+            return Task::batch([
+                shown,
+                list,
+                self.update_panels(Message::SettingsPage(Page::Recordings)),
+            ]);
+        }
+        // Set before opening: `SettingsPage` and then `OpenSettings` would each read the Relay.
+        if let Screen::Main(m) = &mut self.screen {
+            m.settings_page = Page::Recordings;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::relay_pane::Tab;
+            self.relay_pane.tab = if Page::Recordings.relay() {
+                Tab::Relay
+            } else {
+                Tab::Kumo
+            };
+        }
         let open = self.update_panels(Message::OpenSettings);
-        Task::batch([shown, list, open, page])
+        let top = iced::widget::operation::scroll_to(
+            crate::ui::settings::SETTINGS_SCROLL,
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+        );
+        Task::batch([shown, list, open, top])
     }
 
     /// Brings the window back from the tray, the Dock or behind other windows.
@@ -473,12 +500,11 @@ impl App {
                     t.at = now;
                 }
             }
-            // "Your recording has completed! Download it here": in Kumo, not on the website.
             Message::OpenUrl(url)
                 if matches!(self.screen, Screen::Main(_))
                     && let Some(id) = crate::desktop::recording_id(&url) =>
             {
-                // A browser lets a page open a tab only in the click itself, not after a request.
+                // Opened now: after the link request the browser would block the tab.
                 #[cfg(target_arch = "wasm32")]
                 {
                     crate::web_link::open(&url);

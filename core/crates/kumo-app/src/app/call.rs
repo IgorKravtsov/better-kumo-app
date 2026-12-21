@@ -38,6 +38,7 @@ fn recorders(
             .iter()
             .find(|(s, _)| s == session)
             .map(|(_, key)| key.clone())
+            // The demo's made-up call has tiles but no sessions.
             .or_else(|| {
                 call.tiles
                     .iter()

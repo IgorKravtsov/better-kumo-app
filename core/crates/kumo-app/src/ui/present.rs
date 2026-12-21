@@ -1152,7 +1152,7 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
             toggle
         ]
         .align_y(Alignment::Center)
-        // In line with the rows, which have room for the mark on the one opened.
+        // Aligned with the rows' padding.
         .padding([0, 8])
     ]
     .spacing(2);

@@ -204,8 +204,7 @@ pub fn link_action(link: &str) -> LinkAction {
     }
 }
 
-/// The recording a link is to: the page Kumospace's "Your recording has completed!" message
-/// links to (`https://www.kumospace.com/recordings/<id>`), or `kumospace://recordings/<id>`.
+/// The recording a link is to: the page the finished-recording message links to (`https://www.kumospace.com/recordings/<id>`), or `kumospace://recordings/<id>`.
 pub fn recording_id(link: &str) -> Option<String> {
     let url = url::Url::parse(link.trim()).ok()?;
     if url.scheme().eq_ignore_ascii_case("kumospace") {

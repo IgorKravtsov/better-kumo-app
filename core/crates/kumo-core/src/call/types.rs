@@ -56,8 +56,7 @@ pub struct CallView {
     pub network: Option<NetworkQuality>,
     /// The official app shows media from people out of earshot too.
     pub beyond: Vec<FarMedia>,
-    /// Everyone in the call, near or far, as (call session id, census key): what the call
-    /// tells by session (who started a recording) is shown on the person.
+    /// Everyone in the call, near or far, as (call session id, census key).
     pub sessions: Vec<(String, String)>,
 }
 

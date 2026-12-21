@@ -922,8 +922,7 @@ impl App {
                     m.carded.insert(msg.channel_url.clone(), msg.message_id);
                 }
                 let watching = self.seen_channels().contains(&msg.channel_url);
-                // Kumospace's finished-recording notice is an admin message (no sender) in your
-                // notes; it shows even with message notifications off.
+                // Shown even with message notifications off.
                 if msg.sender_id.is_empty()
                     && msg.category == kumo_core::chat::ChannelCategory::Direct
                     && let Some(id) = recording_ready(&msg.text)
@@ -931,7 +930,7 @@ impl App {
                     return if watching {
                         Task::none()
                     } else {
-                        self.recording_card(id)
+                        self.recording_card(id, msg.channel_url.clone())
                     };
                 }
                 let direct = matches!(
