@@ -671,16 +671,9 @@ impl App {
                         if self.settings.notify_nudges {
                             self.system_notification(&title, "");
                         }
-                        let avatar = match &self.screen {
-                            Screen::Main(m) => {
-                                m.office.person(&person_key).map(|p| p.avatar_url.clone())
-                            }
-                            _ => None,
-                        };
-                        let action = crate::inbox::Action::Person {
-                            key: person_key.clone(),
-                        };
-                        self.log(crate::inbox::Item::new(title, action).from(
+                        let (avatar, key) = self.lasting(&person_key);
+                        let action = crate::inbox::Action::Person { key };
+                        self.log(crate::inbox::Item::new(title, action).sender(
                             person_key,
                             who.clone(),
                             avatar.unwrap_or_default(),
@@ -697,17 +690,12 @@ impl App {
                 if let Screen::Main(m) = &mut self.screen {
                     m.push_prompt(PromptKind::Follow, requester_id.clone(), who.clone());
                 }
-                let avatar = match &self.screen {
-                    Screen::Main(m) => m.office.person(&requester_id).map(|p| p.avatar_url.clone()),
-                    _ => None,
-                };
+                let (avatar, key) = self.lasting(&requester_id);
                 let new = crate::inbox::Item::new(
                     format!("{who} requested you to follow"),
-                    crate::inbox::Action::Person {
-                        key: requester_id.clone(),
-                    },
+                    crate::inbox::Action::Person { key },
                 )
-                .from(requester_id, who.clone(), avatar.unwrap_or_default());
+                .sender(requester_id, who.clone(), avatar.unwrap_or_default());
                 self.notify_logged(String::new(), false, new);
             }
             SpaceUpdate::SessionMessage {
@@ -775,7 +763,7 @@ impl App {
                     place: Some(place.into()),
                     preview: crate::cards::preview(&text, None, |_| None),
                 };
-                self.log_note(&note, None);
+                self.log_note(&note, None, None);
                 self.cards.push(note, Instant::now());
             }
             SpaceUpdate::FloorEntry { message } => {
@@ -841,7 +829,8 @@ impl App {
                     _ => None,
                 };
                 match room {
-                    Some(name) => self.notice_logged(
+                    // Your own walk in, each time: not kept.
+                    Some(name) => self.notice(
                         "You were muted",
                         format!("{name} mutes people as they enter. Turn your mic on when you want to talk."),
                     ),

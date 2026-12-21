@@ -459,10 +459,12 @@ impl App {
             Message::CloseMenus => m.close_menus(Instant::now()),
             Message::SessionDraft(s) => m.session_drafts[usize::from(m.session_public)] = s,
             Message::OpenSession(public) => {
+                let here = m.office.map.current_floor_id().map(String::from);
                 m.inbox.mark_read_where(|a| {
-                    matches!(a, crate::inbox::Action::Floor { chat, .. }
-                        if (*chat == crate::inbox::FloorChat::Public) == public
-                            || *chat == crate::inbox::FloorChat::Private)
+                    matches!(a, crate::inbox::Action::Floor { chat, floor }
+                        if (floor.is_none() || *floor == here)
+                            && ((*chat == crate::inbox::FloorChat::Public) == public
+                                || *chat == crate::inbox::FloorChat::Private))
                 });
                 super::chat::close_photo(m, &mut self.images);
                 m.row_menu = None;

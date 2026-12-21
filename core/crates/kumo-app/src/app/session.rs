@@ -46,11 +46,8 @@ impl App {
                 crate::drafts::dir(&self.backend.data_dir, crate::demo::SELF_ID, &space.uid),
             );
             main.self_id = crate::demo::SELF_ID.into();
-            main.inbox = crate::inbox::Inbox::load(crate::inbox::file(
-                &self.backend.data_dir,
-                crate::demo::SELF_ID,
-                &space.uid,
-            ));
+            // In memory: a screenshot run must not show an earlier run's.
+            main.inbox = crate::inbox::Inbox::default();
             // `KUMO_DEMO_ZOOM=<zoom>`: the Floor from near or far, for screenshots.
             if let Some(zoom) = crate::os::env("KUMO_DEMO_ZOOM").and_then(|z| z.parse().ok()) {
                 main.camera.zoom = zoom;
@@ -309,7 +306,7 @@ impl App {
                         "Amy Lee knocked on the Door",
                         Action::Person { key: amy.clone() },
                     )
-                    .from(amy.clone(), "Amy Lee", ""),
+                    .sender(amy.clone(), "Amy Lee", ""),
                 );
                 main.inbox.push(
                     Item::new(
@@ -319,7 +316,7 @@ impl App {
                         },
                     )
                     .body("Can you look at the floor plan before 3?")
-                    .from(amy, "Amy Lee", ""),
+                    .sender(amy, "Amy Lee", ""),
                 );
                 main.inbox
                     .push(Item::new("Bob Stone started recording", Action::None));

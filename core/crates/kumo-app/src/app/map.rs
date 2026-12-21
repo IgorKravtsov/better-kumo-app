@@ -250,8 +250,12 @@ impl App {
                 };
                 let prompt = m.prompts.remove(i);
                 // A meeting's `person` is its event id.
+                let office = &m.office;
                 m.inbox.mark_read_where(|a| match a {
-                    crate::inbox::Action::Person { key } => *key == prompt.person,
+                    crate::inbox::Action::Person { key } => {
+                        *key == prompt.person
+                            || office.person(key).is_some_and(|p| p.key == prompt.person)
+                    }
                     crate::inbox::Action::Meeting { event, .. } => *event == prompt.person,
                     _ => false,
                 });
