@@ -628,12 +628,11 @@ fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
     best
 }
 
-/// A call tile; `react` is your own tile's reactions button, put beside the raised hand.
 /// A red dot, and "REC" where there is room: this person started a recording.
 fn recording_tag<'a>(wide: bool) -> Element<'a, Message> {
     let dot =
         container(Space::new().width(8).height(8)).style(|_: &iced::Theme| container::Style {
-            background: Some(crate::ui::map::RECORDING_RED.into()),
+            background: Some(t().destructive.into()),
             border: iced::Border {
                 radius: 4.0.into(),
                 ..iced::Border::default()
@@ -646,7 +645,7 @@ fn recording_tag<'a>(wide: bool) -> Element<'a, Message> {
             text("REC")
                 .size(theme::TEXT_SM)
                 .font(theme::SEMIBOLD)
-                .color(crate::ui::map::RECORDING_RED)
+                .color(t().destructive)
         ]
         .spacing(4)
         .align_y(Alignment::Center)
@@ -661,6 +660,7 @@ fn recording_tag<'a>(wide: bool) -> Element<'a, Message> {
     )
 }
 
+/// A call tile; `react` is your own tile's reactions button, put beside the raised hand.
 pub(crate) fn gallery_tile<'a>(
     app: &'a App,
     m: &'a Main,

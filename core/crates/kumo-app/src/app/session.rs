@@ -408,7 +408,6 @@ impl App {
             if show.contains("tilecard")
                 && let Some(t) = self.call.tiles.iter().find(|t| !t.is_local && t.in_call)
             {
-                // The pointer resting on someone's tile: their card opens as on the map.
                 main.sync_gallery_card(&self.call);
                 main.hover(Some(t.key.clone()));
             }
@@ -472,7 +471,6 @@ impl App {
                     recording_id: Some("demo-rec".into()),
                     since: now - Duration::from_secs(83),
                 });
-                // And someone else's, for the mark on its starter.
                 if let Some(t) = self.call.tiles.iter().find(|t| !t.is_local && t.in_call) {
                     main.present
                         .others_recording

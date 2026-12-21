@@ -2217,10 +2217,7 @@ fn readable_on(fill: Color, accent: Color) -> Color {
     ink
 }
 
-/// The official app's status badge: a 56 circle, its outer 2 px a white ring, on the avatar's
-/// top right corner (20 outside it), with a 32 px icon and a soft shadow (`0 2px 4px` at 30 %).
-/// The red record mark on the top left of someone who started a recording, opposite the
-/// status badge and as big as it.
+/// The red record mark on the avatar's top left, opposite the status badge.
 fn recording_mark(frame: &mut Frame, center: Point, d: f32) {
     let s = d / AVATAR_SIZE;
     let at = Point::new(center.x - 72.0 * s, center.y - 72.0 * s);
@@ -2232,13 +2229,12 @@ fn recording_mark(frame: &mut Frame, center: Point, d: f32) {
         );
     }
     frame.fill(&Path::circle(at, r), theme::faded(Color::WHITE));
-    frame.fill(&Path::circle(at, r - 2.0 * s), RECORDING_RED);
+    frame.fill(&Path::circle(at, r - 2.0 * s), theme::t().destructive);
     frame.fill(&Path::circle(at, r * 0.4), Color::WHITE);
 }
 
-/// The record mark's red.
-pub(crate) const RECORDING_RED: Color = color!(0xe5484d);
-
+/// The official app's status badge: a 56 circle, its outer 2 px a white ring, on the avatar's
+/// top right corner (20 outside it), with a 32 px icon and a soft shadow (`0 2px 4px` at 30 %).
 pub fn status_badge(frame: &mut Frame, center: Point, d: f32, bg: Color, fg: Color, glyph: Icon) {
     let s = d / AVATAR_SIZE;
     let at = Point::new(center.x + 72.0 * s, center.y - 72.0 * s);

@@ -226,9 +226,9 @@ pub fn recording_id(link: &str) -> Option<String> {
     is_recording_id(id).then(|| id.to_string())
 }
 
-/// A recording id: a UUID, so letters, digits and dashes only.
+/// Kumospace's recording ids are UUIDs; another page under `/recordings/` is not one.
 fn is_recording_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    uuid::Uuid::try_parse(id).is_ok()
 }
 
 /// Whether this process is the one Kumo, or handed its arguments over to it.

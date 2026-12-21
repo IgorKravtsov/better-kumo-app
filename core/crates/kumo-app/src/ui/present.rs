@@ -1219,7 +1219,6 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
                             ]
                             .align_y(Alignment::Center),
                         )
-                        // The one a link or a notification opened this list on.
                         .padding([6, 8])
                         .style(move |_: &Theme| container::Style {
                             background: shown.then(|| t().selected.into()),

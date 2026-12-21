@@ -129,23 +129,15 @@ impl App {
     /// Kumospace's "Your recording has completed!" (an admin message in your notes): a card and
     /// a notification that open the recording in Settings → Recordings, not the notes.
     pub(super) fn recording_card(&mut self, id: String) -> Task<Message> {
-        const TITLE: &str = "Your recording is ready";
-        const BODY: &str = "Open it in Settings → Recordings to download it";
         if self.posts_to_system() {
-            crate::notify::show_link(TITLE, BODY, format!("kumospace://recordings/{id}"));
+            crate::notify::show_link(
+                RECORDING_TITLE,
+                RECORDING_BODY,
+                format!("kumospace://recordings/{id}"),
+            );
         }
         self.chime(crate::sound::Sound::Message, self.settings.sound_direct);
-        self.cards.push(
-            crate::cards::Note {
-                target: crate::cards::Target::Recording { id },
-                sender_id: String::new(),
-                sender_name: TITLE.into(),
-                avatar_url: String::new(),
-                place: None,
-                preview: BODY.into(),
-            },
-            Instant::now(),
-        );
+        self.cards.push(recording_note(id), Instant::now());
         Task::none()
     }
 
@@ -333,6 +325,16 @@ impl App {
             if !self_id.is_empty() && sender_id == self_id {
                 continue;
             }
+            // Finished while Kumo was away.
+            if sender_id.is_empty()
+                && c.category() == ChannelCategory::Direct
+                && let Some(id) = row
+                    .as_ref()
+                    .and_then(|r| super::events::recording_ready(&r.text))
+            {
+                notes.push(recording_note(id));
+                continue;
+            }
             let name_of = |id: &str| {
                 member(id)
                     .filter(|x| !x.nickname.trim().is_empty())
@@ -466,7 +468,7 @@ impl App {
                         parent_id,
                     } => return self.open_conversation(channel_url, parent_id),
                     Target::Nudge { .. } => {}
-                    Target::Recording { id } => return self.open_recording(id, false),
+                    Target::Recording { id } => return self.open_recording(id, None),
                     Target::Floor { chat, .. } => {
                         let public = match &self.screen {
                             Screen::Main(m) if chat == SessionChat::Private => m.session_public,
@@ -678,6 +680,20 @@ fn reaction_preview(
         Some(_) => format!("Reacted {emoji} to your file"),
         None if message.is_empty() => format!("Reacted {emoji} to your message"),
         None => format!("Reacted {emoji} to \u{201c}{message}\u{201d}"),
+    }
+}
+
+const RECORDING_TITLE: &str = "Your recording is ready";
+const RECORDING_BODY: &str = "Open it in Settings → Recordings to download it";
+
+fn recording_note(id: String) -> crate::cards::Note {
+    crate::cards::Note {
+        target: crate::cards::Target::Recording { id },
+        sender_id: String::new(),
+        sender_name: RECORDING_TITLE.into(),
+        avatar_url: String::new(),
+        place: None,
+        preview: RECORDING_BODY.into(),
     }
 }
 

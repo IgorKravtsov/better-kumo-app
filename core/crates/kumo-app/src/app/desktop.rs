@@ -132,7 +132,7 @@ impl App {
                         return self.open_conversation(url, parent_id);
                     }
                 }
-                LinkAction::Recording(id) => return self.open_recording(id, false),
+                LinkAction::Recording(id) => return self.open_recording(id, None),
                 LinkAction::Show => {}
             },
         }
@@ -171,30 +171,18 @@ impl App {
     }
 
     /// Settings → Recordings with this cloud recording marked in the list, and its download
-    /// started when `download` (a click on its link; its notification only shows it).
-    pub(super) fn open_recording(&mut self, id: String, download: bool) -> Task<Message> {
-        let Screen::Main(m) = &mut self.screen else {
+    /// started when `link` (the clicked link; its notification only shows it).
+    pub(super) fn open_recording(&mut self, id: String, link: Option<String>) -> Task<Message> {
+        if !matches!(self.screen, Screen::Main(_)) {
             return Task::none();
-        };
-        m.settings_page = crate::settings_page::Page::Recordings;
-        // As Relay Settings opens: the page's meetings below are read on this tab.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.relay_pane.tab = crate::relay_pane::Tab::Relay;
         }
-        let list = self.update(crate::present::Msg::ShowRecording { id, download }.into());
-        let open = if matches!(&self.screen, Screen::Main(m) if m.settings_dialog.value()) {
-            self.update(Message::SettingsPage(
-                crate::settings_page::Page::Recordings,
-            ))
-        } else {
-            self.update(Message::OpenSettings)
-        };
-        let top = iced::widget::operation::scroll_to(
-            crate::ui::settings::SETTINGS_SCROLL,
-            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-        );
-        Task::batch([list, open, top])
+        let shown = self.show_window();
+        let list = self.update_present(crate::present::Msg::ShowRecording { id, link });
+        let page = self.update_panels(Message::SettingsPage(
+            crate::settings_page::Page::Recordings,
+        ));
+        let open = self.update_panels(Message::OpenSettings);
+        Task::batch([shown, list, open, page])
     }
 
     /// Brings the window back from the tray, the Dock or behind other windows.
@@ -490,7 +478,14 @@ impl App {
                 if matches!(self.screen, Screen::Main(_))
                     && let Some(id) = crate::desktop::recording_id(&url) =>
             {
-                return self.open_recording(id, true);
+                // A browser lets a page open a tab only in the click itself, not after a request.
+                #[cfg(target_arch = "wasm32")]
+                {
+                    crate::web_link::open(&url);
+                    return self.open_recording(id, None);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                return self.open_recording(id, Some(url));
             }
             Message::OpenUrl(url) => {
                 crate::web_link::open(&url);

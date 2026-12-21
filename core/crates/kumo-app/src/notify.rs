@@ -72,7 +72,7 @@ fn post_conversation(
         }
         return center::post(title, body, Some(link));
     }
-    conversation_waiting_for_click(title, body, link);
+    waiting_for_click(title, body, link);
 }
 
 /// A notification a click on which opens a `kumospace://` link in Kumo (`desktop::link_action`).
@@ -82,7 +82,7 @@ pub fn show_link(title: &str, body: &str, link: String) {
     if center::available() {
         return center::post(title, body, Some(link));
     }
-    conversation_waiting_for_click(title, body, link);
+    waiting_for_click(title, body, link);
 }
 
 /// The ids of the thread and reaction notifications posted, by conversation.
@@ -94,7 +94,7 @@ static POSTED: std::sync::LazyLock<
 /// Waiting for the click holds a thread until the notification is clicked or cleared, so only
 /// a few wait at once; the rest are plain notifications.
 #[cfg(not(target_arch = "wasm32"))]
-fn conversation_waiting_for_click(title: &str, body: &str, link: String) {
+fn waiting_for_click(title: &str, body: &str, link: String) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static WAITING: AtomicUsize = AtomicUsize::new(0);
     const MAX_WAITING: usize = 8;

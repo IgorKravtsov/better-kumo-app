@@ -23,6 +23,45 @@ fn grant_applies(pending: Option<MicAsk>, ask: u64, call_now: Option<u64>) -> bo
 
 const MIC_REFUSED: &str = "Kumo may not use the microphone: allow it in System Settings → Privacy & Security → Microphone, then turn the microphone on again.";
 
+/// Who started the cloud recordings running in the call, by census key: you for yours once
+/// Kumospace took it, the others by their call session wherever they are.
+fn recorders(
+    call: &kumo_core::call::CallView,
+    present: &crate::present::Present,
+    self_id: Option<&str>,
+) -> Vec<String> {
+    if call.phase != kumo_core::call::CallPhase::Joined {
+        return Vec::new();
+    }
+    let key_of = |session: &str| {
+        call.sessions
+            .iter()
+            .find(|(s, _)| s == session)
+            .map(|(_, key)| key.clone())
+            .or_else(|| {
+                call.tiles
+                    .iter()
+                    .find(|t| t.participant_id.as_deref() == Some(session))
+                    .map(|t| t.key.clone())
+            })
+    };
+    let mine = present
+        .recording
+        .as_ref()
+        .filter(|r| r.recording_id.is_some())
+        .and(self_id)
+        .map(String::from);
+    let mut keys: Vec<String> = present
+        .others_recording
+        .iter()
+        .filter_map(|r| key_of(r.started_by.as_deref()?))
+        .chain(mine)
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
 /// The call's speakers and the people in it with their microphone off, by census key.
 fn call_marks(call: &kumo_core::call::CallView) -> (Vec<String>, Vec<String>) {
     if call.phase != kumo_core::call::CallPhase::Joined {
@@ -235,7 +274,8 @@ impl App {
         }
     }
 
-    /// Who is speaking and whose microphone is off, for the map.
+    /// The call's marks for the map and the Gallery: speaking, microphone off, presenting,
+    /// recording.
     pub(crate) fn mark_call_tiles(&mut self) {
         self.recording = self.recorders();
         let (speaking, mic_off) = call_marks(&self.call);
@@ -263,44 +303,11 @@ impl App {
         };
     }
 
-    /// Who started the cloud recordings running in the call, by census key: you for yours
-    /// once Kumospace took it, the others by their call session wherever they are.
     fn recorders(&self) -> Vec<String> {
-        let Screen::Main(m) = &self.screen else {
-            return Vec::new();
-        };
-        if self.call.phase != kumo_core::call::CallPhase::Joined {
-            return Vec::new();
+        match &self.screen {
+            Screen::Main(m) => recorders(&self.call, &m.present, m.office.map.self_id.as_deref()),
+            _ => Vec::new(),
         }
-        let call = &self.call;
-        let key_of = |session: &str| {
-            call.sessions
-                .iter()
-                .find(|(s, _)| s == session)
-                .map(|(_, key)| key.clone())
-                .or_else(|| {
-                    call.tiles
-                        .iter()
-                        .find(|t| t.participant_id.as_deref() == Some(session))
-                        .map(|t| t.key.clone())
-                })
-        };
-        let mine = m
-            .present
-            .recording
-            .as_ref()
-            .filter(|r| r.recording_id.is_some())
-            .and_then(|_| m.office.map.self_id.clone());
-        let mut keys: Vec<String> = m
-            .present
-            .others_recording
-            .iter()
-            .filter_map(|r| key_of(r.started_by.as_deref()?))
-            .chain(mine)
-            .collect();
-        keys.sort();
-        keys.dedup();
-        keys
     }
 
     /// A waiting share has its first picture: you present now and, as in the official app, see
@@ -819,6 +826,38 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_recording_marks_whoever_started_it() {
+        use crate::present::{MyRecording, OtherRecording, Present};
+        use kumo_core::call::{CallPhase, CallView};
+        let other = |by: &str| OtherRecording {
+            instance_id: format!("i-{by}"),
+            started_by: Some(by.into()),
+            who: by.into(),
+        };
+        let mut call = CallView {
+            phase: CallPhase::Joined,
+            sessions: vec![("s-far".into(), "far".into()), ("s-me".into(), "me".into())],
+            ..CallView::idle()
+        };
+        let mut present = Present::default();
+        // A starter out of earshot is found by their session; one who left is not; two
+        // recordings by the same person make one mark.
+        present.others_recording = vec![other("s-far"), other("s-gone"), other("s-far")];
+        assert_eq!(recorders(&call, &present, Some("me")), ["far"]);
+        // Yours, once Kumospace gave it an id.
+        present.recording = Some(MyRecording {
+            instance_id: "mine".into(),
+            recording_id: None,
+            since: web_time::Instant::now(),
+        });
+        assert_eq!(recorders(&call, &present, Some("me")), ["far"]);
+        present.recording.as_mut().unwrap().recording_id = Some("r".into());
+        assert_eq!(recorders(&call, &present, Some("me")), ["far", "me"]);
+        call.phase = CallPhase::Idle;
+        assert!(recorders(&call, &present, Some("me")).is_empty());
+    }
 
     #[test]
     fn mic_badges_only_for_people_in_the_call() {

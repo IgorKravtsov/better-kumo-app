@@ -102,10 +102,10 @@ pub enum Msg {
     Registered(Result<(), String>),
     ToggleRecordings,
     /// Settings → Recordings' list, opened (and read again) with this recording marked, and
-    /// downloaded when `download`: a recording's link or its notification.
+    /// downloaded when `link` (the link clicked): a recording's link or its notification.
     ShowRecording {
         id: String,
-        download: bool,
+        link: Option<String>,
     },
     RecordingsLoaded(Result<Vec<Recording>, String>),
     Download(String),
@@ -1142,7 +1142,7 @@ impl App {
                     });
                 }
             }
-            Msg::ShowRecording { id, download } => {
+            Msg::ShowRecording { id, link } => {
                 // Read again: a recording that just finished is not in a list read before.
                 p.recordings_open = true;
                 p.recordings = None;
@@ -1150,12 +1150,16 @@ impl App {
                 let list = Task::perform(backend.recordings(m.space.name.clone()), |r| {
                     Msg::RecordingsLoaded(r).into()
                 });
-                task = if download {
-                    let link =
-                        Task::perform(backend.recording_link(id), |r| Msg::DownloadLink(r).into());
-                    Task::batch([list, link])
-                } else {
-                    list
+                task = match link {
+                    // One Kumo cannot download (another space's, a colleague's) opens on the
+                    // website, as it did before Kumo took these links.
+                    Some(page) => {
+                        let link = Task::perform(backend.recording_link(id), move |r| {
+                            Msg::DownloadLink(Ok(r.unwrap_or(page))).into()
+                        });
+                        Task::batch([list, link])
+                    }
+                    None => list,
                 };
             }
             Msg::RecordingsLoaded(r) => {
@@ -1311,7 +1315,6 @@ impl App {
                 self.settings.sound_recording,
             );
         }
-        // The mark on whoever started it comes and goes with it.
         self.mark_call_tiles();
         match toast {
             Some((title, body)) if theirs => self.notice(title, body),

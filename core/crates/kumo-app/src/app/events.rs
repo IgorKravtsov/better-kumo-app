@@ -922,9 +922,10 @@ impl App {
                     m.carded.insert(msg.channel_url.clone(), msg.message_id);
                 }
                 let watching = self.seen_channels().contains(&msg.channel_url);
-                // Kumospace tells of a finished recording in an admin message (no sender) with
-                // the recording's link, in your notes: always news, and opened as a recording.
+                // Kumospace's finished-recording notice is an admin message (no sender) in your
+                // notes; it shows even with message notifications off.
                 if msg.sender_id.is_empty()
+                    && msg.category == kumo_core::chat::ChannelCategory::Direct
                     && let Some(id) = recording_ready(&msg.text)
                 {
                     return if watching {
@@ -966,8 +967,12 @@ impl App {
 
 /// The recording a message's link is to (Kumospace's "Your recording has completed! Download it
 /// here: https://www.kumospace.com/recordings/<id>").
-fn recording_ready(text: &str) -> Option<String> {
+pub(super) fn recording_ready(text: &str) -> Option<String> {
     text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>'))
+        .map(|word| {
+            word.trim_start_matches(['[', '\'', '"'])
+                .trim_end_matches(['.', ',', ';', ':', '!', '?', ']', '\'', '"'])
+        })
         .find_map(crate::desktop::recording_id)
 }
 
@@ -986,9 +991,17 @@ mod tests {
             .as_deref(),
             Some("8edfc733-1b10-4d1b-911e-e738eca8a766")
         );
+        let id = "0d6b6d2e-5f39-4c1e-9d0a-2b7c1f3e4a51";
+        for text in [
+            format!("[here](https://www.kumospace.com/recordings/{id})"),
+            format!("Download it: https://www.kumospace.com/recordings/{id}."),
+            format!("\"https://www.kumospace.com/recordings/{id}\"!"),
+        ] {
+            assert_eq!(recording_ready(&text).as_deref(), Some(id), "{text}");
+        }
         assert_eq!(
-            recording_ready("[here](https://www.kumospace.com/recordings/abc-1)").as_deref(),
-            Some("abc-1")
+            recording_ready("https://www.kumospace.com/recordings/shared"),
+            None
         );
         assert_eq!(recording_ready("Your recording has completed!"), None);
         assert_eq!(recording_ready("see https://www.kumospace.com/demo"), None);
