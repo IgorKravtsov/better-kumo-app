@@ -435,7 +435,17 @@ impl App {
                 }
                 backend.send(ClientOp::Emote { emoji });
             }
-            Message::OwnTileHover(on) => m.own_tile_hovered = on,
+            Message::OwnTileHover(on) => {
+                m.own_tile_hovered = on;
+                // Your card opens beside your tile after a rest, as others' do.
+                if let Some(me) = m.office.map.me().map(|a| a.id.clone()) {
+                    if on {
+                        m.hover(Some(me));
+                    } else {
+                        m.unhover(&me);
+                    }
+                }
+            }
             Message::OwnReactHover(on) => m.own_react_hovered = on,
             Message::PersonCard(msg) => m.chat_card.update(msg, Instant::now()),
             Message::EmoteQuery(q) => m.emote_query = q,
@@ -446,6 +456,9 @@ impl App {
             Message::CloseMenus => m.close_menus(Instant::now()),
             Message::SessionDraft(s) => m.session_drafts[usize::from(m.session_public)] = s,
             Message::OpenSession(public) => {
+                m.inbox.mark_read_where(
+                    |a| matches!(a, crate::inbox::Action::Floor { public: p } if *p == public),
+                );
                 super::chat::close_photo(m, &mut self.images);
                 m.row_menu = None;
                 if let Some(old) = m.chat.open.take() {

@@ -742,6 +742,9 @@ impl App {
             let title = e.title_for(None);
             let line = e.reminder_line(now, &tz);
             let target = e.target(&m.space.name, floor.as_deref());
+            let action = target.clone().map_or(crate::inbox::Action::None, |t| {
+                crate::inbox::Action::Meeting(t.into())
+            });
             m.push_prompt(
                 PromptKind::Meeting {
                     line: line.clone(),
@@ -750,10 +753,10 @@ impl App {
                 e.id.clone(),
                 title.clone(),
             );
-            notices.push((format!("\u{1f4c5} {title}"), line));
+            notices.push((format!("\u{1f4c5} {title}"), line, action));
         }
-        for (title, line) in notices {
-            self.notify(title, line, false);
+        for (title, line, action) in notices {
+            self.notify_as(title, line, false, action);
         }
     }
 

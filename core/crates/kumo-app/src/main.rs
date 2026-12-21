@@ -42,6 +42,7 @@ mod idle;
 #[cfg(target_os = "macos")]
 mod imageio;
 mod images;
+mod inbox;
 #[cfg(not(target_arch = "wasm32"))]
 mod local_mcp;
 mod look;

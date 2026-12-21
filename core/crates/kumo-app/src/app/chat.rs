@@ -36,6 +36,9 @@ impl App {
     /// thread's reply), and a second focus could land after its own.
     pub(super) fn open_channel(&mut self, url: String, focus: bool) -> Task<Message> {
         let backend = self.backend.clone();
+        self.inbox_seen(
+            |a| matches!(a, crate::inbox::Action::Chat { channel_url, .. } if *channel_url == url),
+        );
         let Screen::Main(m) = &mut self.screen else {
             return Task::none();
         };
@@ -91,6 +94,9 @@ impl App {
         };
         match message {
             Message::OpenDirect(uid) => {
+                m.inbox.mark_read_where(
+                    |a| matches!(a, crate::inbox::Action::Direct { uid: u } if *u == uid),
+                );
                 let Some(engine) = backend.chat() else {
                     return Task::none();
                 };

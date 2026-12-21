@@ -654,11 +654,12 @@ impl App {
                         self.system_notification(&format!("{who} nudged you"), "");
                     }
                     Some("doorKnock") => {
+                        let person_key = kumo_core::space::session::sender_ids(&data)
+                            .next()
+                            .unwrap_or_default()
+                            .to_string();
                         if let Screen::Main(m) = &mut self.screen {
-                            let person = kumo_core::space::session::sender_ids(&data)
-                                .next()
-                                .unwrap_or_default()
-                                .to_string();
+                            let person = person_key.clone();
                             let text = |k: &str| data[k].as_str().map(String::from);
                             let kind = PromptKind::Knock {
                                 zone: text("zoneId"),
@@ -666,9 +667,12 @@ impl App {
                             };
                             m.push_prompt(kind, person, who.clone());
                         }
+                        let title = format!("{who} knocked on the Door");
                         if self.settings.notify_nudges {
-                            self.notify(format!("{who} knocked on the Door"), String::new(), false);
+                            self.system_notification(&title, "");
                         }
+                        let action = crate::inbox::Action::Person { key: person_key };
+                        self.log(title, "", "", "", action);
                     }
                     _ => {}
                 }
@@ -679,12 +683,13 @@ impl App {
             } => {
                 let who = sender_name.unwrap_or_else(|| "Someone".into());
                 if let Screen::Main(m) = &mut self.screen {
-                    m.push_prompt(PromptKind::Follow, requester_id, who.clone());
+                    m.push_prompt(PromptKind::Follow, requester_id.clone(), who.clone());
                 }
-                self.notify(
+                self.notify_as(
                     format!("{who} requested you to follow"),
                     String::new(),
                     false,
+                    crate::inbox::Action::Person { key: requester_id },
                 );
             }
             SpaceUpdate::SessionMessage {
@@ -752,6 +757,7 @@ impl App {
                     place: Some(place.into()),
                     preview: crate::cards::preview(&text, None, |_| None),
                 };
+                self.log_note(&note, false);
                 self.cards.push(note, Instant::now());
             }
             SpaceUpdate::FloorEntry { message } => {
@@ -796,10 +802,11 @@ impl App {
                 let admin = matches!(&self.screen, Screen::Main(m) if kumo_core::admin::is_admin(m.office.my_role()));
                 if admin {
                     self.chime(Sound::Knock, self.settings.sound_knocks);
-                    self.notify(
+                    self.notify_as(
                         format!("{name} is asking to join"),
                         "Let them in from People.".into(),
                         true,
+                        crate::inbox::Action::People,
                     );
                 }
             }
@@ -868,6 +875,9 @@ impl App {
                                 now,
                             );
                             crate::notify::withdraw_conversation(&c.url);
+                            m.inbox.mark_read_where(|a| {
+                                matches!(a, crate::inbox::Action::Chat { channel_url, .. } if *channel_url == c.url)
+                            });
                         }
                     }
                     m.channels = channels;

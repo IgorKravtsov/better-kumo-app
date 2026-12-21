@@ -246,7 +246,7 @@ impl Drafts {
 
 /// A file name for a key (a conversation's URL, an account and space): FNV-1a, stable across
 /// builds.
-fn file_key(s: &str) -> String {
+pub(crate) fn file_key(s: &str) -> String {
     format!("{:016x}", fnv(s.as_bytes()))
 }
 

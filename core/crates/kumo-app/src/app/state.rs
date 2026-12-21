@@ -98,6 +98,8 @@ pub enum Anchor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapMenu {
     Floors,
+    /// The notification center.
+    Notifications,
     Reactions,
     /// The reactions menu opened from your own Gallery tile or map avatar, drawn beside it.
     OwnReactions,
@@ -374,6 +376,8 @@ pub struct Main {
     pub popouts: Vec<Popout>,
     /// Unsent messages of the conversations not open (see `drafts`).
     pub drafts: crate::drafts::Drafts,
+    /// The notification center's entries (see `inbox`).
+    pub inbox: crate::inbox::Inbox,
     /// The conversation whose menu (right click in the sidebar) is open.
     pub row_menu: Option<String>,
     /// The chat attachment whose menu (right click) is open (see `ui::chat::menu_key`).
@@ -496,6 +500,7 @@ impl Main {
             chat: ChatPane::default(),
             popouts: Vec::new(),
             drafts: crate::drafts::Drafts::load(drafts),
+            inbox: crate::inbox::Inbox::default(),
             row_menu: None,
             attachment_menu: None,
             status_banner: None,
