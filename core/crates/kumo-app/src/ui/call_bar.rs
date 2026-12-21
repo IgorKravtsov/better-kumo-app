@@ -39,7 +39,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .center_y(H)
             .into(),
         };
-        let name = row![
+        let mut name = row![
             icon(
                 if tile.mic_on { Icon::Mic } else { Icon::MicOff },
                 12.0,
@@ -55,8 +55,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ]
         .spacing(4)
         .align_y(Alignment::Center);
+        if app.recording.contains(&tile.key) {
+            name = name.push(crate::ui::office::recording_tag(false));
+        }
         let speaking = tile.speaking;
-        container(column![picture, name].spacing(4).width(W))
+        let tile_box = container(column![picture, name].spacing(4).width(W))
             .padding(4)
             .style(move |_: &iced::Theme| container::Style {
                 background: Some(t().card.into()),
@@ -70,8 +73,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     radius: 10.0.into(),
                 },
                 ..container::Style::default()
-            })
-            .into()
+            });
+        crate::ui::office::person_tip(m, &tile.key, tile_box)
     });
     let grid: Element<_> = if call_hint(app).is_none() {
         scrollable(iced::widget::row(tiles).spacing(6).wrap())

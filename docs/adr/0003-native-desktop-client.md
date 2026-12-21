@@ -259,7 +259,7 @@ phones; `kumo-app` is UI and glue.
   scheme over from the Kumospace app for the user.
 - `KUMO_DEMO_FLOOR=<dir>` draws a Floor from Redux store dumps without connecting, with a made-up chat, for UI work.
   `KUMO_DEMO_OPEN=demo-general` opens a conversation, `KUMO_DEMO_SHOW=status,thread,settings` opens panels (`inline` expands a thread under its message, `react` opens the reaction picker) (`avatars`, `desktop` scroll Settings there; `chatpage` opens Settings → Chat, `quickreact` with its emoji picker) (`emoji`, `mention`, `attach` put the composer in those states; `attachview` opens the attached picture in the viewer, `viewermenu` with its right-click menu). `build` opens build mode (with `rooms`, `place`, `selected`), `note` shows a note or text from furniture, `quickstatus` the status message input, `recordmenu` Record's choice with a local recording, `joinoffer` Present's offer to join the call, `reactions` the map's reactions menu, `whereabouts` the top-left place card, `cards` plays four incoming messages as message cards (`cards-hold` keeps them, `cards-reply` opens Reply); `gallery` with `pinned`, `present`, `recording` (yours and a colleague's), `recordings`, `tilecard` (a colleague's card on their tile) shows the
-call extras (`present` with `camerapanel` opens the People panel beside it, `panelleft` on its left); build-mode edits apply to the demo Floor.
+call extras (`KUMO_DEMO_CARD=present:other` or `people:me` rests the pointer on someone in the share's People panel or the People list; `inbox` fills and opens the notification center; `present` with `camerapanel` opens the People panel beside it, `panelleft` on its left); build-mode edits apply to the demo Floor.
 
 ## Addendum (2026-12): the same Kumo in a web browser
 

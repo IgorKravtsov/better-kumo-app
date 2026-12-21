@@ -183,6 +183,7 @@ impl App {
         } else {
             self.show_window()
         };
+        self.inbox_seen(|a| matches!(a, crate::inbox::Action::Recording { id: r } if *r == id));
         let list = self.update_present(crate::present::Msg::ShowRecording { id, link });
         if was_open {
             return Task::batch([

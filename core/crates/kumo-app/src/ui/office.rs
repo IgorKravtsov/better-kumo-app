@@ -449,7 +449,6 @@ fn gallery<'a>(app: &'a App, m: &'a Main, size: iced::Size) -> Element<'a, Messa
     for group in gallery_groups(app, m, size) {
         let rows = group.tiles.chunks(group.cols).map(|line| {
             iced::widget::row(line.iter().map(|t| {
-                // As on the map, your own card opens only on a click.
                 if t.is_local {
                     let open = m.map_menu == Some(MapMenu::OwnReactions);
                     let react = (m.own_tile_hovered || open).then(|| own_react_button(m));
@@ -629,7 +628,7 @@ fn gallery_fit(n: usize, room: iced::Size) -> (usize, iced::Size) {
 }
 
 /// A red dot, and "REC" where there is room: this person started a recording.
-fn recording_tag<'a>(wide: bool) -> Element<'a, Message> {
+pub(crate) fn recording_tag<'a>(wide: bool) -> Element<'a, Message> {
     let dot =
         container(Space::new().width(8).height(8)).style(|_: &iced::Theme| container::Style {
             background: Some(t().destructive.into()),
@@ -988,7 +987,22 @@ fn map_view<'a>(
     // Top right: view controls, one column, as in the official app.
     let people_open = m.people_panel.value();
     let floors_open = m.map_menu == Some(MapMenu::Floors);
-    let mut controls = column![].spacing(8).align_x(Alignment::End);
+    let inbox_open = m.map_menu == Some(MapMenu::Notifications);
+    let mut bell = stack![card(view_button(
+        Icon::Bell,
+        Some(Message::ToggleMapMenu(MapMenu::Notifications)),
+        "Notifications",
+        inbox_open,
+    ))];
+    let unread = m.inbox.unread();
+    if unread > 0 {
+        bell = bell.push(
+            container(float(badge(unread as u64, true)).translate(|_, _| Vector::new(8.0, -6.0)))
+                .width(Length::Fixed(38.0))
+                .align_x(alignment::Horizontal::Right),
+        );
+    }
+    let mut controls = column![bell].spacing(8).align_x(Alignment::End);
     if map.floors.len() > 1 {
         // The open list sits on the left, where the hint would cover it.
         controls = controls.push(card(view_button_tip(
@@ -1265,9 +1279,6 @@ fn map_view<'a>(
             .then(|| map_react_button(m, view_size))
             .flatten();
     layers.push(react.unwrap_or_else(|| Space::new().into()));
-    if let Some(card) = map_person_card(app, m, view_size, gallery_on) {
-        layers.push(card);
-    }
     if app.settings.show_minimap && !gallery_on {
         // Beside the view controls, as the official app's window is, and clear of the dock.
         let (top, right) = (12.0, 60.0);
@@ -1342,6 +1353,10 @@ fn map_view<'a>(
     if let Some(window) = crate::ui::broadcast::window(app, m, view_size) {
         layers.push(window);
     }
+    // Above a floating share, which would otherwise hide the card of a tile beside it.
+    if let Some(card) = map_person_card(app, m, view_size, gallery_on) {
+        layers.push(card);
+    }
     if let Some(chip) = crate::ui::present::recording_chip(app, m) {
         layers.push(
             container(chip)
@@ -1391,6 +1406,23 @@ fn map_view<'a>(
     }
     if let Some(list) = floors_list {
         layers.push(list.into());
+    }
+    if m.map_menu == Some(MapMenu::Notifications) {
+        layers.push(
+            container(opaque(crate::ui::inbox::panel(
+                app,
+                m,
+                (view_size.height - 24.0 - 96.0).max(200.0),
+            )))
+            .width(Length::Fill)
+            .padding(Padding {
+                // Left of the controls column, as the floors list.
+                right: 12.0 + 38.0 + 8.0,
+                ..Padding::new(12.0)
+            })
+            .align_x(alignment::Horizontal::Right)
+            .into(),
+        );
     }
     if let Some(sources) = &m.share_picker {
         layers.push(above_dock(share_picker(sources)));
@@ -1612,6 +1644,9 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                     tooltip::Position::Top,
                 ));
             }
+            if app.recording.contains(&p.key) {
+                line = line.push(recording_tag(false));
+            }
             let mut info = column![line];
             if let Some(note) = crate::status_note::short(&p.status_message, 40) {
                 info = info.push(
@@ -1624,31 +1659,43 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             if let Some(room) = room {
                 info = info.push(subtle(room));
             }
-            list = list.push(
-                button(
-                    row![
-                        avatar_with_status(
-                            &app.images,
-                            &p.avatar_url,
-                            &p.name,
-                            &p.availability,
-                            26.0,
-                            theme::t().card
-                        ),
-                        info.spacing(0),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
+            let entry = button(
+                row![
+                    avatar_with_status(
+                        &app.images,
+                        &p.avatar_url,
+                        &p.name,
+                        &p.availability,
+                        26.0,
+                        theme::t().card
+                    ),
+                    info.spacing(0),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 6])
+            .style(theme::row(selected))
+            .on_press(Message::SelectPerson(if selected {
+                None
+            } else {
+                Some(p.key.clone())
+            }));
+            // A selected row shows the card under it already.
+            list = list.push(if selected {
+                Element::from(entry)
+            } else {
+                person_hover(
+                    app,
+                    m,
+                    entry,
+                    format!("people:{}", p.key),
+                    &p.key,
+                    crate::ui::popup::Side::Left,
+                    0.0,
                 )
-                .width(Length::Fill)
-                .padding([5, 6])
-                .style(theme::row(selected))
-                .on_press(Message::SelectPerson(if selected {
-                    None
-                } else {
-                    Some(p.key.clone())
-                })),
-            );
+            });
             if selected {
                 // "Mute" for members and up, while the person's microphone is on in the call.
                 let mic_on = app
@@ -1669,6 +1716,48 @@ fn people<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             .style(theme::scrollbar),
     ]
     .spacing(8)
+    .into()
+}
+
+/// `content` with a short form of the person's card after a rest, where a full card has no
+/// room (the call's pop-out window).
+pub(crate) fn person_tip<'a>(
+    m: &'a Main,
+    key: &str,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let Some(p) = m.office.person(key) else {
+        return content.into();
+    };
+    let mut lines = column![
+        text(&p.name).size(theme::TEXT_SM).font(theme::SEMIBOLD),
+        muted(format!(
+            "{} · {}",
+            theme::availability_label(&p.availability),
+            place_name(m, p)
+        )),
+    ]
+    .spacing(2);
+    if let Some(note) = crate::status_note::short(&p.status_message, 40) {
+        lines = lines.push(muted(note));
+    }
+    let mine = m.office.me().is_some_and(|me| me.uid == p.uid);
+    if let Some(tz) = (!p.is_self && !mine)
+        .then(|| m.account.time_zones.by_uid.get(&p.uid))
+        .flatten()
+    {
+        lines = lines.push(muted(local_time_line(&jiff::Zoned::now(), tz)));
+    }
+    if p.calendar_event.is_some() {
+        lines = lines.push(muted("In a meeting"));
+    }
+    tooltip(
+        content,
+        container(lines).padding([6, 10]).style(theme::popover(1.0)),
+        tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .delay(crate::app::CardHover::REST)
     .into()
 }
 
@@ -2003,8 +2092,11 @@ fn map_person_card<'a>(
         } else if left >= 12.0 {
             (left, r.y)
         } else {
-            // No room beside a wide tile: inside its right edge, clear of the reaction.
-            (r.x + r.width - MAP_CARD_WIDTH - 8.0, r.y + 8.0)
+            // No room beside a wide tile: inside its right edge, below its corner buttons.
+            (
+                r.x + r.width - MAP_CARD_WIDTH - 8.0,
+                r.y + 12.0 + REACT_SIDE + 8.0,
+            )
         }
     } else {
         let at = *m.positions.get(&p.key)?;

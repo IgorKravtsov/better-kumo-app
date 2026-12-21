@@ -199,9 +199,6 @@ fn people_panel<'a>(app: &'a App, m: &'a Main, width: f32, most: f32) -> Element
         let rows = tiles.chunks(cols).map(|line| {
             row(line.iter().enumerate().map(|(i, t)| {
                 let tile = crate::ui::office::gallery_tile(app, m, t, size, None);
-                if t.is_local {
-                    return tile;
-                }
                 let reach = crate::present::people_reach(width, line.len(), i, left);
                 let side = if left {
                     crate::ui::popup::Side::Right

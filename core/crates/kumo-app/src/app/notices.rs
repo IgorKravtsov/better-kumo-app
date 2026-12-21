@@ -30,9 +30,18 @@ impl App {
         self.push_toast(toast);
     }
 
-    /// A toast that tells of others or the system (see [`Toast::lasting`]).
+    /// A toast that tells of others or the system (see [`Toast::lasting`]), kept in the
+    /// notification center.
     pub(crate) fn notice(&mut self, title: impl Into<String>, body: impl Into<String>) {
-        let mut toast = self.new_toast(title.into(), body.into());
+        let (title, body) = (title.into(), body.into());
+        self.log(
+            title.clone(),
+            body.clone(),
+            "",
+            "",
+            crate::inbox::Action::None,
+        );
+        let mut toast = self.new_toast(title, body);
         toast.lasting = true;
         self.push_toast(toast);
     }
@@ -96,9 +105,23 @@ impl App {
 
     /// `toast`: a notice in Kumo too, which waits there while Kumo is in the background.
     pub(crate) fn notify(&mut self, title: String, body: String, toast: bool) {
+        self.notify_as(title, body, toast, crate::inbox::Action::None);
+    }
+
+    /// [`Self::notify`], kept in the notification center as `action`.
+    pub(crate) fn notify_as(
+        &mut self,
+        title: String,
+        body: String,
+        toast: bool,
+        action: crate::inbox::Action,
+    ) {
         self.system_notification(&title, &body);
+        self.log(title.clone(), body.clone(), "", "", action);
         if toast {
-            self.notice(title, body);
+            let mut toast = self.new_toast(title, body);
+            toast.lasting = true;
+            self.push_toast(toast);
         }
     }
 
@@ -137,7 +160,9 @@ impl App {
             );
         }
         self.chime(crate::sound::Sound::Message, self.settings.sound_direct);
-        self.cards.push(recording_note(id, channel), Instant::now());
+        let note = recording_note(id, channel);
+        self.log_note(&note, true);
+        self.cards.push(note, Instant::now());
         Task::none()
     }
 
@@ -262,6 +287,7 @@ impl App {
             place,
             preview: c.preview,
         };
+        self.log_note(&note, false);
         if c.reaction {
             self.cards.push_reaction(note, Instant::now());
         } else {
@@ -402,6 +428,7 @@ impl App {
         }
         let now = Instant::now();
         for note in notes {
+            self.log_note(&note, true);
             self.cards.push(note, now);
         }
         self.want_chat_images()
@@ -615,6 +642,37 @@ impl App {
         self.update_main(then)
     }
 
+    /// Keeps a card's note in the notification center; `once` when it may be made again for
+    /// the same message (at the next start, while still unread).
+    pub(super) fn log_note(&mut self, note: &crate::cards::Note, once: bool) {
+        use crate::cards::Target;
+        use crate::inbox::Action;
+        let action = match &note.target {
+            Target::Chat {
+                channel_url,
+                parent_id,
+            } => Action::Chat {
+                channel_url: channel_url.clone(),
+                parent_id: *parent_id,
+            },
+            Target::Floor { chat, .. } => Action::Floor {
+                public: *chat == SessionChat::Public,
+            },
+            Target::Nudge { uid } => Action::Direct { uid: uid.clone() },
+            Target::Recording { id, .. } => Action::Recording { id: id.clone() },
+        };
+        let title = match &note.place {
+            Some(place) => format!("{} in {place}", note.sender_name),
+            None => note.sender_name.clone(),
+        };
+        let (sender, avatar) = (note.sender_id.clone(), note.avatar_url.clone());
+        if once {
+            self.log_once(title, note.preview.clone(), sender, avatar, action);
+        } else {
+            self.log(title, note.preview.clone(), sender, avatar, action);
+        }
+    }
+
     /// Someone nudged you: a card that stays until closed, with Message and Go to.
     /// The caller loads its avatar (`want_chat_images`).
     pub(super) fn nudge_card(&mut self, data: &serde_json::Value, who: &str) {
@@ -638,6 +696,7 @@ impl App {
             place: None,
             preview: "Nudged you".into(),
         };
+        self.log_note(&note, false);
         self.cards.push(note, Instant::now());
     }
 
