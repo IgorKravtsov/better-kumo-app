@@ -1795,6 +1795,7 @@ fn chat_section(app: &App) -> Element<'_, Message> {
             ed.group,
             "Search emoji",
             Some(QUICK_REACTION_SEARCH),
+            None,
             move |e| Message::SetQuickReaction(slot, e),
             Message::QuickReactionQuery,
             Message::QuickReactionGroup,

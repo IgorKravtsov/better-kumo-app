@@ -123,7 +123,11 @@ impl App {
                 return self.update_main(Message::OpenChannel(url));
             }
             Message::DirectOpened(Err(e)) => self.toast("Could not open the conversation", e),
-            Message::ChatQuery(q) => m.chat_query = q,
+            Message::ChatQuery(q) => {
+                m.fields
+                    .record(crate::undo::Field::ChatSearch, &m.chat_query, &q);
+                m.chat_query = q;
+            }
             Message::OpenChannel(url) => return self.open_channel(url, true),
             Message::ChatScrolled { thread, older } => match &mut m.chat.thread {
                 Some(t) if thread => t.reading_older = older,
@@ -165,6 +169,9 @@ impl App {
                 let Some(url) = m.chat.open.clone() else {
                     return Task::none();
                 };
+                if m.chat.thread.as_ref().map(|t| t.parent_id) != Some(parent_id) {
+                    m.chat.fields.forget(crate::undo::Field::ThreadReply);
+                }
                 let panel = matches!(message, Message::OpenThreadPanel(_));
                 let change = if panel {
                     crate::chat_state::open_panel(&mut m.chat.thread, parent_id)
@@ -263,6 +270,7 @@ impl App {
                 }
             }
             Message::ToggleReactionPicker(id) => {
+                m.chat.fields.forget(crate::undo::Field::ReactionSearch);
                 // Opening it drops the toolbar from under the pointer, which sends no exit.
                 if m.chat.reaction_picker.is_none() {
                     m.chat.unhover();
@@ -275,6 +283,9 @@ impl App {
             }
             Message::ReactionQuery(q) => {
                 if let Some(p) = &mut m.chat.reaction_picker {
+                    m.chat
+                        .fields
+                        .record(crate::undo::Field::ReactionSearch, &p.query, &q);
                     p.query = q;
                 }
             }
@@ -286,6 +297,9 @@ impl App {
             }
             Message::ThreadDraft(s) => {
                 if let Some(t) = &mut m.chat.thread {
+                    m.chat
+                        .fields
+                        .record(crate::undo::Field::ThreadReply, &t.draft, &s);
                     t.draft = s;
                 }
             }
@@ -364,7 +378,12 @@ impl App {
             }
             Message::EditAction(action) => {
                 if let Some(e) = &mut m.chat.edit {
-                    e.editor.perform(action);
+                    e.perform(action);
+                }
+            }
+            Message::EditStep(step) => {
+                if let Some(e) = &mut m.chat.edit {
+                    e.step(step);
                 }
             }
             Message::SaveEdit => {

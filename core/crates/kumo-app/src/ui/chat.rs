@@ -29,6 +29,7 @@ use crate::ui::topbar;
 use crate::ui::widgets::{
     avatar, clock, day, hline, icon_button, muted, same_day, subtle, tip, title,
 };
+use crate::undo::Field;
 
 /// Scrolls a conversation's messages to the newest. They are anchored to the bottom, where iced
 /// counts the offset from: its `snap_to_end` would go to the oldest.
@@ -288,7 +289,8 @@ fn conversation<'a>(
 }
 
 /// The composer's keys: Enter sends, Shift+Enter breaks the line, the arrows, Tab and Enter
-/// work the mention list while it is open, and Cmd/Ctrl+V can attach files and pictures.
+/// work the mention list while it is open, Cmd/Ctrl+V can attach files and pictures, Cmd/Ctrl+Z
+/// undoes.
 fn composer_keys(
     key: KeyPress,
     suggesting: bool,
@@ -317,6 +319,9 @@ fn composer_keys(
             _ => {}
         }
     }
+    if let Some(undo) = crate::undo::binding(&key, Message::ComposeStep) {
+        return Some(undo);
+    }
     if key.modifiers.command()
         && !key.modifiers.alt()
         && key.key.to_latin(key.physical_key) == Some('v')
@@ -326,7 +331,8 @@ fn composer_keys(
     crate::ui::widgets::editor_keys(key, selected)
 }
 
-/// Editing a message in place: Enter saves, Shift+Enter starts a new line, Escape cancels.
+/// Editing a message in place: Enter saves, Shift+Enter starts a new line, Escape cancels,
+/// Cmd/Ctrl+Z undoes.
 fn edit_keys(key: KeyPress, selected: bool) -> Option<Binding<Message>> {
     if !matches!(key.status, text_editor::Status::Focused { .. }) {
         return None;
@@ -343,6 +349,9 @@ fn edit_keys(key: KeyPress, selected: bool) -> Option<Binding<Message>> {
             return Some(Binding::Custom(Message::SaveEdit));
         }
         _ => {}
+    }
+    if let Some(undo) = crate::undo::binding(&key, Message::EditStep) {
+        return Some(undo);
     }
     crate::ui::widgets::editor_keys(key, selected)
 }
@@ -488,11 +497,14 @@ fn emoji_picker<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
     };
     container(
         column![
-            text_input("Search emoji", &c.emoji_query)
-                .on_input(Message::EmojiQuery)
-                .size(theme::TEXT)
-                .padding([6, 10])
-                .style(theme::input),
+            crate::ui::undoable::undoable(
+                text_input("Search emoji", &c.emoji_query)
+                    .on_input(Message::EmojiQuery)
+                    .size(theme::TEXT)
+                    .padding([6, 10])
+                    .style(theme::input),
+                |s| Message::FieldStep(Field::EmojiSearch, s),
+            ),
             tabs,
             grid,
         ]
@@ -621,11 +633,14 @@ fn gif_picker<'a>(app: &'a App, pane: &'a ChatPane) -> Element<'a, Message> {
     };
     container(
         column![
-            text_input("Search GIPHY", &g.query)
-                .on_input(Message::GifQuery)
-                .size(theme::TEXT)
-                .padding([6, 10])
-                .style(theme::input),
+            crate::ui::undoable::undoable(
+                text_input("Search GIPHY", &g.query)
+                    .on_input(Message::GifQuery)
+                    .size(theme::TEXT)
+                    .padding([6, 10])
+                    .style(theme::input),
+                |s| Message::FieldStep(Field::GifSearch, s),
+            ),
             body,
             subtle("Powered by GIPHY").size(theme::TEXT_XS),
         ]
@@ -870,7 +885,7 @@ fn in_thread_panel(pane: &ChatPane, id: i64) -> bool {
 
 /// The thread's reply box, inline or in the side panel (only one shows at a time).
 fn thread_reply<'a>(t: &'a Thread, id: Id) -> Element<'a, Message> {
-    container(
+    container(crate::ui::undoable::undoable(
         text_input("Reply in thread…", &t.draft)
             .id(id)
             .on_input(Message::ThreadDraft)
@@ -878,7 +893,8 @@ fn thread_reply<'a>(t: &'a Thread, id: Id) -> Element<'a, Message> {
             .size(BODY)
             .padding([8, 12])
             .style(theme::bare_input),
-    )
+        |s| Message::FieldStep(Field::ThreadReply, s),
+    ))
     .style(theme::composer)
     .into()
 }
@@ -977,6 +993,7 @@ fn reaction_picker<'a>(app: &'a App, p: &'a ReactionPicker) -> Element<'a, Messa
         p.group,
         "Search emoji to react",
         None,
+        Some(Field::ReactionSearch),
         move |e| Message::React(id, e),
         Message::ReactionQuery,
         Message::ReactionGroup,
@@ -992,6 +1009,7 @@ pub(crate) fn any_emoji_picker<'a>(
     group: usize,
     placeholder: &'a str,
     search_id: Option<iced::widget::Id>,
+    undo: Option<Field>,
     on_pick: impl Fn(String) -> Message + 'a,
     on_query: fn(String) -> Message,
     on_group: fn(usize) -> Message,
@@ -1040,21 +1058,26 @@ pub(crate) fn any_emoji_picker<'a>(
         .style(theme::scrollbar)
         .into()
     };
+    let search: Element<'a, Message> = search_id
+        .into_iter()
+        .fold(text_input(placeholder, query), |input, id| input.id(id))
+        .on_input(on_query)
+        .size(theme::TEXT)
+        .padding([6, 10])
+        .style(theme::input)
+        .width(Length::Fixed(260.0))
+        .into();
+    let search = match undo {
+        Some(field) => {
+            crate::ui::undoable::undoable(search, move |s| Message::FieldStep(field, s)).into()
+        }
+        None => search,
+    };
     container(
         column![
-            row![
-                search_id
-                    .into_iter()
-                    .fold(text_input(placeholder, query), |input, id| input.id(id))
-                    .on_input(on_query)
-                    .size(theme::TEXT)
-                    .padding([6, 10])
-                    .style(theme::input)
-                    .width(Length::Fixed(260.0)),
-                icon_button(Icon::X, Some(close), "Close"),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+            row![search, icon_button(Icon::X, Some(close), "Close"),]
+                .spacing(6)
+                .align_y(Alignment::Center),
             tabs,
             grid,
         ]

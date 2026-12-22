@@ -457,7 +457,13 @@ impl App {
                 m.emote_query.clear();
             }
             Message::CloseMenus => m.close_menus(Instant::now()),
-            Message::SessionDraft(s) => m.session_drafts[usize::from(m.session_public)] = s,
+            Message::SessionDraft(s) => {
+                let public = m.session_public;
+                let draft = &mut m.session_drafts[usize::from(public)];
+                m.fields
+                    .record(crate::undo::Field::FloorMessage { public }, draft, &s);
+                *draft = s;
+            }
             Message::OpenSession(public) => {
                 let here = m.office.map.current_floor_id().map(String::from);
                 m.inbox.mark_read_where(|a| {

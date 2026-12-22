@@ -85,7 +85,7 @@ pub fn view(m: &Main, width: Length) -> Element<'_, Message> {
             .anchor_bottom()
             .style(theme::scrollbar),
         container(
-            container(
+            container(crate::ui::undoable::undoable(
                 text_input(
                     if public {
                         "Message everyone"
@@ -99,8 +99,9 @@ pub fn view(m: &Main, width: Length) -> Element<'_, Message> {
                 .on_submit(Message::SessionSend)
                 .size(theme::TEXT)
                 .padding([9, 12])
-                .style(theme::bare_input)
-            )
+                .style(theme::bare_input),
+                move |s| Message::FieldStep(crate::undo::Field::FloorMessage { public }, s),
+            ))
             .style(theme::composer)
         )
         .padding([8, 12]),

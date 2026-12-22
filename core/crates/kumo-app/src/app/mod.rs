@@ -915,6 +915,7 @@ impl App {
             | Message::ToolbarHover(..)
             | Message::Edit(..)
             | Message::EditAction(..)
+            | Message::EditStep(..)
             | Message::SaveEdit
             | Message::CancelEdit
             | Message::Delete(..)
@@ -923,6 +924,8 @@ impl App {
             | Message::OpenPhoto(..)
             | Message::ClosePhoto) => self.update_chat(msg),
             msg @ (Message::Compose(..)
+            | Message::ComposeStep(..)
+            | Message::FieldStep(..)
             | Message::MentionPick(..)
             | Message::MentionMove(..)
             | Message::MentionDismiss

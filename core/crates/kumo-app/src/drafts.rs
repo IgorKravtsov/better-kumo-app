@@ -7,7 +7,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use iced::widget::text_editor::{self, Action, Motion};
 use kumo_core::chat::Attachment;
 
 use crate::composer::{Attached, Composer, Picked};
@@ -94,8 +93,7 @@ impl Draft {
     /// Puts it in a (cleared) composer, the cursor at the end of the text. Files still on disk
     /// are read now; one that is gone is left out.
     pub fn restore(self, c: &mut Composer) {
-        c.editor = text_editor::Content::with_text(&self.text);
-        c.editor.perform(Action::Move(Motion::DocumentEnd));
+        c.set_text(&self.text);
         c.picked = self.picked;
         c.files = self
             .files

@@ -342,6 +342,9 @@ pub enum Message {
     DraftAutosave(u64),
     DirectOpened(Result<String, String>),
     Compose(text_editor::Action),
+    /// Cmd/Ctrl+Z or its redo in a one-line field.
+    FieldStep(crate::undo::Field, crate::undo::Step),
+    ComposeStep(crate::undo::Step),
     /// Picks the n-th `@mention` suggestion.
     MentionPick(usize),
     /// Moves the highlighted suggestion up (-1) or down (+1).
@@ -430,6 +433,7 @@ pub enum Message {
     /// Edit a message where it is: start, type, save (Enter), cancel (Escape).
     Edit(i64),
     EditAction(text_editor::Action),
+    EditStep(crate::undo::Step),
     SaveEdit,
     CancelEdit,
     Delete(i64),
