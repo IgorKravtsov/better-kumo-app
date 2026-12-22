@@ -514,6 +514,9 @@ pub(super) fn status_pick(
     if modifiers != keyboard::Modifiers::COMMAND {
         return None;
     }
+    if key.to_latin(physical_key) == Some('s') {
+        return Some(Message::StatusNoteKeep);
+    }
     pick_digit(&key, physical_key).map(|d| Message::StatusNotePick(d - 1))
 }
 
@@ -651,6 +654,38 @@ mod tests {
             );
         }
         assert!(press(Key::Named(Named::Enter), Code::Enter, cmd, false).is_none());
+    }
+
+    #[test]
+    fn cmd_s_keeps_the_status_note() {
+        use keyboard::Modifiers;
+        use keyboard::key::{Code, Physical};
+        let press = |key: &str, code, modifiers| {
+            let key = Key::Character(key.into());
+            status_pick(
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: key.clone(),
+                    modified_key: key,
+                    physical_key: Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat: false,
+                }),
+                iced::event::Status::Captured,
+                iced::window::Id::unique(),
+            )
+        };
+        let cmd = Modifiers::COMMAND;
+        for s in ["s", "ы"] {
+            assert!(
+                matches!(press(s, Code::KeyS, cmd), Some(Message::StatusNoteKeep)),
+                "{s}"
+            );
+        }
+        // Dvorak types "o" on the S key: ⌘O is not ⌘S.
+        assert!(press("o", Code::KeyS, cmd).is_none());
+        assert!(press("s", Code::KeyS, cmd | Modifiers::SHIFT).is_none());
     }
 
     #[test]
