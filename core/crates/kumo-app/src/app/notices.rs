@@ -503,6 +503,7 @@ impl App {
             Msg::Message(id) => return self.answer_nudge(id, false),
             Msg::Hover(id, on) => self.cards.hover(id, on, now),
             Msg::Edit(id, action) => self.cards.edit_reply(id, action),
+            Msg::Step(id, step) => self.cards.step_reply(id, step),
             Msg::Reply(id) => {
                 if self.cards.start_reply(id) {
                     return iced::widget::operation::focus(ui::cards::reply_id(id));

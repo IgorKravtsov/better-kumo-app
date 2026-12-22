@@ -367,6 +367,8 @@ pub struct Main {
     pub reacted: HashMap<(String, i64, String), Instant>,
     pub channels: Vec<ChannelRow>,
     pub chat_query: String,
+    /// The undo histories of `chat_query` and `session_drafts`.
+    pub fields: crate::undo::Fields,
     /// The open conversation docked beside the map. A conversation popped out into a window of
     /// its own has its own [`ChatPane`] in [`Main::popouts`]; while a message of that window is
     /// handled, the two are swapped (see `App::with_pane`).
@@ -496,6 +498,7 @@ impl Main {
             reacted: HashMap::new(),
             channels: Vec::new(),
             chat_query: String::new(),
+            fields: crate::undo::Fields::default(),
             chat: ChatPane::default(),
             popouts: Vec::new(),
             drafts: crate::drafts::Drafts::load(drafts),

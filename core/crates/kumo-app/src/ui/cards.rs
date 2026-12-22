@@ -198,10 +198,13 @@ fn reply_field<'a>(
     .into()
 }
 
-/// Enter sends, Shift+Enter breaks the line, Escape cancels.
+/// Enter sends, Shift+Enter breaks the line, Escape cancels, Cmd/Ctrl+Z undoes.
 fn reply_keys(id: u64, key: KeyPress, selected: bool) -> Option<Binding<Message>> {
     if !matches!(key.status, text_editor::Status::Focused { .. }) {
         return None;
+    }
+    if let Some(undo) = crate::undo::binding(&key, |s| Message::Card(Msg::Step(id, s))) {
+        return Some(undo);
     }
     if let Key::Named(named) = key.key.as_ref() {
         match named {

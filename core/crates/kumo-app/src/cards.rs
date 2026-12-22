@@ -95,6 +95,7 @@ pub struct Card {
     pub hovered: bool,
     /// The reply being typed: the card stays open while there is one.
     pub reply: Option<text_editor::Content>,
+    history: crate::undo::History,
     /// A reaction's card replaces only another reaction's, never a message's.
     reaction: bool,
 }
@@ -125,6 +126,7 @@ pub enum Msg {
     Hover(u64, bool),
     Reply(u64),
     Edit(u64, text_editor::Action),
+    Step(u64, crate::undo::Step),
     /// Enter in the reply field.
     Send(u64),
     /// Escape in the reply field.
@@ -207,6 +209,7 @@ impl Cards {
                 anim: anim::toggle(false, anim::QUICK).go(true, now),
                 hovered: false,
                 reply: None,
+                history: crate::undo::History::default(),
                 reaction,
             },
         );
@@ -329,6 +332,9 @@ impl Cards {
         }
         for card in &mut self.list {
             if card.id == id {
+                if card.reply.is_none() {
+                    card.history = crate::undo::History::default();
+                }
                 card.reply.get_or_insert_with(text_editor::Content::new);
             } else {
                 card.reply = None;
@@ -338,8 +344,18 @@ impl Cards {
     }
 
     pub fn edit_reply(&mut self, id: u64, action: text_editor::Action) {
-        if let Some(reply) = self.get_mut(id).and_then(|c| c.reply.as_mut()) {
-            reply.perform(action);
+        if let Some(card) = self.get_mut(id)
+            && let Some(reply) = card.reply.as_mut()
+        {
+            card.history.perform(reply, action);
+        }
+    }
+
+    pub fn step_reply(&mut self, id: u64, step: crate::undo::Step) {
+        if let Some(card) = self.get_mut(id)
+            && let Some(reply) = card.reply.as_mut()
+        {
+            card.history.step(reply, step);
         }
     }
 

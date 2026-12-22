@@ -40,6 +40,7 @@ pub struct ChatPane {
     pub delete_confirm: Option<i64>,
     /// Edits to the composer so far: its draft is saved once typing pauses (see `drafts`).
     pub draft_edits: u64,
+    pub fields: crate::undo::Fields,
 }
 
 impl Default for ChatPane {
@@ -53,6 +54,7 @@ impl Default for ChatPane {
             message_limit: MESSAGE_PAGE,
             loading_older: false,
             composer: Composer::default(),
+            fields: crate::undo::Fields::default(),
             drop_hover: false,
             hovered_message: None,
             toolbar_hover: None,

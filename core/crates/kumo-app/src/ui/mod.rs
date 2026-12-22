@@ -24,6 +24,7 @@ pub mod session;
 pub mod settings;
 pub mod sidebar;
 pub mod sign_in;
+pub mod undoable;
 pub mod widgets;
 
 use iced::widget::{Space, button, column, container, float, mouse_area, opaque, row, stack, text};

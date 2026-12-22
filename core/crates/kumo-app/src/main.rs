@@ -71,6 +71,7 @@ mod themes;
 mod tray;
 mod typing;
 mod ui;
+mod undo;
 #[cfg_attr(target_arch = "wasm32", path = "web_stubs/updater.rs")]
 mod updater;
 mod video_preview;

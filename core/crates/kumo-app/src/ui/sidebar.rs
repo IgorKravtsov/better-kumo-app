@@ -53,10 +53,9 @@ pub fn view<'a>(app: &'a App, m: &'a Main, width: f32) -> Element<'a, Message> {
     .padding([0, 14])
     .align_y(iced::alignment::Vertical::Center);
 
-    let search = container(search_field(
-        "Search conversations",
-        &m.chat_query,
-        Message::ChatQuery,
+    let search = container(crate::ui::undoable::undoable(
+        search_field("Search conversations", &m.chat_query, Message::ChatQuery),
+        |s| Message::FieldStep(crate::undo::Field::ChatSearch, s),
     ))
     .padding([0, 8]);
 

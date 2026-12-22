@@ -49,6 +49,7 @@ impl Candidate {
 #[derive(Default)]
 pub struct Composer {
     pub editor: text_editor::Content,
+    history: crate::undo::History,
     pub picked: Vec<Picked>,
     pub files: Vec<Attached>,
     /// The highlighted autocomplete row.
@@ -137,10 +138,13 @@ impl Composer {
         let Some((_, _, query)) = self.mention_query() else {
             return;
         };
-        for _ in 0..query.chars().count() + 1 {
-            self.editor.perform(Action::Select(Motion::Left));
-        }
-        self.paste(&format!("@{} ", candidate.name));
+        let name = format!("@{} ", candidate.name);
+        self.history.edit(&mut self.editor, |editor| {
+            for _ in 0..query.chars().count() + 1 {
+                editor.perform(Action::Select(Motion::Left));
+            }
+            editor.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(name))));
+        });
         let picked = candidate.picked();
         if !self.picked.contains(&picked) {
             self.picked.push(picked);
@@ -150,8 +154,26 @@ impl Composer {
 
     /// Inserts text at the cursor (replacing a selection).
     pub fn paste(&mut self, text: &str) {
-        self.editor
-            .perform(Action::Edit(Edit::Paste(std::sync::Arc::new(text.into()))));
+        let text = std::sync::Arc::new(text.into());
+        self.history.edit(&mut self.editor, |editor| {
+            editor.perform(Action::Edit(Edit::Paste(text)));
+        });
+    }
+
+    pub fn perform(&mut self, action: Action) {
+        self.history.perform(&mut self.editor, action);
+    }
+
+    /// Whether the text changed.
+    pub fn step(&mut self, step: crate::undo::Step) -> bool {
+        self.history.step(&mut self.editor, step)
+    }
+
+    /// For a text put in from elsewhere (a draft).
+    pub fn set_text(&mut self, text: &str) {
+        self.editor = text_editor::Content::with_text(text);
+        self.editor.perform(Action::Move(Motion::DocumentEnd));
+        self.history = crate::undo::History::default();
     }
 
     /// Adds files, keeping at most [`MAX_ATTACHMENTS`]; returns how many did not fit.
@@ -173,6 +195,7 @@ impl Composer {
 pub struct InlineEdit {
     pub id: i64,
     pub editor: text_editor::Content,
+    history: crate::undo::History,
     picked: Vec<Picked>,
 }
 
@@ -182,7 +205,20 @@ impl InlineEdit {
         let (shown, picked) = decode(text, name_of);
         let mut editor = text_editor::Content::with_text(&shown);
         editor.perform(Action::Move(Motion::DocumentEnd));
-        Self { id, editor, picked }
+        Self {
+            id,
+            editor,
+            history: crate::undo::History::default(),
+            picked,
+        }
+    }
+
+    pub fn perform(&mut self, action: Action) {
+        self.history.perform(&mut self.editor, action);
+    }
+
+    pub fn step(&mut self, step: crate::undo::Step) {
+        self.history.step(&mut self.editor, step);
     }
 
     /// The text to save, with the mentions as markup again.
@@ -627,6 +663,34 @@ mod tests {
         assert_eq!(c.text(), "hey @Ann look");
         assert!(c.mention_query().is_none());
         assert_eq!(c.wire_text(), "hey @mention(type=user&id=u2&name=Ann) look");
+    }
+
+    #[test]
+    fn a_picked_mention_and_a_paste_are_undone_whole() {
+        use crate::undo::Step;
+        let mut c = Composer::default();
+        c.perform(Action::Edit(Edit::Insert('@')));
+        c.perform(Action::Edit(Edit::Insert('a')));
+        c.complete(&Candidate {
+            kind: "user".into(),
+            user_id: "u2".into(),
+            name: "Ann".into(),
+            avatar: String::new(),
+        });
+        c.paste("hi there");
+        assert_eq!(c.text(), "@Ann hi there");
+        assert!(c.step(Step::Undo));
+        assert_eq!(c.text(), "@Ann ");
+        assert!(c.step(Step::Undo));
+        assert_eq!(c.text(), "@a");
+        // The cursor is back after the query, so the list offers it again.
+        assert_eq!(c.mention_query().map(|q| q.2).as_deref(), Some("a"));
+        // A sent message (a cleared composer) cannot be undone back.
+        c.clear();
+        assert!(!c.step(Step::Undo));
+        c.set_text("draft");
+        assert!(!c.step(Step::Undo));
+        assert_eq!(c.text(), "draft");
     }
 
     #[test]

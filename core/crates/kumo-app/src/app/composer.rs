@@ -10,6 +10,35 @@ use super::{App, Message, Screen};
 use crate::backend::Backend;
 use crate::composer::{self, Attached};
 use crate::ui;
+use crate::undo::Field;
+
+/// The composer's text changed: the mention list starts over, and the others see the typing.
+fn typed(m: &mut super::state::Main, backend: &Arc<Backend>) -> Task<Message> {
+    m.chat.composer.highlight = 0;
+    let typing = !m.chat.composer.text().trim().is_empty();
+    let (Some(url), Some(engine)) = (m.chat.open.clone(), backend.chat()) else {
+        return Task::none();
+    };
+    Task::perform(
+        backend.run(async move {
+            engine.set_typing(&url, typing).await;
+            Ok(())
+        }),
+        |_: Result<(), String>| Message::Tick,
+    )
+}
+
+/// The text a one-line field shows, where it is open.
+fn field_value(m: &mut super::state::Main, field: Field) -> Option<&mut String> {
+    Some(match field {
+        Field::ThreadReply => &mut m.chat.thread.as_mut()?.draft,
+        Field::EmojiSearch => &mut m.chat.composer.emoji_query,
+        Field::GifSearch => &mut m.chat.composer.gifs.query,
+        Field::ReactionSearch => &mut m.chat.reaction_picker.as_mut()?.query,
+        Field::FloorMessage { public } => &mut m.session_drafts[usize::from(public)],
+        Field::ChatSearch => &mut m.chat_query,
+    })
+}
 
 impl App {
     fn attach_errors(&mut self, errors: Vec<String>, left_out: usize) {
@@ -51,6 +80,7 @@ impl App {
         ) || matches!(
             message,
             Message::MentionPick(..)
+                | Message::ComposeStep(..)
                 | Message::InsertEmoji(..)
                 | Message::Pasted(..)
                 | Message::PasteText(..)
@@ -82,22 +112,14 @@ impl App {
         match message {
             Message::Compose(action) => {
                 let edit = action.is_edit();
-                m.chat.composer.editor.perform(action);
-                if !edit {
-                    return Task::none();
+                m.chat.composer.perform(action);
+                if edit {
+                    return typed(m, &backend);
                 }
-                m.chat.composer.highlight = 0;
-                let typing = !m.chat.composer.text().trim().is_empty();
-                if let Some(url) = m.chat.open.clone()
-                    && let Some(engine) = backend.chat()
-                {
-                    return Task::perform(
-                        backend.run(async move {
-                            engine.set_typing(&url, typing).await;
-                            Ok(())
-                        }),
-                        |_: Result<(), String>| Message::Tick,
-                    );
+            }
+            Message::ComposeStep(step) => {
+                if m.chat.composer.step(step) {
+                    return typed(m, &backend);
                 }
             }
             Message::MentionPick(index) => {
@@ -132,6 +154,7 @@ impl App {
             }
             Message::GifQuery(q) => {
                 let g = &mut m.chat.composer.gifs;
+                m.chat.fields.record(Field::GifSearch, &g.query, &q);
                 g.query = q;
                 return search_gifs(&backend, g, 0, true);
             }
@@ -204,7 +227,31 @@ impl App {
             Message::FocusComposer => {
                 return iced::widget::operation::focus(m.chat.ids.composer.clone());
             }
-            Message::EmojiQuery(q) => m.chat.composer.emoji_query = q,
+            Message::EmojiQuery(q) => {
+                let c = &mut m.chat;
+                c.fields
+                    .record(Field::EmojiSearch, &c.composer.emoji_query, &q);
+                c.composer.emoji_query = q;
+            }
+            Message::FieldStep(field, step) => {
+                let Some(current) = field_value(m, field).cloned() else {
+                    return Task::none();
+                };
+                let fields = if field.in_main() {
+                    &mut m.fields
+                } else {
+                    &mut m.chat.fields
+                };
+                let Some(value) = fields.step(field, &current, step) else {
+                    return Task::none();
+                };
+                if let Some(v) = field_value(m, field) {
+                    *v = value;
+                }
+                if field == Field::GifSearch {
+                    return search_gifs(&backend, &mut m.chat.composer.gifs, 0, true);
+                }
+            }
             Message::EmojiGroup(g) => {
                 m.chat.composer.emoji_group = g;
                 m.chat.composer.emoji_query.clear();

@@ -35,12 +35,15 @@ fn for_pane(message: &Message) -> bool {
             | Message::ToolbarHover(..)
             | Message::Edit(..)
             | Message::EditAction(..)
+            | Message::EditStep(..)
             | Message::SaveEdit
             | Message::CancelEdit
             | Message::Delete(..)
             | Message::AskDelete(..)
             | Message::CancelDelete
             | Message::Compose(..)
+            | Message::ComposeStep(..)
+            | Message::FieldStep(..)
             | Message::MentionPick(..)
             | Message::MentionMove(..)
             | Message::MentionDismiss
