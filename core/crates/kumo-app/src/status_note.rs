@@ -141,6 +141,14 @@ pub fn save(
     true
 }
 
+/// `message` is saved with `availability` already.
+pub fn is_saved(saved: &[SavedStatus], message: &str, availability: Availability) -> bool {
+    saved.contains(&SavedStatus {
+        message: message.trim().to_string(),
+        availability: Some(availability),
+    })
+}
+
 /// False when nothing moved.
 pub fn move_item<T>(items: &mut Vec<T>, from: usize, to: usize) -> bool {
     if from == to || from >= items.len() || to >= items.len() {
@@ -312,6 +320,11 @@ mod tests {
             "text only is another entry"
         );
         assert!(!save(&mut saved, "Lunch", Some(Away)), "saved already");
+        assert!(is_saved(&saved, " Lunch", Away));
+        assert!(
+            !is_saved(&saved, "Lunch", Focusing),
+            "text only is not with a status"
+        );
         assert!(!save(&mut saved, "  ", None));
         assert_eq!(saved[0].change(Focusing).availability, Away);
         assert_eq!(saved[0].change(Focusing).message, "Lunch");

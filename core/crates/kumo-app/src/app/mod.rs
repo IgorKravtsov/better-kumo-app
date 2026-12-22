@@ -584,6 +584,7 @@ impl App {
         if let Message::SetStatus(_)
         | Message::QuickStatus { .. }
         | Message::StatusNoteSave
+        | Message::StatusNoteKeep
         | Message::StatusMenuSave
         | Message::ApplySavedStatus(_) = message
         {
@@ -865,9 +866,11 @@ impl App {
             | Message::StatusNoteInput(..)
             | Message::StatusTyped(..)
             | Message::StatusNoteSave
+            | Message::StatusNoteKeep
             | Message::StatusNoteClose
             | Message::StatusNotePick(..)
             | Message::ToggleSaveAs
+            | Message::SaveCurrentStatus
             | Message::SaveStatus(..)
             | Message::ApplySavedStatus(..)
             | Message::RemoveSavedStatus(..)

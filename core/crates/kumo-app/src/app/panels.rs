@@ -297,6 +297,10 @@ impl App {
                 m.close_status_menu(Instant::now());
             }
             Message::ToggleSaveAs => m.status_saving = !m.status_saving,
+            Message::SaveCurrentStatus => {
+                let availability = owner(m);
+                return self.update_main(Message::SaveStatus(Some(availability)));
+            }
             Message::SaveStatus(availability) => {
                 m.status_saving = false;
                 if crate::status_note::save(
@@ -401,6 +405,23 @@ impl App {
                     m.status_messages.set(n.availability, &n.draft);
                     backend.send(ClientOp::SetUserStatus(n.change()));
                 }
+            }
+            Message::StatusNoteKeep => {
+                let Some(n) = &m.status_note else {
+                    return Task::none();
+                };
+                // ⌘S on an empty draft would clear the status: there is nothing to save.
+                if n.draft.trim().is_empty() {
+                    return Task::none();
+                }
+                if crate::status_note::save(
+                    &mut self.settings.saved_statuses,
+                    &n.draft,
+                    Some(n.availability),
+                ) {
+                    self.settings.save(&backend.data_dir);
+                }
+                return self.update_main(Message::StatusNoteSave);
             }
             Message::StatusNotePick(k) => {
                 let Some(change) = m

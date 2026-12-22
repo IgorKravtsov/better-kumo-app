@@ -2437,10 +2437,16 @@ pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
             .style(theme::card)
     };
     let people = app.settings.people_key.to_ascii_uppercase().to_string();
-    let picks = crate::status_note::PICK_MODIFIER.map(|m| format!("{m}1…9"));
-    let pick_row = picks
-        .as_deref()
-        .map(|k| (k, "After 3, 4 or 5: set a status saved with it"));
+    let picks = crate::status_note::PICK_MODIFIER.map(|m| (format!("{m}1…9"), format!("{m}S")));
+    let pick_rows = picks.iter().flat_map(|(pick, keep)| {
+        [
+            (pick.as_str(), "After 3, 4 or 5: set a status saved with it"),
+            (
+                keep.as_str(),
+                "After 3, 4 or 5: save the message with that status",
+            ),
+        ]
+    });
     let after_status = SHORTCUTS
         .iter()
         .position(|&(k, _)| k == "5")
@@ -2448,7 +2454,7 @@ pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
     let all = SHORTCUTS[..after_status]
         .iter()
         .copied()
-        .chain(pick_row)
+        .chain(pick_rows)
         .chain(SHORTCUTS[after_status..].iter().copied());
     let rows = column(all.map(|(k, what)| {
         let k = if what == PEOPLE_SHORTCUT { &people } else { k };

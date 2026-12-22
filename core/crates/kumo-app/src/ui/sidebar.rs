@@ -700,6 +700,12 @@ pub fn status_menu<'a>(app: &'a App, m: &'a Main, t: f32) -> Element<'a, Message
         .on_press(Message::SetStatus(a))
     };
     let typed = !m.status_message.trim().is_empty();
+    let owner = crate::status_note::owner(
+        me.map_or("", |p| p.availability.as_str()),
+        me.is_some_and(|p| p.idle),
+    );
+    let kept = me.is_some()
+        && crate::status_note::is_saved(&app.settings.saved_statuses, &m.status_message, owner);
     let input = row![
         text_input("What are you working on?", &m.status_message)
             .id(STATUS_INPUT)
@@ -708,30 +714,36 @@ pub fn status_menu<'a>(app: &'a App, m: &'a Main, t: f32) -> Element<'a, Message
             .size(theme::TEXT)
             .padding([7, 10])
             .style(theme::input),
+        save_pin(
+            kept,
+            (typed && me.is_some() && !kept).then_some(Message::SaveCurrentStatus)
+        ),
         tip(
             button(
                 container(icon(
-                    Icon::Pin,
-                    16.0,
-                    if !typed {
-                        theme::t().subtle
-                    } else if m.status_saving {
-                        theme::t().foreground
+                    if m.status_saving && typed {
+                        Icon::ChevronDown
                     } else {
+                        Icon::ChevronRight
+                    },
+                    14.0,
+                    if typed {
                         theme::t().muted
+                    } else {
+                        theme::t().subtle
                     }
                 ))
-                .center_x(28)
+                .center_x(18)
                 .center_y(28)
             )
             .padding(0)
             .style(theme::row(m.status_saving && typed))
             .on_press_maybe(typed.then_some(Message::ToggleSaveAs)),
-            "Save this status",
+            "Save as…",
             iced::widget::tooltip::Position::Bottom,
         ),
     ]
-    .spacing(4)
+    .spacing(2)
     .align_y(Alignment::Center);
     let mut col = column![
         container(muted("Set a status").color(fade(theme::t().muted))).padding([4, 10]),
@@ -790,7 +802,7 @@ pub fn status_menu<'a>(app: &'a App, m: &'a Main, t: f32) -> Element<'a, Message
     if !folded && saved.is_empty() {
         col = col.push(
             container(
-                text("Type a message, then the pin to save it.")
+                text("Type a message, then the pin to save it with this status.")
                     .size(theme::TEXT_XS)
                     .color(fade(theme::t().subtle)),
             )
@@ -944,6 +956,33 @@ fn saved_edit_row(e: &crate::status_note::SavedEdit, valid: bool, t: f32) -> Ele
     .into()
 }
 
+/// Saves the typed message with the status set now; lit once it is saved.
+fn save_pin<'a>(kept: bool, on_press: Option<Message>) -> Element<'a, Message> {
+    let color = if kept {
+        theme::t().foreground
+    } else if on_press.is_some() {
+        theme::t().muted
+    } else {
+        theme::t().subtle
+    };
+    tip(
+        button(
+            container(icon(Icon::Pin, 16.0, color))
+                .center_x(28)
+                .center_y(28),
+        )
+        .padding(0)
+        .style(theme::row(kept))
+        .on_press_maybe(on_press),
+        if kept {
+            "Saved with this status"
+        } else {
+            "Save with this status"
+        },
+        iced::widget::tooltip::Position::Bottom,
+    )
+}
+
 /// "Text only" or a status with its dot, as a small rounded choice.
 fn availability_chip<'a>(
     a: Option<Availability>,
@@ -978,6 +1017,7 @@ pub fn status_note_card<'a>(
     set_message: &str,
 ) -> Element<'a, Message> {
     let a = n.availability;
+    let kept = crate::status_note::is_saved(saved, &n.draft, a);
     let mut col = column![
         row![
             dot(theme::availability(a.as_str()), 8.0, Color::TRANSPARENT),
@@ -987,13 +1027,21 @@ pub fn status_note_card<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        text_input("What are you working on?", &n.draft)
-            .id(crate::status_note::INPUT)
-            .on_input(Message::StatusNoteInput)
-            .on_submit(Message::StatusNoteSave)
-            .size(theme::TEXT)
-            .padding([7, 10])
-            .style(theme::input),
+        row![
+            text_input("What are you working on?", &n.draft)
+                .id(crate::status_note::INPUT)
+                .on_input(Message::StatusNoteInput)
+                .on_submit(Message::StatusNoteSave)
+                .size(theme::TEXT)
+                .padding([7, 10])
+                .style(theme::input),
+            save_pin(
+                kept,
+                (!kept && !n.draft.trim().is_empty()).then_some(Message::StatusNoteKeep),
+            ),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
     ]
     .spacing(6)
     .width(300);
@@ -1030,7 +1078,10 @@ pub fn status_note_card<'a>(
         // A long list scrolls instead of pushing the card's field off the window.
         col = col.push(container(scrollable(picks).spacing(4)).max_height(SAVED_MAX_HEIGHT));
     }
-    col = col.push(subtle("Enter to save · Esc to close"));
+    col = col.push(subtle(match crate::status_note::PICK_MODIFIER {
+        Some(m) => format!("Enter to set · {m}S to save · Esc to close"),
+        None => "Enter to set · Esc to close".to_string(),
+    }));
     container(col).padding(10).style(theme::popover(1.0)).into()
 }
 

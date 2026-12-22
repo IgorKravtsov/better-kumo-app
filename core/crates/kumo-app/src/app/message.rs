@@ -252,11 +252,15 @@ pub enum Message {
     /// The status message's typing paused: saved if no key came since edit `n`.
     StatusTyped(u64),
     StatusNoteSave,
+    /// Sets the shortcut card's message and saves it with that status (its pin, ⌘/Ctrl+S).
+    StatusNoteKeep,
     StatusNoteClose,
     /// Index into [`crate::status_note::picks`].
     StatusNotePick(usize),
     /// Shows or hides the status menu's "Save as" choices.
     ToggleSaveAs,
+    /// Saves the status menu's message with the status set now (its pin).
+    SaveCurrentStatus,
     /// Saves the status menu's message, with this availability or text only.
     SaveStatus(Option<Availability>),
     ApplySavedStatus(usize),
