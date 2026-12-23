@@ -294,20 +294,24 @@ impl Inbox {
         self.entries.iter().find(|e| e.id == id)
     }
 
-    pub fn push(&mut self, new: Item) {
-        self.push_at(kumo_core::platform::now_ms() as i64, new);
+    /// The entry that keeps `new`: a new one, or the one already kept with its key; `None`
+    /// when it is not kept (no title, a removed key, or already too old).
+    pub fn push(&mut self, new: Item) -> Option<u64> {
+        self.push_at(kumo_core::platform::now_ms() as i64, new)
     }
 
-    fn push_at(&mut self, now: i64, new: Item) {
+    fn push_at(&mut self, now: i64, new: Item) -> Option<u64> {
         let title = new.title.trim();
         if title.is_empty() {
-            return;
+            return None;
         }
-        if let Some(key) = &new.key
-            && (self.removed.contains(key)
-                || self.entries.iter().any(|e| e.key.as_ref() == Some(key)))
-        {
-            return;
+        if let Some(key) = &new.key {
+            if self.removed.contains(key) {
+                return None;
+            }
+            if let Some(e) = self.entries.iter().find(|e| e.key.as_ref() == Some(key)) {
+                return Some(e.id);
+            }
         }
         let action = new.action.unwrap_or(Action::None);
         if new.replaces {
@@ -334,9 +338,11 @@ impl Inbox {
                 key: new.key,
             },
         );
+        let id = self.next_id;
         self.next_id += 1;
         self.prune(now);
         self.save();
+        self.get(id).map(|e| e.id)
     }
 
     pub fn mark_read(&mut self, id: u64) {
@@ -561,6 +567,20 @@ mod tests {
         inbox.clear();
         inbox.push_at(5, new("Amy").body("ok").key("chat:c:2"));
         assert!(inbox.entries().is_empty());
+    }
+
+    #[test]
+    fn push_returns_the_entry_that_keeps_it() {
+        let mut inbox = Inbox::default();
+        let a = inbox.push_at(1, new("Amy").key("chat:c:1")).unwrap();
+        assert_eq!(inbox.get(a).unwrap().title, "Amy");
+        // Told again: the entry already kept, so its card still reads it.
+        assert_eq!(inbox.push_at(2, new("Amy").key("chat:c:1")), Some(a));
+        assert_eq!(inbox.push_at(3, new("  ")), None);
+        inbox.remove(a);
+        assert_eq!(inbox.push_at(4, new("Amy").key("chat:c:1")), None);
+        let now = 40 * DAY_MS;
+        assert_eq!(inbox.push_at(now, new("old").at(now - 31 * DAY_MS)), None);
     }
 
     #[test]

@@ -177,6 +177,8 @@ pub struct Toast {
     /// News from others or the system: stays as `Settings::notice_seconds` says. Otherwise a
     /// confirmation of your own action, which always leaves after a few seconds.
     pub lasting: bool,
+    /// Its entry in the notification center, read once the toast is clicked.
+    pub entry: Option<u64>,
 }
 
 /// Collapsible groups of the sidebar's conversation list.

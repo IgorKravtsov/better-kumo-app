@@ -763,8 +763,7 @@ impl App {
                     place: Some(place.into()),
                     preview: crate::cards::preview(&text, None, |_| None),
                 };
-                self.log_note(&note, None, None);
-                self.cards.push(note, Instant::now());
+                self.show_card(note, None, None, false);
             }
             SpaceUpdate::FloorEntry { message } => {
                 // As in the official app: no chime on a busy Floor.

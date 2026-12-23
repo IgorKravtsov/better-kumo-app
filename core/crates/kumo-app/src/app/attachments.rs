@@ -42,7 +42,7 @@ impl App {
                             .unwrap_or_default()
                     };
                     let body = format!("{} is in {}", name(Some(&path)), name(path.parent()));
-                    self.toast_with("Downloaded", body, Message::RevealFile(path));
+                    self.toast_with("Downloaded", body, Message::RevealFile(path), None);
                 }
                 (Action::Copy, Err(e)) => self.toast("Could not copy", e),
                 (Action::Download, Err(e)) => self.toast("Could not download", e),
