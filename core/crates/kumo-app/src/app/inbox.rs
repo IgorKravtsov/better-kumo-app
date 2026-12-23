@@ -22,10 +22,20 @@ impl App {
         (person.map(|p| p.avatar_url.clone()), id)
     }
 
-    /// Keeps what just popped up in the space's notification center.
-    pub(crate) fn log(&mut self, new: Item) {
+    /// Keeps what just popped up in the space's notification center; returns its entry, for
+    /// the toast or card that shows it to mark read when clicked.
+    pub(crate) fn log(&mut self, new: Item) -> Option<u64> {
+        match &mut self.screen {
+            Screen::Main(m) => m.inbox.push(new),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn inbox_read(&mut self, entries: &[u64]) {
         if let Screen::Main(m) = &mut self.screen {
-            m.inbox.push(new);
+            for &id in entries {
+                m.inbox.mark_read(id);
+            }
         }
     }
 

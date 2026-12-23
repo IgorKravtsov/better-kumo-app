@@ -98,6 +98,9 @@ pub struct Card {
     history: crate::undo::History,
     /// A reaction's card replaces only another reaction's, never a message's.
     reaction: bool,
+    /// Its entries in the notification center (one per message it showed), read once the
+    /// card is clicked.
+    entries: Vec<u64>,
 }
 
 impl Card {
@@ -211,6 +214,7 @@ impl Cards {
                 reply: None,
                 history: crate::undo::History::default(),
                 reaction,
+                entries: Vec::new(),
             },
         );
         let mut open = self.list.iter().filter(|c| c.counts_toward_max()).count();
@@ -242,6 +246,18 @@ impl Cards {
 
     fn get_mut(&mut self, id: u64) -> Option<&mut Card> {
         self.list.iter_mut().find(|c| c.id == id)
+    }
+
+    pub fn link(&mut self, id: u64, entry: Option<u64>) {
+        if let (Some(card), Some(entry)) = (self.get_mut(id), entry)
+            && !card.entries.contains(&entry)
+        {
+            card.entries.push(entry);
+        }
+    }
+
+    pub fn entries(&self, id: u64) -> &[u64] {
+        self.get(id).map_or(&[], |c| &c.entries)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -302,19 +318,23 @@ impl Cards {
     }
 
     /// Closes the nudge cards: all of them, or the ones from the same person as card `like`.
-    pub fn dismiss_nudges(&mut self, like: Option<u64>, now: Instant) {
+    /// Returns their notification-center entries.
+    pub fn dismiss_nudges(&mut self, like: Option<u64>, now: Instant) -> Vec<u64> {
         let who = like.and_then(|id| Some(self.get(id)?.note.nudger()?.to_owned()));
         if like.is_some() && who.is_none() {
-            return;
+            return Vec::new();
         }
+        let mut entries = Vec::new();
         for card in &mut self.list {
             if card.open()
                 && card.note.target.is_nudge()
                 && who.as_deref().is_none_or(|w| card.note.nudger() == Some(w))
             {
                 card.anim.go_mut(false, now);
+                entries.extend_from_slice(&card.entries);
             }
         }
+        entries
     }
 
     pub fn nudges(&self) -> usize {
@@ -737,6 +757,29 @@ mod tests {
         );
         assert!(!cards.get(thread).unwrap().open());
         assert!(cards.get(other).unwrap().open());
+    }
+
+    #[test]
+    fn a_card_keeps_the_entries_it_showed() {
+        let mut cards = Cards::default();
+        let now = Instant::now();
+        let dm = cards.push(note("dm", "one"), now);
+        cards.link(dm, Some(1));
+        // The next message in it takes the same card.
+        assert_eq!(cards.push(note("dm", "two"), now), dm);
+        cards.link(dm, Some(2));
+        cards.link(dm, Some(2));
+        cards.link(dm, None);
+        assert_eq!(cards.entries(dm), [1, 2]);
+        assert!(cards.entries(dm + 1).is_empty());
+
+        let amy = cards.push(nudge("amy"), now);
+        cards.link(amy, Some(3));
+        let again = cards.push(nudge("amy"), now);
+        cards.link(again, Some(4));
+        let ben = cards.push(nudge("ben"), now);
+        cards.link(ben, Some(5));
+        assert_eq!(cards.dismiss_nudges(Some(amy), now), [4, 3]);
     }
 
     fn nudge(sender: &str) -> Note {

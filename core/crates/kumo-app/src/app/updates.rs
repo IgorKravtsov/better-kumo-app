@@ -40,7 +40,7 @@ impl App {
                     let title = format!("{} {latest} is available", crate::APP_SHORT);
                     // Settings exist only inside a space.
                     if matches!(self.screen, super::Screen::Main(_)) {
-                        self.log(
+                        let entry = self.log(
                             crate::inbox::Item::new(title.clone(), crate::inbox::Action::Updates)
                                 .key(format!("update:{latest}")),
                         );
@@ -48,6 +48,7 @@ impl App {
                             title,
                             "Click to open Settings → This computer → Updates.",
                             Message::ShowUpdates,
+                            entry,
                         );
                     } else {
                         self.notice(title, "Settings → This computer → Updates.");

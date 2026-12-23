@@ -22,6 +22,7 @@ impl App {
             anim: anim::toggle(false, anim::QUICK).go(true, now),
             action: None,
             lasting: false,
+            entry: None,
         }
     }
 
@@ -32,18 +33,23 @@ impl App {
 
     /// A toast that tells of others or the system (see [`Toast::lasting`]).
     pub(crate) fn notice(&mut self, title: impl Into<String>, body: impl Into<String>) {
-        let mut toast = self.new_toast(title.into(), body.into());
+        self.notice_of(title.into(), body.into(), None);
+    }
+
+    fn notice_of(&mut self, title: String, body: String, entry: Option<u64>) {
+        let mut toast = self.new_toast(title, body);
         toast.lasting = true;
+        toast.entry = entry;
         self.push_toast(toast);
     }
 
     /// A [`Self::notice`] of what others did, kept in the notification center too.
     pub(crate) fn notice_logged(&mut self, title: impl Into<String>, body: impl Into<String>) {
         let (title, body) = (title.into(), body.into());
-        self.log(
+        let entry = self.log(
             crate::inbox::Item::new(title.clone(), crate::inbox::Action::None).body(body.clone()),
         );
-        self.notice(title, body);
+        self.notice_of(title, body, entry);
     }
 
     pub(crate) fn toast_with(
@@ -51,10 +57,12 @@ impl App {
         title: impl Into<String>,
         body: impl Into<String>,
         action: Message,
+        entry: Option<u64>,
     ) {
         let mut toast = self.new_toast(title.into(), body.into());
         toast.action = Some(action);
         toast.lasting = true;
+        toast.entry = entry;
         self.push_toast(toast);
     }
 
@@ -78,6 +86,10 @@ impl App {
     pub(super) fn forget_space_notices(&mut self) {
         self.cards.clear();
         self.toasts.retain(|t| !t.lasting || t.action.is_some());
+        // Entry ids are per space: the next space's inbox reuses them.
+        for t in &mut self.toasts {
+            t.entry = None;
+        }
     }
 
     pub(crate) fn floor_notice(&mut self, text: String) {
@@ -119,8 +131,11 @@ impl App {
         } else {
             new
         };
-        self.log(new);
-        self.notify(title, body, toast);
+        let entry = self.log(new);
+        self.system_notification(&title, &body);
+        if toast {
+            self.notice_of(title, body, entry);
+        }
     }
 
     /// Someone wrote to you: a card that waits at the top right, plus a system notification
@@ -160,8 +175,7 @@ impl App {
         }
         self.chime(crate::sound::Sound::Message, self.settings.sound_direct);
         let note = recording_note(id, channel);
-        self.log_note(&note, None, None);
-        self.cards.push(note, Instant::now());
+        self.show_card(note, None, None, false);
         Task::none()
     }
 
@@ -290,12 +304,7 @@ impl App {
         let key = c
             .message_id
             .map(|id| crate::inbox::message_key(c.channel_url, id));
-        self.log_note(&note, key, None);
-        if c.reaction {
-            self.cards.push_reaction(note, Instant::now());
-        } else {
-            self.cards.push(note, Instant::now());
-        }
+        self.show_card(note, key, None, c.reaction);
         self.want_chat_images()
     }
 
@@ -435,10 +444,8 @@ impl App {
         if notes.is_empty() {
             return Task::none();
         }
-        let now = Instant::now();
         for (note, key, sent) in notes {
-            self.log_note(&note, key, sent);
-            self.cards.push(note, now);
+            self.show_card(note, key, sent, false);
         }
         self.want_chat_images()
     }
@@ -485,8 +492,16 @@ impl App {
     }
 
     pub(super) fn on_card(&mut self, msg: crate::cards::Msg) -> Task<Message> {
-        use crate::cards::{Msg, Reply, Target};
+        use crate::cards::{Msg, Target};
         let now = Instant::now();
+        // Closing a card is not reading it; a nudge's are read by `answer_nudge`, and a reply's
+        // once it goes out.
+        if let Msg::Open(id) | Msg::GoTo(id) = msg
+            && !self.cards.get(id).is_some_and(|c| c.note.target.is_nudge())
+        {
+            let entries = self.cards.entries(id).to_vec();
+            self.inbox_read(&entries);
+        }
         match msg {
             Msg::Dismiss(id) | Msg::Cancel(id) => {
                 // Else it comes back as unread at the next start.
@@ -499,7 +514,9 @@ impl App {
                     return self.update_main(Message::MarkRead(channel));
                 }
             }
-            Msg::DismissNudges => self.cards.dismiss_nudges(None, now),
+            Msg::DismissNudges => {
+                self.cards.dismiss_nudges(None, now);
+            }
             Msg::Message(id) => return self.answer_nudge(id, false),
             Msg::Hover(id, on) => self.cards.hover(id, on, now),
             Msg::Edit(id, action) => self.cards.edit_reply(id, action),
@@ -546,86 +563,97 @@ impl App {
                 self.cards.dismiss(id, now);
                 return self.update_main(Message::GoTo(sender));
             }
-            Msg::Send(id) => match self.cards.submit(id, now) {
-                Some(Reply {
-                    target:
-                        Target::Chat {
-                            channel_url,
-                            parent_id,
-                        },
-                    text,
-                }) => {
-                    let Some(engine) = self.backend.chat() else {
-                        self.toast("Reply not sent", "Chat is not connected.");
-                        return Task::none();
-                    };
-                    return Task::perform(
-                        self.backend.run(async move {
-                            engine
-                                .send(OutgoingMessage {
-                                    channel_url,
-                                    text,
-                                    files: Vec::new(),
-                                    parent_id,
-                                })
-                                .await
-                                .map_err(|e| e.to_string())
-                        }),
-                        Message::ChatDone,
-                    );
-                }
-                Some(Reply {
-                    target:
-                        Target::Floor {
-                            chat,
-                            space,
-                            floor,
-                            sender,
-                        },
-                    text,
-                }) => {
-                    let Screen::Main(m) = &mut self.screen else {
-                        return Task::none();
-                    };
-                    // See cards::Target::Floor.
-                    let same_place = m.space.name == space
-                        && m.office.map.current_floor_id().map(str::to_owned) == floor;
-                    let sender_near = chat != SessionChat::Nearby
-                        || m.office.map.in_earshot().iter().any(|a| a.id == sender);
-                    let public = chat == SessionChat::Public;
-                    let slot = usize::from(public);
-                    if !same_place || !sender_near {
-                        let draft = &mut m.session_drafts[slot];
-                        *draft = if draft.trim().is_empty() {
-                            text
-                        } else {
-                            format!("{}\n{text}", draft.trim_end())
-                        };
-                        self.toast(
-                            "Reply not sent",
-                            "You are not where the message reached you anymore: your reply is in the Floor chat to check before sending.",
-                        );
-                        return self.update_main(Message::OpenSession(public));
-                    }
-                    // The Floor chat's own send, with the reply as its text; the draft and
-                    // Public/Nearby choice you had stay.
-                    let draft = std::mem::replace(&mut m.session_drafts[slot], text);
-                    let was = std::mem::replace(&mut m.session_public, public);
-                    let task = self.update_main(Message::SessionSend);
-                    if let Screen::Main(m) = &mut self.screen {
-                        m.session_drafts[slot] = draft;
-                        m.session_public = was;
-                    }
-                    return task;
-                }
-                Some(Reply {
-                    target: Target::Nudge { .. } | Target::Recording { .. },
-                    ..
-                })
-                | None => {}
-            },
+            Msg::Send(id) => return self.send_card_reply(id, now),
         }
         Task::none()
+    }
+
+    fn send_card_reply(&mut self, id: u64, now: Instant) -> Task<Message> {
+        use crate::cards::{Reply, Target};
+        let entries = self.cards.entries(id).to_vec();
+        match self.cards.submit(id, now) {
+            Some(Reply {
+                target:
+                    Target::Chat {
+                        channel_url,
+                        parent_id,
+                    },
+                text,
+            }) => {
+                let Some(engine) = self.backend.chat() else {
+                    self.toast("Reply not sent", "Chat is not connected.");
+                    return Task::none();
+                };
+                self.inbox_read(&entries);
+                Task::perform(
+                    self.backend.run(async move {
+                        engine
+                            .send(OutgoingMessage {
+                                channel_url,
+                                text,
+                                files: Vec::new(),
+                                parent_id,
+                            })
+                            .await
+                            .map_err(|e| e.to_string())
+                    }),
+                    Message::ChatDone,
+                )
+            }
+            Some(Reply {
+                target:
+                    Target::Floor {
+                        chat,
+                        space,
+                        floor,
+                        sender,
+                    },
+                text,
+            }) => {
+                let Screen::Main(m) = &mut self.screen else {
+                    return Task::none();
+                };
+                // See cards::Target::Floor.
+                let same_place = m.space.name == space
+                    && m.office.map.current_floor_id().map(str::to_owned) == floor;
+                let sender_near = chat != SessionChat::Nearby
+                    || m.office.map.in_earshot().iter().any(|a| a.id == sender);
+                let public = chat == SessionChat::Public;
+                let slot = usize::from(public);
+                if !same_place || !sender_near {
+                    let draft = &mut m.session_drafts[slot];
+                    *draft = if draft.trim().is_empty() {
+                        text
+                    } else {
+                        format!("{}\n{text}", draft.trim_end())
+                    };
+                    self.toast(
+                        "Reply not sent",
+                        "You are not where the message reached you anymore: your reply is in the Floor chat to check before sending.",
+                    );
+                    return self.update_main(Message::OpenSession(public));
+                }
+                self.inbox_read(&entries);
+                let Screen::Main(m) = &mut self.screen else {
+                    return Task::none();
+                };
+                // The Floor chat's own send, with the reply as its text; the draft and
+                // Public/Nearby choice you had stay.
+                let draft = std::mem::replace(&mut m.session_drafts[slot], text);
+                let was = std::mem::replace(&mut m.session_public, public);
+                let task = self.update_main(Message::SessionSend);
+                if let Screen::Main(m) = &mut self.screen {
+                    m.session_drafts[slot] = draft;
+                    m.session_public = was;
+                }
+                task
+            }
+            Some(Reply {
+                target: Target::Nudge { .. } | Target::Recording { .. },
+                ..
+            })
+            | None => Task::none(),
+        }
     }
 
     /// Message or Go to on a nudge card: the nudges from that person are answered and close.
@@ -648,19 +676,39 @@ impl App {
         } else {
             return Task::none();
         };
-        self.cards.dismiss_nudges(Some(id), Instant::now());
+        let entries = self.cards.dismiss_nudges(Some(id), Instant::now());
+        self.inbox_read(&entries);
         self.inbox_seen(|a| matches!(a, crate::inbox::Action::Direct { uid: u } if *u == uid));
         self.update_main(then)
     }
 
+    /// A card for `note`, kept in the notification center too; `reaction` as in
+    /// [`crate::cards::Cards::push_reaction`].
+    pub(super) fn show_card(
+        &mut self,
+        note: crate::cards::Note,
+        key: Option<String>,
+        at: Option<i64>,
+        reaction: bool,
+    ) {
+        let entry = self.log_note(&note, key, at);
+        let now = Instant::now();
+        let id = if reaction {
+            self.cards.push_reaction(note, now)
+        } else {
+            self.cards.push(note, now)
+        };
+        self.cards.link(id, entry);
+    }
+
     /// Keeps a card's note in the notification center; `key` is the message's dedupe key, `at`
     /// when it was sent (Unix ms), if not now.
-    pub(super) fn log_note(
+    fn log_note(
         &mut self,
         note: &crate::cards::Note,
         key: Option<String>,
         at: Option<i64>,
-    ) {
+    ) -> Option<u64> {
         use crate::cards::Target;
         use crate::inbox::{Action, Item};
         let action = match &note.target {
@@ -708,7 +756,7 @@ impl App {
             Target::Recording { id, .. } => Some(format!("recording:{id}")),
             _ => None,
         });
-        self.log(new);
+        self.log(new)
     }
 
     /// Someone nudged you: a card that stays until closed, with Message and Go to.
@@ -734,8 +782,7 @@ impl App {
             place: None,
             preview: "Nudged you".into(),
         };
-        self.log_note(&note, None, None);
-        self.cards.push(note, Instant::now());
+        self.show_card(note, None, None, false);
     }
 
     /// Returns the toast's click action, at most once.
@@ -744,6 +791,14 @@ impl App {
         let t = self.toasts.iter_mut().find(|t| t.id == id)?;
         t.anim.go_mut(false, now);
         t.action.take()
+    }
+
+    /// Unlike the X ([`Message::CloseToast`]), a click reads the toast's entry.
+    pub(super) fn click_toast(&mut self, id: u64) -> Option<Message> {
+        if let Some(entry) = self.toasts.iter_mut().find(|t| t.id == id)?.entry.take() {
+            self.inbox_read(&[entry]);
+        }
+        self.dismiss_toast(id)
     }
 }
 
