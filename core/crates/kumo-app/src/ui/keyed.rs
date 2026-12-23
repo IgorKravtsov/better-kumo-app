@@ -40,6 +40,11 @@ impl<'a, K, Message> Keyed<'a, K, Message> {
         self.column = self.column.padding(padding);
         self
     }
+
+    pub fn spacing(mut self, spacing: impl Into<iced::Pixels>) -> Self {
+        self.column = self.column.spacing(spacing);
+        self
+    }
 }
 
 /// The keys of the rows the tree was built for.

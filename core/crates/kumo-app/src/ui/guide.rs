@@ -10,7 +10,7 @@ use crate::icons::{Icon, icon};
 use crate::onboarding::{Guide, Step};
 use crate::theme::{self, t};
 use crate::ui::settings::{SETTINGS_SCROLL, section, setting_row};
-use crate::ui::widgets::{heading, hline, label, muted, subtle};
+use crate::ui::widgets::{hline, sel, selectable};
 
 const SIDEBAR_WIDTH: f32 = 220.0;
 const DOCS: &str = "https://github.com/IgorKravtsov/better-kumo-app/blob/main/docs";
@@ -60,7 +60,7 @@ fn sidebar<'a>(app: &'a App, guide: Guide, steps: &[Step]) -> Element<'a, Messag
                 .on_press(Message::GuideStep(step)),
         );
     }
-    let foot = container(subtle(
+    let foot = container(sel::subtle(
         "Open this guide again in Settings → Account. Everything here is also in Settings.",
     ))
     .padding([0, 10]);
@@ -77,12 +77,9 @@ fn sidebar<'a>(app: &'a App, guide: Guide, steps: &[Step]) -> Element<'a, Messag
 /// The step's eyebrow, title and lead.
 fn top<'a>(eyebrow: String, title: &'a str, lead: &'a str) -> Element<'a, Message> {
     column![
-        text(eyebrow)
-            .size(theme::TEXT_XS)
-            .color(t().primary)
-            .font(theme::MEDIUM),
-        heading(title, 22.0),
-        muted(lead),
+        selectable(eyebrow, theme::TEXT_XS, t().primary).font(theme::MEDIUM),
+        sel::heading(title, 22.0),
+        sel::muted(lead),
     ]
     .spacing(6)
     .into()
@@ -93,7 +90,7 @@ fn item<'a>(glyph: Icon, title: &'a str, sub: &'a str) -> Element<'a, Message> {
     container(
         row![
             icon(glyph, 18.0, t().primary),
-            column![label(title).font(theme::MEDIUM), muted(sub)].spacing(2),
+            column![sel::label(title).font(theme::MEDIUM), sel::muted(sub)].spacing(2),
         ]
         .spacing(14)
         .align_y(Alignment::Center),
@@ -175,7 +172,7 @@ fn content<'a>(
                      each one can be skipped and changed later in Settings.",
                 ),
                 card(items),
-                muted(format!("You're in {}.", m.space.display_name)).into(),
+                sel::muted(format!("You're in {}.", m.space.display_name)).into(),
             ]
         }
         Step::Calls => vec![

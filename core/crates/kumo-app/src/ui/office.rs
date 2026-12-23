@@ -22,7 +22,10 @@ use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
 use crate::ui::map::{FloorView, Layer, MapEvent};
 use crate::ui::sidebar::{search_field, status_menu};
-use crate::ui::widgets::{avatar_with_status, badge, clock, dot, label, muted, subtle, tip, vline};
+use crate::ui::widgets::{
+    avatar_with_status, badge, clock, dot, label, muted, sel, selectable, subtle, tinted, tip,
+    vline,
+};
 
 /// The official app's status banner (`SpacePage`, 2026-12-02): a 60 px bar across the top
 /// while you are away or focusing, "You've been away since 3:45" with "Return to available".
@@ -32,16 +35,21 @@ pub fn status_banner(m: &Main) -> Element<'_, Message> {
     };
     let fg = if b.away { theme::INK } else { Color::WHITE };
     let word = if b.away { "away" } else { "focusing" };
-    let mut line = row![
-        text("You\u{2019}ve been ").size(theme::TEXT),
-        text(word).size(theme::TEXT).font(theme::SEMIBOLD),
-    ]
-    .align_y(Alignment::Center);
+    let mut spans = vec![
+        iced::widget::text::Span::new("You\u{2019}ve been ".to_string()),
+        iced::widget::text::Span::new(word.to_string()).font(theme::SEMIBOLD),
+    ];
     if let Some(since) = b.since.filter(|ms| *ms > 0) {
-        line = line
-            .push(text(" since ").size(theme::TEXT))
-            .push(text(clock(since)).size(theme::TEXT).font(theme::SEMIBOLD));
+        spans.push(iced::widget::text::Span::new(" since ".to_string()));
+        spans.push(iced::widget::text::Span::new(clock(since)).font(theme::SEMIBOLD));
     }
+    let selection = theme::alpha(t().primary, 0.35);
+    let line = iced_selection::text::Rich::<'_, (), Message>::with_spans(spans)
+        .size(theme::TEXT)
+        .style(move |_| iced_selection::text::Style {
+            color: None,
+            selection,
+        });
     let back = tip(
         button(
             text("Return to available")
@@ -153,6 +161,7 @@ fn view_button_tip<'a>(
     )
 }
 
+/// A card over the map. Its text stays plain: a press on it goes through to the Floor.
 fn card<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
     container(content).padding(3).style(theme::floating)
 }
@@ -886,7 +895,7 @@ fn map_view<'a>(
             "Connecting to the office…"
         };
         return stack![
-            container(muted(msg))
+            container(sel::muted(msg))
                 .center(Length::Fill)
                 .style(theme::map_bg),
             chat_button(m),
@@ -1458,7 +1467,7 @@ fn map_view<'a>(
 }
 
 /// Floor-entry notices, centred just above the call dock. Not buttons: they sit over the
-/// walkable Floor and leave by themselves.
+/// walkable Floor and leave by themselves; plain text, as a selectable one would take the press.
 fn floor_notices(app: &App, compact: bool) -> Option<Element<'_, Message>> {
     if app.floor_notices.is_empty() {
         return None;
@@ -1765,18 +1774,18 @@ pub(crate) fn person_tip<'a>(
 
 /// Someone's status and place in their card, then their status message when they have one.
 fn status_lines<'a>(m: &Main, p: &Person) -> Element<'a, Message> {
-    let mut lines = column![muted(format!(
+    let mut lines = column![sel::muted(format!(
         "{} · {}",
         theme::availability_label(&p.availability),
         place_name(m, p)
     ))]
     .spacing(4);
     if let Some(note) = crate::status_note::short(&p.status_message, 200) {
-        lines = lines.push(
-            text(format!("“{note}”"))
-                .size(theme::TEXT)
-                .color(theme::t().foreground),
-        );
+        lines = lines.push(selectable(
+            format!("“{note}”"),
+            theme::TEXT,
+            theme::t().foreground,
+        ));
     }
     lines.into()
 }
@@ -1835,10 +1844,8 @@ fn access_row<'a>(app: &'a App, p: &'a Person) -> Element<'a, Message> {
                 theme::t().card
             ),
             column![
-                text(&p.name)
-                    .size(theme::TEXT)
-                    .wrapping(text::Wrapping::None),
-                subtle("Waiting to be let in"),
+                sel::label(&p.name).wrapping(text::Wrapping::None),
+                sel::subtle("Waiting to be let in"),
             ]
             .width(Length::Fill),
             answer(Icon::X, "Deny", AccessDecision::Deny, false),
@@ -1888,15 +1895,13 @@ fn calendar_lines<'a>(
     ]
     .spacing(4);
     if left.is_empty() {
-        lines = lines.push(subtle("No upcoming events"));
+        lines = lines.push(sel::subtle("No upcoming events"));
     }
     for e in left {
         lines = lines.push(
             row![
-                subtle(clock_of(e.start())).width(64),
-                text(e.title_for(viewer))
-                    .size(theme::TEXT_SM)
-                    .wrapping(text::Wrapping::None),
+                sel::subtle(clock_of(e.start())).width(64),
+                tinted(e.title_for(viewer), theme::TEXT_SM, None).wrapping(text::Wrapping::None),
             ]
             .spacing(6),
         );
@@ -1961,13 +1966,13 @@ fn person_card<'a>(
         .map(|tz| local_time_line(&jiff::Zoned::now(), tz));
     let mut head = column![].spacing(2);
     if let Some(job) = job {
-        head = head.push(label(job));
+        head = head.push(sel::label(job));
     }
     if let Some(local) = local {
-        head = head.push(muted(local));
+        head = head.push(sel::muted(local));
     }
     if let Some(meeting) = meeting {
-        head = head.push(muted(meeting));
+        head = head.push(sel::muted(meeting));
     }
     let calendar = calendar_lines(m, p, viewer);
     if p.is_self {
@@ -2157,9 +2162,7 @@ fn card_content<'a>(
             32.0,
             theme::t().popover
         ),
-        text(&p.name)
-            .size(theme::TEXT)
-            .font(theme::SEMIBOLD)
+        sel::heading(&p.name, theme::TEXT)
             .wrapping(text::Wrapping::None)
             .width(Length::Fill),
         crate::ui::widgets::icon_button(Icon::X, Some(close), "Close"),
@@ -2321,9 +2324,9 @@ fn prompt_card<'a>(m: &'a Main, p: &'a Prompt) -> Element<'a, Message> {
             }),
         ),
     };
-    let heading = text(title).size(theme::TEXT).font(theme::MEDIUM);
+    let heading = sel::label(title).font(theme::MEDIUM);
     let heading: Element<'a, Message> = match &p.kind {
-        PromptKind::Meeting { line, .. } => column![heading, subtle(line.clone())]
+        PromptKind::Meeting { line, .. } => column![heading, sel::subtle(line.clone())]
             .spacing(1)
             .width(Length::Fill)
             .into(),
@@ -2357,19 +2360,15 @@ fn prompt_card<'a>(m: &'a Main, p: &'a Prompt) -> Element<'a, Message> {
 
 /// `ROOM_PASSWORD_REQUIRED`: the official app's "This Floor requires a password".
 pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
-    let mut body = column![
-        text("This Floor requires a password")
-            .size(theme::TITLE)
-            .font(theme::SEMIBOLD),
-    ]
-    .spacing(12)
-    .width(360);
+    let mut body = column![sel::heading("This Floor requires a password", theme::TITLE)]
+        .spacing(12)
+        .width(360);
     if p.wrong {
-        body = body.push(
-            text("That password is not right. Try again.")
-                .size(theme::TEXT_SM)
-                .color(t().destructive),
-        );
+        body = body.push(selectable(
+            "That password is not right. Try again.",
+            theme::TEXT_SM,
+            t().destructive,
+        ));
     }
     body = body.push(
         container(
@@ -2432,7 +2431,7 @@ pub const SHORTCUTS: [(&str, &str); 20] = [
 
 pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
     let key = |k: &str| {
-        container(text(k.to_string()).size(theme::TEXT_SM).font(theme::MEDIUM))
+        container(tinted(k.to_string(), theme::TEXT_SM, None).font(theme::MEDIUM))
             .padding([2, 8])
             .style(theme::card)
     };
@@ -2460,7 +2459,7 @@ pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
         let k = if what == PEOPLE_SHORTCUT { &people } else { k };
         row![
             container(key(k)).width(150),
-            text(what).size(theme::TEXT).width(Length::Fill),
+            sel::label(what).width(Length::Fill),
         ]
         .align_y(Alignment::Center)
         .into()
@@ -2468,10 +2467,7 @@ pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
     .spacing(8);
     let mut body = column![
         row![
-            text("Keyboard shortcuts")
-                .size(theme::TITLE)
-                .font(theme::SEMIBOLD)
-                .width(Length::Fill),
+            sel::heading("Keyboard shortcuts", theme::TITLE).width(Length::Fill),
             button(icon(Icon::X, 14.0, t().muted))
                 .padding(4)
                 .style(theme::plain)
@@ -2485,7 +2481,7 @@ pub fn shortcuts_dialog(app: &App) -> Element<'_, Message> {
     if !app.settings.keyboard_shortcuts {
         body = body.push(
             row![
-                muted("Single-key shortcuts are off.").width(Length::Fill),
+                sel::muted("Single-key shortcuts are off.").width(Length::Fill),
                 button(text("Turn on").size(theme::TEXT_SM).font(theme::MEDIUM))
                     .padding([4, 10])
                     .style(theme::outline)

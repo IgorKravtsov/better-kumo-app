@@ -19,9 +19,7 @@ use crate::ui::grab::{grab, resize_grips};
 use crate::ui::motion::{self, reveal};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::ui::popup::popup;
-use crate::ui::widgets::{
-    heading, hline, icon_button, icon_label, label, muted, selectable, subtle, tip,
-};
+use crate::ui::widgets::{hline, icon_button, icon_label, sel, selectable, tip};
 
 pub const SETTINGS_SCROLL: iced::widget::Id = iced::widget::Id::new("settings");
 /// The sidebar's search (`/` puts the cursor in it).
@@ -384,7 +382,7 @@ fn editor(d: &ThemeDraft) -> Element<'_, Message> {
         color_row(1, &d.colors[1], d.dark),
         color_row(2, &d.colors[2], d.dark),
         color_row(3, &d.colors[3], d.dark),
-        muted("Borders, secondary text and hover colours follow from these four. Kumo shows the theme while you edit it."),
+        sel::muted("Borders, secondary text and hover colours follow from these four. Kumo shows the theme while you edit it."),
         row![
             Space::new().width(Length::Fill),
             button(text("Cancel").size(theme::TEXT).font(theme::MEDIUM))
@@ -708,9 +706,9 @@ fn update_bar(app: &App) -> Option<Element<'_, Message>> {
     Some(
         container(
             row![
-                muted(format!("{} {status}", crate::APP_SHORT))
-                    .width(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Right),
+                // Pushed right by a space: the selection ignores a text's own alignment.
+                Space::new().width(Length::Fill),
+                sel::muted(format!("{} {status}", crate::APP_SHORT)),
                 control,
             ]
             .spacing(12)
@@ -805,7 +803,8 @@ fn name_font_row(app: &App) -> Element<'_, Message> {
         let mut list = column(items).spacing(1);
         if more > 0 {
             list = list.push(
-                container(muted(format!("{more} more: type to narrow the list"))).padding([6, 10]),
+                container(sel::muted(format!("{more} more: type to narrow the list")))
+                    .padding([6, 10]),
             );
         }
         container(
@@ -948,8 +947,8 @@ fn avatar_section(app: &App) -> Element<'_, Message> {
         ),
         row![
             column![
-                label("Status badges").font(theme::MEDIUM),
-                muted("Away and raised hand, on the avatar's corner"),
+                sel::label("Status badges").font(theme::MEDIUM),
+                sel::muted("Away and raised hand, on the avatar's corner"),
             ]
             .spacing(2)
             .width(Length::Fill),
@@ -958,8 +957,8 @@ fn avatar_section(app: &App) -> Element<'_, Message> {
         .align_y(Alignment::Center),
         row![
             column![
-                label("Readable names far out").font(theme::MEDIUM),
-                muted(
+                sel::label("Readable names far out").font(theme::MEDIUM),
+                sel::muted(
                     "Names keep a readable size when you zoom out; off, they shrink with the map"
                 ),
             ]
@@ -1024,14 +1023,14 @@ fn appearance_section(app: &App) -> Element<'_, Message> {
 pub fn dialog<'a>(app: &'a App, m: &'a Main, size: Option<(f32, f32)>) -> Element<'a, Message> {
     let title = container(
         row![
-            heading(
-                if m.guide.is_some() {
-                    "Set up Kumo"
-                } else {
-                    "Settings"
-                },
-                18.0,
-            ),
+            // Plain: the title is the dialog's grab handle, and a selectable text takes the press.
+            text(if m.guide.is_some() {
+                "Set up Kumo"
+            } else {
+                "Settings"
+            })
+            .size(18.0)
+            .font(theme::SEMIBOLD),
             Space::new().width(Length::Fill),
             icon_button(Icon::X, Some(Message::CloseSettings), "Close"),
         ]
@@ -1496,8 +1495,7 @@ fn sidebar<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         }
         if !heading_text.is_empty() && !searching {
             list = list.push(
-                container(text(heading_text).size(theme::TEXT_XS).color(t().subtle))
-                    .padding([2, 10]),
+                container(selectable(heading_text, theme::TEXT_XS, t().subtle)).padding([2, 10]),
             );
         }
         for page in pages {
@@ -1524,7 +1522,7 @@ fn sidebar<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         }
     }
     if found == 0 {
-        list = list.push(container(muted("No settings match")).padding([6, 10]));
+        list = list.push(container(sel::muted("No settings match")).padding([6, 10]));
     }
     scrollable(container(list).padding([14, 12]))
         .width(Length::Fixed(SIDEBAR_WIDTH))
@@ -1632,7 +1630,7 @@ fn view<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             }
         }
         if !any {
-            content = content.push(muted(format!(
+            content = content.push(sel::muted(format!(
                 "No settings match \u{201c}{}\u{201d}",
                 query.trim()
             )));
@@ -2092,12 +2090,12 @@ fn account_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             ],
         ),
         column![
-            subtle(format!(
+            sel::subtle(format!(
                 "{} {} · native Kumospace client · Rust and iced",
                 crate::APP_NAME,
                 env!("CARGO_PKG_VERSION")
             )),
-            subtle(format!("Data in {}", app.backend.data_dir.display())),
+            sel::subtle(format!("Data in {}", app.backend.data_dir.display())),
         ]
         .spacing(2),
     ]

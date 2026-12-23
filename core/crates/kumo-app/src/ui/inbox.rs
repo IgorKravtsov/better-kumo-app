@@ -7,7 +7,7 @@ use crate::app::{App, Main, Message};
 use crate::icons::{Icon, icon};
 use crate::inbox::{Action, Entry, Msg};
 use crate::theme::{self, t};
-use crate::ui::widgets::{avatar, dot, icon_button, muted, subtle};
+use crate::ui::widgets::{avatar, dot, icon_button, muted, sel, subtle};
 
 pub const WIDTH: f32 = 360.0;
 
@@ -19,14 +19,9 @@ pub fn panel<'a>(app: &'a App, m: &'a Main, height: f32) -> Element<'a, Message>
             .style(theme::outline)
             .on_press(Message::Inbox(msg))
     };
-    let mut head = row![
-        text("Notifications")
-            .size(theme::TEXT)
-            .font(theme::SEMIBOLD)
-            .width(Length::Fill)
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
+    let mut head = row![sel::heading("Notifications", theme::TEXT).width(Length::Fill)]
+        .spacing(6)
+        .align_y(Alignment::Center);
     if inbox.unread() > 0 {
         head = head.push(small("Mark all as read", Msg::MarkAllRead));
     }
@@ -36,7 +31,7 @@ pub fn panel<'a>(app: &'a App, m: &'a Main, height: f32) -> Element<'a, Message>
     let now = kumo_core::platform::now_ms() as i64;
     let tz = jiff::tz::TimeZone::system();
     let body: Element<_> = if inbox.entries().is_empty() {
-        container(muted(
+        container(sel::muted(
             "Nothing yet. Messages, nudges, knocks and recordings that come for you are kept \
              here for 30 days.",
         ))

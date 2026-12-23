@@ -16,7 +16,7 @@ use crate::settings_page::Page;
 use crate::theme::{self, t};
 use crate::ui::motion;
 use crate::ui::settings::{section, setting_row};
-use crate::ui::widgets::{label, muted, selectable};
+use crate::ui::widgets::{sel, selectable, tinted};
 use kumo_core::events::EventKind;
 use kumo_meetings::{MeetingState, ModuleState, TitleProvider};
 
@@ -72,7 +72,7 @@ fn number<'a>(
                 .padding([5, 8])
                 .width(64)
                 .style(theme::input),
-            muted(unit),
+            sel::muted(unit),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -84,8 +84,7 @@ fn command<'a>(p: &'a RelayPane, cmd: impl Into<String>) -> Element<'a, Message>
     let copied = p.copied.as_ref() == Some(&cmd);
     container(
         row![
-            text(cmd.clone())
-                .size(theme::TEXT_SM)
+            tinted(cmd.clone(), theme::TEXT_SM, None)
                 .font(Font::MONOSPACE)
                 .width(Length::Fill),
             small_button(if copied { "Copied" } else { "Copy" }, theme::outline)
@@ -214,7 +213,7 @@ fn phones<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         Pairing::Shown if !shown => small_button("Try again", theme::primary)
             .on_press(msg(Msg::StartPairing))
             .into(),
-        Pairing::Shown => muted(if s.phone_seen || s.phones > 0 {
+        Pairing::Shown => sel::muted(if s.phone_seen || s.phones > 0 {
             "✓"
         } else {
             ""
@@ -236,7 +235,7 @@ fn phones<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                         },
                         ..Default::default()
                     }),
-                label(c.label).font(theme::MEDIUM),
+                sel::label(c.label).font(theme::MEDIUM),
                 small_button(if copied { "Copied" } else { "Copy link" }, theme::outline)
                     .on_press(msg(Msg::Copy(c.link.clone()))),
             ]
@@ -621,7 +620,7 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     }
     let mut rows: Vec<Element<'a, Message>> = Vec::new();
     if s.list.is_empty() {
-        rows.push(block(vec![muted("No recordings yet.").into()]));
+        rows.push(block(vec![sel::muted("No recordings yet.").into()]));
     }
     let titles = s
         .meetings
@@ -652,18 +651,19 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             MeetingState::NotTranscribed => ("Not transcribed", t().muted),
             MeetingState::Done => ("Transcribed", t().muted),
         };
-        let mut info = column![label(title).font(theme::MEDIUM), muted(details)].spacing(2);
+        let mut info =
+            column![sel::label(title).font(theme::MEDIUM), sel::muted(details)].spacing(2);
         if let MeetingState::Failed { error } = &m.state {
-            info = info.push(text(error).size(theme::TEXT_SM).color(t().destructive));
+            info = info.push(selectable(error, theme::TEXT_SM, t().destructive));
         }
         if m.naming {
-            info = info.push(muted("Writing a title…"));
+            info = info.push(sel::muted("Writing a title…"));
         }
         let state = match m.percent {
             Some(percent) => format!("{state} {percent}%"),
             None => state.to_string(),
         };
-        let mut side = row![text(state).size(theme::TEXT_SM).color(color)]
+        let mut side = row![selectable(state, theme::TEXT_SM, color)]
             .spacing(6)
             .align_y(Alignment::Center);
         if titles && !m.naming && m.state == MeetingState::Done {
@@ -782,7 +782,7 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         && m.status.transcription.busy()
     {
         rows.push(
-            container(muted(m.status.transcription.line()))
+            container(sel::muted(m.status.transcription.line()))
                 .padding([0, 16])
                 .into(),
         );
@@ -805,7 +805,7 @@ fn agents<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     )];
     if let Some(o) = &s.outdated {
         rows.push(block(vec![
-            text(o).size(theme::TEXT_SM).color(t().destructive).into(),
+            selectable(o, theme::TEXT_SM, t().destructive).into(),
         ]));
     }
     let local = p.local_mcp.as_ref().filter(|l| l.managed);
@@ -829,35 +829,33 @@ fn agents<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             ),
             None => "kumo-mcp is not running yet.".to_string(),
         };
-        let mut items: Vec<Element<'a, Message>> = vec![muted(state).into()];
+        let mut items: Vec<Element<'a, Message>> = vec![sel::muted(state).into()];
         if let Some(e) = &l.error {
-            items.push(text(e).size(theme::TEXT_SM).color(t().destructive).into());
+            items.push(selectable(e, theme::TEXT_SM, t().destructive).into());
         }
         rows.push(block(items));
     }
     match &p.mcp {
         None => rows.push(block(vec![
-            muted("Checking the agents on this computer…").into(),
+            sel::muted("Checking the agents on this computer…").into(),
         ])),
         Some(setup) => {
             for a in &setup.agents {
                 let ready = a.added && a.how != Some("missing");
                 let mut items: Vec<Element<'a, Message>> = vec![
                     row![
-                        label(a.agent).font(theme::SEMIBOLD),
-                        text(if ready {
-                            "✓ Added"
-                        } else if a.added {
-                            "Needs fixing"
-                        } else {
-                            "Not added"
-                        })
-                        .size(theme::TEXT_SM)
-                        .color(if ready {
-                            t().muted
-                        } else {
-                            t().destructive
-                        }),
+                        sel::label(a.agent).font(theme::SEMIBOLD),
+                        selectable(
+                            if ready {
+                                "✓ Added"
+                            } else if a.added {
+                                "Needs fixing"
+                            } else {
+                                "Not added"
+                            },
+                            theme::TEXT_SM,
+                            if ready { t().muted } else { t().destructive },
+                        ),
                     ]
                     .spacing(8)
                     .into(),
@@ -865,7 +863,7 @@ fn agents<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                 let runs = a.runs.as_deref().unwrap_or("");
                 if ready {
                     items.push(
-                        muted(if a.how == Some("url") {
+                        sel::muted(if a.how == Some("url") {
                             format!("Connects to the kumo-mcp server at {runs}.")
                         } else {
                             if local.is_some() {
@@ -881,7 +879,7 @@ fn agents<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                     );
                 } else if a.added && a.again.is_none() {
                     items.push(
-                        muted(format!(
+                        sel::muted(format!(
                             "It starts a program that is no longer there ({runs}). Fix that \
                              path in {}'s MCP settings.",
                             a.agent
@@ -890,7 +888,7 @@ fn agents<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                     );
                 } else {
                     items.push(
-                        muted(format!(
+                        sel::muted(format!(
                             "Run this in a terminal, then start a new {} session:",
                             a.agent
                         ))
@@ -942,8 +940,8 @@ fn ai_note<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                 Msg::NoteOn,
             ),
             block(vec![
-                label("Note").font(theme::MEDIUM).into(),
-                muted("Markdown works: _italic_, *bold*, links. Enter saves it.").into(),
+                sel::label("Note").font(theme::MEDIUM).into(),
+                sel::muted("Markdown works: _italic_, *bold*, links. Enter saves it.").into(),
                 row![
                     text_input("", &p.note_text)
                         .on_input(|v| msg(Msg::NoteText(v)))
@@ -958,8 +956,8 @@ fn ai_note<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                 .into(),
             ]),
             block(vec![
-                label("Except for").font(theme::MEDIUM).into(),
-                muted(
+                sel::label("Except for").font(theme::MEDIUM).into(),
+                sel::muted(
                     "Direct messages to these people go without the note, and group messages \
                      when everyone else in the group is listed. Channels always get it.",
                 )
@@ -1020,7 +1018,11 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
             .into(),
     };
     let step = |n: &'a str, title: &'a str, items: Vec<Element<'a, Message>>| {
-        let mut all = vec![label(format!("{n}. {title}")).font(theme::SEMIBOLD).into()];
+        let mut all = vec![
+            sel::label(format!("{n}. {title}"))
+                .font(theme::SEMIBOLD)
+                .into(),
+        ];
         all.extend(items);
         block(all)
     };
@@ -1034,8 +1036,10 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
         _ => "export KUMO_MCP_TOKEN='<token>'",
     };
     let mut connect: Vec<Element<'a, Message>> = vec![
-        muted("Paste the token in place of <token>, run it there, then start a new agent session.")
-            .into(),
+        sel::muted(
+            "Paste the token in place of <token>, run it there, then start a new agent session.",
+        )
+        .into(),
         row![
             agent_button("Claude Code", false),
             agent_button("Codex", true)
@@ -1044,23 +1048,24 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
         .into(),
     ];
     if p.remote_codex {
-        connect.push(muted("First save the token for Codex, then open a new terminal:").into());
+        connect
+            .push(sel::muted("First save the token for Codex, then open a new terminal:").into());
         connect.push(command(p, codex_token));
-        connect.push(muted("Then add the server:").into());
+        connect.push(sel::muted("Then add the server:").into());
         connect.push(command(p, &r.codex));
     } else {
         connect.push(command(p, &r.claude));
     }
     let mut steps = vec![
         block(vec![
-            muted(
+            sel::muted(
                 "For an agent on another machine: it uses this computer's chat over Tailscale. \
                  Chat and token travel as plain HTTP, so use Tailscale or a network you trust.",
             )
             .into(),
-            text(where_).size(theme::TEXT_SM).into(),
+            tinted(where_, theme::TEXT_SM, None).into(),
             row![
-                muted("The other computer runs"),
+                sel::muted("The other computer runs"),
                 os_button("macOS", Os::Macos),
                 os_button("Windows", Os::Windows),
                 os_button("Linux", Os::Linux),
@@ -1082,7 +1087,7 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
             "2",
             "Copy the token (here)",
             vec![
-                muted("Prints the password the other computer needs. Keep it private.").into(),
+                sel::muted("Prints the password the other computer needs. Keep it private.").into(),
                 command(p, &r.token),
             ],
         ),
@@ -1091,7 +1096,7 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
             "4",
             "Live events and files (there)",
             vec![
-                muted(
+                sel::muted(
                     "Lets agents there react to new messages and office events and send and \
                      save files. Paste the token when it asks.",
                 )
@@ -1103,7 +1108,8 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
             "",
             "Change the token",
             vec![
-                muted("Run here, then restart the server and repeat steps 3 and 4 there.").into(),
+                sel::muted("Run here, then restart the server and repeat steps 3 and 4 there.")
+                    .into(),
                 command(p, &r.rotate),
             ],
         ),
@@ -1121,7 +1127,7 @@ fn remote<'a>(p: &'a RelayPane) -> Element<'a, Message> {
 fn serve_step<'a>(p: &'a RelayPane, serving: bool, serve: &'a str) -> Vec<Element<'a, Message>> {
     let Some(l) = p.local_mcp.as_ref().filter(|l| l.managed) else {
         return vec![
-            muted(if serving {
+            sel::muted(if serving {
                 "kumo-mcp answers on the address above. Keep its terminal open."
             } else {
                 "Run this in a terminal and leave it open: it makes this computer's chat \
@@ -1142,7 +1148,7 @@ fn serve_step<'a>(p: &'a RelayPane, serving: bool, serve: &'a str) -> Vec<Elemen
             Msg::ServeOthers,
         ),
         row![
-            muted("Address and port"),
+            sel::muted("Address and port"),
             text_input(crate::relay_pane::DEFAULT_REMOTE_LISTEN, &p.remote_listen)
                 .on_input(|v| msg(Msg::RemoteListen(v)))
                 .on_submit(msg(Msg::ApplyRemoteListen))
@@ -1154,7 +1160,7 @@ fn serve_step<'a>(p: &'a RelayPane, serving: bool, serve: &'a str) -> Vec<Elemen
         .spacing(6)
         .align_y(Alignment::Center)
         .into(),
-        muted(if on {
+        sel::muted(if on {
             "Enter applies a new address."
         } else {
             "Or leave this off and run kumo-mcp in a terminal:"
@@ -1223,7 +1229,7 @@ fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             .into()
     }));
     let place_pick: Element<'a, Message> = if s.places.is_empty() {
-        muted("Floors and rooms show here once Kumo is in the office.").into()
+        sel::muted("Floors and rooms show here once Kumo is in the office.").into()
     } else {
         pick_list(s.places.as_slice(), None::<PlaceChoice>, |pl| {
             msg(Msg::RulePlace(pl))
@@ -1235,16 +1241,16 @@ fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         .into()
     };
     rows.push(block(vec![
-        label("New rule").font(theme::SEMIBOLD).into(),
+        sel::label("New rule").font(theme::SEMIBOLD).into(),
         text_input("Name, e.g. \u{201c}Amy writes\u{201d}", &d.label)
             .on_input(|v| msg(Msg::RuleLabel(v)))
             .size(theme::TEXT)
             .padding([5, 8])
             .style(theme::input)
             .into(),
-        muted("What (none ticked: anything)").into(),
+        sel::muted("What (none ticked: anything)").into(),
         kinds.into(),
-        muted("From (nobody: anyone)").into(),
+        sel::muted("From (nobody: anyone)").into(),
         people.into(),
         text_input("Add a person: type a name", &d.query)
             .on_input(|v| msg(Msg::Query(Search::Rule, v)))
@@ -1253,7 +1259,7 @@ fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             .style(theme::input)
             .into(),
         found.into(),
-        muted("Where (none: anywhere)").into(),
+        sel::muted("Where (none: anywhere)").into(),
         places.into(),
         place_pick,
         row![
@@ -1265,8 +1271,8 @@ fn watch<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     ]));
     if let Some(setup) = &p.mcp {
         rows.push(block(vec![
-            label("Tell your agent").font(theme::SEMIBOLD).into(),
-            muted("Paste this to an agent so it watches with these rules:").into(),
+            sel::label("Tell your agent").font(theme::SEMIBOLD).into(),
+            sel::muted("Paste this to an agent so it watches with these rules:").into(),
             command(p, watch_prompt(&setup.watch)),
         ]));
     }
@@ -1300,7 +1306,7 @@ fn storage<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                 .padding([5, 8])
                 .width(64)
                 .style(theme::input),
-            muted(unit),
+            sel::muted(unit),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
@@ -1400,7 +1406,7 @@ fn report(p: &RelayPane) -> Element<'_, Message> {
                 .height(160)
                 .style(theme::scrollbar)
                 .into(),
-            None => muted("Reading the log…").into(),
+            None => sel::muted("Reading the log…").into(),
         }]));
     }
     rows.push(
@@ -1431,9 +1437,9 @@ pub fn sections(app: &App, page: Page) -> Vec<Element<'_, Message>> {
     let mut out = vec![status(app, page)];
     let Some(s) = &p.snapshot else {
         if let Some(e) = &p.load_error {
-            out.push(muted(e.as_str()).into());
+            out.push(sel::muted(e.as_str()).into());
         } else {
-            out.push(muted("Reading…").into());
+            out.push(sel::muted("Reading…").into());
         }
         return out;
     };
@@ -1472,8 +1478,8 @@ pub fn guide_sections(app: &App, step: crate::onboarding::Step) -> Vec<Element<'
     }
     let Some(s) = &p.snapshot else {
         out.push(match &p.load_error {
-            Some(e) => muted(e.as_str()).into(),
-            None => muted("Reading…").into(),
+            Some(e) => sel::muted(e.as_str()).into(),
+            None => sel::muted("Reading…").into(),
         });
         return out;
     };

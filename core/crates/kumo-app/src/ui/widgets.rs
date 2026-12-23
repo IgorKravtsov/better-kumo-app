@@ -151,14 +151,6 @@ pub fn subtle<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(s).size(theme::TEXT_XS).color(theme::t().subtle)
 }
 
-pub fn title<'a>(s: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(s).size(theme::TITLE).font(theme::SEMIBOLD)
-}
-
-pub fn heading<'a>(s: impl text::IntoFragment<'a>, size: f32) -> text::Text<'a> {
-    text(s).size(size).font(theme::SEMIBOLD)
-}
-
 /// A 1 px horizontal rule in the border colour.
 pub fn hline<'a, M: 'a>() -> Element<'a, M> {
     container(Space::new().width(Length::Fill).height(1))
@@ -299,14 +291,45 @@ pub fn selectable<'a>(
     size: f32,
     color: Color,
 ) -> iced_selection::Text<'a> {
-    // Read now, as `color` is, so both fade with the dialog.
+    tinted(s, size, Some(color))
+}
+
+/// [`selectable`] in `color`, or in the text colour around it (a container's) when `None`.
+pub fn tinted<'a>(
+    s: impl text::IntoFragment<'a>,
+    size: f32,
+    color: Option<Color>,
+) -> iced_selection::Text<'a> {
+    // Read now, as the caller reads `color`, so both fade with the dialog.
     let selection = theme::alpha(theme::t().primary, 0.35);
     iced_selection::text(s)
         .size(size)
-        .style(move |_| iced_selection::text::Style {
-            color: Some(color),
-            selection,
-        })
+        .style(move |_| iced_selection::text::Style { color, selection })
+}
+
+/// Selectable `label`, `muted`, `subtle` and `heading`: never inside a button, a drag handle
+/// or a layer the map is clicked through.
+pub mod sel {
+    use iced::widget::text::IntoFragment;
+    use iced_selection::Text;
+
+    use crate::theme;
+
+    pub fn label<'a>(s: impl IntoFragment<'a>) -> Text<'a> {
+        super::tinted(s, theme::TEXT, None)
+    }
+
+    pub fn muted<'a>(s: impl IntoFragment<'a>) -> Text<'a> {
+        super::selectable(s, theme::TEXT_SM, theme::t().muted)
+    }
+
+    pub fn subtle<'a>(s: impl IntoFragment<'a>) -> Text<'a> {
+        super::selectable(s, theme::TEXT_XS, theme::t().subtle)
+    }
+
+    pub fn heading<'a>(s: impl IntoFragment<'a>, size: f32) -> Text<'a> {
+        super::tinted(s, size, None).font(theme::SEMIBOLD)
+    }
 }
 
 #[cfg(test)]

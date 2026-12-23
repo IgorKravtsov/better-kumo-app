@@ -9,14 +9,14 @@ use crate::app::{App, Message, Screen};
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
 use crate::ui::office::{call_hint, camera_item, dock_item, mic_item};
-use crate::ui::widgets::{muted, tip};
+use crate::ui::widgets::{sel, tip};
 
 const W: f32 = 128.0;
 const H: f32 = 96.0;
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let Screen::Main(m) = &app.screen else {
-        return container(muted("Not in a call"))
+        return container(sel::muted("Not in a call"))
             .center(Length::Fill)
             .style(theme::app)
             .into();
@@ -82,7 +82,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .into()
     } else {
-        container(muted(call_hint(app).unwrap_or_default()))
+        container(sel::muted(call_hint(app).unwrap_or_default()))
             .center(Length::Fill)
             .into()
     };

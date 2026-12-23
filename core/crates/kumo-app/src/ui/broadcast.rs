@@ -8,7 +8,7 @@ use crate::app::{App, Main, Message};
 use crate::broadcast::{CHROME, Edges, Status, title};
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
-use crate::ui::widgets::{icon_button, icon_label, muted, subtle};
+use crate::ui::widgets::{icon_button, icon_label, sel, subtle};
 
 /// The window placed over a map of `map` size (a bar on a small map), or nothing without a
 /// Broadcast to watch or room for it.
@@ -120,7 +120,7 @@ pub fn window<'a>(_: &'a App, m: &'a Main, map: iced::Size) -> Option<Element<'a
             .width(Length::Fill)
             .height(picture_height)
             .into(),
-        _ => container(muted(match (&shown.status, &shown.video_peer) {
+        _ => container(sel::muted(match (&shown.status, &shown.video_peer) {
             (Status::Live, Some(_)) => "Waiting for the picture…",
             (Status::Live, None) => "No picture: listening only",
             (Status::Ended(_), _) => "Watch it in the Kumospace app",

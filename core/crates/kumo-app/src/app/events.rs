@@ -708,13 +708,8 @@ impl App {
                 let focused = self.main_focused();
                 let mut seen = false;
                 if let Screen::Main(m) = &mut self.screen {
-                    m.session.push(SessionLine {
-                        chat,
-                        sender: sender.clone(),
-                        text: text.clone(),
-                        at: kumo_core::platform::now_ms() as i64,
-                        mine: false,
-                    });
+                    m.session
+                        .push(SessionLine::new(chat, sender.clone(), text.clone(), false));
                     seen = m.session_line_arrived(chat, focused);
                     if m.session.len() > 500 {
                         m.session.drain(..100);

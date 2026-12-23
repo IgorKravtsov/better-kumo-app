@@ -282,13 +282,12 @@ impl App {
                     (Public, "Amy Lee", "Town hall moved to 4 pm", false),
                     (Public, "Bob Stone", "Pizza in the Lounge 🍕", false),
                 ] {
-                    main.session.push(super::SessionLine {
+                    main.session.push(super::SessionLine::new(
                         chat,
-                        sender: sender.into(),
-                        text: text.into(),
-                        at: kumo_core::platform::now_ms() as i64,
+                        sender.into(),
+                        text.into(),
                         mine,
-                    });
+                    ));
                 }
             }
             if show.split(',').any(|w| w == "inbox") {

@@ -918,6 +918,9 @@ where
         };
 
         if state.spans != spans {
+            // Kumo: a selection must not move onto text the user did not select.
+            state.selection = Selection::default();
+            state.dragging = None;
             state.paragraph =
                 Renderer::Paragraph::with_spans(text_with_spans());
             state.spans = spans.iter().cloned().map(Span::to_static).collect();

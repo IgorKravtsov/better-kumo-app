@@ -629,13 +629,8 @@ pub(super) fn send_floor_chat(
         participant_ids: if public { Vec::new() } else { participants },
         zone_id,
     }));
-    m.session.push(SessionLine {
-        chat,
-        sender: "You".into(),
-        text,
-        at: kumo_core::platform::now_ms() as i64,
-        mine: true,
-    });
+    m.session
+        .push(SessionLine::new(chat, "You".into(), text, true));
     true
 }
 

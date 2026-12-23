@@ -35,11 +35,13 @@ use crate::app::{Anchor, App, Main, Message, Screen};
 use crate::chat_state::{HANDLE, Pane, ThreadMode};
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
-use widgets::{hline, muted, subtle, title, vline};
+use widgets::{hline, sel, vline};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let content: Element<_> = match &app.screen {
-        Screen::Loading => container(muted("Starting…")).center(Length::Fill).into(),
+        Screen::Loading => container(sel::muted("Starting…"))
+            .center(Length::Fill)
+            .into(),
         Screen::SignIn(form) => sign_in::view(form),
         Screen::Spaces(spaces) => sign_in::spaces(spaces),
         Screen::Main(main) => {
@@ -191,7 +193,8 @@ fn shell_layers<'a>(
     banner: bool,
     now: web_time::Instant,
 ) -> Element<'a, Message> {
-    // A map popover also closes on a click in the chat column (the map has its own scrim).
+    // A map popover also closes on a click in the chat column (the map has its own scrim),
+    // though not on selectable text there, which takes the press.
     // Always wrapped, as `view`'s stack, so a menu coming or going keeps focus and scrolling.
     let screen = mouse_area(screen);
     let screen: Element<_> = if m.map_popover_open() {
@@ -371,8 +374,8 @@ fn delete_dialog<'a>(id: i64, file: bool) -> Element<'a, Message> {
     let what = if file { "file" } else { "message" };
     container(
         column![
-            title(format!("Delete this {what}?")),
-            muted("It is deleted for everyone in the conversation. This cannot be undone."),
+            sel::heading(format!("Delete this {what}?"), theme::TITLE),
+            sel::muted("It is deleted for everyone in the conversation. This cannot be undone."),
             row![
                 Space::new().width(Length::Fill),
                 button(text("Cancel").size(theme::TEXT).font(theme::MEDIUM))
@@ -397,13 +400,15 @@ fn delete_dialog<'a>(id: i64, file: bool) -> Element<'a, Message> {
 fn better_kumo_dialog<'a>() -> Element<'a, Message> {
     container(
         column![
-            title("Better Kumo is running"),
-            muted(
+            sel::heading("Better Kumo is running", theme::TITLE),
+            sel::muted(
                 "Kumo already does everything Better Kumo does: phone notifications and pairing, \
                  AI agents, webhooks. Running both shows you twice in the office, sends \
                  notifications twice, and they cannot share the phone connection."
             ),
-            muted("Your phones, ntfy and agent settings carry over: both use the same relay.toml."),
+            sel::muted(
+                "Your phones, ntfy and agent settings carry over: both use the same relay.toml."
+            ),
             row![
                 Space::new().width(Length::Fill),
                 button(text("Keep both").size(theme::TEXT).font(theme::MEDIUM))
@@ -478,8 +483,8 @@ pub fn topbar<'a>(
     }
     left = left.push(
         column![
-            title(heading).wrapping(text::Wrapping::None),
-            subtle(subtitle).wrapping(text::Wrapping::None)
+            sel::heading(heading, theme::TITLE).wrapping(text::Wrapping::None),
+            sel::subtle(subtitle).wrapping(text::Wrapping::None)
         ]
         .spacing(0),
     );

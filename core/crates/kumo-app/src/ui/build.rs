@@ -12,7 +12,7 @@ use crate::app::{App, Main, Message};
 use crate::build::{Msg, Tab, Tool, thumb};
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
-use crate::ui::widgets::{icon_button, label, muted, subtle};
+use crate::ui::widgets::{icon_button, sel, selectable, tinted};
 
 pub const WIDTH: f32 = 300.0;
 const TILE: f32 = 82.0;
@@ -28,10 +28,14 @@ fn thumbnail<'a>(app: &'a App, url: &str, title: &str) -> Element<'a, Message> {
             .height(56)
             .content_fit(iced::ContentFit::Contain)
             .into(),
-        None => container(subtle(crate::ui::map::initials(title)))
-            .center_x(56)
-            .center_y(56)
-            .into(),
+        None => container(
+            text(crate::ui::map::initials(title))
+                .size(theme::TEXT_XS)
+                .color(t().subtle),
+        )
+        .center_x(56)
+        .center_y(56)
+        .into(),
     }
 }
 
@@ -94,7 +98,7 @@ pub fn panel<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let b = &m.build;
     let header = row![
         icon(Icon::Hammer, 16.0, t().foreground),
-        text("Build").size(theme::TEXT).font(theme::SEMIBOLD),
+        sel::heading("Build", theme::TEXT),
         Space::new().width(Length::Fill),
         icon_button(
             Icon::UndoTwo,
@@ -124,12 +128,14 @@ pub fn panel<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     }
 
     let body: Element<_> = if b.loading {
-        muted("Loading the catalog…").into()
+        sel::muted("Loading the catalog…").into()
     } else if let Some(e) = &b.error {
         column![
-            text(format!("The catalog did not load: {e}"))
-                .size(theme::TEXT_SM)
-                .color(t().destructive),
+            selectable(
+                format!("The catalog did not load: {e}"),
+                theme::TEXT_SM,
+                t().destructive,
+            ),
             action(Icon::Repeat, "Try again", Some(msg(Msg::Toggle))),
         ]
         .spacing(8)
@@ -141,7 +147,7 @@ pub fn panel<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         }
     };
     let busy: Element<_> = if b.pending > 0 {
-        subtle("Saving…").into()
+        sel::subtle("Saving…").into()
     } else {
         Space::new().into()
     };
@@ -170,9 +176,11 @@ fn furniture_tab<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         let title = b.stock(stock).map_or("the item", |s| s.title.as_str());
         col = col.push(
             column![
-                text(format!("Click the Floor to place {title}."))
-                    .size(theme::TEXT_SM)
-                    .color(t().foreground),
+                selectable(
+                    format!("Click the Floor to place {title}."),
+                    theme::TEXT_SM,
+                    t().foreground,
+                ),
                 row![
                     action(Icon::RotateCcw, "Left", Some(msg(Msg::Rotate(-1)))),
                     action(Icon::RotateCw, "Right", Some(msg(Msg::Rotate(1)))),
@@ -190,7 +198,7 @@ fn furniture_tab<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         let turns = f.allowed_rotations.len() > 1;
         col = col.push(
             column![
-                label(if f.title.is_empty() {
+                sel::label(if f.title.is_empty() {
                     "Furniture"
                 } else {
                     &f.title
@@ -215,12 +223,12 @@ fn furniture_tab<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
                     .on_press(msg(Msg::Delete)),
                 ]
                 .spacing(4),
-                subtle("Drag it on the map to move it."),
+                sel::subtle("Drag it on the map to move it."),
             ]
             .spacing(6),
         );
     } else {
-        col = col.push(subtle(
+        col = col.push(sel::subtle(
             "Pick an item, then click the Floor. Click furniture to select it; drag it to move it.",
         ));
     }
@@ -249,7 +257,7 @@ fn furniture_tab<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         .push(row(chips).spacing(4).wrap().vertical_spacing(4));
     let shown = b.shown();
     if shown.is_empty() {
-        col = col.push(muted("Nothing found."));
+        col = col.push(sel::muted("Nothing found."));
     }
     let in_hand = match &b.tool {
         Some(Tool::Place { stock, .. }) => Some(stock.as_str()),
@@ -281,7 +289,7 @@ fn rooms_tab<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         Some(Tool::Room { .. }) => {
             col = col.push(
                 row![
-                    text("Click the Floor to add the room.").size(theme::TEXT_SM),
+                    tinted("Click the Floor to add the room.", theme::TEXT_SM, None),
                     action(Icon::X, "Cancel", Some(msg(Msg::DropTool))),
                 ]
                 .spacing(6)
@@ -291,7 +299,7 @@ fn rooms_tab<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         Some(Tool::Wall { .. }) => {
             col = col.push(
                 row![
-                    text("Click a wall to put it there.").size(theme::TEXT_SM),
+                    tinted("Click a wall to put it there.", theme::TEXT_SM, None),
                     action(Icon::X, "Cancel", Some(msg(Msg::DropTool))),
                 ]
                 .spacing(6)
@@ -368,7 +376,7 @@ fn rooms_tab<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             .spacing(8),
         );
     } else {
-        col = col.push(subtle(
+        col = col.push(sel::subtle(
             "Click a room to rename it or change its settings. Drag a room to move it; drag its corner to resize it.",
         ));
     }
@@ -396,7 +404,7 @@ fn rooms_tab<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     ));
     col = col.push(section_title("WALLS AND DOORS"));
     if c.walls.is_empty() {
-        col = col.push(muted("No walls in this catalog."));
+        col = col.push(sel::muted("No walls in this catalog."));
     }
     let mut walls: Vec<_> = c.walls.iter().collect();
     walls.sort_by_key(|w| !w.door);
@@ -431,22 +439,19 @@ pub fn shown<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
     };
     let mut col = column![
         row![
-            text(title)
-                .size(theme::TEXT)
-                .font(theme::SEMIBOLD)
-                .width(Length::Fill),
+            sel::heading(title, theme::TEXT).width(Length::Fill),
             icon_button(Icon::X, Some(msg(Msg::CloseShown)), "Close"),
         ]
         .align_y(Alignment::Center)
     ]
     .spacing(10);
     if s.pushed {
-        col = col.push(subtle("Opened for everyone nearby"));
+        col = col.push(sel::subtle("Opened for everyone nearby"));
     }
     match furniture::interaction(f) {
         Interaction::Text { text: body } => {
             col = col.push(
-                container(text(body).size(theme::TEXT).color(t().foreground))
+                container(selectable(body, theme::TEXT, t().foreground))
                     .padding(12)
                     .width(Length::Fill)
                     .style(theme::card),
@@ -459,7 +464,7 @@ pub fn shown<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
                         .width(Length::Fill)
                         .content_fit(iced::ContentFit::Contain),
                 ),
-                None => muted("Loading the picture…").into(),
+                None => sel::muted("Loading the picture…").into(),
             });
         }
         Interaction::Link { url } => {
@@ -477,16 +482,11 @@ pub fn shown<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
                 ));
             }
             col = col
-                .push(
-                    text(url)
-                        .size(theme::TEXT_SM)
-                        .color(t().muted)
-                        .wrapping(text::Wrapping::Glyph),
-                )
+                .push(selectable(url, theme::TEXT_SM, t().muted).wrapping(text::Wrapping::Glyph))
                 .push(actions);
         }
         Interaction::Kiosk { tutorial } => {
-            col = col.push(muted(if tutorial.is_empty() {
+            col = col.push(sel::muted(if tutorial.is_empty() {
                 "A kiosk: it walks newcomers through Kumospace in the official app.".to_string()
             } else {
                 format!(
@@ -495,7 +495,7 @@ pub fn shown<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
             }));
         }
         _ => {
-            col = col.push(muted("Kumo cannot show this one."));
+            col = col.push(sel::muted("Kumo cannot show this one."));
         }
     }
     Some(
@@ -530,8 +530,8 @@ pub fn sound_settings(m: &Main) -> Option<Element<'_, Message>> {
             .on_press(msg(on))
     };
     let mut col = column![
-        text(title).size(theme::TEXT).font(theme::SEMIBOLD),
-        label("What should happen when this Furniture is clicked?"),
+        sel::heading(title, theme::TEXT),
+        sel::label("What should happen when this Furniture is clicked?"),
         column(furniture::SOUND_ACTIONS.iter().map(|(value, name)| {
             choice(
                 None,
@@ -546,7 +546,7 @@ pub fn sound_settings(m: &Main) -> Option<Element<'_, Message>> {
     .spacing(10);
     if s.action == "playSound" {
         col = col
-            .push(label("Who should hear this sound effect when played?"))
+            .push(sel::label("Who should hear this sound effect when played?"))
             .push(
                 column(furniture::SOUND_RANGES.iter().map(|(value, name)| {
                     let glyph = if *value == "room" {

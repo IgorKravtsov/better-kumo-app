@@ -14,7 +14,7 @@ use crate::icons::Icon;
 use crate::theme::{self, t};
 use crate::ui::motion;
 use crate::ui::settings::{section, setting_row};
-use crate::ui::widgets::{avatar, heading, icon_label, label, muted, subtle};
+use crate::ui::widgets::{avatar, icon_label, sel, selectable};
 
 fn input<'a>(
     placeholder: &'a str,
@@ -54,7 +54,7 @@ fn action<'a>(
 
 fn error_line(e: &Option<String>) -> Option<Element<'_, Message>> {
     e.as_ref()
-        .map(|e| text(e).size(theme::TEXT_SM).color(t().destructive).into())
+        .map(|e| selectable(e, theme::TEXT_SM, t().destructive).into())
 }
 
 /// Name, job title, phone, about you and the photo, as the official app's profile.
@@ -78,10 +78,11 @@ pub fn profile_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         row![
             photo,
             column![
-                text(if d.name.is_empty() { "You" } else { &d.name })
-                    .size(theme::TITLE)
-                    .font(theme::SEMIBOLD),
-                muted(if d.job.is_empty() {
+                sel::heading(
+                    if d.name.is_empty() { "You" } else { &d.name },
+                    theme::TITLE
+                ),
+                sel::muted(if d.job.is_empty() {
                     "Drop a photo on this window, or choose one".to_string()
                 } else {
                     d.job.clone()
@@ -103,7 +104,7 @@ pub fn profile_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let mut footer = row![].spacing(12).align_y(Alignment::Center);
     footer = footer.push(match error_line(&d.error) {
         Some(e) => container(e).width(Length::Fill),
-        None => container(subtle(format!(
+        None => container(sel::subtle(format!(
             "Job title, phone and about you are for {}",
             m.space.display_name
         )))
@@ -175,16 +176,21 @@ pub fn calendar_section<'a>(m: &'a Main) -> Element<'a, Message> {
 /// Invite by email and invite links (members and up).
 pub fn invite_section<'a>(m: &'a Main) -> Element<'a, Message> {
     let d = &m.account.admin;
-    let mut email_hint = column![muted("Comma-separated. Your own email must be verified.")];
+    let mut email_hint = column![sel::muted(
+        "Comma-separated. Your own email must be verified."
+    )];
     if let Some(e) = error_line(&d.invite_error) {
         email_hint = email_hint.push(e);
     }
     let emails = container(
         column![
             row![
-                column![label("Invite by email").font(theme::MEDIUM), email_hint]
-                    .spacing(2)
-                    .width(Length::Fill),
+                column![
+                    sel::label("Invite by email").font(theme::MEDIUM),
+                    email_hint
+                ]
+                .spacing(2)
+                .width(Length::Fill),
             ],
             row![
                 text_input("name@company.com, …", &d.emails)
@@ -225,8 +231,8 @@ pub fn invite_section<'a>(m: &'a Main) -> Element<'a, Message> {
     };
     let mut link = column![
         column![
-            label("Invite link").font(theme::MEDIUM),
-            muted("Anyone with the link can ask to join; a link that never expires opens the space itself."),
+            sel::label("Invite link").font(theme::MEDIUM),
+            sel::muted("Anyone with the link can ask to join; a link that never expires opens the space itself."),
         ]
         .spacing(2),
         row![
@@ -342,8 +348,8 @@ pub fn space_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             container(
                 column![
                     column![
-                        label(what).font(theme::MEDIUM),
-                        muted(format!(
+                        sel::label(what).font(theme::MEDIUM),
+                        sel::muted(format!(
                             "Addresses separated by commas, up to {}; {} now",
                             admin::GUEST_LIST_MAX,
                             s.guest_list.len()
@@ -375,7 +381,7 @@ pub fn space_section<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let mut footer = row![].spacing(12).align_y(Alignment::Center);
     footer = footer.push(match error_line(&d.error) {
         Some(e) => container(e).width(Length::Fill),
-        None => container(subtle("Admins only")).width(Length::Fill),
+        None => container(sel::subtle("Admins only")).width(Length::Fill),
     });
     footer = footer.push(action(
         Icon::Check,
@@ -403,8 +409,8 @@ pub fn crop_dialog(c: &Crop) -> Element<'_, Message> {
     let side = PREVIEW_SIDE as f32;
     container(
         column![
-            heading("Profile Picture", 18.0),
-            muted("Crop and upload a photo to be your profile picture."),
+            sel::heading("Profile Picture", 18.0),
+            sel::muted("Crop and upload a photo to be your profile picture."),
             container(image(c.preview.clone()).width(side).height(side))
                 .width(Length::Fill)
                 .center_x(Length::Fill),
