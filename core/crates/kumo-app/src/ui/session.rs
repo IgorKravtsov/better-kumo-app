@@ -1,15 +1,16 @@
 //! The Floor's chats, Nearby and Public, in the conversation pane: the WS session chat, not
 //! Sendbird, so no history, threads or reactions.
 
-use iced::widget::{Id, column, container, row, scrollable, text, text_input};
+use iced::widget::{Id, column, container, row, scrollable, text_input};
 use iced::{Alignment, Element, Length};
 use kumo_core::space::SessionChat;
 
 use crate::app::{Main, Message};
 use crate::icons::{Icon, icon};
 use crate::theme;
+use crate::ui::keyed::keyed;
 use crate::ui::topbar;
-use crate::ui::widgets::{clock, icon_button, label, subtle};
+use crate::ui::widgets::{clock, icon_button, selectable};
 
 pub const INPUT: Id = Id::new("session-input");
 
@@ -32,33 +33,36 @@ pub fn view(m: &Main, width: Length) -> Element<'_, Message> {
     } else {
         SessionChat::Nearby
     };
-    let lines = column(
-        m.session
-            .iter()
-            .filter(|l| l.chat == wanted || l.chat == SessionChat::Private)
-            .map(|l| {
+    let lines = m
+        .session
+        .iter()
+        .filter(|l| l.chat == wanted || l.chat == SessionChat::Private)
+        .fold(keyed(), |list, l| {
+            list.push(
+                l.id,
                 column![
                     row![
-                        text(&l.sender)
-                            .size(theme::TEXT)
-                            .font(theme::SEMIBOLD)
-                            .color(if l.mine {
+                        selectable(
+                            &l.sender,
+                            theme::TEXT,
+                            if l.mine {
                                 theme::t().primary_hover
                             } else {
                                 theme::t().foreground
-                            }),
-                        subtle(clock(l.at)),
+                            },
+                        )
+                        .font(theme::SEMIBOLD),
+                        selectable(clock(l.at), theme::TEXT_XS, theme::t().subtle),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
-                    label(&l.text),
+                    selectable(&l.text, theme::TEXT, theme::t().foreground),
                 ]
-                .spacing(2)
-                .into()
-            }),
-    )
-    .spacing(12)
-    .padding([12, 16]);
+                .spacing(2),
+            )
+        })
+        .spacing(12)
+        .padding([12, 16]);
     let earshot = m.office.map.in_earshot().len();
     let hint = if public {
         "Everyone in the space sees it. Nothing is kept.".to_string()

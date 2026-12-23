@@ -302,6 +302,9 @@ impl State {
     fn update(&mut self, text: text::Text<&str, Font>) {
         if self.content != text.content {
             text.content.clone_into(&mut self.content);
+            // Kumo: a selection must not move onto text the user did not select.
+            self.selection = Selection::default();
+            self.dragging = None;
             self.paragraph = Paragraph::with_text(text);
             self.update_visual_bounds();
             return;

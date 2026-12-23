@@ -16,7 +16,7 @@ use crate::app::{App, Main, Message};
 use crate::icons::{Icon, icon};
 use crate::present::{COLORS, DockMenu, EMOJI, LocalAction, Msg, PlaceMsg, ViewMode};
 use crate::theme::{self, t};
-use crate::ui::widgets::{muted, subtle, tip};
+use crate::ui::widgets::{sel, selectable, tinted, tip};
 
 /// `#RRGGBB` to a colour; grey for anything else.
 fn hex(s: &str) -> Color {
@@ -171,11 +171,10 @@ fn people_panel<'a>(app: &'a App, m: &'a Main, width: f32, most: f32) -> Element
     };
     let header = row![
         icon(Icon::Users, 15.0, t().primary),
-        text(format!(
+        sel::label(format!(
             "People · {}",
             tiles.iter().filter(|t| !t.is_local).count()
         ))
-        .size(theme::TEXT)
         .font(theme::MEDIUM)
         .wrapping(iced::widget::text::Wrapping::None)
         .width(Length::Fill),
@@ -185,7 +184,7 @@ fn people_panel<'a>(app: &'a App, m: &'a Main, width: f32, most: f32) -> Element
     .spacing(6)
     .align_y(Alignment::Center);
     let body: Element<_> = if tiles.iter().all(|t| t.is_local) {
-        container(muted(
+        container(sel::muted(
             if app.call.phase == kumo_core::call::CallPhase::Joined {
                 "Nobody is in your call"
             } else {
@@ -279,7 +278,7 @@ fn screen<'a>(app: &'a App, m: &'a Main, v: &'a crate::present::Viewing) -> Elem
             .height(Length::Fill)
         ]
         .into(),
-        None => container(muted(
+        None => container(sel::muted(
             if crate::calls::AVAILABLE && app.settings.join_calls {
                 "Waiting for the screen…"
             } else {
@@ -803,7 +802,7 @@ fn option<'a>(
     lines: Vec<Element<'a, Message>>,
     action: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let mut body = column![text(title).size(theme::TEXT).font(theme::MEDIUM)].spacing(2);
+    let mut body = column![sel::label(title).font(theme::MEDIUM)].spacing(2);
     for l in lines {
         body = body.push(l);
     }
@@ -837,8 +836,8 @@ pub fn dock_menu<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> 
     let body: Element<_> = match m.present.menu? {
         DockMenu::JoinToPresent => column![
             menu_header("Present your screen"),
-            muted("You are not in the call. Join it to present."),
-            subtle(JOIN_NOTE),
+            sel::muted("You are not in the call. Join it to present."),
+            sel::subtle(JOIN_NOTE),
             Space::new().height(4),
             row![
                 join_button(),
@@ -865,10 +864,8 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
             container(
                 row![
                     column![
-                        text("You are not in the call")
-                            .size(theme::TEXT_SM)
-                            .font(theme::MEDIUM),
-                        subtle(JOIN_NOTE),
+                        tinted("You are not in the call", theme::TEXT_SM, None).font(theme::MEDIUM),
+                        sel::subtle(JOIN_NOTE),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -884,24 +881,27 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let (lines, act): (Vec<Element<_>>, Option<Element<_>>) = match (&p.recording, ready) {
         (Some(r), _) => (
             vec![
-                text(format!("Recording {}", crate::present::elapsed(r.since)))
-                    .size(theme::TEXT_SM)
-                    .color(t().destructive)
-                    .into(),
+                selectable(
+                    format!("Recording {}", crate::present::elapsed(r.since)),
+                    theme::TEXT_SM,
+                    t().destructive,
+                )
+                .into(),
             ],
             Some(action("Stop", Some(Msg::ToggleRecord.into()), true)),
         ),
         (None, CallReady::Joined) => (
-            vec![subtle("You and the people you hear, saved 30 days").into()],
+            vec![sel::subtle("You and the people you hear, saved 30 days").into()],
             Some(action("Start", Some(Msg::ToggleRecord.into()), false)),
         ),
         (None, CallReady::Off) => (
-            vec![subtle("Join the call to record").into()],
+            vec![sel::subtle("Join the call to record").into()],
             Some(action("Start", None, false)),
         ),
-        (None, CallReady::Waiting(why)) => {
-            (vec![subtle(why).into()], Some(action("Start", None, false)))
-        }
+        (None, CallReady::Waiting(why)) => (
+            vec![sel::subtle(why).into()],
+            Some(action("Start", None, false)),
+        ),
     };
     list = list.push(option(
         Icon::CircleDot,
@@ -920,40 +920,37 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
     let now_ms = kumo_core::platform::now_ms() as i64;
     let meetings_page = || Some(Message::OpenRelaySettings);
     let (lines, act): (Vec<Element<_>>, Option<Element<_>>) = match &p.local {
-        None => (vec![subtle(local_unavailable(app)).into()], None),
+        None => (vec![sel::subtle(local_unavailable(app)).into()], None),
         Some(l) if !l.installed() => (
             vec![
-                subtle(l.line(now_ms)).into(),
-                subtle("Install it in Settings → Recordings").into(),
+                sel::subtle(l.line(now_ms)).into(),
+                sel::subtle("Install it in Settings → Recordings").into(),
             ],
             Some(action("Open settings", meetings_page(), false)),
         ),
         Some(l) => {
             let mut lines: Vec<Element<_>> = vec![
-                text(l.phase_line(now_ms))
-                    .size(theme::TEXT_SM)
-                    .color(if l.recording() {
+                selectable(
+                    l.phase_line(now_ms),
+                    theme::TEXT_SM,
+                    if l.recording() {
                         t().destructive
                     } else if l.paused() {
                         t().primary
                     } else {
                         t().muted
-                    })
-                    .into(),
+                    },
+                )
+                .into(),
             ];
             if let Some(percent) = l.model_download {
-                lines.push(subtle(format!("Speech model {percent}%")).into());
+                lines.push(sel::subtle(format!("Speech model {percent}%")).into());
             }
             if l.auto_start {
-                lines.push(subtle("Automatic recording is on").into());
+                lines.push(sel::subtle("Automatic recording is on").into());
             }
             if let Some(problem) = &l.problem {
-                lines.push(
-                    text(problem.clone())
-                        .size(theme::TEXT_XS)
-                        .color(t().destructive)
-                        .into(),
-                );
+                lines.push(selectable(problem.clone(), theme::TEXT_XS, t().destructive).into());
             }
             let busy = p.local_busy;
             let on = |m: Msg| (!busy).then_some(Message::from(m));
@@ -1025,7 +1022,7 @@ fn record_menu<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         list = list.push(
             container(
                 row![
-                    subtle(
+                    sel::subtle(
                         l.transcription
                             .clone()
                             .unwrap_or_else(|| { "Transcription paused".into() })
@@ -1144,7 +1141,7 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
     .on_press(Msg::ToggleRecordings.into());
     let mut list = column![
         row![
-            subtle("Recordings are saved for 30 days"),
+            sel::subtle("Recordings are saved for 30 days"),
             Space::new().width(Length::Fill),
             toggle
         ]
@@ -1155,14 +1152,15 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
     .spacing(2);
     if p.recordings_open {
         match &p.recordings {
-            None => list = list.push(container(muted("Loading…")).padding([6, 8])),
+            None => list = list.push(container(sel::muted("Loading…")).padding([6, 8])),
             Some(Err(e)) => {
                 list = list.push(
-                    container(muted(format!("Could not load recordings: {e}"))).padding([6, 8]),
+                    container(sel::muted(format!("Could not load recordings: {e}")))
+                        .padding([6, 8]),
                 )
             }
             Some(Ok(items)) if items.is_empty() => {
-                list = list.push(container(muted("No Recordings")).padding([6, 8]))
+                list = list.push(container(sel::muted("No Recordings")).padding([6, 8]))
             }
             Some(Ok(items)) => {
                 let floors = &m.office.map.floors;
@@ -1203,8 +1201,8 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
                         container(
                             row![
                                 column![
-                                    text(when).size(theme::TEXT).font(theme::MEDIUM),
-                                    subtle(details.join(" · "))
+                                    sel::label(when).font(theme::MEDIUM),
+                                    sel::subtle(details.join(" · "))
                                 ]
                                 .spacing(2)
                                 .width(Length::Fill),
@@ -1231,7 +1229,7 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
                     && !items.iter().any(|r| &r.id == id)
                 {
                     list = list.push(
-                        container(muted(
+                        container(sel::muted(
                             "The recording you opened is not in this space's list: it may be \
                              another space's, or older than 30 days.",
                         ))

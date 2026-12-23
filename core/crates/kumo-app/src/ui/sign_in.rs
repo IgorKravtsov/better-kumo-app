@@ -6,7 +6,7 @@ use iced::{Alignment, Element, Length};
 use crate::app::{Message, SignIn, Spaces};
 use crate::icons::{Icon, icon};
 use crate::theme;
-use crate::ui::widgets::{heading, hline, label, muted, subtle};
+use crate::ui::widgets::{hline, label, sel, selectable, subtle};
 
 fn logo<'a>() -> Element<'a, Message> {
     container(
@@ -40,7 +40,7 @@ fn frame<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
 }
 
 fn or<'a>() -> Element<'a, Message> {
-    row![hline(), subtle("or"), hline()]
+    row![hline(), sel::subtle("or"), hline()]
         .spacing(10)
         .align_y(Alignment::Center)
         .into()
@@ -76,8 +76,8 @@ pub fn view(form: &SignIn) -> Element<'_, Message> {
     let mut col = column![
         logo(),
         Space::new().height(4),
-        heading(format!("Sign in to {}", crate::APP_SHORT), 20.0),
-        muted("A fast, native client for your Kumospace office."),
+        sel::heading(format!("Sign in to {}", crate::APP_SHORT), 20.0),
+        sel::muted("A fast, native client for your Kumospace office."),
         Space::new().height(8),
     ]
     .spacing(6);
@@ -90,7 +90,7 @@ pub fn view(form: &SignIn) -> Element<'_, Message> {
                     Message::ImportSession,
                     true
                 ),
-                subtle("Uses the sign-in Better Kumo or kumo-cli saved here."),
+                sel::subtle("Uses the sign-in Better Kumo or kumo-cli saved here."),
             ]
             .spacing(6),
         );
@@ -137,8 +137,8 @@ pub fn view(form: &SignIn) -> Element<'_, Message> {
         .push(Space::new().height(6));
     col = col.push(
         column![
-            label("Google, Microsoft or SSO").font(theme::MEDIUM),
-            subtle(
+            sel::label("Google, Microsoft or SSO").font(theme::MEDIUM),
+            sel::subtle(
                 "Paste a kumospace://login link from Better Kumo on a device that is signed in, or from `kumo-cli transfer-token`."
             ),
             row![
@@ -173,8 +173,8 @@ pub fn view(form: &SignIn) -> Element<'_, Message> {
     let can_join = !busy && !form.invite.trim().is_empty();
     col = col.push(
         column![
-            label("Join as a guest").font(theme::MEDIUM),
-            subtle("Got an invite link? Join the space with it, no account needed."),
+            sel::label("Join as a guest").font(theme::MEDIUM),
+            sel::subtle("Got an invite link? Join the space with it, no account needed."),
             field(
                 "kumospace.com/invite/… or kumospace.com/<space>",
                 &form.invite,
@@ -193,10 +193,10 @@ pub fn view(form: &SignIn) -> Element<'_, Message> {
         .spacing(8),
     );
     if busy {
-        col = col.push(muted("Signing in…"));
+        col = col.push(sel::muted("Signing in…"));
     }
     if let Some(e) = &form.error {
-        col = col.push(text(e).size(theme::TEXT_SM).color(theme::t().destructive));
+        col = col.push(selectable(e, theme::TEXT_SM, theme::t().destructive));
     }
     frame(col)
 }
@@ -205,16 +205,16 @@ pub fn spaces(s: &Spaces) -> Element<'_, Message> {
     let mut col = column![
         logo(),
         Space::new().height(4),
-        heading("Choose a space", 20.0),
-        muted("Kumo opens it next time by itself."),
+        sel::heading("Choose a space", 20.0),
+        sel::muted("Kumo opens it next time by itself."),
         Space::new().height(8),
     ]
     .spacing(6);
     if s.loading {
-        col = col.push(muted("Loading your spaces…"));
+        col = col.push(sel::muted("Loading your spaces…"));
     }
     if let Some(e) = &s.error {
-        col = col.push(text(e).size(theme::TEXT_SM).color(theme::t().destructive));
+        col = col.push(selectable(e, theme::TEXT_SM, theme::t().destructive));
     }
     let list = column(s.list.iter().map(|space| {
         button(
@@ -244,7 +244,7 @@ pub fn spaces(s: &Spaces) -> Element<'_, Message> {
     let can_join = !s.loading && !s.invite.trim().is_empty();
     col = col.push(Space::new().height(8)).push(
         column![
-            label("Join with an invite link").font(theme::MEDIUM),
+            sel::label("Join with an invite link").font(theme::MEDIUM),
             row![
                 field(
                     "kumospace.com/invite/… or kumospace.com/<space>",

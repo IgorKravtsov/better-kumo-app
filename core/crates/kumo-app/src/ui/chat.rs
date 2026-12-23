@@ -27,7 +27,7 @@ use crate::ui::keyed::keyed;
 use crate::ui::popup::Side;
 use crate::ui::topbar;
 use crate::ui::widgets::{
-    avatar, clock, day, hline, icon_button, muted, same_day, subtle, tip, title,
+    avatar, clock, day, hline, icon_button, same_day, sel, selectable, subtle, tip,
 };
 use crate::undo::Field;
 
@@ -198,7 +198,7 @@ fn conversation<'a>(
         m.suggestions(pane, &app.backend)
     };
     let composer: Element<_> = if frozen {
-        container(muted("This chat is closed."))
+        container(sel::muted("This chat is closed."))
             .center_x(Length::Fill)
             .padding(16)
             .into()
@@ -593,9 +593,11 @@ fn gif_picker<'a>(app: &'a App, pane: &'a ChatPane) -> Element<'a, Message> {
     }
     let error = || {
         g.error.as_ref().map(|e| {
-            text(format!("GIFs are not available: {e}"))
-                .size(theme::TEXT_SM)
-                .color(theme::t().destructive)
+            selectable(
+                format!("GIFs are not available: {e}"),
+                theme::TEXT_SM,
+                theme::t().destructive,
+            )
         })
     };
     let mut grid = column![row(columns.into_iter().map(|(_, c)| c.into())).spacing(6)].spacing(8);
@@ -868,7 +870,7 @@ fn composer_card<'a>(
 fn day_separator<'a>(ms: i64) -> Element<'a, Message> {
     row![
         hline(),
-        container(subtle(day(ms)).font(theme::MEDIUM)).padding([0, 10]),
+        container(sel::subtle(day(ms)).font(theme::MEDIUM)).padding([0, 10]),
         hline(),
     ]
     .align_y(Alignment::Center)
@@ -1112,7 +1114,7 @@ pub fn thread_panel<'a>(
         list = list.push(
             Row::Replies,
             row![
-                subtle(if n == 1 {
+                sel::subtle(if n == 1 {
                     "1 reply".to_string()
                 } else {
                     format!("{n} replies")
@@ -1158,7 +1160,7 @@ pub fn thread_panel<'a>(
         column![
             container(
                 row![
-                    title("Thread").width(Length::Fill),
+                    sel::heading("Thread", theme::TITLE).width(Length::Fill),
                     icon_button(
                         Icon::ChevronDown,
                         Some(Message::OpenThread(t.parent_id)),
@@ -1727,25 +1729,19 @@ fn message<'a>(
     let mut body = column![].spacing(4).width(Length::Fill);
     if !grouped {
         let mut head = row![
-            person(
-                text(&msg.sender_name)
-                    .size(theme::TEXT)
-                    .font(theme::SEMIBOLD)
-                    .into(),
-                "name"
-            ),
-            subtle(clock(msg.created_at)),
+            person(sel::heading(&msg.sender_name, theme::TEXT).into(), "name"),
+            sel::subtle(clock(msg.created_at)),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
         match msg.state {
-            MessageState::Pending => head = head.push(subtle("Sending…")),
+            MessageState::Pending => head = head.push(sel::subtle("Sending…")),
             MessageState::Failed => {
-                head = head.push(
-                    text("Not sent")
-                        .size(theme::TEXT_XS)
-                        .color(theme::t().destructive),
-                )
+                head = head.push(selectable(
+                    "Not sent",
+                    theme::TEXT_XS,
+                    theme::t().destructive,
+                ))
             }
             MessageState::Sent => {}
         }
@@ -1906,7 +1902,7 @@ fn message<'a>(
 
     let left: Element<_> = if grouped {
         container(if pane.hovered_message == Some(msg.id) {
-            Element::from(subtle(clock(msg.created_at)).size(10))
+            Element::from(sel::subtle(clock(msg.created_at)).size(10))
         } else {
             Space::new().into()
         })

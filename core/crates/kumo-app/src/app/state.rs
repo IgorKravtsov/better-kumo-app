@@ -106,11 +106,27 @@ pub enum MapMenu {
 
 #[derive(Debug, Clone)]
 pub struct SessionLine {
+    /// Unique for the run: the pane keys its rows by it, so a text selection stays on its line.
+    pub id: u64,
     pub chat: SessionChat,
     pub sender: String,
     pub text: String,
     pub at: i64,
     pub mine: bool,
+}
+
+impl SessionLine {
+    pub fn new(chat: SessionChat, sender: String, text: String, mine: bool) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            chat,
+            sender,
+            text,
+            at: kumo_core::platform::now_ms() as i64,
+            mine,
+        }
+    }
 }
 
 /// Something someone asks of you on the Floor, shown until you answer or dismiss it.
