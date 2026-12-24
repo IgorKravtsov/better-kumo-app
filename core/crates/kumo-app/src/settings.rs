@@ -179,7 +179,8 @@ pub struct Settings {
     pub guide_seen: bool,
     /// Whose cameras and screens you do not see (see `others_privacy`).
     pub others_privacy: crate::others_privacy::OthersPrivacy,
-    /// Its Settings page is shown: `others_privacy::SECRET` was typed in Settings.
+    /// Its Settings page is shown: `others_privacy::SECRET` was typed in Settings since the app started.
+    #[serde(skip)]
     pub others_privacy_unlocked: bool,
 }
 
@@ -671,11 +672,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             Settings::path(&dir),
-            r#"{"others_privacy": {"hide_when_away": false}, "others_privacy_unlocked": true}"#,
+            r#"{"others_privacy": {"hide_when_away": false}}"#,
         )
         .unwrap();
         let loaded = Settings::load(&dir);
-        assert!(loaded.others_privacy_unlocked);
         assert_eq!(
             loaded.others_privacy,
             crate::others_privacy::OthersPrivacy {
@@ -683,6 +683,21 @@ mod tests {
                 ..Default::default()
             }
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_others_privacy_page_is_locked_again_on_every_load() {
+        let dir = std::env::temp_dir().join(format!("kumo-privacy-lock-{}", std::process::id()));
+        Settings {
+            others_privacy_unlocked: true,
+            ..Settings::default()
+        }
+        .save(&dir);
+        let saved = fs::read_to_string(Settings::path(&dir)).unwrap();
+        assert!(!saved.contains("others_privacy_unlocked"));
+        fs::write(Settings::path(&dir), r#"{"others_privacy_unlocked": true}"#).unwrap();
+        assert!(!Settings::load(&dir).others_privacy_unlocked);
         let _ = fs::remove_dir_all(&dir);
     }
 

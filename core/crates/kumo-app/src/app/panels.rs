@@ -209,10 +209,7 @@ impl App {
             Message::SettingsTyped(c)
                 if m.settings_dialog.value() && m.guide.is_none() && m.secret_typed.push(c) =>
             {
-                if !self.settings.others_privacy_unlocked {
-                    self.settings.others_privacy_unlocked = true;
-                    self.settings.save(&backend.data_dir);
-                }
+                self.settings.others_privacy_unlocked = true;
                 return self.update_panels(Message::SettingsPage(
                     crate::settings_page::Page::OthersPrivacy,
                 ));
