@@ -23,7 +23,7 @@ impl App {
     }
 
     /// Keeps what just popped up in the space's notification center; returns its entry, for
-    /// the toast or card that shows it to mark read when clicked.
+    /// the toast or card that shows it to mark read.
     pub(crate) fn log(&mut self, new: Item) -> Option<u64> {
         match &mut self.screen {
             Screen::Main(m) => m.inbox.push(new),
