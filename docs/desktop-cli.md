@@ -68,7 +68,7 @@ kumo-cli desktop settings list                          # every setting, value, 
 | `own_camera` | `low`, `medium`, `high` | How sharp **your own** camera looks to you; others see the same either way. Never turns the camera on. |
 | `screen_quality` | `full`, `1080p`, `720p` (`1080`, `720`, `original` are read too) | The resolution your shared screen is sent at, now and from now on. |
 | `camera_background` | `off`, `blur`, `picture` (`none`, `blurred` read too) | Behind you on your camera. `picture` only once a picture was chosen in Settings → Calls; never turns the camera on. |
-| `open_nearby_screens` | `on`, `off` (`true/false`, `yes/no`, `1/0`) | A share starting in your earshot opens over the window. |
+| `open_nearby_screens` | `on`, `off` (`true/false`, `yes/no`, `1/0`) | A share starting in your earshot opens over the window; with Gallery open it opens there either way. |
 | `watch_broadcasts` | `on`, `off` | See and hear Broadcasts (viewers are not shown to anyone). |
 
 Other settings in the list: screen sharpening, mirrored video, names and room names, the Map

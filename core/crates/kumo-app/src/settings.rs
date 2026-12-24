@@ -137,7 +137,8 @@ pub struct Settings {
     pub watch_broadcasts: bool,
     /// Closing the window that shows your own shared screen stops sharing it.
     pub stop_share_with_view: bool,
-    /// A share that starts in your earshot opens Gallery with it over all of Kumo's window.
+    /// A share that starts in your earshot opens Gallery with it over all of Kumo's window; with
+    /// Gallery already open it opens there whatever this says.
     pub open_nearby_screens: bool,
     /// Shared screens are drawn sharpened (`screen_texture::SHARPNESS`).
     pub sharpen_screens: bool,
