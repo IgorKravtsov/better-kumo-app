@@ -554,7 +554,7 @@ impl Overlay<'_> {
         let p = cursor.position_in(bounds)?;
         let r = self.fit(bounds.size());
         r.contains(p)
-            .then(|| ((p.x - r.x) / r.width, (p.y - r.y) / r.height, r))
+            .then_some(((p.x - r.x) / r.width, (p.y - r.y) / r.height, r))
     }
 }
 

@@ -527,7 +527,7 @@ impl Overlay {
     /// nothing when neither does.
     pub fn frame(&self, map: (f32, f32), edges: Edges) -> Option<Frame> {
         let width = self.drawn_width(map);
-        let full = (width >= MIN_WIDTH).then(|| (width, (width - 20.0) * 9.0 / 16.0 + CHROME));
+        let full = (width >= MIN_WIDTH).then_some((width, (width - 20.0) * 9.0 / 16.0 + CHROME));
         let compact = (map.0 - 2.0 * edges.margin).min(COMPACT_WIDTH);
         let compact = (compact >= COMPACT_MIN_WIDTH).then_some((compact, COMPACT_HEIGHT));
         [full.map(|s| (false, s)), compact.map(|s| (true, s))]
