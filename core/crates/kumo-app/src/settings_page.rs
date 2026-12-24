@@ -149,7 +149,7 @@ pub enum Page {
     Sounds,
     Calls,
     Recordings,
-    /// Hidden until `others_privacy::SECRET` is typed in Settings.
+    /// Hidden until `others_privacy::SECRET` is typed in Settings, again after a restart.
     OthersPrivacy,
     Computer,
     Phones,
