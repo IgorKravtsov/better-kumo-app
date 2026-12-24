@@ -1941,7 +1941,8 @@ pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
         switch(
             "Open screens shared nearby",
             "When someone in your earshot starts sharing their screen, Gallery opens with \
-             their screen over all of Kumo's window; their faces are a click away.",
+             their screen over all of Kumo's window and everyone beside it. With Gallery \
+             already open, their screen opens there even when this is off.",
             s.open_nearby_screens,
             SettingKey::OpenNearbyScreens,
         ),

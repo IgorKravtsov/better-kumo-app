@@ -799,6 +799,187 @@ impl Main {
     }
 }
 
+/// A person's card shows after the pointer rests on them for [`CardHover::REST`], as in the
+/// Kumospace app, and goes [`CardHover::GRACE`] after the pointer left both them and the card.
+/// The chat's card ([`crate::person_card::ChatCard`]) keeps the same timing in its own copy.
+#[derive(Debug, Default)]
+pub struct CardHover {
+    pub on: Option<(String, Instant)>,
+    /// The shown card came from resting, not a click.
+    pub opened: bool,
+    /// Cleared by the card's `on_exit`, which never comes when the card goes away under the
+    /// pointer: every way of closing it resets this ([`Main::close_card`]).
+    pub over_card: bool,
+    pub left: Option<Instant>,
+}
+
+impl CardHover {
+    pub const REST: std::time::Duration = std::time::Duration::from_millis(700);
+    pub const GRACE: std::time::Duration = std::time::Duration::from_millis(350);
+
+    /// The map moved under the pointer: the person may no longer be there. A card opened by
+    /// resting starts to go; the canvas reports who is under the pointer at its next move,
+    /// which keeps it if they still are.
+    pub fn moved(&mut self) {
+        self.on = None;
+        if self.opened && !self.over_card {
+            self.left = Some(Instant::now());
+        }
+    }
+}
+
+impl Main {
+    pub fn close_card(&mut self) {
+        self.map_card = None;
+        self.card_hover = CardHover::default();
+    }
+
+    pub fn hover(&mut self, person: Option<String>) {
+        let h = &mut self.card_hover;
+        if person.is_some() && h.on.as_ref().map(|(id, _)| id) == person.as_ref() {
+            // Still resting on them: the rest keeps its start.
+            return;
+        }
+        match person {
+            Some(id) => {
+                if self.map_card.as_ref() == Some(&id) {
+                    h.left = None;
+                } else if h.opened && !h.over_card {
+                    h.left = Some(Instant::now());
+                }
+                h.on = Some((id, Instant::now()));
+            }
+            None => {
+                h.on = None;
+                if h.opened && self.map_card.is_some() && !h.over_card {
+                    h.left = Some(Instant::now());
+                }
+            }
+        }
+    }
+
+    /// Gallery opens for a share that started near you; one you opened stays yours.
+    pub fn open_gallery_for_share(&mut self) {
+        if !self.gallery {
+            self.gallery = true;
+            self.gallery_auto = true;
+        }
+    }
+
+    /// A share that starts in your earshot opens by itself: so set (`setting`), or in Gallery,
+    /// where you already watch the call (the setting is about the map).
+    pub fn opens_started_shares(&self, setting: bool) -> bool {
+        setting || self.gallery
+    }
+
+    /// The view of `gone`'s share closed. When that share ended while another goes on near you,
+    /// Gallery gives that one (a handoff must not drop you on the map, nor on the faces); else a
+    /// Gallery that opened by itself closes with it. Your own share's end hands off nothing.
+    pub fn share_view_closed<'a>(
+        &mut self,
+        gone: &str,
+        call: &'a kumo_core::call::CallView,
+    ) -> Option<&'a str> {
+        if !self.gallery || self.office.map.self_id.as_deref() == Some(gone) {
+            return None;
+        }
+        let ended = !call.tiles.iter().any(|t| t.key == gone && t.has_screen)
+            && !call.beyond.iter().any(|b| b.key == gone && b.has_screen);
+        let joined = call.phase == kumo_core::call::CallPhase::Joined;
+        let next = (ended && joined)
+            .then(|| {
+                call.tiles
+                    .iter()
+                    .filter(|t| t.has_screen && t.in_call && !t.is_local && t.key != gone)
+                    .map(|t| t.key.as_str())
+                    .min()
+            })
+            .flatten();
+        if next.is_none() && self.gallery_auto {
+            self.gallery = false;
+            self.gallery_auto = false;
+        }
+        next
+    }
+
+    /// The pointer left `id`; one move onto another tile can report that after the new enter.
+    pub fn unhover(&mut self, id: &str) {
+        if self.card_hover.on.as_ref().is_some_and(|(on, _)| on == id) {
+            self.hover(None);
+        }
+    }
+
+    /// A tile's `mouse_area` tracks hover by its place in the tree, not by person, and sends
+    /// no `on_exit` when it goes away: the Gallery coming or going or its person leaving the
+    /// call closes the card, and a reflow (a pin, someone joining) treats the pointer as moved.
+    ///
+    /// The same goes for your own tile's and avatar's reactions button.
+    pub fn sync_gallery_card(&mut self, call: &kumo_core::call::CallView) {
+        let layout = self.gallery_layout_of(call);
+        let before = std::mem::replace(&mut self.gallery_layout, layout);
+        let in_call = |key: &String| call.tiles.iter().any(|t| t.in_call && t.key == *key);
+        let hovered = self.card_hover.on.as_ref().map(|(k, _)| k);
+        let gone = layout.is_some()
+            && (self.map_card.as_ref().is_some_and(|k| !in_call(k))
+                || hovered.is_some_and(|k| !in_call(k)));
+        if before.is_some() != layout.is_some() || gone {
+            self.close_card();
+        } else if before != layout {
+            self.card_hover.moved();
+        }
+        // On a reflow that keeps your tile in place this hides the button until the pointer
+        // comes back; a moved tile would otherwise keep it with no pointer on it.
+        if before != layout || self.build.on {
+            self.own_tile_hovered = false;
+            self.forget_own_hover();
+        }
+        if (before.is_some() != layout.is_some() || self.build.on)
+            && self.map_menu == Some(MapMenu::OwnReactions)
+        {
+            self.map_menu = None;
+        }
+    }
+
+    /// For when your avatar or its reactions button leaves from under the pointer without the
+    /// canvas or the button's `mouse_area` saying so.
+    pub fn forget_own_hover(&mut self) {
+        self.own_avatar_hovered = false;
+        self.own_react_hovered = false;
+    }
+
+    fn gallery_layout_of(&self, call: &kumo_core::call::CallView) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        // A presentation filling the window hides the Gallery under it.
+        let covered = self.present.viewing.is_some() && self.present.place.fills();
+        if !self.gallery || call.phase != kumo_core::call::CallPhase::Joined || covered {
+            return None;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let in_call = call.tiles.iter().filter(|t| t.in_call);
+        for t in self.present.order(in_call, |t| t.key.as_str()) {
+            (&t.key, self.present.is_pinned(&t.key)).hash(&mut h);
+        }
+        Some(h.finish())
+    }
+
+    /// The person under the pointer may get their card by resting there.
+    pub fn card_may_open(&self) -> bool {
+        let h = &self.card_hover;
+        h.on.as_ref().is_some_and(|(id, _)| {
+            self.map_card.as_ref() != Some(id)
+                && (self.map_card.is_none() || h.opened)
+                && !self.settings_dialog.value()
+                // Your reactions picker sits where a card opens: none opens over it.
+                && self.map_menu != Some(MapMenu::OwnReactions)
+        })
+    }
+
+    /// The tick runs only while this holds: a card may open, or one may close.
+    pub fn card_waiting(&self) -> bool {
+        self.card_hover.left.is_some() || self.card_may_open()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,6 +1249,32 @@ mod tests {
         assert!(!m.gallery_auto, "opened by you");
         assert_eq!(m.share_view_closed("a", &sharing(&[])), None);
         assert!(m.gallery, "and it stays");
+        assert_eq!(
+            m.share_view_closed("a", &sharing(&["b"])),
+            Some("b"),
+            "with the next share"
+        );
+        assert_eq!(
+            m.share_view_closed("b", &sharing(&["b"])),
+            None,
+            "closed by hand"
+        );
+        assert!(m.gallery);
+        m.office.map.self_id = Some("me".into());
+        assert_eq!(
+            m.share_view_closed("me", &sharing(&["b"])),
+            None,
+            "your own share stopped"
+        );
+    }
+
+    #[test]
+    fn a_share_starting_nearby_opens_in_gallery_whatever_the_setting() {
+        let mut m = acme();
+        assert!(!m.opens_started_shares(false), "the map: as set");
+        assert!(m.opens_started_shares(true));
+        m.gallery = true;
+        assert!(m.opens_started_shares(false), "Gallery: always");
     }
 
     #[test]
@@ -1176,180 +1383,5 @@ mod tests {
         assert!(!m.map_popover_open());
         m.close_menus(now);
         assert!(!m.status_open());
-    }
-}
-
-/// A person's card shows after the pointer rests on them for [`CardHover::REST`], as in the
-/// Kumospace app, and goes [`CardHover::GRACE`] after the pointer left both them and the card.
-/// The chat's card ([`crate::person_card::ChatCard`]) keeps the same timing in its own copy.
-#[derive(Debug, Default)]
-pub struct CardHover {
-    pub on: Option<(String, Instant)>,
-    /// The shown card came from resting, not a click.
-    pub opened: bool,
-    /// Cleared by the card's `on_exit`, which never comes when the card goes away under the
-    /// pointer: every way of closing it resets this ([`Main::close_card`]).
-    pub over_card: bool,
-    pub left: Option<Instant>,
-}
-
-impl CardHover {
-    pub const REST: std::time::Duration = std::time::Duration::from_millis(700);
-    pub const GRACE: std::time::Duration = std::time::Duration::from_millis(350);
-
-    /// The map moved under the pointer: the person may no longer be there. A card opened by
-    /// resting starts to go; the canvas reports who is under the pointer at its next move,
-    /// which keeps it if they still are.
-    pub fn moved(&mut self) {
-        self.on = None;
-        if self.opened && !self.over_card {
-            self.left = Some(Instant::now());
-        }
-    }
-}
-
-impl Main {
-    pub fn close_card(&mut self) {
-        self.map_card = None;
-        self.card_hover = CardHover::default();
-    }
-
-    pub fn hover(&mut self, person: Option<String>) {
-        let h = &mut self.card_hover;
-        if person.is_some() && h.on.as_ref().map(|(id, _)| id) == person.as_ref() {
-            // Still resting on them: the rest keeps its start.
-            return;
-        }
-        match person {
-            Some(id) => {
-                if self.map_card.as_ref() == Some(&id) {
-                    h.left = None;
-                } else if h.opened && !h.over_card {
-                    h.left = Some(Instant::now());
-                }
-                h.on = Some((id, Instant::now()));
-            }
-            None => {
-                h.on = None;
-                if h.opened && self.map_card.is_some() && !h.over_card {
-                    h.left = Some(Instant::now());
-                }
-            }
-        }
-    }
-
-    /// Gallery opens for a share that started near you; one you opened stays yours.
-    pub fn open_gallery_for_share(&mut self) {
-        if !self.gallery {
-            self.gallery = true;
-            self.gallery_auto = true;
-        }
-    }
-
-    /// The view of `gone`'s share closed. A Gallery that opened by itself closes with it, unless
-    /// that share ended while another goes on near you: then it gives that one (a handoff must
-    /// not drop you on the map).
-    pub fn share_view_closed<'a>(
-        &mut self,
-        gone: &str,
-        call: &'a kumo_core::call::CallView,
-    ) -> Option<&'a str> {
-        if !self.gallery_auto {
-            return None;
-        }
-        let ended = !call.tiles.iter().any(|t| t.key == gone && t.has_screen)
-            && !call.beyond.iter().any(|b| b.key == gone && b.has_screen);
-        let joined = call.phase == kumo_core::call::CallPhase::Joined;
-        let next = (ended && joined)
-            .then(|| {
-                call.tiles
-                    .iter()
-                    .filter(|t| t.has_screen && t.in_call && !t.is_local && t.key != gone)
-                    .map(|t| t.key.as_str())
-                    .min()
-            })
-            .flatten();
-        if next.is_none() {
-            self.gallery = false;
-            self.gallery_auto = false;
-        }
-        next
-    }
-
-    /// The pointer left `id`; one move onto another tile can report that after the new enter.
-    pub fn unhover(&mut self, id: &str) {
-        if self.card_hover.on.as_ref().is_some_and(|(on, _)| on == id) {
-            self.hover(None);
-        }
-    }
-
-    /// A tile's `mouse_area` tracks hover by its place in the tree, not by person, and sends
-    /// no `on_exit` when it goes away: the Gallery coming or going or its person leaving the
-    /// call closes the card, and a reflow (a pin, someone joining) treats the pointer as moved.
-    ///
-    /// The same goes for your own tile's and avatar's reactions button.
-    pub fn sync_gallery_card(&mut self, call: &kumo_core::call::CallView) {
-        let layout = self.gallery_layout_of(call);
-        let before = std::mem::replace(&mut self.gallery_layout, layout);
-        let in_call = |key: &String| call.tiles.iter().any(|t| t.in_call && t.key == *key);
-        let hovered = self.card_hover.on.as_ref().map(|(k, _)| k);
-        let gone = layout.is_some()
-            && (self.map_card.as_ref().is_some_and(|k| !in_call(k))
-                || hovered.is_some_and(|k| !in_call(k)));
-        if before.is_some() != layout.is_some() || gone {
-            self.close_card();
-        } else if before != layout {
-            self.card_hover.moved();
-        }
-        // On a reflow that keeps your tile in place this hides the button until the pointer
-        // comes back; a moved tile would otherwise keep it with no pointer on it.
-        if before != layout || self.build.on {
-            self.own_tile_hovered = false;
-            self.forget_own_hover();
-        }
-        if (before.is_some() != layout.is_some() || self.build.on)
-            && self.map_menu == Some(MapMenu::OwnReactions)
-        {
-            self.map_menu = None;
-        }
-    }
-
-    /// For when your avatar or its reactions button leaves from under the pointer without the
-    /// canvas or the button's `mouse_area` saying so.
-    pub fn forget_own_hover(&mut self) {
-        self.own_avatar_hovered = false;
-        self.own_react_hovered = false;
-    }
-
-    fn gallery_layout_of(&self, call: &kumo_core::call::CallView) -> Option<u64> {
-        use std::hash::{Hash, Hasher};
-        // A presentation filling the window hides the Gallery under it.
-        let covered = self.present.viewing.is_some() && self.present.place.fills();
-        if !self.gallery || call.phase != kumo_core::call::CallPhase::Joined || covered {
-            return None;
-        }
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        let in_call = call.tiles.iter().filter(|t| t.in_call);
-        for t in self.present.order(in_call, |t| t.key.as_str()) {
-            (&t.key, self.present.is_pinned(&t.key)).hash(&mut h);
-        }
-        Some(h.finish())
-    }
-
-    /// The person under the pointer may get their card by resting there.
-    pub fn card_may_open(&self) -> bool {
-        let h = &self.card_hover;
-        h.on.as_ref().is_some_and(|(id, _)| {
-            self.map_card.as_ref() != Some(id)
-                && (self.map_card.is_none() || h.opened)
-                && !self.settings_dialog.value()
-                // Your reactions picker sits where a card opens: none opens over it.
-                && self.map_menu != Some(MapMenu::OwnReactions)
-        })
-    }
-
-    /// The tick runs only while this holds: a card may open, or one may close.
-    pub fn card_waiting(&self) -> bool {
-        self.card_hover.left.is_some() || self.card_may_open()
     }
 }
