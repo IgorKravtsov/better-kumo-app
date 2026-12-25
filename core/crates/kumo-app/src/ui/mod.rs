@@ -100,8 +100,13 @@ fn shell<'a>(app: &'a App, m: &'a Main) -> Element<'a, Message> {
         return shell_layers(app, m, screen, false, now);
     }
     let chat_t = anim::progress(&m.chat_panel, now);
-    let mut screen = row(chat_panels(app, m, chat_t)).height(Length::Fill);
-    screen = screen.push(office::view(app, m));
+    // The office keeps its child slot as Chat's drawers come and go: moved, its widgets would
+    // lose their state, a focused field its cursor.
+    let screen = row![
+        row(chat_panels(app, m, chat_t)).height(Length::Fill),
+        office::view(app, m)
+    ]
+    .height(Length::Fill);
     shell_layers(app, m, screen.into(), true, now)
 }
 

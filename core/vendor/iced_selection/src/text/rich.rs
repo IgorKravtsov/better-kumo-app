@@ -711,11 +711,13 @@ where
                 modifiers,
                 ..
             }) => {
-                // Kumo: ⌘C/⌘A by to_latin and by the event's modifiers, not the state's stale copy.
+                // Kumo: ⌘C/⌘A by to_latin and by the event's modifiers, not the state's stale copy;
+                // ⌘⇧C is Chat's key, not Copy.
                 let latin = key.to_latin(*physical_key);
                 match key.as_ref() {
                     _ if latin == Some('c')
                         && modifiers.command()
+                        && !modifiers.shift()
                             && !state.selection.is_empty() =>
                     {
                         clipboard.write(

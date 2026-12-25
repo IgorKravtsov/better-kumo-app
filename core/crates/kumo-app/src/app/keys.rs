@@ -157,12 +157,11 @@ impl App {
         Task::none()
     }
 
-    /// `focus`: false when a field had the press, whose cursor stays; a conversation's own
-    /// window keeps the keyboard too.
+    /// `focus`: false when a field had the press, whose cursor stays, or another window did
+    /// (a conversation's, the call's): it keeps the keyboard.
     pub(super) fn chat_key(&mut self, focus: bool) -> Task<Message> {
         let task = self.update(Message::ToggleChat);
         if focus
-            && !(self.active_popout.is_some() && self.focused)
             && let Screen::Main(m) = &self.screen
             && let Some(id) = m.chat_field()
         {
@@ -476,7 +475,7 @@ pub(super) fn settings_shortcut(
 pub(super) fn chat_shortcut(
     event: iced::Event,
     status: iced::event::Status,
-    _: iced::window::Id,
+    window: iced::window::Id,
 ) -> Option<Message> {
     match event {
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
@@ -485,9 +484,10 @@ pub(super) fn chat_shortcut(
             modifiers,
             repeat: false,
             ..
-        }) if toggles_chat(&key, physical_key, modifiers) => {
-            Some(Message::ChatKey(status == iced::event::Status::Ignored))
-        }
+        }) if toggles_chat(&key, physical_key, modifiers) => Some(Message::ChatKey(
+            window,
+            status == iced::event::Status::Ignored,
+        )),
         _ => None,
     }
 }
@@ -761,7 +761,7 @@ mod tests {
             assert!(
                 matches!(
                     press(s, Code::KeyC, both, false, status),
-                    Some(Message::ChatKey(f)) if f == focus
+                    Some(Message::ChatKey(_, f)) if f == focus
                 ),
                 "{s}"
             );

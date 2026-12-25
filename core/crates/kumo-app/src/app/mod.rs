@@ -739,7 +739,9 @@ impl App {
             | Message::CloseSharePicker
             | Message::MuteParticipant(..)) => self.on_call_msg(msg),
             Message::Key(event) => self.on_key(event),
-            Message::ChatKey(focus) => self.chat_key(focus),
+            Message::ChatKey(window, ignored) => {
+                self.chat_key(ignored && self.main_window() == Some(window))
+            }
             Message::EscapeKey(target, repeat) => self.on_escape(target, repeat),
             Message::ByEscape(msg) => self.by_escape(*msg),
             Message::TogglePip => self.toggle_pip(),
