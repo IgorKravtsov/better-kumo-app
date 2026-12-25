@@ -85,7 +85,7 @@ pub fn view(m: &Main, width: Length) -> Element<'_, Message> {
                 "Close"
             )],
         ),
-        scrollable(lines)
+        scrollable(iced_selection::group(lines))
             .height(Length::Fill)
             .anchor_bottom()
             .style(theme::scrollbar),

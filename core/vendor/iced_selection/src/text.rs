@@ -396,8 +396,14 @@ where
         if viewport.intersection(&bounds).is_none()
             && state.selection.is_empty()
             && state.dragging.is_none()
+            && crate::group::anchor().is_none()
         {
             return;
+        }
+
+        // Kumo: the group's anchor follows this text if layout moves it mid-drag.
+        if state.dragging.is_some() {
+            crate::group::anchor_at(bounds);
         }
 
         let was_hovered = state.is_hovered;
@@ -447,6 +453,7 @@ where
                     }
 
                     state.last_click = Some(click);
+                    crate::group::anchor_at(bounds);
 
                     shell.capture_event();
                 } else {
@@ -488,6 +495,24 @@ where
                             );
                         }
                     };
+                } else if let Some(position) = cursor.land().position()
+                    && let Some(anchor) = crate::group::anchor()
+                {
+                    // Kumo: a drag from another text of the group passes over this one.
+                    let at = |p| {
+                        let (line, index) = state
+                            .grapheme_line_and_index(p, bounds)
+                            .unwrap_or((0, 0));
+                        SelectionEnd { line, index }
+                    };
+                    let passed = crate::group::passed(
+                        bounds,
+                        anchor,
+                        position,
+                        &state.paragraph,
+                        at,
+                    );
+                    state.selection = passed;
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -499,22 +524,26 @@ where
                 // Kumo: ⌘C/⌘A by to_latin and by the event's modifiers, not the state's stale copy;
                 // ⌘⇧C is Chat's key, not Copy.
                 let latin = key.to_latin(*physical_key);
+                // Kumo: keys that move one text's selection stay off a selection across texts.
+                let multi = crate::group::multi();
                 match key.as_ref() {
                     _ if latin == Some('c')
                         && modifiers.command()
                         && !modifiers.shift()
                             && !state.selection.is_empty() =>
                     {
-                        clipboard.write(
-                            clipboard::Kind::Standard,
-                            state.selection.text(&state.paragraph),
-                        );
+                        let text = state.selection.text(&state.paragraph);
+                        // Kumo: in a group the group copies all its texts' selections.
+                        if !crate::group::copy(bounds, text.clone()) {
+                            clipboard.write(clipboard::Kind::Standard, text);
+                        }
 
                         shell.capture_event();
                     }
                     _ if latin == Some('a')
                         && modifiers.command()
-                            && !state.selection.is_empty() =>
+                            && !state.selection.is_empty()
+                            && !multi =>
                     {
                         state.selection.select_all(&state.paragraph);
 
@@ -522,7 +551,8 @@ where
                     }
                     keyboard::Key::Named(key::Named::Home)
                         if state.keyboard_modifiers.shift()
-                            && !state.selection.is_empty() =>
+                            && !state.selection.is_empty()
+                            && !multi =>
                     {
                         if state.keyboard_modifiers.jump() {
                             state.selection.select_beginning();
@@ -534,7 +564,8 @@ where
                     }
                     keyboard::Key::Named(key::Named::End)
                         if state.keyboard_modifiers.shift()
-                            && !state.selection.is_empty() =>
+                            && !state.selection.is_empty()
+                            && !multi =>
                     {
                         if state.keyboard_modifiers.jump() {
                             state.selection.select_end(&state.paragraph);
@@ -546,7 +577,8 @@ where
                     }
                     keyboard::Key::Named(key::Named::ArrowLeft)
                         if state.keyboard_modifiers.shift()
-                            && !state.selection.is_empty() =>
+                            && !state.selection.is_empty()
+                            && !multi =>
                     {
                         if state.keyboard_modifiers.macos_command() {
                             state.selection.select_line_beginning();
@@ -562,7 +594,8 @@ where
                     }
                     keyboard::Key::Named(key::Named::ArrowRight)
                         if state.keyboard_modifiers.shift()
-                            && !state.selection.is_empty() =>
+                            && !state.selection.is_empty()
+                            && !multi =>
                     {
                         if state.keyboard_modifiers.macos_command() {
                             state.selection.select_line_end(&state.paragraph);
@@ -578,7 +611,8 @@ where
                     }
                     keyboard::Key::Named(key::Named::ArrowUp)
                         if state.keyboard_modifiers.shift()
-                            && !state.selection.is_empty() =>
+                            && !state.selection.is_empty()
+                            && !multi =>
                     {
                         if state.keyboard_modifiers.macos_command() {
                             state.selection.select_beginning();
@@ -592,7 +626,8 @@ where
                     }
                     keyboard::Key::Named(key::Named::ArrowDown)
                         if state.keyboard_modifiers.shift()
-                            && !state.selection.is_empty() =>
+                            && !state.selection.is_empty()
+                            && !multi =>
                     {
                         if state.keyboard_modifiers.macos_command() {
                             state.selection.select_end(&state.paragraph);
@@ -623,6 +658,8 @@ where
             }
             _ => {}
         }
+
+        crate::group::count(!state.selection.is_empty());
 
         if state.is_hovered != was_hovered
             || state.selection != selection_before
