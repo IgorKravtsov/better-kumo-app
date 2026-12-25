@@ -80,15 +80,10 @@ impl App {
                     return Task::none();
                 }
                 // Only the key: the Chat button leaves the keys to walking.
-                let toggles_chat = matches!(msg, Message::ToggleChat);
-                let task = self.update(msg);
-                if toggles_chat
-                    && let Screen::Main(m) = &self.screen
-                    && let Some(id) = m.chat_field()
-                {
-                    return Task::batch([task, iced::widget::operation::focus(id)]);
+                if matches!(msg, Message::ToggleChat) {
+                    return self.chat_key(true);
                 }
-                return task;
+                return self.update(msg);
             }
         }
         let Screen::Main(m) = &mut self.screen else {
@@ -160,6 +155,20 @@ impl App {
             _ => {}
         }
         Task::none()
+    }
+
+    /// `focus`: false when a field had the press, whose cursor stays; a conversation's own
+    /// window keeps the keyboard too.
+    pub(super) fn chat_key(&mut self, focus: bool) -> Task<Message> {
+        let task = self.update(Message::ToggleChat);
+        if focus
+            && !(self.active_popout.is_some() && self.focused)
+            && let Screen::Main(m) = &self.screen
+            && let Some(id) = m.chat_field()
+        {
+            return Task::batch([task, iced::widget::operation::focus(id)]);
+        }
+        task
     }
 }
 
@@ -462,6 +471,40 @@ pub(super) fn settings_shortcut(
     }
 }
 
+/// Any status, and none of `on_key`'s gates: a focused field, a dialog or the single-key
+/// setting cannot stop it.
+pub(super) fn chat_shortcut(
+    event: iced::Event,
+    status: iced::event::Status,
+    _: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            repeat: false,
+            ..
+        }) if toggles_chat(&key, physical_key, modifiers) => {
+            Some(Message::ChatKey(status == iced::event::Status::Ignored))
+        }
+        _ => None,
+    }
+}
+
+fn toggles_chat(
+    key: &Key,
+    physical_key: keyboard::key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> bool {
+    modifiers.command()
+        && modifiers.shift()
+        && !modifiers.alt()
+        && key
+            .to_latin(physical_key)
+            .is_some_and(|c| c.eq_ignore_ascii_case(&'c'))
+}
+
 /// A letter typed while Settings is open, in a text field or not; `to_latin` so a Cyrillic
 /// layout types the secret too.
 pub(super) fn settings_typed(
@@ -686,6 +729,48 @@ mod tests {
         // Dvorak types "o" on the S key: ⌘O is not ⌘S.
         assert!(press("o", Code::KeyS, cmd).is_none());
         assert!(press("s", Code::KeyS, cmd | Modifiers::SHIFT).is_none());
+    }
+
+    #[test]
+    fn cmd_shift_c_is_the_chat_key() {
+        use keyboard::Modifiers;
+        use keyboard::key::{Code, Physical};
+        let press = |key: &str, code, modifiers, repeat, status| {
+            let key = Key::Character(key.into());
+            chat_shortcut(
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: key.clone(),
+                    modified_key: key,
+                    physical_key: Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat,
+                }),
+                status,
+                iced::window::Id::unique(),
+            )
+        };
+        use iced::event::Status::{Captured, Ignored};
+        let both = Modifiers::COMMAND | Modifiers::SHIFT;
+        for (s, status, focus) in [
+            ("c", Captured, false),
+            ("C", Ignored, true),
+            ("с", Ignored, true),
+        ] {
+            assert!(
+                matches!(
+                    press(s, Code::KeyC, both, false, status),
+                    Some(Message::ChatKey(f)) if f == focus
+                ),
+                "{s}"
+            );
+        }
+        // Dvorak types "j" on the C key.
+        assert!(press("j", Code::KeyC, both, false, Captured).is_none());
+        assert!(press("c", Code::KeyC, Modifiers::COMMAND, false, Captured).is_none());
+        assert!(press("c", Code::KeyC, both | Modifiers::ALT, false, Captured).is_none());
+        assert!(press("c", Code::KeyC, both, true, Captured).is_none());
     }
 
     #[test]

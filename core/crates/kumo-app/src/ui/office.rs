@@ -2405,8 +2405,13 @@ pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
 /// Its key is drawn from Settings, not from this table.
 const PEOPLE_SHORTCUT: &str = "Show or hide People beside a shared screen (Settings → Office)";
 
+#[cfg(target_os = "macos")]
+const CHAT_ANYWHERE: &str = "⌘⇧C";
+#[cfg(not(target_os = "macos"))]
+const CHAT_ANYWHERE: &str = "Ctrl+Shift+C";
+
 /// The shortcuts Kumo has, laid out like the official app's "Keyboard shortcuts" window.
-pub const SHORTCUTS: [(&str, &str); 20] = [
+pub const SHORTCUTS: [(&str, &str); 21] = [
     ("W A S D / arrows", "Walk"),
     ("+ / −", "Zoom in / out"),
     ("Scroll / two fingers", "Move the map"),
@@ -2415,6 +2420,7 @@ pub const SHORTCUTS: [(&str, &str); 20] = [
     ("O", "Open or close the Door of your room"),
     ("M", "Show or hide the Map"),
     ("C", "Show or hide Chat"),
+    (CHAT_ANYWHERE, "Show or hide Chat, from anywhere"),
     ("F", "Find people"),
     ("G", "Show or hide the call's Gallery"),
     ("P", PEOPLE_SHORTCUT),
