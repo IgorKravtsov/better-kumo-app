@@ -53,7 +53,6 @@ pub const ATTACHMENT_THUMB: Shape = Shape::Video { w: 96, h: 96 };
 pub const PHOTO_FULL: Shape = Shape::Animated { w: 3840, h: 2400 };
 /// Messages from the same person within this many ms share one header.
 const GROUP_MS: i64 = 5 * 60 * 1000;
-const BODY: f32 = 14.0;
 
 /// Picture files by extension, for uploads sent with a generic type (iPhones and mail clients
 /// send HEIC as `application/octet-stream`). Those the image crate cannot read are decoded by
@@ -373,9 +372,11 @@ fn inline_editor<'a>(e: &'a composer::InlineEdit, id: Id) -> Element<'a, Message
                     let selected = e.editor.selection().is_some();
                     move |key| edit_keys(key, selected)
                 })
-                .size(BODY)
+                .size(theme::chat_text())
                 .padding([6, 2])
-                .max_height(240.0)
+                .max_height(
+                    240.0 * theme::chat_text() / crate::settings::DEFAULT_CHAT_TEXT_SIZE as f32
+                )
                 .style(theme::bare_editor),
         )
         .padding([2, 10])
@@ -437,9 +438,9 @@ fn mention_list<'a>(app: &'a App, found: &[Candidate], highlight: usize) -> Elem
 }
 
 static EMOJI_GROUPS: LazyLock<Vec<EmojiGroup>> = LazyLock::new(emoji::groups);
-const EMOJI_COLUMNS: usize = 10;
 
 fn emoji_picker<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
+    let dims = crate::chat_state::EmojiGrid::chat(theme::emoji_pick());
     let c = &pane.composer;
     let group = c.emoji_group.min(EMOJI_GROUPS.len().saturating_sub(1));
     let list: Vec<&'static str> = if c.emoji_query.trim().is_empty() {
@@ -448,7 +449,7 @@ fn emoji_picker<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
             .map(|g| g.emojis.clone())
             .unwrap_or_default()
     } else {
-        emoji::search(&c.emoji_query, EMOJI_COLUMNS * 8)
+        emoji::search(&c.emoji_query, crate::chat_state::SEARCH_LIMIT)
     };
     let tabs = row(EMOJI_GROUPS.iter().enumerate().map(|(i, g)| {
         tip(
@@ -465,12 +466,12 @@ fn emoji_picker<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
         )
     }))
     .spacing(2);
-    let grid = column(list.chunks(EMOJI_COLUMNS).map(|chunk| {
+    let grid = column(list.chunks(dims.columns).map(|chunk| {
         row(chunk.iter().map(|e| {
             button(
-                container(text(*e).size(20).font(theme::EMOJI))
-                    .center_x(30)
-                    .center_y(30),
+                container(text(*e).size(dims.glyph).font(theme::EMOJI))
+                    .center_x(dims.cell)
+                    .center_y(dims.cell),
             )
             .padding(0)
             .style(theme::ghost)
@@ -491,7 +492,7 @@ fn emoji_picker<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
             right: 12.0,
             ..iced::Padding::ZERO
         }))
-        .height(Length::Fixed(200.0))
+        .height(Length::Fixed(dims.height))
         .style(theme::scrollbar)
         .into()
     };
@@ -734,9 +735,9 @@ fn composer_card<'a>(
             let selected = pane.composer.editor.selection().is_some();
             move |key| composer_keys(key, suggestions > 0, highlight, selected)
         })
-        .size(BODY)
+        .size(theme::chat_text())
         .padding([6, 2])
-        .max_height(180.0)
+        .max_height(180.0 * theme::chat_text() / crate::settings::DEFAULT_CHAT_TEXT_SIZE as f32)
         .style(theme::bare_editor);
     let hint: Element<'a, Message> = match typing {
         // The dots first: a long line of names is clipped, not them.
@@ -892,7 +893,7 @@ fn thread_reply<'a>(t: &'a Thread, id: Id) -> Element<'a, Message> {
             .id(id)
             .on_input(Message::ThreadDraft)
             .on_submit(Message::SendThread)
-            .size(BODY)
+            .size(theme::chat_text())
             .padding([8, 12])
             .style(theme::bare_input),
         |s| Message::FieldStep(Field::ThreadReply, s),
@@ -1018,6 +1019,7 @@ pub(crate) fn any_emoji_picker<'a>(
     close: Message,
 ) -> Element<'a, Message> {
     let list = crate::chat_state::shown_emojis(query, group, recent, &EMOJI_GROUPS);
+    let dims = crate::chat_state::EmojiGrid::chat(theme::emoji_pick());
     let tabs = ReactionPicker::tabs(recent, &EMOJI_GROUPS);
     let tabs = row(tabs.into_iter().enumerate().map(|(i, (name, glyph))| {
         tip(
@@ -1030,12 +1032,12 @@ pub(crate) fn any_emoji_picker<'a>(
         )
     }))
     .spacing(2);
-    let grid = column(list.chunks(EMOJI_COLUMNS).map(|chunk| {
+    let grid = column(list.chunks(dims.columns).map(|chunk| {
         row(chunk.iter().map(|e| {
             button(
-                container(text(e.clone()).size(20).font(theme::EMOJI))
-                    .center_x(30)
-                    .center_y(30),
+                container(text(e.clone()).size(dims.glyph).font(theme::EMOJI))
+                    .center_x(dims.cell)
+                    .center_y(dims.cell),
             )
             .padding(0)
             .style(theme::ghost)
@@ -1056,7 +1058,7 @@ pub(crate) fn any_emoji_picker<'a>(
             right: 12.0,
             ..iced::Padding::ZERO
         }))
-        .height(Length::Fixed(200.0))
+        .height(Length::Fixed(dims.height))
         .style(theme::scrollbar)
         .into()
     };
@@ -1230,7 +1232,7 @@ fn styled<'a>(span: Span<'a, String>, style: markdown::Style) -> Span<'a, String
         span = span
             .background(theme::tint(0.07))
             .padding([0, 4])
-            .size(13.0);
+            .size(theme::chat_text() - 1.0);
     }
     if style.highlight {
         span = span.color(theme::t().mention);
@@ -1729,7 +1731,10 @@ fn message<'a>(
     let mut body = column![].spacing(4).width(Length::Fill);
     if !grouped {
         let mut head = row![
-            person(sel::heading(&msg.sender_name, theme::TEXT).into(), "name"),
+            person(
+                sel::heading(&msg.sender_name, theme::chat_text() - 1.0).into(),
+                "name"
+            ),
             sel::subtle(clock(msg.created_at)),
         ]
         .spacing(8)
@@ -1764,7 +1769,7 @@ fn message<'a>(
         // Selectable with the mouse (and ⌘C, ⌘A), links still open on a click.
         body = body.push(
             iced_selection::text::Rich::with_spans(spans)
-                .size(BODY)
+                .size(theme::chat_text())
                 .line_height(1.5)
                 .style(move |_| iced_selection::text::Style {
                     color: Some(color),

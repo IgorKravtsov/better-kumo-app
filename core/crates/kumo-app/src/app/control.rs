@@ -1418,6 +1418,12 @@ impl App {
                 Change::NoticeSeconds(s) => {
                     (self.settings.notice_seconds != s).then_some(Message::NoticeSeconds(s))
                 }
+                Change::ChatTextSize(s) => {
+                    (self.settings.chat_text_size != s).then_some(Message::ChatTextSize(s))
+                }
+                Change::EmojiPickerSize(s) => {
+                    (self.settings.emoji_picker_size != s).then_some(Message::EmojiPickerSize(s))
+                }
                 Change::Theme(t) => (self.settings.theme != t).then_some(Message::SelectTheme(t)),
             };
             if let Some(msg) = msg {

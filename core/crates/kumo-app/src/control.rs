@@ -23,6 +23,8 @@ pub enum Ty {
     Volume,
     IdleMinutes,
     NoticeSeconds,
+    ChatTextSize,
+    EmojiPickerSize,
     Theme,
 }
 
@@ -219,6 +221,12 @@ pub const ENTRIES: &[Entry] = &[
         Ty::NoticeSeconds,
         "Seconds a notice stays (0: until closed)",
     ),
+    entry("chat_text_size", Ty::ChatTextSize, "Chat text size"),
+    entry(
+        "emoji_picker_size",
+        Ty::EmojiPickerSize,
+        "Emoji size in the emoji pickers",
+    ),
     entry("theme", Ty::Theme, "The colour theme"),
 ];
 
@@ -236,6 +244,8 @@ pub enum Change {
     Volume(u8),
     IdleMinutes(u32),
     NoticeSeconds(u32),
+    ChatTextSize(u32),
+    EmojiPickerSize(u32),
     Theme(String),
 }
 
@@ -328,7 +338,9 @@ impl Ty {
         match self {
             Ty::Switch(_) => "bool",
             Ty::Volume => "integer",
-            Ty::IdleMinutes | Ty::NoticeSeconds => "number",
+            Ty::IdleMinutes | Ty::NoticeSeconds | Ty::ChatTextSize | Ty::EmojiPickerSize => {
+                "number"
+            }
             _ => "choice",
         }
     }
@@ -355,6 +367,12 @@ impl Ty {
             Ty::NoticeSeconds => crate::settings::NOTICE_SECONDS
                 .map(|m| m.to_string())
                 .to_vec(),
+            Ty::ChatTextSize => crate::settings::CHAT_TEXT_SIZES
+                .map(|m| m.to_string())
+                .to_vec(),
+            Ty::EmojiPickerSize => crate::settings::EMOJI_PICKER_SIZES
+                .map(|m| m.to_string())
+                .to_vec(),
             Ty::Theme => theme_ids(s),
         }
     }
@@ -369,6 +387,8 @@ impl Ty {
             Ty::Volume => json!(s.sound_volume),
             Ty::IdleMinutes => json!(s.away_when_idle_minutes),
             Ty::NoticeSeconds => json!(s.notice_seconds),
+            Ty::ChatTextSize => json!(s.chat_text_size),
+            Ty::EmojiPickerSize => json!(s.emoji_picker_size),
             Ty::Theme => json!(s.theme),
         }
     }
@@ -415,6 +435,12 @@ impl Ty {
             }
             Ty::NoticeSeconds => Change::NoticeSeconds(
                 number().filter(|m| crate::settings::NOTICE_SECONDS.contains(m))?,
+            ),
+            Ty::ChatTextSize => Change::ChatTextSize(
+                number().filter(|m| crate::settings::CHAT_TEXT_SIZES.contains(m))?,
+            ),
+            Ty::EmojiPickerSize => Change::EmojiPickerSize(
+                number().filter(|m| crate::settings::EMOJI_PICKER_SIZES.contains(m))?,
             ),
             Ty::Theme => Change::Theme(theme_ids(s).into_iter().find(|id| *id == v.trim())?),
         })
@@ -836,6 +862,16 @@ mod tests {
             Some(Change::IdleMinutes(15))
         );
         assert_eq!(Ty::IdleMinutes.parse("7", &s), None);
+        assert_eq!(
+            Ty::ChatTextSize.parse("18", &s),
+            Some(Change::ChatTextSize(18))
+        );
+        assert_eq!(Ty::ChatTextSize.parse("15", &s), None);
+        assert_eq!(
+            Ty::EmojiPickerSize.parse("40", &s),
+            Some(Change::EmojiPickerSize(40))
+        );
+        assert_eq!(Ty::EmojiPickerSize.parse("22", &s), None);
         assert_eq!(
             Ty::Theme.parse("dark", &s),
             Some(Change::Theme("dark".into()))

@@ -74,7 +74,8 @@ kumo-cli desktop settings list                          # every setting, value, 
 Other settings in the list: screen sharpening, mirrored video, names and room names, the Map
 window, the place card, walking and shortcuts, the tray, every alert and sound switch,
 `sound_volume` (0–100), `away_when_idle_minutes` (0, 5, 10, 15, 30), `notice_seconds` (0, 5,
-10, 30, 60) and `theme`. Left out on purpose: being in the call (`call join`/`leave`, it shows you
+10, 30, 60), `chat_text_size` (12, 14, 16, 18, 20), `emoji_picker_size` (20, 24, 28, 32, 40) and
+`theme`. Left out on purpose: being in the call (`call join`/`leave`, it shows you
 to colleagues), system notifications (the system asks), others' privacy (a hidden page),
 devices (`call devices`), sign-in and anything secret.
 

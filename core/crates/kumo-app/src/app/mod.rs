@@ -313,6 +313,7 @@ impl App {
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
+        crate::theme::set_chat_sizes(app.settings.chat_text_size, app.settings.emoji_picker_size);
         app.images
             .set_avatar_corner(crate::look::get().corner_pct());
         let task = app.after_sign_in();
@@ -718,6 +719,8 @@ impl App {
             | Message::SystemTheme(..)
             | Message::ToggleSetting(..)
             | Message::NoticeSeconds(..)
+            | Message::ChatTextSize(..)
+            | Message::EmojiPickerSize(..)
             | Message::NotificationsDenied(..)) => self.on_settings_msg(msg),
             msg @ (Message::ToggleMic
             | Message::MicAllowed(..)

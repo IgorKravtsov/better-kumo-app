@@ -45,6 +45,8 @@ pub enum Message {
     IdleRead(Option<u64>),
     IdleMinutes(u32),
     NoticeSeconds(u32),
+    ChatTextSize(u32),
+    EmojiPickerSize(u32),
     /// The system refuses Kumo's notifications (asked on turning them on).
     NotificationsDenied(bool),
     /// Looks for a newer Kumo; `true` when the user asked (a failure is then shown).

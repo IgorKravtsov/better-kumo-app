@@ -1803,7 +1803,35 @@ fn chat_section(app: &App) -> Element<'_, Message> {
         .padding([8, 16])
         .into()
     });
-    section("Chat", "", std::iter::once(head).chain(picker).collect())
+    let s = &app.settings;
+    let text_size = setting_row(
+        "Text size",
+        "Messages in every chat, Nearby and Public included, the message box and the emoji in them",
+        segments(
+            &crate::settings::CHAT_TEXT_SIZES,
+            s.chat_text_size,
+            |n| format!("{n}"),
+            Message::ChatTextSize,
+        ),
+    );
+    let emoji_size = setting_row(
+        "Emoji picker size",
+        "The emoji in the emoji and reaction pickers, the map\u{2019}s React menu included",
+        segments(
+            &crate::settings::EMOJI_PICKER_SIZES,
+            s.emoji_picker_size,
+            |n| format!("{n}"),
+            Message::EmojiPickerSize,
+        ),
+    );
+    section(
+        "Chat",
+        "",
+        [text_size, emoji_size, head]
+            .into_iter()
+            .chain(picker)
+            .collect(),
+    )
 }
 
 fn office_section(app: &App) -> Element<'_, Message> {
