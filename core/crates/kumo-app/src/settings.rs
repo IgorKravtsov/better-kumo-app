@@ -56,9 +56,11 @@ pub struct Settings {
     /// you close it.
     pub notice_seconds: u32,
     /// The size of chat text (messages in every chat, the message boxes) and the emoji in it.
+    #[serde(deserialize_with = "lenient_chat_text_size")]
     pub chat_text_size: u32,
     /// The size of the emoji in the emoji pickers: the composer's, reactions, quick reactions
     /// and the map's React menu.
+    #[serde(deserialize_with = "lenient_emoji_picker_size")]
     pub emoji_picker_size: u32,
     /// All alert sounds; each kind below can be turned off on its own, as in the official
     /// app's Settings → Alerts.
@@ -260,6 +262,19 @@ fn lenient_people_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<char, D:
 /// A value from a later version (after a downgrade) or a hand edit must not reset every setting.
 fn lenient_own_camera<'de, D: serde::Deserializer<'de>>(d: D) -> Result<OwnCamera, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
+/// Not a number (a hand-edited file): the default, rather than every setting reset with it.
+fn lenient_chat_text_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(
+        serde_json::from_value(serde_json::Value::deserialize(d)?)
+            .unwrap_or(DEFAULT_CHAT_TEXT_SIZE),
+    )
+}
+
+fn lenient_emoji_picker_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?)
+        .unwrap_or(DEFAULT_EMOJI_PICKER_SIZE))
 }
 
 fn lenient_camera_background<'de, D: serde::Deserializer<'de>>(
@@ -842,6 +857,18 @@ mod tests {
         let loaded = Settings::load(&dir);
         assert_eq!(loaded.chat_text_size, 12);
         assert_eq!(loaded.emoji_picker_size, 40);
+        fs::write(
+            Settings::path(&dir),
+            r#"{"chat_text_size": -1, "emoji_picker_size": "big", "notify_messages": false}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(&dir);
+        assert_eq!(loaded.chat_text_size, DEFAULT_CHAT_TEXT_SIZE);
+        assert_eq!(loaded.emoji_picker_size, DEFAULT_EMOJI_PICKER_SIZE);
+        assert!(
+            !loaded.notify_messages,
+            "a bad size keeps the other settings"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

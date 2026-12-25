@@ -247,7 +247,7 @@ impl Page {
             }
             Page::Chat => {
                 "quick reactions emoji react hover message actions text font size larger bigger \
-                 picker"
+                 picker nearby public"
             }
             Page::Notifications => {
                 "direct messages dms group mentions @here @channel reactions nudges knocks people \

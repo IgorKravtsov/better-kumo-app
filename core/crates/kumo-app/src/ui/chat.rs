@@ -374,9 +374,7 @@ fn inline_editor<'a>(e: &'a composer::InlineEdit, id: Id) -> Element<'a, Message
                 })
                 .size(theme::chat_text())
                 .padding([6, 2])
-                .max_height(
-                    240.0 * theme::chat_text() / crate::settings::DEFAULT_CHAT_TEXT_SIZE as f32
-                )
+                .max_height(240.0)
                 .style(theme::bare_editor),
         )
         .padding([2, 10])
@@ -737,7 +735,7 @@ fn composer_card<'a>(
         })
         .size(theme::chat_text())
         .padding([6, 2])
-        .max_height(180.0 * theme::chat_text() / crate::settings::DEFAULT_CHAT_TEXT_SIZE as f32)
+        .max_height(180.0)
         .style(theme::bare_editor);
     let hint: Element<'a, Message> = match typing {
         // The dots first: a long line of names is clipped, not them.
