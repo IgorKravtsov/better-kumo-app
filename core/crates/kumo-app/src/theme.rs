@@ -354,6 +354,17 @@ pub const INK: Color = color!(0x18181b);
 /// What lights up under the cursor on the Floor (furniture, Doors): the official app's white,
 /// laid over at a fraction.
 pub const MAP_HOVER: Color = Color::WHITE;
+/// The buttons on furniture in build mode (the official app's hover menu): white, with
+/// warm-black ink and a black delete button.
+pub const MAP_MENU: Color = Color::WHITE;
+pub const MAP_MENU_HOT: Color = color!(0xecebe7);
+pub const MAP_MENU_INK: Color = color!(0x201f1d);
+pub const MAP_MENU_RING: Color = color!(0xadaba5);
+pub const MAP_MENU_DELETE: Color = Color::BLACK;
+pub const MAP_MENU_DELETE_HOT: Color = color!(0x292929);
+/// A room in hand over another room, and touching one (the official app's tints).
+pub const MAP_ROOM_OVERLAP: Color = color!(0xe53837);
+pub const MAP_ROOM_ADJACENT: Color = color!(0xceffc2);
 /// The fog over what you cannot hear (the official app's black, at `FOG_ALPHA`).
 pub const MAP_FOG: Color = Color::BLACK;
 

@@ -118,6 +118,11 @@ pub enum Endpoint {
         zone_id: String,
         delete_furniture: bool,
     },
+    /// `PUT /v1/spaces/{space}/rooms/{floor}`: the Floor's own settings (its flooring).
+    UpdateFloor {
+        space_name: String,
+        floor_id: String,
+    },
     /// `PUT …/zones/{zone}/walls/{segment} {stockWallId}`.
     UpdateWall {
         space_name: String,
@@ -130,16 +135,22 @@ pub enum Endpoint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Catalog {
     Furniture,
+    /// The colours and other variants of furniture.
+    VariantGroups,
     Zones,
     Walls,
+    /// Floorings.
+    Backgrounds,
 }
 
 impl Catalog {
     fn path(self) -> &'static str {
         match self {
             Catalog::Furniture => "stockFurniture",
+            Catalog::VariantGroups => "stockFurnitureVariantGroups",
             Catalog::Zones => "zoneTemplates",
             Catalog::Walls => "stockWalls",
+            Catalog::Backgrounds => "stockBackgrounds",
         }
     }
 }
@@ -161,6 +172,7 @@ impl Endpoint {
             | Endpoint::UpdateSpace { .. }
             | Endpoint::UpdateFurniture { .. }
             | Endpoint::UpdateZone { .. }
+            | Endpoint::UpdateFloor { .. }
             | Endpoint::UpdateWall { .. } => HttpMethod::Put,
             Endpoint::SoftDeleteFileMessage { .. }
             | Endpoint::DeleteChatMessage { .. }
@@ -241,6 +253,10 @@ impl Endpoint {
                 zone_id,
                 ..
             } => s(&["spaces", space_name, "rooms", floor_id, "zones", zone_id]),
+            Endpoint::UpdateFloor {
+                space_name,
+                floor_id,
+            } => s(&["spaces", space_name, "rooms", floor_id]),
             Endpoint::UpdateWall {
                 space_name,
                 floor_id,
@@ -272,10 +288,11 @@ impl Endpoint {
             Endpoint::CalendarEvents { start, end } => {
                 q(&[("startDateTime", start), ("endDateTime", end)])
             }
-            // Only the furniture catalog is paged; the web client asks for the room templates
-            // and walls with no parameters, and `limit` there is a ValidateError.
+            // The furniture and its variants come 200 a page; the web client asks for the room
+            // templates, walls and floorings with no parameters (30 a page), and a `limit`
+            // over 30 there is a ValidateError.
             Endpoint::StockCatalog { catalog, next } => {
-                let mut params = if *catalog == Catalog::Furniture {
+                let mut params = if matches!(catalog, Catalog::Furniture | Catalog::VariantGroups) {
                     q(&[("limit", "200")])
                 } else {
                     Vec::new()
@@ -427,6 +444,33 @@ mod tests {
             })
             .1,
             "https://api.kumospace.com/v1/zoneTemplates"
+        );
+        assert_eq!(
+            url(Endpoint::StockCatalog {
+                catalog: Catalog::VariantGroups,
+                next: None
+            })
+            .1,
+            "https://api.kumospace.com/v1/stockFurnitureVariantGroups?limit=200"
+        );
+        assert_eq!(
+            url(Endpoint::StockCatalog {
+                catalog: Catalog::Backgrounds,
+                next: None
+            })
+            .1,
+            "https://api.kumospace.com/v1/stockBackgrounds",
+            "30 a page: a limit is refused"
+        );
+        assert_eq!(
+            url(Endpoint::UpdateFloor {
+                space_name: space_name.clone(),
+                floor_id: floor_id.clone()
+            }),
+            (
+                HttpMethod::Put,
+                "https://api.kumospace.com/v1/spaces/acme/rooms/f1".into()
+            )
         );
         assert_eq!(
             url(Endpoint::CreateFurniture {

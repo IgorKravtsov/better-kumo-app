@@ -226,6 +226,9 @@ impl App {
                         && snapshot.map.avatars.contains_key(id)
                 });
                 m.office = snapshot;
+                if !m.build.local.is_empty() {
+                    m.build.reapply(&mut m.office.map);
+                }
                 let ready = m.office.connected && m.office.me().is_some();
                 if !m.office.connected {
                     m.account.calendar.forget_sent();

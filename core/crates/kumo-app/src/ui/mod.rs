@@ -37,6 +37,11 @@ use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
 use widgets::{hline, sel, vline};
 
+/// The main window's outermost container, so an operation can keep to that window.
+pub fn main_root() -> iced::widget::Id {
+    iced::widget::Id::new("kumo-main")
+}
+
 pub fn view(app: &App) -> Element<'_, Message> {
     let content: Element<_> = match &app.screen {
         Screen::Loading => container(sel::muted("Starting…"))

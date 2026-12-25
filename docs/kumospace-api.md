@@ -435,13 +435,15 @@ floor with `x, y`), `users.userSelf`, `space.zones` (rects on the current floor)
 ### Build mode, furniture apps and fog (web client, read 2026-12-01)
 
 Read from `SpacePage-BqaQev5S.js` and `WebSocketProvider-BEBMJbmZ.js` (downloaded read-only from the desktop app over
-DevTools). Kumo has sent none of these to the real service; they run against the offline demo, which plays the
-server. Build-mode edits are REST calls (the client token as for every `/v1` call); the server then sends everyone on
+DevTools). Checked against the real service on 2026-12-25 with a member's token on a test Floor: `POST …/furniture/`
+answers `201 {id}`; `PUT …/furniture/{id}` with `{stockFurnitureId}`, `{elevation}`, `{rotation}` and `{x, y}` and the
+`DELETE` each answer `204` with no body. Rooms, walls and flooring (Floor managers) have not been sent to the real
+service yet: they run against the offline demo, which plays the server, and send what the web client sends. Build-mode edits are REST calls (the client token as for every `/v1` call); the server then sends everyone on
 the Floor fresh `furniture` / `zones` frames. `{floor}` is the Floor id (`roomConfig.room.id`).
 
 | What | Request |
 |---|---|
-| Catalogs | `GET /v1/stockFurniture`, `GET /v1/zoneTemplates`, `GET /v1/stockWalls` (the web client adds `includeDraft=true` for Kumospace staff only; Kumo never does and drops `isDraft` items). Paged like other lists (`limit`, `next` from `metadata.next`) **(inferred: Kumo asks for `limit=200`)** |
+| Catalogs | `GET /v1/stockFurniture`, `GET /v1/stockFurnitureVariantGroups`, `GET /v1/zoneTemplates`, `GET /v1/stockWalls`, `GET /v1/stockBackgrounds` (the web client adds `includeDraft=true` for Kumospace staff only; Kumo never does and drops `isDraft` items). Paged like other lists (`next` from `metadata.next`). Checked 2026-12-25: the first two take `limit=200` (935 items, 106 groups); the other three refuse any `limit` over 30 (`400`), so Kumo sends none and gets 30 a page |
 | Place furniture | `POST /v1/spaces/{space}/rooms/{floor}/furniture/ {x, y, stockFurnitureId, rotation}` (trailing slash as sent); answers the new item with its `id` |
 | Move / rotate / change furniture | `PUT …/furniture/{id}` with only the changed fields: `{x, y}`, `{rotation}`, `{stockFurnitureId}` (another variant), `{behavior}` |
 | Delete furniture | `DELETE …/furniture/{id}` |
@@ -450,6 +452,38 @@ the Floor fresh `furniture` / `zones` frames. `{floor}` is the Floor id (`roomCo
 | Move / resize / edit a room | `PUT …/zones/{id}` with `{x, y, moveFurnitureWithZone}` (the "move furniture with room" setting, on by default), `{x, y, width, height}`, or the settings form `{displayName, type, muteOnEnter, editorIds}`; `{stockBackgroundId}` sets its floor |
 | Delete a room | `DELETE …/zones/{id}`, with `?deleteFurniture=true` to take its furniture too |
 | Wall or Door | `PUT …/zones/{zone}/walls/{segment} {stockWallId}` puts a catalog wall or Door on one wall segment |
+
+The catalog (read 2026-12-25 from `GET` answers and `SpacePage-D2Ho3U-E.js`, `hooks-BhJLNW3N.js`):
+
+- `stockFurniture` items carry `category` (`seating`, `tables`, `decor`, `plants`, `ground`, `rugs`, `activities`,
+  `seasonal`, `custom`: the drawer's accordion order), `tags`, `elevation` (0–10, the layer), `width × height` (the
+  footprint) and `imageUrls[rotation] {url, imgWidth, imgHeight[, width, height]}`. There is no `allowedRotations`:
+  the client turns through `imageUrls`' keys (`getNextRotation`). `releasedAt` within 30 days puts an item in
+  "Latest Arrivals" (closed by default; closing it records `lastClosedNewFurniture`, items after that get "NEW").
+- Colours are separate items: `stockFurnitureVariantGroups` `{id, title, category, type: color|generic, isDeleted,
+  variants: [{stockFurnitureId, name, colors: ["#RRGGBB", …]}]}`, and each item names its `variantGroupId`. The
+  drawer shows one tile per group (its first variant) with a dot per variant (two colours make a split dot);
+  changing a placed item's colour is `PUT …/furniture/{id} {stockFurnitureId}`.
+- Search: chips of `startCase(tag)`, "Interactive" (a behaviour other than `none` / `customImage` /
+  `pictureFrame`, which also gets the "Action" badge; `drink` gets "Drink", `staticMusic` "Music") and titles.
+- Flooring: `stockBackgrounds` `{id, title, thumbnailUrl, data: {tileUrl, width, height}}`; "none" is
+  `zfspl96mg7EZlq3fzCxK`, listed first. A room's: `PUT …/zones/{id} {stockBackgroundId}`; the Floor's outside rooms:
+  `PUT /v1/spaces/{space}/rooms/{floor} {stockBackgroundId}`.
+- The web client's own calls (`SpacePage-D2Ho3U-E.js`): a room's flooring `BH(space, floor, zone,
+  {stockBackgroundId})`; outside rooms, only when `canManageRoom()`, `LH(space, floor, {stockBackgroundId})` =
+  `PUT /v1/spaces/{space}/rooms/{floor}` with that one field, no confirmation and no undo. A room in hand is
+  `POST`ed wherever it is dropped: the overlap only tints it, and the server's error is shown.
+- Placing: the item in hand follows the pointer in its colours, red (alpha .5) where it may not go, hidden off the
+  Floor ("Furniture cannot be added out of bounds"); `R` turns it ("This Furniture cannot be rotated." when it has
+  one picture), Shift+click places another, Esc puts it back. "Snap Furniture to grid" snaps to 20 px; "Move
+  Furniture with Room" is for Floor managers. A room in hand turns with `R` and is tinted `#E53837` over another
+  room, `#CEFFC2` touching one.
+- Hovering placed furniture shows its buttons: Clone (top left), Raise / Lower (`{elevation}` ± 1, top and bottom
+  middle; not on pictures and GIFs you size yourself), turn left / right (middle), Settings (centre), a black Delete
+  on the top right corner, and its colour dots underneath.
+
+**Kumo** does the same (2026-12-25), and also keeps what you placed lately ("Recent"), a tooltip on each
+tile (title, size, colours), Delete / ⌘D / arrow keys on the selected item, and the drawer on either side.
 
 Who may edit (`hooks-f_NwUCxq.js`, read 2026-12-05): the map's chair button "Customize Floor layout" (key E) is
 enabled for members and above (guests see it disabled: "This feature is only available to Members of this Space").

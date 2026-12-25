@@ -938,6 +938,15 @@ fn map_view<'a>(
                 wall_tool: matches!(m.build.tool, Some(crate::build::Tool::Wall { .. })),
                 ghost: m.build.ghost(),
                 locked: crate::build::locked_rooms(m),
+                editing: crate::build::editing(m),
+                snap: app.settings.build.snap,
+                grid: app.settings.build.grid,
+                can_build: kumo_core::space::build::can_build(m.office.my_role()),
+                catalog: &m.build.furniture,
+                groups: &m.build.groups,
+                demo_at: m.build.demo_at.map(|(x, y)| iced::Point::new(x, y)),
+                demo_menu: m.build.demo_menu.as_deref(),
+                hovered: m.build.hovered.as_deref(),
             }),
         };
         // The labels are drawn person by person, the one in front over the one behind.
@@ -1315,14 +1324,22 @@ fn map_view<'a>(
         }
     }
     if m.build.on {
+        let right_side = app.settings.build.right;
         layers.push(
             container(crate::ui::build::panel(app, m))
+                .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(Padding {
                     top: 64.0,
-                    left: 12.0,
+                    left: if right_side { 0.0 } else { 12.0 },
                     bottom: 90.0,
-                    right: 0.0,
+                    // Clear of the zoom buttons on the map's right edge.
+                    right: if right_side { 60.0 } else { 0.0 },
+                })
+                .align_x(if right_side {
+                    alignment::Horizontal::Right
+                } else {
+                    alignment::Horizontal::Left
                 })
                 .into(),
         );

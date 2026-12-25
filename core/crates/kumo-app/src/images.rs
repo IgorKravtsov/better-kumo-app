@@ -29,6 +29,9 @@ pub enum Shape {
     Avatar { size: u32, corner: u8 },
     /// A video's first frame, fit within `w × h` (`video_preview`).
     Video { w: u32, h: u32 },
+    /// As `Fit`, tinted red (green and blue dropped, like Phaser's `setTint(0xff0000)`): build
+    /// mode's preview of furniture where it cannot go.
+    Red { w: u32, h: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -616,7 +619,8 @@ impl Images {
                         Shape::Fit { .. }
                         | Shape::Animated { .. }
                         | Shape::Picture { .. }
-                        | Shape::Video { .. } => {
+                        | Shape::Video { .. }
+                        | Shape::Red { .. } => {
                             fits += 1;
                             fit_bytes += b;
                         }
@@ -1163,14 +1167,15 @@ pub fn prepare(bytes: &[u8], shape: Shape) -> Result<Loaded, String> {
         Shape::Fit { w, h }
         | Shape::Animated { w, h }
         | Shape::Picture { w, h }
-        | Shape::Video { w, h } => (w, h),
+        | Shape::Video { w, h }
+        | Shape::Red { w, h } => (w, h),
         Shape::Avatar { size, .. } => (size, size),
     };
     let keep = match shape {
         Shape::Animated { w, h } if w.max(h) <= PREVIEW_SIDE => Some(Keep::Frames(PREVIEW_FRAMES)),
         Shape::Animated { .. } => Some(Keep::Frames(ANIMATION_FRAMES)),
         Shape::Picture { .. } => Some(Keep::Every),
-        Shape::Fit { .. } | Shape::Avatar { .. } | Shape::Video { .. } => None,
+        Shape::Fit { .. } | Shape::Avatar { .. } | Shape::Video { .. } | Shape::Red { .. } => None,
     };
     if let Some(keep) = keep
         && image::guess_format(bytes).ok() == Some(image::ImageFormat::Gif)
@@ -1189,6 +1194,14 @@ fn shrink(img: image::RgbaImage, shape: Shape) -> Result<Loaded, String> {
         | Shape::Animated { w, h }
         | Shape::Picture { w, h }
         | Shape::Video { w, h } => fit(img, w, h),
+        Shape::Red { w, h } => {
+            let mut red = fit(img, w, h);
+            for p in red.pixels_mut() {
+                p.0[1] = 0;
+                p.0[2] = 0;
+            }
+            red
+        }
         Shape::Avatar { size, corner } => {
             let (iw, ih) = img.dimensions();
             let size = size.max(2);

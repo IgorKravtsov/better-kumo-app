@@ -186,6 +186,8 @@ pub struct Settings {
     pub guide_seen: bool,
     /// Whose cameras and screens you do not see (see `others_privacy`).
     pub others_privacy: crate::others_privacy::OthersPrivacy,
+    /// Build mode's choices (its Customize menu, the panel's side, what you placed lately).
+    pub build: BuildPrefs,
     /// Its Settings page is shown: `others_privacy::SECRET` was typed in Settings since the app started.
     #[serde(skip)]
     pub others_privacy_unlocked: bool,
@@ -352,6 +354,7 @@ impl Default for Settings {
             screen_quality: ScreenQuality::default(),
             avatar: crate::look::AvatarLook::official(),
             others_privacy: Default::default(),
+            build: BuildPrefs::default(),
             others_privacy_unlocked: false,
         }
     }
@@ -476,6 +479,47 @@ impl std::fmt::Display for SidebarSort {
             Self::NameAz => "Name A–Z",
             Self::NameZa => "Name Z–A",
         })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuildPrefs {
+    /// "Snap Furniture to grid": placing and moving keep to a 20 px grid.
+    pub snap: bool,
+    /// "Show grid overlay".
+    pub grid: bool,
+    /// "Move Furniture with Room" (Floor managers): a room's furniture follows it.
+    pub move_with_room: bool,
+    /// The catalog panel is on the right of the map instead of the left.
+    pub right: bool,
+    /// The catalog items you placed last, newest first (Kumo's "Recent").
+    pub recent: Vec<String>,
+    /// When "Latest Arrivals" was last closed (Unix seconds): newer items are marked NEW.
+    pub seen_new: i64,
+}
+
+impl Default for BuildPrefs {
+    fn default() -> Self {
+        Self {
+            snap: false,
+            grid: false,
+            move_with_room: true,
+            right: false,
+            recent: Vec::new(),
+            seen_new: 0,
+        }
+    }
+}
+
+/// How many items "Recent" keeps.
+pub const RECENT: usize = 12;
+
+impl BuildPrefs {
+    pub fn placed(&mut self, stock: &str) {
+        self.recent.retain(|s| s != stock);
+        self.recent.insert(0, stock.to_string());
+        self.recent.truncate(RECENT);
     }
 }
 
@@ -634,6 +678,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn build_prefs_read_older_files_and_keep_recent_short() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.build.move_with_room && !old.build.snap && old.build.recent.is_empty());
+        let part: Settings = serde_json::from_str(r#"{"build": {"snap": true}}"#).unwrap();
+        assert!(part.build.snap && part.build.move_with_room);
+
+        let mut b = BuildPrefs::default();
+        for i in 0..20 {
+            b.placed(&format!("s{i}"));
+        }
+        b.placed("s15");
+        assert_eq!(b.recent.len(), RECENT);
+        assert_eq!(b.recent[0], "s15", "placed again: first, once");
+        assert_eq!(b.recent.iter().filter(|s| *s == "s15").count(), 1);
+    }
 
     #[test]
     fn calls_are_turned_on_once_for_installs_that_saved_them_off() {

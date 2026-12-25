@@ -731,14 +731,65 @@ pub fn catalogs(state: &SpaceState) -> crate::build::Catalogs {
         title: title.into(),
         thumbnail_url: String::new(),
         sizes: [(0, (w, h))].into(),
+        images: Default::default(),
     };
+    // The demo Floor's items carry no category: guess one from the title, so the sections show.
+    for s in &mut furniture {
+        if s.category.is_empty() {
+            s.category = demo_category(&s.title).into();
+        }
+    }
+    // A sample of the real catalog, for sections, colours and rotations; its pictures come
+    // from Kumospace's public asset host, so offline the tiles show initials.
+    let sample: Value =
+        serde_json::from_str(include_str!("../assets/demo-catalog.json")).unwrap_or_default();
+    let list = |k: &str| sample[k].as_array().cloned().unwrap_or_default();
+    let mut more: Vec<StockFurniture> = list("furniture")
+        .iter()
+        .filter_map(StockFurniture::parse)
+        .collect();
+    // The last two, just released: "Latest Arrivals".
+    let now = crate::build::now_secs();
+    for (i, s) in more.iter_mut().rev().take(2).enumerate() {
+        s.released_at = Some(now - 3600 * (i as i64 + 1));
+    }
+    furniture.extend(more);
+    let groups = list("groups")
+        .iter()
+        .filter_map(kumo_core::space::build::VariantGroup::parse)
+        .collect();
+    let mut floorings: Vec<_> = list("floorings")
+        .iter()
+        .filter_map(kumo_core::space::build::StockBackground::parse)
+        .collect();
+    kumo_core::space::build::sort_floorings(&mut floorings);
     crate::build::Catalogs {
         furniture,
+        groups,
+        floorings,
         zones: vec![
             room("demo-office", "Office", 600.0, 600.0),
             room("demo-meeting", "Meeting room", 1000.0, 800.0),
         ],
         walls: Vec::new(),
+    }
+}
+
+fn demo_category(title: &str) -> &'static str {
+    let t = title.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    if has(&[
+        "chair", "sofa", "couch", "stool", "bench", "seat", "ottoman", "pouf",
+    ]) {
+        "seating"
+    } else if has(&["table", "desk"]) {
+        "tables"
+    } else if has(&["plant", "tree", "cactus", "flower", "fern", "palm"]) {
+        "plants"
+    } else if has(&["rug", "carpet", "mat"]) {
+        "rugs"
+    } else {
+        "decor"
     }
 }
 
@@ -1270,6 +1321,25 @@ pub fn presentation(main: &mut crate::app::Main, call: &mut kumo_core::call::Cal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sample_catalog_has_sections_colours_and_floorings() {
+        let state = load(Path::new(BUILTIN));
+        let c = catalogs(&state);
+        assert!(c.groups.len() >= 2 && c.floorings.len() >= 2);
+        for g in &c.groups {
+            assert!(
+                g.variants
+                    .iter()
+                    .all(|v| c.furniture.iter().any(|s| s.id == v.stock_id)),
+                "every colour of {} is in the sample",
+                g.title
+            );
+        }
+        let seating = kumo_core::space::build::section(&c.furniture, &c.groups, "seating");
+        assert!(seating.len() >= 2);
+        assert!(c.furniture.iter().any(|s| s.allowed_rotations.len() == 4));
+    }
 
     #[test]
     fn the_tour_walks_round_its_path() {
