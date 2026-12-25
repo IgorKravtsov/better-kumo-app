@@ -221,6 +221,16 @@ impl App {
                 }
                 self.cards.restart(now);
             }
+            Message::ChatTextSize(size) => {
+                self.settings.chat_text_size = size;
+                self.settings.save(&self.backend.data_dir);
+                crate::theme::set_chat_sizes(size, self.settings.emoji_picker_size);
+            }
+            Message::EmojiPickerSize(size) => {
+                self.settings.emoji_picker_size = size;
+                self.settings.save(&self.backend.data_dir);
+                crate::theme::set_chat_sizes(self.settings.chat_text_size, size);
+            }
             Message::ToggleSetting(key) => {
                 let s = &mut self.settings;
                 let flag = match key {

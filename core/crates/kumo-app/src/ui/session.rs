@@ -44,7 +44,7 @@ pub fn view(m: &Main, width: Length) -> Element<'_, Message> {
                     row![
                         selectable(
                             &l.sender,
-                            theme::TEXT,
+                            theme::chat_text() - 1.0,
                             if l.mine {
                                 theme::t().primary_hover
                             } else {
@@ -55,8 +55,9 @@ pub fn view(m: &Main, width: Length) -> Element<'_, Message> {
                         selectable(clock(l.at), theme::TEXT_XS, theme::t().subtle),
                     ]
                     .spacing(8)
-                    .align_y(Alignment::Center),
-                    selectable(&l.text, theme::TEXT, theme::t().foreground),
+                    .align_y(Alignment::Center)
+                    .wrap(),
+                    selectable(&l.text, theme::chat_text(), theme::t().foreground),
                 ]
                 .spacing(2),
             )
@@ -101,7 +102,7 @@ pub fn view(m: &Main, width: Length) -> Element<'_, Message> {
                 .id(INPUT)
                 .on_input(Message::SessionDraft)
                 .on_submit(Message::SessionSend)
-                .size(theme::TEXT)
+                .size(theme::chat_text())
                 .padding([9, 12])
                 .style(theme::bare_input),
                 move |s| Message::FieldStep(crate::undo::Field::FloorMessage { public }, s),

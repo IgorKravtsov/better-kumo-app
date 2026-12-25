@@ -588,7 +588,7 @@ fn own_reactions<'a>(
     let iced::Size {
         width: w,
         height: h,
-    } = crate::ui::reactions::MENU_SIZE;
+    } = crate::ui::reactions::menu_size();
     let r = if gallery_on {
         let key = &app.call.tiles.iter().find(|t| t.is_local)?.key;
         gallery_rect(app, m, view, key)?

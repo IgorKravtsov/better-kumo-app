@@ -13,12 +13,15 @@ use crate::app::{Main, Message};
 use crate::theme;
 use crate::ui::widgets::{subtle, tip};
 
-/// About the size `menu` takes, for placing it.
-pub const MENU_SIZE: iced::Size = iced::Size::new(300.0, 320.0);
+/// About the size `menu` takes, for placing it: its list grows with Settings → Chat's emoji
+/// size.
+pub fn menu_size() -> iced::Size {
+    let grid = crate::chat_state::EmojiGrid::map(theme::emoji_pick());
+    iced::Size::new(300.0, 320.0 + grid.height - 180.0)
+}
 
 /// The quick row.
 pub const QUICK: [&str; 6] = ["👋", "👍", "❤️", "😂", "🎉", "☕"];
-const COLUMNS: usize = 9;
 
 static GROUPS: LazyLock<Vec<EmojiGroup>> = LazyLock::new(emoji::groups);
 
@@ -30,7 +33,7 @@ pub fn choices(query: &str, group: usize) -> Vec<&'static str> {
             .map(|g| g.emojis.clone())
             .unwrap_or_default()
     } else {
-        emoji::search(query, COLUMNS * 8)
+        emoji::search(query, crate::chat_state::SEARCH_LIMIT)
     }
 }
 
@@ -48,7 +51,11 @@ fn emoji_button<'a>(e: &str, side: f32, size: f32) -> Element<'a, Message> {
 
 pub fn menu(m: &Main) -> Element<'_, Message> {
     let group = m.emote_group.min(GROUPS.len().saturating_sub(1));
-    let quick = row(QUICK.iter().map(|e| emoji_button(e, 40.0, 20.0))).spacing(2);
+    let dims = crate::chat_state::EmojiGrid::map(theme::emoji_pick());
+    let quick = row(QUICK
+        .iter()
+        .map(|e| emoji_button(e, 40.0, dims.glyph.max(20.0))))
+    .spacing(2);
     let tabs = row(GROUPS.iter().enumerate().map(|(i, g)| {
         tip(
             button(
@@ -71,17 +78,17 @@ pub fn menu(m: &Main) -> Element<'_, Message> {
             .padding(20)
             .into()
     } else {
-        let grid = column(list.chunks(COLUMNS).map(|chunk| {
-            row(chunk.iter().map(|e| emoji_button(e, 28.0, 18.0)))
+        let grid = container(
+            row(list.iter().map(|e| emoji_button(e, dims.cell, dims.glyph)))
                 .spacing(2)
-                .into()
-        }))
-        .spacing(2);
+                .wrap(),
+        )
+        .max_width(dims.width());
         scrollable(container(grid).padding(iced::Padding {
             right: 12.0,
             ..iced::Padding::ZERO
         }))
-        .height(Length::Fixed(180.0))
+        .height(Length::Fixed(dims.height))
         .style(theme::scrollbar)
         .into()
     };

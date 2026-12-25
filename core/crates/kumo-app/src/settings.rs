@@ -55,6 +55,13 @@ pub struct Settings {
     /// Seconds a message card or toast stays on screen when left alone; 0 (the default): until
     /// you close it.
     pub notice_seconds: u32,
+    /// The size of chat text (messages in every chat, the message boxes) and the emoji in it.
+    #[serde(deserialize_with = "lenient_chat_text_size")]
+    pub chat_text_size: u32,
+    /// The size of the emoji in the emoji pickers: the composer's, reactions, quick reactions
+    /// and the map's React menu.
+    #[serde(deserialize_with = "lenient_emoji_picker_size")]
+    pub emoji_picker_size: u32,
     /// All alert sounds; each kind below can be turned off on its own, as in the official
     /// app's Settings → Alerts.
     pub sounds: bool,
@@ -194,6 +201,22 @@ pub const QUICK_REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 /// The choices for [`Settings::notice_seconds`].
 pub const NOTICE_SECONDS: [u32; 5] = [0, 5, 10, 30, 60];
 
+/// The choices for [`Settings::chat_text_size`].
+pub const CHAT_TEXT_SIZES: [u32; 5] = [12, 14, 16, 18, 20];
+pub const DEFAULT_CHAT_TEXT_SIZE: u32 = 14;
+
+/// The choices for [`Settings::emoji_picker_size`].
+pub const EMOJI_PICKER_SIZES: [u32; 5] = [20, 24, 28, 32, 40];
+pub const DEFAULT_EMOJI_PICKER_SIZE: u32 = 20;
+
+/// The choice nearest to `v`: a hand-edited file may hold any number.
+fn nearest(choices: &[u32], v: u32) -> u32 {
+    *choices
+        .iter()
+        .min_by_key(|c| c.abs_diff(v))
+        .expect("choices are not empty")
+}
+
 impl Settings {
     /// Puts `emoji` in `slot`; one already in another slot trades places with it, so none
     /// shows twice.
@@ -241,6 +264,19 @@ fn lenient_own_camera<'de, D: serde::Deserializer<'de>>(d: D) -> Result<OwnCamer
     Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
+/// Not a number (a hand-edited file): the default, rather than every setting reset with it.
+fn lenient_chat_text_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(
+        serde_json::from_value(serde_json::Value::deserialize(d)?)
+            .unwrap_or(DEFAULT_CHAT_TEXT_SIZE),
+    )
+}
+
+fn lenient_emoji_picker_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?)
+        .unwrap_or(DEFAULT_EMOJI_PICKER_SIZE))
+}
+
 fn lenient_camera_background<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<CameraBackground, D::Error> {
@@ -258,6 +294,8 @@ impl Default for Settings {
             notify_floor_entries: false,
             system_notifications: true,
             notice_seconds: 0,
+            chat_text_size: DEFAULT_CHAT_TEXT_SIZE,
+            emoji_picker_size: DEFAULT_EMOJI_PICKER_SIZE,
             sounds: true,
             sound_direct: true,
             sound_mentions: true,
@@ -534,6 +572,8 @@ impl Settings {
         let mut settings: Self = text
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        settings.chat_text_size = nearest(&CHAT_TEXT_SIZES, settings.chat_text_size);
+        settings.emoji_picker_size = nearest(&EMOJI_PICKER_SIZES, settings.emoji_picker_size);
         if settings.turn_calls_on_once() {
             settings.save(dir);
         }
@@ -781,6 +821,11 @@ mod tests {
         assert!(loaded.monochrome_tray_icon);
         assert_eq!(loaded.away_when_idle_minutes, 10);
         assert_eq!(loaded.notice_seconds, 0, "notices stay until closed");
+        assert_eq!(
+            loaded.chat_text_size, 14,
+            "the chat's text as before the setting"
+        );
+        assert_eq!(loaded.emoji_picker_size, 20, "the pickers' emoji as before");
         assert!(
             loaded.system_notifications,
             "system notifications on, as before the switch"
@@ -794,6 +839,36 @@ mod tests {
             "a file from before the setup guide: its user never sees it unasked"
         );
         assert!(!Settings::default().guide_seen, "a new install sees it");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sizes_outside_the_choices_load_as_the_nearest_choice() {
+        assert!(CHAT_TEXT_SIZES.contains(&DEFAULT_CHAT_TEXT_SIZE));
+        assert!(EMOJI_PICKER_SIZES.contains(&DEFAULT_EMOJI_PICKER_SIZE));
+        let dir = std::env::temp_dir().join(format!("kumo-sizes-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            Settings::path(&dir),
+            r#"{"chat_text_size": 11, "emoji_picker_size": 56}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(&dir);
+        assert_eq!(loaded.chat_text_size, 12);
+        assert_eq!(loaded.emoji_picker_size, 40);
+        fs::write(
+            Settings::path(&dir),
+            r#"{"chat_text_size": -1, "emoji_picker_size": "big", "notify_messages": false}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load(&dir);
+        assert_eq!(loaded.chat_text_size, DEFAULT_CHAT_TEXT_SIZE);
+        assert_eq!(loaded.emoji_picker_size, DEFAULT_EMOJI_PICKER_SIZE);
+        assert!(
+            !loaded.notify_messages,
+            "a bad size keeps the other settings"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

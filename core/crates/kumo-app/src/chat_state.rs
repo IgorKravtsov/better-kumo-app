@@ -259,6 +259,50 @@ pub struct ReactionPicker {
 /// Emoji shown at most in a search.
 pub const SEARCH_LIMIT: usize = 80;
 
+/// An emoji picker's measures at Settings → Chat's emoji size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EmojiGrid {
+    pub glyph: f32,
+    pub cell: f32,
+    /// Fewer as cells grow, so the grid stays as wide as at the default.
+    pub columns: usize,
+    /// Capped so the popover, bottom-aligned over the messages, keeps its search field in
+    /// short windows.
+    pub height: f32,
+}
+
+/// Between cells in a picker's grid.
+const GRID_GAP: f32 = 2.0;
+
+impl EmojiGrid {
+    /// The composer's, reaction and quick-reaction pickers.
+    pub fn chat(size: f32) -> Self {
+        Self::scaled(size, 20.0, 30.0, 10, 200.0)
+    }
+
+    /// The map's React menu: a little smaller.
+    pub fn map(size: f32) -> Self {
+        Self::scaled(size, 18.0, 28.0, 9, 180.0)
+    }
+
+    fn scaled(size: f32, glyph: f32, cell: f32, columns: usize, height: f32) -> Self {
+        let k = size / crate::settings::DEFAULT_EMOJI_PICKER_SIZE as f32;
+        let width = columns as f32 * (cell + GRID_GAP);
+        let scaled_cell = (cell * k).round();
+        Self {
+            glyph: (glyph * k).round(),
+            cell: scaled_cell,
+            columns: ((width / (scaled_cell + GRID_GAP)).floor() as usize).max(4),
+            height: (height * k).min(height * 1.4),
+        }
+    }
+
+    /// The grid's widest: as many columns as fit the default picker's width.
+    pub fn width(&self) -> f32 {
+        self.columns as f32 * (self.cell + GRID_GAP)
+    }
+}
+
 impl ReactionPicker {
     /// Opens the picker for `message_id`, or closes it when it is already open for it.
     pub fn toggle(slot: &mut Option<Self>, message_id: i64) {
@@ -405,6 +449,30 @@ pub const NARROWEST: f32 = 120.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emoji_grids_keep_their_default_look_and_width() {
+        assert_eq!(
+            EmojiGrid::chat(20.0),
+            EmojiGrid {
+                glyph: 20.0,
+                cell: 30.0,
+                columns: 10,
+                height: 200.0
+            }
+        );
+        assert_eq!(EmojiGrid::map(20.0).columns, 9);
+        for size in crate::settings::EMOJI_PICKER_SIZES {
+            for (grid, default) in [
+                (EmojiGrid::chat(size as f32), EmojiGrid::chat(20.0)),
+                (EmojiGrid::map(size as f32), EmojiGrid::map(20.0)),
+            ] {
+                assert!(grid.width() <= default.width(), "{size}: {grid:?}");
+                assert!(grid.glyph >= default.glyph);
+                assert!(grid.height <= default.height * 1.4);
+            }
+        }
+    }
 
     #[test]
     fn the_hover_toolbar_stays_only_under_the_pointer() {
