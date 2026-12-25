@@ -154,6 +154,8 @@ pub enum Message {
     CancelTheme,
     SystemTheme(iced::theme::Mode),
     ToggleChat,
+    /// Cmd/Ctrl+Shift+C, in any state: the window pressed in, and whether no field took it.
+    ChatKey(iced::window::Id, bool),
     CloseConversation,
     OpenSettings,
     /// Settings, on This computer, scrolled to Updates.

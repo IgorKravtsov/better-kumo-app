@@ -739,6 +739,9 @@ impl App {
             | Message::CloseSharePicker
             | Message::MuteParticipant(..)) => self.on_call_msg(msg),
             Message::Key(event) => self.on_key(event),
+            Message::ChatKey(window, ignored) => {
+                self.chat_key(ignored && self.main_window() == Some(window))
+            }
             Message::EscapeKey(target, repeat) => self.on_escape(target, repeat),
             Message::ByEscape(msg) => self.by_escape(*msg),
             Message::TogglePip => self.toggle_pip(),
@@ -996,6 +999,7 @@ impl App {
         if let Screen::Main(m) = &self.screen {
             subs.push(keyboard::listen().map(Message::Key));
             subs.push(iced::event::listen_with(keys::settings_shortcut));
+            subs.push(iced::event::listen_with(keys::chat_shortcut));
             if m.settings_dialog.value() {
                 subs.push(iced::event::listen_with(keys::settings_typed));
                 if self.rebinding_people {
