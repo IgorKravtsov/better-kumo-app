@@ -7,7 +7,7 @@ use iced::keyboard::{self, Key, key::Named};
 use kumo_core::ClientOp;
 use kumo_core::ws::{Availability, Command, Direction};
 
-use super::{App, MapMenu, Message, Screen};
+use super::{App, Main, MapMenu, Message, Screen};
 
 impl App {
     pub(super) fn on_key(&mut self, event: keyboard::Event) -> Task<Message> {
@@ -49,6 +49,37 @@ impl App {
             return Task::none();
         }
         let free = matches!(&self.screen, Screen::Main(m) if !m.settings_dialog.value() && m.password.is_none() && (m.photo_open.is_none() || m.photo_window.is_some()) && m.chat.delete_confirm.is_none());
+        if free
+            && let keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                physical_key,
+                repeat,
+                ..
+            } = &event
+            && let Screen::Main(m) = &self.screen
+            && m.build.on
+            && let Some(msg) = build_key(
+                m,
+                self.settings.keyboard_shortcuts,
+                key,
+                *physical_key,
+                *modifiers,
+            )
+        {
+            // Held keys do not repeat (each step is a request), nor fall through to walking.
+            if *repeat {
+                return Task::none();
+            }
+            // Up, Down and Cmd/Ctrl+letters reach here from a focused field too.
+            return crate::ui::undoable::any_focused().then(move |typing| {
+                if typing {
+                    Task::none()
+                } else {
+                    Task::done(Message::Build(msg.clone()))
+                }
+            });
+        }
         if free
             && self.settings.keyboard_shortcuts
             && let keyboard::Event::KeyPressed {
@@ -547,6 +578,56 @@ fn pick_digit(key: &Key, physical_key: keyboard::key::Physical) -> Option<usize>
     typed.filter(|d| (1..=9).contains(d)).or(placed)
 }
 
+/// Before the shortcuts and walking: with furniture selected the arrows move it instead of
+/// walking.
+fn build_key(
+    m: &Main,
+    shortcuts: bool,
+    key: &Key,
+    physical: keyboard::key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> Option<crate::build::Msg> {
+    use crate::build::{Msg, Tool};
+    let b = &m.build;
+    // Something covers the map, or the arrows belong to a presentation.
+    if b.sound.is_some()
+        || m.shown.is_some()
+        || m.gallery
+        || m.shortcuts_open
+        || m.guide.is_some()
+        || (m.present.viewing.is_some() && m.present.place.fills())
+    {
+        return None;
+    }
+    let selected = b.selected.is_some() && b.tool.is_none();
+    let letter = match key.as_ref() {
+        Key::Character(_) => key.to_latin(physical),
+        _ => None,
+    };
+    if modifiers.command() {
+        return (selected && matches!(letter, Some('d' | 'D'))).then_some(Msg::Duplicate);
+    }
+    if modifiers.alt() || modifiers.control() {
+        return None;
+    }
+    if matches!(letter, Some('r' | 'R')) {
+        let turns = matches!(b.tool, Some(Tool::Place { .. } | Tool::Room { .. })) || selected;
+        return (shortcuts && turns).then_some(Msg::RotateKey);
+    }
+    if !selected {
+        return None;
+    }
+    let step = if modifiers.shift() { 20.0 } else { 4.0 };
+    match key.as_ref() {
+        Key::Named(Named::Delete | Named::Backspace) => Some(Msg::Delete),
+        Key::Named(Named::ArrowUp) => Some(Msg::Nudge(0.0, -step)),
+        Key::Named(Named::ArrowDown) => Some(Msg::Nudge(0.0, step)),
+        Key::Named(Named::ArrowLeft) => Some(Msg::Nudge(-step, 0.0)),
+        Key::Named(Named::ArrowRight) => Some(Msg::Nudge(step, 0.0)),
+        _ => None,
+    }
+}
+
 /// A status shortcut: the status now, then its message input.
 fn quick_status(availability: Availability) -> Message {
     Message::QuickStatus {
@@ -712,6 +793,80 @@ mod tests {
         assert!(shortcut(&Key::Named(Named::Enter)).is_none());
     }
 
+    #[test]
+    fn build_keys_act_on_the_selection_and_the_item_in_hand() {
+        use crate::build::{Msg, Tool};
+        use keyboard::Modifiers;
+        use keyboard::key::{Code, Physical};
+        let key = |m: &super::super::state::Main, k: Key, code, mods| {
+            build_key(m, true, &k, Physical::Code(code), mods)
+        };
+        let r = || Key::Character("r".into());
+        let up = || Key::Named(Named::ArrowUp);
+        let none = Modifiers::empty();
+        let mut m = main();
+        m.build.on = true;
+        assert!(key(&m, r(), Code::KeyR, none).is_none(), "nothing to turn");
+        assert!(
+            key(&m, up(), Code::ArrowUp, none).is_none(),
+            "the arrows walk"
+        );
+
+        m.build.selected = Some("chair".into());
+        assert!(matches!(
+            key(&m, r(), Code::KeyR, none),
+            Some(Msg::RotateKey)
+        ));
+        assert!(matches!(
+            key(&m, up(), Code::ArrowUp, Modifiers::SHIFT),
+            Some(Msg::Nudge(x, y)) if x == 0.0 && y == -20.0
+        ));
+        assert!(matches!(
+            key(&m, Key::Named(Named::Backspace), Code::Backspace, none),
+            Some(Msg::Delete)
+        ));
+        assert!(matches!(
+            key(
+                &m,
+                Key::Character("d".into()),
+                Code::KeyD,
+                Modifiers::COMMAND
+            ),
+            Some(Msg::Duplicate)
+        ));
+        // In a Cyrillic layout R is "к" on the same key.
+        assert!(matches!(
+            key(&m, Key::Character("к".into()), Code::KeyR, none),
+            Some(Msg::RotateKey)
+        ));
+        assert!(
+            build_key(&m, false, &r(), Physical::Code(Code::KeyR), none).is_none(),
+            "single-key shortcuts turned off"
+        );
+
+        m.build.tool = Some(Tool::Wall { stock: "w".into() });
+        assert!(
+            key(&m, r(), Code::KeyR, none).is_none(),
+            "a wall does not turn"
+        );
+        assert!(
+            key(&m, up(), Code::ArrowUp, none).is_none(),
+            "with a tool in hand the arrows walk"
+        );
+        m.build.tool = None;
+        m.build.sound = Some((
+            "chair".into(),
+            kumo_core::space::furniture::SoundSettings {
+                action: "none".into(),
+                audio_range: "nearby".into(),
+            },
+        ));
+        assert!(
+            key(&m, Key::Named(Named::Delete), Code::Delete, none).is_none(),
+            "nothing behind the sound settings"
+        );
+    }
+
     fn main() -> super::super::state::Main {
         super::super::state::Main::new(
             crate::settings::SpaceRef {
@@ -849,6 +1004,7 @@ mod tests {
         m.build.on = true;
         m.build.tool = Some(crate::build::Tool::Room {
             template: "t".into(),
+            orientation: 0,
         });
         m.build.selected = Some("chair".into());
         m.gallery = true;

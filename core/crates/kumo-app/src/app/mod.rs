@@ -389,7 +389,11 @@ impl App {
             // A conversation window of a space just left closes.
             return iced::widget::Space::new().into();
         }
-        crate::frame_trace::time(crate::frame_trace::Span::View, || ui::view(self))
+        crate::frame_trace::time(crate::frame_trace::Span::View, || {
+            iced::widget::container(ui::view(self))
+                .id(ui::main_root())
+                .into()
+        })
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {

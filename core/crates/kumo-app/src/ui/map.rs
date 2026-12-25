@@ -15,7 +15,7 @@ use iced::widget::image::FilterMethod;
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, alignment, color};
 use kumo_core::space::{Avatar, Drink, FloorMap, Fog, Furniture};
 
-use crate::build::{MapAction, Tab};
+use crate::build::{ItemAct, MapAction, Tab};
 
 use crate::icons::Icon;
 use crate::images::{Images, Key, Loaded, Shape};
@@ -329,14 +329,25 @@ pub enum MapEvent {
 /// What is in hand in build mode, drawn under the cursor.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ghost {
+    /// A piece of furniture: its sprite, and the footprint checked where it would go.
     Sprite {
         url: String,
         width: f64,
         height: f64,
+        foot: (f64, f64),
     },
+    /// A room template at its orientation, with its picture.
     Room {
         width: f64,
         height: f64,
+        image: Option<String>,
+    },
+    /// A flooring: its tile over the room under the cursor (or the Floor), its swatch at the
+    /// cursor. `none` is the flooring that removes one.
+    Flooring {
+        thumbnail: String,
+        tile: kumo_core::space::Tile,
+        none: bool,
     },
 }
 
@@ -351,6 +362,122 @@ pub struct BuildView<'a> {
     pub ghost: Option<Ghost>,
     /// Rooms you may not change (world rectangles), dimmed as the web client's build fog does.
     pub locked: Vec<Rectangle>,
+    /// What you may change where (the preview turns red where it may not go).
+    pub editing: kumo_core::space::build::Editing<'a>,
+    /// "Snap Furniture to grid" and "Show grid overlay".
+    pub snap: bool,
+    pub grid: bool,
+    /// Floor managers and above: rooms, flooring of the whole Floor, sound settings.
+    pub can_build: bool,
+    /// The catalog, for the colours of furniture under the pointer.
+    pub catalog: &'a [kumo_core::space::build::StockFurniture],
+    pub groups: &'a [kumo_core::space::build::VariantGroup],
+    /// The demo's pointer and hovered furniture, for screenshots.
+    pub demo_at: Option<Point>,
+    pub demo_menu: Option<&'a str>,
+    /// The furniture whose buttons show (kept by the app, so it is cleared with build mode).
+    pub hovered: Option<&'a str>,
+}
+
+/// The buttons on furniture under the pointer in build mode, in screen pixels.
+struct ItemMenu {
+    /// Each button: where, what it does, its icon, and whether it can be pressed now.
+    buttons: Vec<(Rectangle, ItemAct, Icon, bool)>,
+    /// The delete button on the footprint's top right corner.
+    delete: Rectangle,
+    /// The colour dots: where, the item, its colours, whether it is the one placed.
+    dots: Vec<(Rectangle, String, Vec<Color>, bool)>,
+    generic_dots: bool,
+    /// The pointer keeps the menu while it is in here.
+    area: Rectangle,
+}
+
+impl ItemMenu {
+    /// On any button or dot, pressable or not.
+    fn on_button(&self, p: Point) -> bool {
+        in_circle(&self.delete, p)
+            || self.buttons.iter().any(|(r, ..)| in_circle(r, p))
+            || self.dots.iter().any(|(r, ..)| r.expand(3.0).contains(p))
+    }
+
+    fn hit(&self, p: Point) -> Option<ItemAct> {
+        if in_circle(&self.delete, p) {
+            return Some(ItemAct::Delete);
+        }
+        self.buttons
+            .iter()
+            .find(|(r, _, _, on)| *on && in_circle(r, p))
+            .map(|(_, a, _, _)| a.clone())
+            .or_else(|| {
+                self.dots
+                    .iter()
+                    .find(|(r, ..)| r.expand(3.0).contains(p))
+                    .map(|(_, s, ..)| ItemAct::Variant(s.clone()))
+            })
+    }
+}
+
+/// The flooring swatch under the pointer, in world pixels.
+pub const FLOORING_SWATCH: f64 = 200.0;
+
+/// A room template's picture: its walls stand around the room, taller above it (drawn
+/// `ROOM_PICTURE_DROP` below the room's centre).
+pub fn room_picture(width: f64, height: f64) -> (f64, f64) {
+    (width + 40.0, height + 280.0)
+}
+const ROOM_PICTURE_DROP: f64 = 120.0;
+
+/// Where the pointer is against the menu showing.
+#[derive(Debug, Clone, Copy, Default)]
+struct MenuSpot {
+    on_button: bool,
+    on_item: bool,
+    in_area: bool,
+    /// The furniture under the pointer overlaps the footprint of the one showing.
+    under_overlaps: bool,
+}
+
+/// Which furniture shows its buttons. Furniture under the pointer wins, except furniture the
+/// one showing stands on: the buttons of a plant on a desk lie over the desk, and crossing the
+/// desk to reach them must not hand the menu to the desk. A chair next to another chair
+/// overlaps nothing, so moving onto it moves the menu.
+fn menu_choice(shown: Option<(&str, MenuSpot)>, under: Option<&str>) -> Option<String> {
+    if let Some((id, s)) = shown {
+        if s.on_button || under == Some(id) || (s.on_item && under.is_none()) {
+            return Some(id.to_string());
+        }
+        if s.in_area && !s.on_item && (under.is_none() || s.under_overlaps) {
+            return Some(id.to_string());
+        }
+    }
+    under.map(String::from)
+}
+
+/// Round buttons are hit inside their circle, not their square.
+fn in_circle(r: &Rectangle, p: Point) -> bool {
+    r.center().distance(p) <= r.width / 2.0
+}
+
+/// Menu buttons are this many screen pixels across, this far apart.
+const MENU_BUTTON: f32 = 34.0;
+const MENU_GAP: f32 = 6.0;
+const MENU_DOT: f32 = 14.0;
+
+/// The image key the map draws a sprite with (`red`: the tinted one for where furniture
+/// cannot go).
+pub fn sprite_key(url: &str, w: f64, h: f64, red: bool) -> Key {
+    let (w, h) = (
+        ((w as f32) * TEXTURE_SCALE).ceil().max(1.0) as u32,
+        ((h as f32) * TEXTURE_SCALE).ceil().max(1.0) as u32,
+    );
+    Key {
+        url: url.to_string(),
+        shape: if red {
+            Shape::Red { w, h }
+        } else {
+            Shape::Fit { w, h }
+        },
+    }
 }
 
 /// A press in build mode that may become a drag.
@@ -668,6 +795,10 @@ pub struct Interaction {
     cursor: Option<Point>,
     /// Build mode: what the press holds, and where it started (world).
     drag: Option<(Drag, Point)>,
+    /// Build mode: the colour dot under the pointer and the button pressed (on its release it
+    /// acts). Which furniture shows them is the app's (`BuildView::hovered`).
+    menu_variant: Option<String>,
+    menu_press: Option<(String, ItemAct)>,
     /// Ctrl or Cmd turns the wheel into zoom.
     modifiers: iced::keyboard::Modifiers,
 }
@@ -778,6 +909,360 @@ impl<'a> FloorView<'a> {
             .rect(size, f.x + f64::from(dx), f.y + f64::from(dy), w, h)
     }
 
+    /// Laid out as the web client's hover menu.
+    fn item_menu(&self, size: Size, f: &Furniture, build: &BuildView<'_>) -> ItemMenu {
+        use kumo_core::space::build as b;
+        let foot = self.footprint(size, f, 0.0, 0.0);
+        let c = foot.center();
+        let step = MENU_BUTTON + MENU_GAP;
+        let cell = |col: f32, row: f32| {
+            Rectangle::new(
+                Point::new(
+                    c.x + col * step - MENU_BUTTON / 2.0,
+                    c.y + row * step - MENU_BUTTON / 2.0,
+                ),
+                Size::new(MENU_BUTTON, MENU_BUTTON),
+            )
+        };
+        let turns = f.allowed_rotations.len() > 1;
+        let layers = !b::resizable(f);
+        let mut buttons = vec![(cell(-1.0, -1.0), ItemAct::Clone, Icon::Copy, true)];
+        if layers {
+            buttons.push((
+                cell(0.0, -1.0),
+                ItemAct::Raise,
+                Icon::BringToFront,
+                f.elevation < b::MAX_ELEVATION,
+            ));
+            buttons.push((
+                cell(0.0, 1.0),
+                ItemAct::Lower,
+                Icon::SendToBack,
+                f.elevation > 0.0,
+            ));
+        }
+        if turns {
+            buttons.push((cell(-1.0, 0.0), ItemAct::Rotate(-1), Icon::RotateCcw, true));
+            buttons.push((cell(1.0, 0.0), ItemAct::Rotate(1), Icon::RotateCw, true));
+        }
+        if build.can_build && f.behavior == "soundEffect" {
+            buttons.push((
+                cell(0.0, 0.0),
+                ItemAct::Settings,
+                Icon::SlidersHorizontal,
+                true,
+            ));
+        }
+        // On a footprint narrower than the buttons, its corner would sit on Raise.
+        let corner = if foot.width < 3.0 * step {
+            cell(1.0, -1.0).center()
+        } else {
+            Point::new(foot.x + foot.width, foot.y)
+        };
+        let d = MENU_BUTTON - 2.0;
+        let delete = Rectangle::new(
+            Point::new(corner.x - d / 2.0, corner.y - d / 2.0),
+            Size::new(d, d),
+        );
+        let group = build
+            .catalog
+            .iter()
+            .find(|s| s.id == f.stock_furniture_id)
+            .and_then(|s| s.variant_group.as_deref())
+            .and_then(|g| build.groups.iter().find(|x| x.id == g))
+            .filter(|g| g.has(&f.stock_furniture_id));
+        let mut dots = Vec::new();
+        let mut generic_dots = false;
+        if let Some(g) = group {
+            generic_dots = g.kind == b::VariantKind::Generic;
+            let list: Vec<_> = g
+                .variants
+                .iter()
+                .filter(|v| build.catalog.iter().any(|s| s.id == v.stock_id))
+                .collect();
+            let n = list.len() as f32;
+            let gap = 8.0;
+            let width = n * MENU_DOT + (n - 1.0).max(0.0) * gap;
+            let y = c.y + 2.0 * step - MENU_DOT / 2.0;
+            for (i, v) in list.into_iter().enumerate() {
+                let x = c.x - width / 2.0 + i as f32 * (MENU_DOT + gap);
+                let colors = v
+                    .colors
+                    .iter()
+                    .filter_map(|h| b::hex_color(h))
+                    .map(|[r, g, b]| Color::from_rgb8(r, g, b))
+                    .collect();
+                dots.push((
+                    Rectangle::new(Point::new(x, y), Size::new(MENU_DOT, MENU_DOT)),
+                    v.stock_id.clone(),
+                    colors,
+                    v.stock_id == f.stock_furniture_id,
+                ));
+            }
+        }
+        let mut area = buttons
+            .iter()
+            .map(|(r, ..)| *r)
+            .chain(dots.iter().map(|(r, ..)| r.expand(10.0)))
+            .fold(foot.union(&delete), |a, r| a.union(&r));
+        area = area.expand(6.0);
+        ItemMenu {
+            buttons,
+            delete,
+            dots,
+            generic_dots,
+            area,
+        }
+    }
+
+    /// The furniture whose buttons show for the pointer at `p` (see [`menu_choice`]).
+    fn menu_target(
+        &self,
+        size: Size,
+        p: Point,
+        build: &BuildView<'_>,
+        current: Option<&str>,
+    ) -> Option<String> {
+        let under = self
+            .furniture_under(size, p)
+            .filter(|f| build.editing.furniture(self.map, f, None));
+        let shown = current
+            .and_then(|id| self.map.furniture_by_id(id))
+            .map(|f| {
+                let m = self.item_menu(size, f, build);
+                let foot = self.footprint(size, f, 0.0, 0.0);
+                (
+                    f.id.as_str(),
+                    MenuSpot {
+                        on_button: m.on_button(p),
+                        on_item: foot.contains(p),
+                        in_area: m.area.contains(p),
+                        under_overlaps: under
+                            .is_some_and(|u| self.footprint(size, u, 0.0, 0.0).intersects(&foot)),
+                    },
+                )
+            });
+        menu_choice(shown, under.map(|f| f.id.as_str()))
+    }
+
+    fn draw_item_menu(
+        &self,
+        frame: &mut Frame,
+        size: Size,
+        state: &Interaction,
+        build: &BuildView<'_>,
+    ) {
+        let Some(f) = build
+            .hovered
+            .or(build.demo_menu)
+            .and_then(|id| self.map.furniture_by_id(id))
+        else {
+            return;
+        };
+        let menu = self.item_menu(size, f, build);
+        let zoom = self.camera.zoom;
+        let cursor = state.cursor;
+        // The buttons step out of the way of a colour's preview.
+        if let Some(stock) = &state.menu_variant {
+            if let Some(img) = build
+                .catalog
+                .iter()
+                .find(|s| s.id == *stock)
+                .and_then(|s| s.image(f.rotation))
+                && let Some(loaded) = sprite_image(self.images, &img.url, img.width, img.height)
+            {
+                let r = self.camera.rect(size, f.x, f.y, img.width, img.height);
+                frame.draw_image(r, canvas::Image::new(loaded.handle.clone()));
+            }
+        } else {
+            let r = self.footprint(size, f, 0.0, 0.0);
+            let path = Path::rounded_rectangle(r.position(), r.size(), (12.0 * zoom).into());
+            frame.fill(
+                &path,
+                Color {
+                    a: HOVER_ALPHA,
+                    ..theme::MAP_HOVER
+                },
+            );
+            frame.stroke(
+                &path,
+                Stroke::default()
+                    .with_width((4.0 * zoom).max(1.5))
+                    .with_color(theme::MAP_HOVER),
+            );
+            let ink = theme::MAP_MENU_INK;
+            for (r, _, glyph, on) in &menu.buttons {
+                let hot = *on && cursor.is_some_and(|p| in_circle(r, p));
+                let center = r.center();
+                let radius = r.width / 2.0;
+                frame.fill(
+                    &Path::circle(Point::new(center.x, center.y + 2.0), radius + 1.0),
+                    Color::BLACK.scale_alpha(0.18),
+                );
+                let fill = if hot {
+                    theme::MAP_MENU_HOT
+                } else {
+                    theme::MAP_MENU
+                };
+                let alpha = if *on { 1.0 } else { 0.45 };
+                frame.fill(&Path::circle(center, radius), fill.scale_alpha(alpha));
+                let icon = radius * 1.05;
+                frame.draw_svg(
+                    Rectangle::new(
+                        Point::new(center.x - icon / 2.0, center.y - icon / 2.0),
+                        Size::new(icon, icon),
+                    ),
+                    iced::advanced::svg::Svg::new(glyph.handle()).color(ink.scale_alpha(alpha)),
+                );
+            }
+            let d = menu.delete;
+            let hot = cursor.is_some_and(|p| in_circle(&d, p));
+            frame.fill(
+                &Path::circle(
+                    Point::new(d.center_x(), d.center_y() + 2.0),
+                    d.width / 2.0 + 1.0,
+                ),
+                Color::BLACK.scale_alpha(0.2),
+            );
+            frame.fill(&Path::circle(d.center(), d.width / 2.0), theme::MAP_MENU);
+            frame.fill(
+                &Path::circle(d.center(), d.width / 2.0 - 3.0),
+                if hot {
+                    theme::MAP_MENU_DELETE_HOT
+                } else {
+                    theme::MAP_MENU_DELETE
+                },
+            );
+            let icon = d.width * 0.5;
+            frame.draw_svg(
+                Rectangle::new(
+                    Point::new(d.center_x() - icon / 2.0, d.center_y() - icon / 2.0),
+                    Size::new(icon, icon),
+                ),
+                iced::advanced::svg::Svg::new(Icon::X.handle()).color(theme::MAP_MENU),
+            );
+        }
+        if menu.dots.is_empty() {
+            return;
+        }
+        let first = menu.dots[0].0;
+        let last = menu.dots[menu.dots.len() - 1].0;
+        let pill = Rectangle::new(
+            Point::new(first.x - 8.0, first.y - 6.0),
+            Size::new(last.x + last.width - first.x + 16.0, first.height + 12.0),
+        );
+        frame.fill(
+            &Path::rounded_rectangle(pill.position(), pill.size(), (pill.height / 2.0).into()),
+            theme::MAP_MENU,
+        );
+        for (r, stock, colors, selected) in &menu.dots {
+            let c = r.center();
+            let rad = r.width / 2.0;
+            let hovered = state.menu_variant.as_deref() == Some(stock.as_str());
+            if menu.generic_dots || colors.is_empty() {
+                frame.fill(
+                    &Path::circle(c, rad),
+                    if *selected {
+                        theme::MAP_MENU_INK
+                    } else {
+                        theme::MAP_MENU
+                    },
+                );
+                frame.stroke(
+                    &Path::circle(c, rad - 1.0),
+                    Stroke::default()
+                        .with_width(2.0)
+                        .with_color(theme::MAP_MENU_RING),
+                );
+            } else {
+                let n = colors.len() as f32;
+                for (i, col) in colors.iter().enumerate() {
+                    let from = std::f32::consts::FRAC_PI_2 + i as f32 / n * std::f32::consts::TAU;
+                    let to = from + std::f32::consts::TAU / n;
+                    let path = if colors.len() == 1 {
+                        Path::circle(c, rad)
+                    } else {
+                        Path::new(|p| {
+                            p.move_to(c);
+                            p.arc(canvas::path::Arc {
+                                center: c,
+                                radius: rad,
+                                start_angle: iced::Radians(from),
+                                end_angle: iced::Radians(to),
+                            });
+                            p.close();
+                        })
+                    };
+                    frame.fill(&path, *col);
+                }
+            }
+            if *selected || hovered {
+                frame.stroke(
+                    &Path::circle(c, rad + 2.0),
+                    Stroke::default()
+                        .with_width(2.0)
+                        .with_color(theme::MAP_MENU_INK),
+                );
+            }
+        }
+    }
+
+    /// Every fifth line alone when the 20 px ones would be under 6 screen px apart.
+    fn draw_grid(&self, frame: &mut Frame, size: Size) {
+        let Some(floor) = self.map.current_floor() else {
+            return;
+        };
+        let zoom = self.camera.zoom;
+        let step = kumo_core::space::build::GRID as f32;
+        let fine = step * zoom >= 6.0;
+        let a = self.camera.to_screen(size, Point::ORIGIN);
+        let b = self
+            .camera
+            .to_screen(size, Point::new(floor.width as f32, floor.height as f32));
+        let light = Stroke::default()
+            .with_width(1.0)
+            .with_color(Color::BLACK.scale_alpha(0.10));
+        let strong = Stroke::default()
+            .with_width(1.0)
+            .with_color(Color::BLACK.scale_alpha(0.22));
+        let line = |frame: &mut Frame, from: Point, to: Point, i: usize| {
+            if i % 5 == 0 {
+                frame.stroke(&Path::line(from, to), strong);
+            } else if fine {
+                frame.stroke(&Path::line(from, to), light);
+            }
+        };
+        let mut i = 0;
+        let mut x = 0.0;
+        while x <= floor.width as f32 {
+            let sx = a.x + x * zoom;
+            if sx >= 0.0 && sx <= size.width {
+                line(
+                    frame,
+                    Point::new(sx, a.y.max(0.0)),
+                    Point::new(sx, b.y.min(size.height)),
+                    i,
+                );
+            }
+            x += step;
+            i += 1;
+        }
+        let (mut i, mut y) = (0, 0.0);
+        while y <= floor.height as f32 {
+            let sy = a.y + y * zoom;
+            if sy >= 0.0 && sy <= size.height {
+                line(
+                    frame,
+                    Point::new(a.x.max(0.0), sy),
+                    Point::new(b.x.min(size.width), sy),
+                    i,
+                );
+            }
+            y += step;
+            i += 1;
+        }
+    }
+
     /// The web client's fog: black at 30 % over what you cannot hear. One path, wound so
     /// that the non-zero rule leaves the clear part out: the Floor clockwise, the clear
     /// circle the other way, rooms clockwise again.
@@ -869,10 +1354,6 @@ impl<'a> FloorView<'a> {
         let primary = Stroke::default()
             .with_width(2.5)
             .with_color(theme::t().primary);
-        let hovered = state
-            .hovered_furniture
-            .as_deref()
-            .and_then(|id| self.map.furniture_by_id(id));
         let Some(build) = &self.build else {
             let now = crate::frame_clock::now();
             for g in &state.glows {
@@ -899,6 +1380,9 @@ impl<'a> FloorView<'a> {
             }
             return;
         };
+        if build.grid {
+            self.draw_grid(frame, size);
+        }
         for r in &build.locked {
             let a = self.camera.to_screen(size, r.position());
             let b = self
@@ -909,17 +1393,13 @@ impl<'a> FloorView<'a> {
                 Color::from_rgba(0.0, 0.0, 0.0, 0.3),
             );
         }
-        let world = state.cursor.map(|c| self.camera.to_world(size, c));
+        let world = state
+            .cursor
+            .map(|c| self.camera.to_world(size, c))
+            .or(build.demo_at);
         let moved = |from: Point| world.map_or(Vector::ZERO, |w| w - from);
         match build.tab {
             Tab::Furniture => {
-                if let Some(f) = hovered.filter(|_| !build.tool) {
-                    let r = self.footprint(size, f, 0.0, 0.0);
-                    frame.stroke(
-                        &Path::rectangle(r.position(), r.size()),
-                        Stroke::default().with_width(1.5).with_color(Color::WHITE),
-                    );
-                }
                 if let Some(f) = build.selected.and_then(|id| self.map.furniture_by_id(id)) {
                     let r = self.footprint(size, f, 0.0, 0.0);
                     frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
@@ -928,7 +1408,16 @@ impl<'a> FloorView<'a> {
                     && let Some(f) = self.map.furniture_by_id(id)
                     && state.dragging
                 {
-                    let d = moved(*from);
+                    let mut d = moved(*from);
+                    if build.snap {
+                        let to = |v: f64, by: f32| {
+                            kumo_core::space::build::snap(
+                                v + f64::from(by),
+                                kumo_core::space::build::GRID,
+                            )
+                        };
+                        d = Vector::new((to(f.x, d.x) - f.x) as f32, (to(f.y, d.y) - f.y) as f32);
+                    }
                     let r = self.camera.rect(
                         size,
                         f.x + f64::from(d.x),
@@ -945,6 +1434,9 @@ impl<'a> FloorView<'a> {
                     self.draw_framed_picture(frame, size, f, d, 0.7);
                     let r = self.footprint(size, f, d.x, d.y);
                     frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+                }
+                if !build.tool && !state.dragging {
+                    self.draw_item_menu(frame, size, state, build);
                 }
             }
             Tab::Rooms => {
@@ -1032,27 +1524,141 @@ impl<'a> FloorView<'a> {
             frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
         }
         if let (Some(ghost), Some(w)) = (&build.ghost, world) {
-            let (x, y) = (f64::from(w.x), f64::from(w.y));
-            match ghost {
-                Ghost::Sprite { url, width, height } => {
-                    let r = self.camera.rect(size, x, y, *width, *height);
-                    match sprite_image(self.images, url, *width, *height) {
-                        Some(img) => frame
-                            .draw_image(r, canvas::Image::new(img.handle.clone()).opacity(0.7_f32)),
-                        None => frame.stroke(&Path::rectangle(r.position(), r.size()), primary),
+            self.draw_ghost(frame, size, build, ghost, w, primary);
+        }
+    }
+
+    /// Furniture is hidden off the Floor, as in the web client.
+    fn draw_ghost(
+        &self,
+        frame: &mut Frame,
+        size: Size,
+        build: &BuildView<'_>,
+        ghost: &Ghost,
+        w: Point,
+        primary: Stroke<'_>,
+    ) {
+        use kumo_core::space::build as b;
+        let floor = self.map.current_floor().map(|f| (f.width, f.height));
+        let on_floor = |x: f64, y: f64| {
+            floor.is_some_and(|(fw, fh)| x >= 0.0 && y >= 0.0 && x <= fw && y <= fh)
+        };
+        let (mut x, mut y) = (f64::from(w.x), f64::from(w.y));
+        match ghost {
+            Ghost::Sprite {
+                url,
+                width,
+                height,
+                foot,
+            } => {
+                if build.snap {
+                    (x, y) = (b::snap(x, b::GRID), b::snap(y, b::GRID));
+                }
+                if !on_floor(x, y) {
+                    return;
+                }
+                let ok = build.editing.footprint(self.map, x, y, foot.0, foot.1);
+                let r = self.camera.rect(size, x, y, *width, *height);
+                let red = self
+                    .images
+                    .get(url, sprite_key(url, *width, *height, true).shape);
+                match (ok, sprite_image(self.images, url, *width, *height), red) {
+                    (true, Some(img), _) => {
+                        frame.draw_image(r, canvas::Image::new(img.handle.clone()));
+                    }
+                    (false, _, Some(img)) | (false, Some(img), None) => {
+                        frame
+                            .draw_image(r, canvas::Image::new(img.handle.clone()).opacity(0.5_f32));
+                    }
+                    (_, None, _) => {
+                        let foot = self.camera.rect(size, x, y, foot.0, foot.1);
+                        let stroke = if ok {
+                            primary
+                        } else {
+                            Stroke::default()
+                                .with_width(2.5)
+                                .with_color(theme::t().destructive)
+                        };
+                        frame.stroke(&Path::rectangle(foot.position(), foot.size()), stroke);
                     }
                 }
-                Ghost::Room { width, height } => {
-                    let r = self.camera.rect(size, x, y, *width, *height);
-                    frame.fill_rectangle(
-                        r.position(),
-                        r.size(),
-                        Color {
-                            a: 0.15,
-                            ..theme::t().primary
-                        },
+            }
+            Ghost::Room {
+                width,
+                height,
+                image,
+            } => {
+                let (left, top) = (
+                    b::snap(x - width / 2.0, b::GRID).max(0.0),
+                    b::snap(y - height / 2.0, b::GRID).max(0.0),
+                );
+                let overlap = b::room_overlap(
+                    self.map,
+                    floor.unwrap_or((0.0, 0.0)),
+                    left,
+                    top,
+                    *width,
+                    *height,
+                );
+                let (pw, ph) = room_picture(*width, *height);
+                if let Some(url) = image
+                    && let Some(img) = sprite_image(self.images, url, pw, ph)
+                {
+                    let r = self.camera.rect(
+                        size,
+                        left + width / 2.0,
+                        top + height / 2.0 + ROOM_PICTURE_DROP,
+                        pw,
+                        ph,
                     );
+                    frame.draw_image(r, canvas::Image::new(img.handle.clone()).opacity(0.5_f32));
+                }
+                let r = self.camera.rect(
+                    size,
+                    left + width / 2.0,
+                    top + height / 2.0,
+                    *width,
+                    *height,
+                );
+                let tint = match overlap {
+                    b::Overlap::Overlap => theme::MAP_ROOM_OVERLAP.scale_alpha(0.4),
+                    b::Overlap::Adjacent => theme::MAP_ROOM_ADJACENT.scale_alpha(0.4),
+                    b::Overlap::None => theme::t().primary.scale_alpha(0.15),
+                };
+                frame.fill_rectangle(r.position(), r.size(), tint);
+                frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+            }
+            Ghost::Flooring {
+                thumbnail,
+                tile,
+                none,
+            } => {
+                if !on_floor(x, y) {
+                    return;
+                }
+                let target = match self.map.zone_at(x, y) {
+                    Some(z) => Some((z.x, z.y, z.width, z.height)),
+                    None if build.can_build => floor.map(|(fw, fh)| (0.0, 0.0, fw, fh)),
+                    None => None,
+                };
+                if let Some((zx, zy, zw, zh)) = target {
+                    if !none {
+                        tiles(
+                            frame,
+                            self.images,
+                            &self.camera,
+                            size,
+                            tile,
+                            (zx, zy, zw, zh),
+                        );
+                    }
+                    let r = self.camera.rect(size, zx + zw / 2.0, zy + zh / 2.0, zw, zh);
                     frame.stroke(&Path::rectangle(r.position(), r.size()), primary);
+                }
+                let s = FLOORING_SWATCH;
+                if let Some(img) = sprite_image(self.images, thumbnail, s, s) {
+                    let r = self.camera.rect(size, x, y, s, s);
+                    frame.draw_image(r, canvas::Image::new(img.handle.clone()));
                 }
             }
         }
@@ -1074,6 +1680,22 @@ impl<'a> FloorView<'a> {
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let at = cursor.position_in(bounds)?;
                 let world = self.camera.to_world(size, at);
+                // A button on the furniture under the pointer acts on its release.
+                if build.tab == Tab::Furniture
+                    && !build.tool
+                    && let Some(f) = build.hovered.and_then(|id| self.map.furniture_by_id(id))
+                {
+                    let menu = self.item_menu(size, f, build);
+                    if let Some(act) = menu.hit(at) {
+                        state.menu_press = Some((f.id.clone(), act));
+                    }
+                    // A greyed button takes the press too, rather than what lies under it.
+                    if menu.on_button(at) {
+                        state.pressed = None;
+                        state.drag = None;
+                        return Some(Action::capture());
+                    }
+                }
                 state.pressed = Some(at);
                 state.dragging = false;
                 state.drag = if build.tool {
@@ -1096,6 +1718,15 @@ impl<'a> FloorView<'a> {
                 .map(|d| (d, world));
                 Some(Action::capture())
             }
+            mouse::Event::CursorLeft => {
+                state.cursor = None;
+                state.menu_variant = None;
+                state.hovered_furniture = None;
+                if build.hovered.is_some() {
+                    return publish(MapAction::Hover(None));
+                }
+                Some(Action::request_redraw())
+            }
             mouse::Event::CursorMoved { .. } => {
                 let at = cursor.position_in(bounds);
                 state.cursor = at;
@@ -1110,17 +1741,46 @@ impl<'a> FloorView<'a> {
                     }
                     return None;
                 }
-                let hovered = match build.tab {
-                    Tab::Furniture => at
-                        .and_then(|p| self.furniture_under(size, p))
-                        .map(|f| f.id.clone()),
-                    Tab::Rooms => None,
+                let hovered = match (build.tab, at) {
+                    (Tab::Furniture, Some(p)) if !build.tool => {
+                        self.menu_target(size, p, build, build.hovered)
+                    }
+                    _ => None,
                 };
-                if hovered != state.hovered_furniture || build.tool || build.tab == Tab::Rooms {
-                    state.hovered_furniture = hovered;
-                    return Some(Action::request_redraw());
+                let variant = match (&hovered, at) {
+                    (Some(id), Some(p)) => self.map.furniture_by_id(id).and_then(|f| {
+                        match self.item_menu(size, f, build).hit(p) {
+                            Some(ItemAct::Variant(s)) => Some(s),
+                            _ => None,
+                        }
+                    }),
+                    _ => None,
+                };
+                let menu_changed = hovered.as_deref() != build.hovered;
+                let redraw = menu_changed
+                    || variant != state.menu_variant
+                    || hovered.is_some()
+                    || build.tool
+                    || build.tab == Tab::Rooms;
+                state.hovered_furniture = hovered.clone();
+                state.menu_variant = variant;
+                if menu_changed {
+                    return Some(Action::publish(MapEvent::Build(MapAction::Hover(hovered))));
                 }
-                None
+                redraw.then(Action::request_redraw)
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left)
+                if let Some((id, act)) = state.menu_press.take() =>
+            {
+                let at = cursor.position_in(bounds)?;
+                let f = self.map.furniture_by_id(&id)?;
+                if self.item_menu(size, f, build).hit(at).as_ref() == Some(&act) {
+                    if act == ItemAct::Delete {
+                        state.hovered_furniture = None;
+                    }
+                    return publish(MapAction::Item { id, act });
+                }
+                Some(Action::capture())
             }
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
                 let pressed = state.pressed.take()?;
@@ -1157,7 +1817,10 @@ impl<'a> FloorView<'a> {
                     };
                 }
                 if build.tool {
-                    return publish(MapAction::Click(world));
+                    return publish(MapAction::Click {
+                        at: world,
+                        keep: state.modifiers.shift(),
+                    });
                 }
                 match build.tab {
                     Tab::Furniture => publish(MapAction::SelectFurniture(
@@ -2644,6 +3307,16 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
                 // furniture.
                 Some(_) if build.tool => mouse::Interaction::Pointer,
                 Some(p)
+                    if build.tab == Tab::Furniture
+                        && build
+                            .hovered
+                            .and_then(|id| self.map.furniture_by_id(id))
+                            .and_then(|f| self.item_menu(bounds.size(), f, build).hit(p))
+                            .is_some() =>
+                {
+                    mouse::Interaction::Pointer
+                }
+                Some(p)
                     if build.tab == Tab::Rooms && self.handle_under(bounds.size(), p).is_some() =>
                 {
                     mouse::Interaction::ResizingDiagonallyDown
@@ -2676,6 +3349,60 @@ impl canvas::Program<MapEvent> for FloorView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_item_keeps_its_buttons_while_the_pointer_crosses_what_it_stands_on() {
+        let spot = |on_button, on_item, in_area, under_overlaps| MenuSpot {
+            on_button,
+            on_item,
+            in_area,
+            under_overlaps,
+        };
+        // Desk showing, the pointer onto the plant on it: the plant.
+        assert_eq!(
+            menu_choice(Some(("desk", spot(false, true, true, true))), Some("plant")),
+            Some("plant".into())
+        );
+        // From the plant across the desk it stands on, towards its buttons: still the plant.
+        assert_eq!(
+            menu_choice(
+                Some(("plant", spot(false, false, true, true))),
+                Some("desk")
+            ),
+            Some("plant".into())
+        );
+        assert_eq!(
+            menu_choice(Some(("plant", spot(true, false, true, true))), Some("desk")),
+            Some("plant".into()),
+            "on its button"
+        );
+        // Out of the plant's buttons: the desk.
+        assert_eq!(
+            menu_choice(
+                Some(("plant", spot(false, false, false, true))),
+                Some("desk")
+            ),
+            Some("desk".into())
+        );
+        // From a chair onto the chair next to it, still inside the first one's buttons: the
+        // neighbour, which the first chair does not stand on.
+        assert_eq!(
+            menu_choice(
+                Some(("chair", spot(false, false, true, false))),
+                Some("chair2")
+            ),
+            Some("chair2".into())
+        );
+        // Near but over nothing: kept; far: gone.
+        assert_eq!(
+            menu_choice(Some(("plant", spot(false, false, true, false))), None),
+            Some("plant".into())
+        );
+        assert_eq!(
+            menu_choice(Some(("plant", spot(false, false, false, false))), None),
+            None
+        );
+    }
 
     #[test]
     fn the_viewing_pill_reads_on_every_accent() {

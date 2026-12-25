@@ -102,10 +102,17 @@ pub enum Icon {
     Eye,
     Megaphone,
     MessagesSquare,
+    BringToFront,
+    SendToBack,
+    SlidersHorizontal,
+    GlassWater,
+    Music,
+    Zap,
+    ArrowLeftRight,
 }
 
 impl Icon {
-    const ALL: [Icon; 92] = [
+    const ALL: [Icon; 99] = [
         Icon::Airplay,
         Icon::Armchair,
         Icon::Hammer,
@@ -198,6 +205,13 @@ impl Icon {
         Icon::Eye,
         Icon::Megaphone,
         Icon::MessagesSquare,
+        Icon::BringToFront,
+        Icon::SendToBack,
+        Icon::SlidersHorizontal,
+        Icon::GlassWater,
+        Icon::Music,
+        Icon::Zap,
+        Icon::ArrowLeftRight,
     ];
 
     fn bytes(self) -> &'static [u8] {
@@ -294,6 +308,13 @@ impl Icon {
             Icon::BuildingTwo => include_bytes!("../assets/icons/building-2.svg"),
             Icon::UserPlus => include_bytes!("../assets/icons/user-plus.svg"),
             Icon::ShieldCheck => include_bytes!("../assets/icons/shield-check.svg"),
+            Icon::BringToFront => include_bytes!("../assets/icons/bring-to-front.svg"),
+            Icon::SendToBack => include_bytes!("../assets/icons/send-to-back.svg"),
+            Icon::SlidersHorizontal => include_bytes!("../assets/icons/sliders-horizontal.svg"),
+            Icon::GlassWater => include_bytes!("../assets/icons/glass-water.svg"),
+            Icon::Music => include_bytes!("../assets/icons/music.svg"),
+            Icon::Zap => include_bytes!("../assets/icons/zap.svg"),
+            Icon::ArrowLeftRight => include_bytes!("../assets/icons/arrow-left-right.svg"),
         }
     }
 
