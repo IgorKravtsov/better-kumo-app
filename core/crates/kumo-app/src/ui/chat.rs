@@ -263,7 +263,7 @@ fn conversation<'a>(
     }
     list = list.push(Row::End, Space::new().height(12));
 
-    let messages = scrollable(container(list).padding([0, 8]))
+    let messages = scrollable(iced_selection::group(container(list).padding([0, 8])))
         .id(pane.ids.messages.clone())
         .anchor_bottom()
         .on_scroll(|v| Message::ChatScrolled {
@@ -1139,7 +1139,7 @@ pub fn thread_panel<'a>(
         );
         prev = Some(msg);
     }
-    let replies = scrollable(list)
+    let replies = scrollable(iced_selection::group(list))
         .anchor_bottom()
         .on_scroll(|v| Message::ChatScrolled {
             thread: true,
@@ -1908,7 +1908,8 @@ fn message<'a>(
 
     let left: Element<_> = if grouped {
         container(if pane.hovered_message == Some(msg.id) {
-            Element::from(sel::subtle(clock(msg.created_at)).size(10))
+            // Not selectable: shown only under the pointer, it would come and go in a drag's selection.
+            Element::from(subtle(clock(msg.created_at)).size(10))
         } else {
             Space::new().into()
         })

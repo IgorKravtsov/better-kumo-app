@@ -58,8 +58,8 @@ Drop it when iced's fields ignore text sent with a shortcut modifier.
 
 ## iced_selection 0.5.0
 
-A copy of `iced_selection` 0.5.0 from crates.io (patched in the same way) with three changes, marked
-`Kumo:` in `src/text.rs` and `src/text/rich.rs`:
+A copy of `iced_selection` 0.5.0 from crates.io (patched in the same way) with four changes, marked
+`Kumo:` in `src/text.rs` and `src/text/rich.rs`, and `src/group.rs`:
 
 - ⌘C and ⌘A (Ctrl on Windows and Linux) are matched with `Key::to_latin`, as iced's own text
   widgets do: the typed letter on a Latin layout, the key's place on others. The crate matched only
@@ -69,6 +69,10 @@ A copy of `iced_selection` 0.5.0 from crates.io (patched in the same way) with t
   misses a ⌘ pressed before the widget existed or while it was out of view.
 - ⌘⇧C (Ctrl+Shift+C) is not Copy: it is Kumo's key for Chat, and would overwrite the
   clipboard with the selection.
+- `group(content)` (`src/group.rs`) shares one selection among the texts inside it, as a
+  browser page does: a drag that starts in one chat message goes on into those above and below,
+  and ⌘C copies them all in reading order. Upstream has the same idea unfinished
+  (`feat/global-selectable`).
 
 Bumping `iced_selection` past 0.5 makes cargo skip the patch with only a warning: carry the changes
 over. Drop the copy when upstream does the same.
