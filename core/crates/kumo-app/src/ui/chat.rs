@@ -464,8 +464,9 @@ fn emoji_picker<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
         )
     }))
     .spacing(2);
-    let grid = column(list.chunks(dims.columns).map(|chunk| {
-        row(chunk.iter().map(|e| {
+    // Wraps: a pane narrower than the default picker gets fewer columns, none cut off.
+    let grid = container(
+        row(list.iter().map(|e| {
             button(
                 container(text(*e).size(dims.glyph).font(theme::EMOJI))
                     .center_x(dims.cell)
@@ -477,9 +478,9 @@ fn emoji_picker<'a>(pane: &'a ChatPane) -> Element<'a, Message> {
             .into()
         }))
         .spacing(2)
-        .into()
-    }))
-    .spacing(2);
+        .wrap(),
+    )
+    .max_width(dims.width());
     let grid: Element<_> = if list.is_empty() {
         container(subtle("No emoji found"))
             .center_x(Length::Fill)
@@ -1030,8 +1031,9 @@ pub(crate) fn any_emoji_picker<'a>(
         )
     }))
     .spacing(2);
-    let grid = column(list.chunks(dims.columns).map(|chunk| {
-        row(chunk.iter().map(|e| {
+    // Wraps: a pane narrower than the default picker gets fewer columns, none cut off.
+    let grid = container(
+        row(list.iter().map(|e| {
             button(
                 container(text(e.clone()).size(dims.glyph).font(theme::EMOJI))
                     .center_x(dims.cell)
@@ -1043,9 +1045,9 @@ pub(crate) fn any_emoji_picker<'a>(
             .into()
         }))
         .spacing(2)
-        .into()
-    }))
-    .spacing(2);
+        .wrap(),
+    )
+    .max_width(dims.width());
     let grid: Element<_> = if list.is_empty() {
         container(subtle("No emoji found"))
             .center_x(Length::Fill)
@@ -1748,7 +1750,8 @@ fn message<'a>(
             }
             MessageState::Sent => {}
         }
-        body = body.push(head);
+        // Wraps: in a narrow pane a large name moves the time and state below, not out of sight.
+        body = body.push(head.wrap());
     }
     let editing = pane.edit.as_ref().filter(|e| e.id == msg.id);
     let caption = composer::caption(&msg.text, &msg.file_url, &msg.file_name);

@@ -297,8 +297,8 @@ impl EmojiGrid {
         }
     }
 
-    #[cfg(test)]
-    fn width(&self) -> f32 {
+    /// The grid's widest: as many columns as fit the default picker's width.
+    pub fn width(&self) -> f32 {
         self.columns as f32 * (self.cell + GRID_GAP)
     }
 }

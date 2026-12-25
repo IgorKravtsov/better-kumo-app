@@ -55,7 +55,8 @@ pub fn view(m: &Main, width: Length) -> Element<'_, Message> {
                         selectable(clock(l.at), theme::TEXT_XS, theme::t().subtle),
                     ]
                     .spacing(8)
-                    .align_y(Alignment::Center),
+                    .align_y(Alignment::Center)
+                    .wrap(),
                     selectable(&l.text, theme::chat_text(), theme::t().foreground),
                 ]
                 .spacing(2),

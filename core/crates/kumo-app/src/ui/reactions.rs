@@ -78,12 +78,12 @@ pub fn menu(m: &Main) -> Element<'_, Message> {
             .padding(20)
             .into()
     } else {
-        let grid = column(list.chunks(dims.columns).map(|chunk| {
-            row(chunk.iter().map(|e| emoji_button(e, dims.cell, dims.glyph)))
+        let grid = container(
+            row(list.iter().map(|e| emoji_button(e, dims.cell, dims.glyph)))
                 .spacing(2)
-                .into()
-        }))
-        .spacing(2);
+                .wrap(),
+        )
+        .max_width(dims.width());
         scrollable(container(grid).padding(iced::Padding {
             right: 12.0,
             ..iced::Padding::ZERO
