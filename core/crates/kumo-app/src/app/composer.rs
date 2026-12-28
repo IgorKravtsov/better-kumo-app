@@ -31,11 +31,9 @@ fn typed(m: &mut super::state::Main, backend: &Arc<Backend>) -> Task<Message> {
 /// The text a one-line field shows, where it is open.
 fn field_value(m: &mut super::state::Main, field: Field) -> Option<&mut String> {
     Some(match field {
-        Field::ThreadReply => &mut m.chat.thread.as_mut()?.draft,
         Field::EmojiSearch => &mut m.chat.composer.emoji_query,
         Field::GifSearch => &mut m.chat.composer.gifs.query,
         Field::ReactionSearch => &mut m.chat.reaction_picker.as_mut()?.query,
-        Field::FloorMessage { public } => &mut m.session_drafts[usize::from(public)],
         Field::ChatSearch => &mut m.chat_query,
     })
 }

@@ -252,6 +252,32 @@ fn local(ms: i64) -> Option<jiff::Zoned> {
     )
 }
 
+/// A message box's keys: Enter sends, Shift+Enter breaks the line, Cmd/Ctrl+Z undoes.
+pub fn message_keys<M>(
+    key: iced::widget::text_editor::KeyPress,
+    selected: bool,
+    send: M,
+    step: impl FnOnce(crate::undo::Step) -> M,
+) -> Option<iced::widget::text_editor::Binding<M>> {
+    use iced::keyboard::{Key, key::Named};
+    use iced::widget::text_editor::{Binding, Status};
+    if !matches!(key.status, Status::Focused { .. }) {
+        return None;
+    }
+    if key.key == Key::Named(Named::Enter) {
+        if key.modifiers.shift() {
+            return Some(Binding::Enter);
+        }
+        if !key.modifiers.command() && !key.modifiers.alt() {
+            return Some(Binding::Custom(send));
+        }
+    }
+    if let Some(undo) = crate::undo::binding(&key, step) {
+        return Some(undo);
+    }
+    editor_keys(key, selected)
+}
+
 /// iced lacks modified deletions, and stretching a selection would delete extra text.
 pub fn editor_keys<M>(
     key: iced::widget::text_editor::KeyPress,

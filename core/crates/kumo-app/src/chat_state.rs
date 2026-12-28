@@ -179,7 +179,7 @@ pub enum ThreadMode {
 pub struct Thread {
     pub parent_id: i64,
     pub messages: Vec<MessageRow>,
-    pub draft: String,
+    pub draft: crate::composer::Draft,
     pub mode: ThreadMode,
     /// Scrolled away from its newest replies (their GIFs stand still).
     pub reading_older: bool,
@@ -190,7 +190,7 @@ impl Thread {
         Self {
             parent_id,
             messages: Vec::new(),
-            draft: String::new(),
+            draft: Default::default(),
             mode,
             reading_older: false,
         }
@@ -573,11 +573,11 @@ mod tests {
     fn threads_move_between_inline_and_the_panel() {
         let mut slot = None;
         toggle_inline(&mut slot, 7);
-        slot.as_mut().unwrap().draft = "half a reply".into();
+        slot.as_mut().unwrap().draft.set("half a reply");
         assert_eq!(open_panel(&mut slot, 7), ThreadChange::Moved);
         let t = slot.as_ref().unwrap();
         assert_eq!(t.mode, ThreadMode::Panel);
-        assert_eq!(t.draft, "half a reply", "the draft moves with it");
+        assert_eq!(t.draft.text(), "half a reply", "the draft moves with it");
         // From the panel back inline: moved, not collapsed.
         assert_eq!(toggle_inline(&mut slot, 7), ThreadChange::Moved);
         assert!(slot.as_ref().unwrap().is_inline(7));

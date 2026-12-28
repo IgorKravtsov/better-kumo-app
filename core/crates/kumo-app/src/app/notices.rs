@@ -619,14 +619,14 @@ impl App {
                 let sender_near = chat != SessionChat::Nearby
                     || m.office.map.in_earshot().iter().any(|a| a.id == sender);
                 let public = chat == SessionChat::Public;
-                let slot = usize::from(public);
                 if !same_place || !sender_near {
-                    let draft = &mut m.session_drafts[slot];
-                    *draft = if draft.trim().is_empty() {
+                    let draft = &mut m.session_drafts[usize::from(public)];
+                    let joined = if draft.is_blank() {
                         text
                     } else {
-                        format!("{}\n{text}", draft.trim_end())
+                        format!("{}\n{text}", draft.text().trim_end())
                     };
+                    draft.set(&joined);
                     self.toast(
                         "Reply not sent",
                         "You are not where the message reached you anymore: your reply is in the Floor chat to check before sending.",
@@ -637,16 +637,8 @@ impl App {
                 let Screen::Main(m) = &mut self.screen else {
                     return Task::none();
                 };
-                // The Floor chat's own send, with the reply as its text; the draft and
-                // Public/Nearby choice you had stay.
-                let draft = std::mem::replace(&mut m.session_drafts[slot], text);
-                let was = std::mem::replace(&mut m.session_public, public);
-                let task = self.update_main(Message::SessionSend);
-                if let Screen::Main(m) = &mut self.screen {
-                    m.session_drafts[slot] = draft;
-                    m.session_public = was;
-                }
-                task
+                super::panels::send_floor_chat(m, &self.backend, public, &text);
+                Task::none()
             }
             Some(Reply {
                 target: Target::Nudge { .. } | Target::Recording { .. },

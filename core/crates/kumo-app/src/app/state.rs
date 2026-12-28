@@ -342,7 +342,7 @@ pub struct Main {
     pub people_query: String,
     pub session: Vec<SessionLine>,
     /// Nearby's, Public's: two chats in the sidebar, so a line is not sent to the wrong one.
-    pub session_drafts: [String; 2],
+    pub session_drafts: [crate::composer::Draft; 2],
     pub session_public: bool,
     /// The conversation pane shows the Floor's chat, not `chat.open`.
     pub session_open: bool,
@@ -385,7 +385,7 @@ pub struct Main {
     pub reacted: HashMap<(String, i64, String), Instant>,
     pub channels: Vec<ChannelRow>,
     pub chat_query: String,
-    /// The undo histories of `chat_query` and `session_drafts`.
+    /// The undo history of `chat_query`.
     pub fields: crate::undo::Fields,
     /// The open conversation docked beside the map. A conversation popped out into a window of
     /// its own has its own [`ChatPane`] in [`Main::popouts`]; while a message of that window is

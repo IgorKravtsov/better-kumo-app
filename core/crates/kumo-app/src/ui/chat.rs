@@ -26,6 +26,7 @@ use crate::theme;
 use crate::ui::keyed::keyed;
 use crate::ui::popup::Side;
 use crate::ui::topbar;
+use crate::ui::wheel::wheel_when_full;
 use crate::ui::widgets::{
     avatar, clock, day, hline, icon_button, same_day, sel, selectable, subtle, tip,
 };
@@ -336,23 +337,13 @@ fn edit_keys(key: KeyPress, selected: bool) -> Option<Binding<Message>> {
     if !matches!(key.status, text_editor::Status::Focused { .. }) {
         return None;
     }
-    match key.key.as_ref() {
-        Key::Named(Named::Escape) => {
-            return Some(Binding::Custom(Message::by_escape(
-                key.modifiers,
-                Message::CancelEdit,
-            )));
-        }
-        Key::Named(Named::Enter) if key.modifiers.shift() => return Some(Binding::Enter),
-        Key::Named(Named::Enter) if !key.modifiers.command() && !key.modifiers.alt() => {
-            return Some(Binding::Custom(Message::SaveEdit));
-        }
-        _ => {}
+    if key.key == Key::Named(Named::Escape) {
+        return Some(Binding::Custom(Message::by_escape(
+            key.modifiers,
+            Message::CancelEdit,
+        )));
     }
-    if let Some(undo) = crate::undo::binding(&key, Message::EditStep) {
-        return Some(undo);
-    }
-    crate::ui::widgets::editor_keys(key, selected)
+    crate::ui::widgets::message_keys(key, selected, Message::SaveEdit, Message::EditStep)
 }
 
 /// A message's text turned into its editor, where it stands in the conversation.
@@ -363,8 +354,9 @@ fn inline_editor<'a>(e: &'a composer::InlineEdit, id: Id) -> Element<'a, Message
             .style(theme::link)
             .on_press(msg)
     };
+    const MAX_HEIGHT: f32 = 240.0;
     column![
-        container(
+        container(wheel_when_full(
             editor(&e.editor)
                 .id(id)
                 .on_action(Message::EditAction)
@@ -374,9 +366,10 @@ fn inline_editor<'a>(e: &'a composer::InlineEdit, id: Id) -> Element<'a, Message
                 })
                 .size(theme::chat_text())
                 .padding([6, 2])
-                .max_height(240.0)
+                .max_height(MAX_HEIGHT)
                 .style(theme::bare_editor),
-        )
+            MAX_HEIGHT,
+        ))
         .padding([2, 10])
         .style(theme::composer),
         row![
@@ -887,16 +880,28 @@ fn in_thread_panel(pane: &ChatPane, id: i64) -> bool {
 
 /// The thread's reply box, inline or in the side panel (only one shows at a time).
 fn thread_reply<'a>(t: &'a Thread, id: Id) -> Element<'a, Message> {
-    container(crate::ui::undoable::undoable(
-        text_input("Reply in thread…", &t.draft)
+    const MAX_HEIGHT: f32 = 180.0;
+    let selected = t.draft.editor().selection().is_some();
+    container(wheel_when_full(
+        editor(t.draft.editor())
             .id(id)
-            .on_input(Message::ThreadDraft)
-            .on_submit(Message::SendThread)
+            .placeholder("Reply in thread…")
+            .on_action(Message::ThreadDraft)
+            .key_binding(move |key| {
+                crate::ui::widgets::message_keys(
+                    key,
+                    selected,
+                    Message::SendThread,
+                    Message::ThreadStep,
+                )
+            })
             .size(theme::chat_text())
-            .padding([8, 12])
-            .style(theme::bare_input),
-        |s| Message::FieldStep(Field::ThreadReply, s),
+            .padding([6, 2])
+            .max_height(MAX_HEIGHT)
+            .style(theme::bare_editor),
+        MAX_HEIGHT,
     ))
+    .padding([2, 10])
     .style(theme::composer)
     .into()
 }

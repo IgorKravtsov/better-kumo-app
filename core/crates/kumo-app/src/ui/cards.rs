@@ -203,23 +203,13 @@ fn reply_keys(id: u64, key: KeyPress, selected: bool) -> Option<Binding<Message>
     if !matches!(key.status, text_editor::Status::Focused { .. }) {
         return None;
     }
-    if let Some(undo) = crate::undo::binding(&key, |s| Message::Card(Msg::Step(id, s))) {
-        return Some(undo);
+    if key.key == Key::Named(Named::Escape) {
+        return Some(Binding::Custom(Message::by_escape(
+            key.modifiers,
+            Message::Card(Msg::Cancel(id)),
+        )));
     }
-    if let Key::Named(named) = key.key.as_ref() {
-        match named {
-            Named::Enter if key.modifiers.shift() => return Some(Binding::Enter),
-            Named::Enter if !key.modifiers.command() && !key.modifiers.alt() => {
-                return Some(Binding::Custom(Message::Card(Msg::Send(id))));
-            }
-            Named::Escape => {
-                return Some(Binding::Custom(Message::by_escape(
-                    key.modifiers,
-                    Message::Card(Msg::Cancel(id)),
-                )));
-            }
-            _ => {}
-        }
-    }
-    crate::ui::widgets::editor_keys(key, selected)
+    crate::ui::widgets::message_keys(key, selected, Message::Card(Msg::Send(id)), |s| {
+        Message::Card(Msg::Step(id, s))
+    })
 }

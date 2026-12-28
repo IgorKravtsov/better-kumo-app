@@ -1,7 +1,7 @@
 //! The Floor's chats, Nearby and Public, in the conversation pane: the WS session chat, not
 //! Sendbird, so no history, threads or reactions.
 
-use iced::widget::{Id, column, container, row, scrollable, text_input};
+use iced::widget::{Id, column, container, row, scrollable, text_editor};
 use iced::{Alignment, Element, Length};
 use kumo_core::space::SessionChat;
 
@@ -10,7 +10,7 @@ use crate::icons::{Icon, icon};
 use crate::theme;
 use crate::ui::keyed::keyed;
 use crate::ui::topbar;
-use crate::ui::widgets::{clock, icon_button, selectable};
+use crate::ui::widgets::{clock, icon_button, message_keys, selectable};
 
 pub const INPUT: Id = Id::new("session-input");
 
@@ -28,6 +28,8 @@ pub fn glyph(public: bool) -> Icon {
 
 pub fn view(m: &Main, width: Length) -> Element<'_, Message> {
     let public = m.session_public;
+    let draft = &m.session_drafts[usize::from(public)];
+    let selected = draft.editor().selection().is_some();
     let wanted = if public {
         SessionChat::Public
     } else {
@@ -90,23 +92,24 @@ pub fn view(m: &Main, width: Length) -> Element<'_, Message> {
             .anchor_bottom()
             .style(theme::scrollbar),
         container(
-            container(crate::ui::undoable::undoable(
-                text_input(
-                    if public {
+            container(
+                text_editor(draft.editor())
+                    .id(INPUT)
+                    .placeholder(if public {
                         "Message everyone"
                     } else {
                         "Message people nearby"
-                    },
-                    &m.session_drafts[usize::from(public)]
-                )
-                .id(INPUT)
-                .on_input(Message::SessionDraft)
-                .on_submit(Message::SessionSend)
-                .size(theme::chat_text())
-                .padding([9, 12])
-                .style(theme::bare_input),
-                move |s| Message::FieldStep(crate::undo::Field::FloorMessage { public }, s),
-            ))
+                    })
+                    .on_action(Message::SessionDraft)
+                    .key_binding(move |key| {
+                        message_keys(key, selected, Message::SessionSend, Message::SessionStep)
+                    })
+                    .size(theme::chat_text())
+                    .padding([7, 2])
+                    .max_height(180.0)
+                    .style(theme::bare_editor),
+            )
+            .padding([2, 10])
             .style(theme::composer)
         )
         .padding([8, 12]),
