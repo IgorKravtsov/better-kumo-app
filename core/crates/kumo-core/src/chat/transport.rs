@@ -119,6 +119,8 @@ pub struct SendbirdTransport {
     api: KumoApi,
     app_id: String,
     http: reqwest::Client,
+    rest_host: String,
+    ws_host: String,
 }
 
 impl SendbirdTransport {
@@ -127,6 +129,8 @@ impl SendbirdTransport {
             api,
             app_id: config.sendbird_app_id.clone(),
             http,
+            rest_host: config.sendbird_api(),
+            ws_host: config.sendbird_ws(),
         }
     }
 }
@@ -135,13 +139,17 @@ impl ChatTransport for SendbirdTransport {
     fn connect<'a>(&'a self, space_name: &'a str) -> ChatCall<'a, ChatConnection> {
         Box::pin(async move {
             let chat = self.api.chat_config(space_name).await?;
-            let connected = SendbirdSocket::connect(&SocketParams {
-                app_id: self.app_id.clone(),
-                user_id: chat.user_id.clone(),
-                access_token: chat.session_token.clone(),
-            })
+            let connected = SendbirdSocket::connect_at(
+                &self.ws_host,
+                &SocketParams {
+                    app_id: self.app_id.clone(),
+                    user_id: chat.user_id.clone(),
+                    access_token: chat.session_token.clone(),
+                },
+            )
             .await?;
-            let rest = SendbirdRest::new(self.http.clone(), &self.app_id, &chat.user_id);
+            let rest = SendbirdRest::new(self.http.clone(), &self.app_id, &chat.user_id)
+                .with_base_url(&self.rest_host);
             rest.set_session_key(&connected.login.key);
             Ok(ChatConnection {
                 login: ChatLogin {

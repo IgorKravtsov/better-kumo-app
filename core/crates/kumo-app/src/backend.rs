@@ -13,7 +13,7 @@ use kumo_core::chat::{
 use kumo_core::http::build_http_client;
 use kumo_core::platform::MaybeSend;
 use kumo_core::space::{SpaceListener, SpaceSession, SpaceSessionParams, SpaceState, SpaceUpdate};
-use kumo_core::{Auth, AuthSession, FirebaseAuth, PasswordCredentials};
+use kumo_core::{Auth, AuthSession, PasswordCredentials};
 use kumo_core::{ClientOp, KumoApi, KumoConfig, Platform};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -111,10 +111,13 @@ impl Backend {
             .thread_name("kumo-net")
             .build()
             .map_err(|e| e.to_string())?;
-        let config = KumoConfig::default();
+        let config = KumoConfig::from_env();
         let http = build_http_client().map_err(|e| e.to_string())?;
         let store = session_store(&data_dir);
-        let auth = Arc::new(Auth::new(FirebaseAuth::new(http.clone()), Arc::new(store)));
+        let auth = Arc::new(Auth::new(
+            config.firebase_auth(http.clone()),
+            Arc::new(store),
+        ));
         let api = KumoApi::new(http.clone(), config.api_base_url.clone(), auth.clone());
         let (tx, rx) = unbounded_channel();
         if let Ok(mut slot) = EVENTS.lock() {
@@ -383,6 +386,11 @@ impl Backend {
             return;
         }
         self.bundled.stop();
+        if self.config.is_test_backend() {
+            // A test server's office: phones and AI agents would reach it, and the Relay's
+            // port and relay.toml belong to the user's own Better Kumo.
+            return;
+        }
         if session.is_anonymous() {
             // It would sign the Relay in as the guest and keep that for later launches.
             self.bundled

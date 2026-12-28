@@ -13,7 +13,9 @@ impl App {
                     self.update,
                     U::Checking | U::Downloading { .. } | U::Restarting(_)
                 );
-                if busy || self.update_way == crate::updater::Way::Never {
+                // A test copy against kumo-fake stays off GitHub.
+                let test = !clicked && self.backend.config.is_test_backend();
+                if busy || test || self.update_way == crate::updater::Way::Never {
                     return Task::none();
                 }
                 // Taken before `Checking` overwrites it: a failed background check restores it.

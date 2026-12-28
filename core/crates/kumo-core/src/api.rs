@@ -316,7 +316,8 @@ impl Endpoint {
             let mut path = url
                 .path_segments_mut()
                 .map_err(|_| url::ParseError::RelativeUrlWithCannotBeABaseBase)?;
-            path.clear().push("v1");
+            // Not clear(): the base may carry a path (a test server's `/api`).
+            path.pop_if_empty().push("v1");
             for segment in self.segments() {
                 path.push(&segment);
             }
@@ -543,6 +544,19 @@ mod tests {
         .url(BASE)
         .unwrap();
         assert_eq!(url.path(), "/v1/chat/channel/space_a%2Fb/file-messages/42");
+        for base in ["http://h:1/api", "http://h:1/api/"] {
+            let url = Endpoint::SoftDeleteFileMessage {
+                channel_url: "x".into(),
+                message_id: "1".into(),
+            }
+            .url(base)
+            .unwrap();
+            assert_eq!(
+                url.path(),
+                "/api/v1/chat/channel/x/file-messages/1",
+                "{base}"
+            );
+        }
         assert_eq!(
             Endpoint::SoftDeleteFileMessage {
                 channel_url: "x".into(),
