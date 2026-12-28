@@ -15,8 +15,8 @@ use kumo_core::ws::AccessDecision;
 
 use crate::anim;
 use crate::app::{
-    Anchor, App, Main, MapMenu, Message, PasswordPrompt, Prompt, PromptChoice, PromptKind,
-    SettingKey,
+    Anchor, App, DeviceMenu, Main, MapMenu, Message, PasswordPrompt, Prompt, PromptChoice,
+    PromptKind, SettingKey,
 };
 use crate::icons::{Icon, icon};
 use crate::theme::{self, t};
@@ -200,6 +200,133 @@ pub(super) fn mic_item<'a>(app: &'a App, compact: bool) -> Element<'a, Message> 
         hint,
         compact,
     )
+}
+
+/// As the official app's call bar: an arrow on hover opens the device menu.
+fn with_devices<'a>(
+    app: &'a App,
+    m: &'a Main,
+    item: Element<'a, Message>,
+    menu: DeviceMenu,
+    compact: bool,
+) -> Element<'a, Message> {
+    // The browser lists no devices; a call not joined yet has none to switch.
+    if cfg!(target_arch = "wasm32") || call_hint(app).is_some() {
+        return item;
+    }
+    let open = m.device_menu == Some(menu);
+    let button = button(icon(Icon::ChevronUp, 10.0, t().foreground))
+        .padding(2)
+        .style(theme::floating_button(open))
+        .on_press(Message::ToggleDeviceMenu(menu));
+    // `hover` shows the compact item's own tooltip over any of the arrow's.
+    let arrow: Element<_> = if compact {
+        button.into()
+    } else {
+        tip(
+            button,
+            match menu {
+                DeviceMenu::Camera => "Choose a camera",
+                DeviceMenu::Mic => "Choose a microphone",
+            },
+            tooltip::Position::Top,
+        )
+    };
+    let arrow = container(arrow)
+        .width(Length::Fill)
+        .align_x(alignment::Horizontal::Right);
+    if open {
+        stack![item, arrow].into()
+    } else {
+        iced::widget::hover(item, arrow)
+    }
+}
+
+fn device_menu(app: &App, menu: DeviceMenu) -> Element<'_, Message> {
+    let camera = menu == DeviceMenu::Camera;
+    let (title, names, none) = if camera {
+        ("Camera", &app.cameras, "No camera found")
+    } else {
+        ("Microphone", &app.audio_devices.0, "No microphone found")
+    };
+    let chosen = if camera {
+        app.backend
+            .calls
+            .camera_in_use()
+            .or_else(|| app.settings.camera_device.clone())
+    } else {
+        app.settings.mic_device.clone()
+    };
+    let current = in_use(names, chosen.as_deref(), camera);
+    let mut list = column![
+        row![
+            text(title)
+                .size(theme::TEXT)
+                .font(theme::SEMIBOLD)
+                .width(Length::Fill),
+            button(icon(Icon::X, 14.0, t().muted))
+                .padding(4)
+                .style(theme::floating_button(false))
+                .on_press(Message::CloseMenus),
+        ]
+        .align_y(Alignment::Center)
+    ]
+    .spacing(2)
+    .width(320);
+    if names.is_empty() {
+        let words = if app.devices_reading == Some(menu) {
+            "Looking for devices…"
+        } else {
+            none
+        };
+        list = list.push(container(subtle(words)).padding([7, 10]));
+    }
+    for name in names {
+        let on = current == Some(name.as_str());
+        let check: Element<_> = if on {
+            icon(Icon::Check, 14.0, t().primary).into()
+        } else {
+            Space::new().width(14).into()
+        };
+        let pick = if camera {
+            Message::CameraDevice(name.clone())
+        } else {
+            Message::MicDevice(name.clone())
+        };
+        list = list.push(
+            button(
+                row![
+                    check,
+                    text(name.as_str())
+                        .size(theme::TEXT_SM)
+                        .wrapping(text::Wrapping::None)
+                        .width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(theme::row(on))
+            .on_press(pick),
+        );
+    }
+    opaque(
+        container(scrollable(list).spacing(4))
+            .padding(8)
+            .max_height(420)
+            .style(theme::popover(1.0)),
+    )
+}
+
+/// Nothing chosen (or it is gone): a camera falls back to the first, the system's microphone is
+/// not known.
+fn in_use<'a>(names: &'a [String], chosen: Option<&str>, camera: bool) -> Option<&'a str> {
+    names
+        .iter()
+        .find(|n| Some(n.as_str()) == chosen)
+        .or(names.first().filter(|_| camera))
+        .map(String::as_str)
 }
 
 /// Present's picker: a screen or a window, as the official desktop app offers them.
@@ -1194,8 +1321,14 @@ fn map_view<'a>(
     let hand_raised = map.me().is_some_and(|a| a.hand_raised);
     let dock = card(
         row![
-            camera_item(app, compact),
-            mic_item(app, compact),
+            with_devices(
+                app,
+                m,
+                camera_item(app, compact),
+                DeviceMenu::Camera,
+                compact
+            ),
+            with_devices(app, m, mic_item(app, compact), DeviceMenu::Mic, compact),
             status_item,
             dock_item(
                 Icon::Smile,
@@ -1454,6 +1587,9 @@ fn map_view<'a>(
     }
     if let Some(sources) = &m.share_picker {
         layers.push(above_dock(share_picker(sources)));
+    }
+    if let Some(menu) = m.device_menu {
+        layers.push(above_dock(device_menu(app, menu)));
     }
     if let Some(menu) = crate::ui::present::dock_menu(app, m) {
         layers.push(above_dock(menu));
@@ -2591,5 +2727,16 @@ mod tests {
         assert_eq!(rects[2].x, (1000.0 - w) / 2.0);
         let rects = gallery_rects(&[(1, 1, tile), (2, 2, tile)], room);
         assert_eq!(rects[1].y, rects[0].y + h + GALLERY_GAP);
+    }
+
+    #[test]
+    fn the_device_in_use_is_the_chosen_one_or_the_first_camera() {
+        let names = vec!["Built-in".to_string(), "USB".to_string()];
+        assert_eq!(in_use(&names, Some("USB"), true), Some("USB"));
+        assert_eq!(in_use(&names, Some("Gone"), true), Some("Built-in"));
+        assert_eq!(in_use(&names, None, true), Some("Built-in"));
+        assert_eq!(in_use(&names, None, false), None);
+        assert_eq!(in_use(&names, Some("Gone"), false), None);
+        assert_eq!(in_use(&[], None, true), None);
     }
 }

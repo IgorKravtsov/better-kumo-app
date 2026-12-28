@@ -7,7 +7,7 @@ use web_time::Instant;
 use iced::{Task, window};
 use kumo_core::ClientOp;
 
-use super::{App, Message, Screen};
+use super::{App, DeviceMenu, Message, Screen};
 
 /// An open microphone prompt: its number, and the call it was asked in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -543,6 +543,9 @@ impl App {
                 self.settings.mic_device.as_deref(),
                 self.settings.speaker_device.as_deref(),
             );
+            self.backend
+                .calls
+                .use_camera(&self.backend, self.settings.camera_device.clone());
         }
     }
 
@@ -685,8 +688,50 @@ impl App {
                     }
                 }
             }
-            Message::AudioDevices(mics, speakers) => self.audio_devices = (mics, speakers),
+            Message::AudioDevices(mics, speakers) => {
+                self.audio_devices = (mics, speakers);
+                if self.devices_reading == Some(DeviceMenu::Mic) {
+                    self.devices_reading = None;
+                }
+            }
+            Message::Cameras(cameras) => {
+                self.cameras = cameras;
+                if self.devices_reading == Some(DeviceMenu::Camera) {
+                    self.devices_reading = None;
+                }
+            }
+            Message::CameraDevice(name) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.device_menu = None;
+                }
+                self.backend
+                    .calls
+                    .use_camera(&self.backend, Some(name.clone()));
+                self.settings.camera_device = Some(name);
+                self.settings.save(&self.backend.data_dir);
+            }
+            Message::ToggleDeviceMenu(menu) => {
+                let Screen::Main(m) = &mut self.screen else {
+                    return Task::none();
+                };
+                if m.device_menu == Some(menu) {
+                    m.device_menu = None;
+                    return Task::none();
+                }
+                m.close_menus(Instant::now());
+                m.device_menu = Some(menu);
+                self.devices_reading = Some(menu);
+                // The lists are read anew each time: a device plugged in since shows.
+                let backend = self.backend.clone();
+                return match menu {
+                    DeviceMenu::Camera => super::panels::read_cameras(backend),
+                    DeviceMenu::Mic => super::panels::read_audio_devices(backend),
+                };
+            }
             Message::MicDevice(name) => {
+                if let Screen::Main(m) = &mut self.screen {
+                    m.device_menu = None;
+                }
                 self.backend
                     .calls
                     .use_devices(&self.backend, Some(&name), None);
@@ -722,6 +767,7 @@ impl App {
                         return self.update(crate::present::Msg::CloseView.into());
                     }
                 } else if let Screen::Main(m) = &mut self.screen {
+                    m.device_menu = None;
                     m.share_picker = match m.share_picker {
                         Some(_) => None,
                         None => Some(self.backend.calls.share_sources(&self.backend)),

@@ -42,8 +42,8 @@ use crate::ui;
 
 pub use message::{Message, SettingKey};
 pub use state::{
-    Anchor, CardHover, Main, MapMenu, PasswordPrompt, Prompt, PromptChoice, PromptKind, Screen,
-    Section, SessionLine, SignIn, Spaces, StatusBanner, ThemeDraft, Thread, Toast,
+    Anchor, CardHover, DeviceMenu, Main, MapMenu, PasswordPrompt, Prompt, PromptChoice, PromptKind,
+    Screen, Section, SessionLine, SignIn, Spaces, StatusBanner, ThemeDraft, Thread, Toast,
 };
 
 use crate::chat_state::MESSAGE_PAGE;
@@ -163,6 +163,10 @@ pub struct App {
     pub privacy_hidden: crate::others_privacy::Hidden,
     /// Microphones and speakers, read when Settings opens with calls on.
     pub audio_devices: (Vec<String>, Vec<String>),
+    /// Cameras by name, read when Settings or the dock's camera menu opens.
+    pub cameras: Vec<String>,
+    /// The device menu whose list is still being read.
+    pub devices_reading: Option<DeviceMenu>,
     pub sound_devices: Vec<crate::sound::OutputDevice>,
     /// Census keys of the people speaking in the call.
     pub speaking: Vec<String>,
@@ -275,6 +279,8 @@ impl App {
             start_at_login: crate::bundled::start_at_login(),
             call: Default::default(),
             audio_devices: Default::default(),
+            cameras: Vec::new(),
+            devices_reading: None,
             sound_devices: Vec::new(),
             speaking: Vec::new(),
             mic_off: Vec::new(),
@@ -740,6 +746,9 @@ impl App {
             | Message::SpeakerDevice(..)
             | Message::OwnCamera(..)
             | Message::AudioDevices(..)
+            | Message::Cameras(..)
+            | Message::CameraDevice(..)
+            | Message::ToggleDeviceMenu(..)
             | Message::ToggleScreenShare
             | Message::ShareScreen(..)
             | Message::ScreenQuality(..)

@@ -518,6 +518,9 @@ impl App {
                 let joined = self.call.phase == kumo_core::call::CallPhase::Joined;
                 if was_joined && !joined {
                     self.mic_asking = None;
+                    if let Screen::Main(m) = &mut self.screen {
+                        m.device_menu = None;
+                    }
                     // A recording's stop is not heard once out of the call (the official client
                     // forgets them on left-meeting too).
                     if let Screen::Main(m) = &mut self.screen {

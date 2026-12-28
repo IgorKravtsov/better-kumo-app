@@ -155,6 +155,8 @@ pub struct Settings {
     /// Microphone and speakers by name (ids change between runs); none: the system's.
     pub mic_device: Option<String>,
     pub speaker_device: Option<String>,
+    /// The camera by name; none: the first the system lists.
+    pub camera_device: Option<String>,
     /// Closing the window keeps Kumo running in the tray (menu bar); off, it quits.
     pub close_to_tray: bool,
     /// macOS: the menu bar icon is a black-and-white template like its neighbours.
@@ -341,6 +343,7 @@ impl Default for Settings {
             keep_better_kumo: false,
             mic_device: None,
             speaker_device: None,
+            camera_device: None,
             close_to_tray: true,
             monochrome_tray_icon: true,
             away_when_idle_minutes: 10,

@@ -29,6 +29,7 @@ pub enum Icon {
     Camera,
     Check,
     ChevronDown,
+    ChevronUp,
     ChevronRight,
     CircleDot,
     Coffee,
@@ -112,7 +113,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Icon; 99] = [
+    const ALL: [Icon; 100] = [
         Icon::Airplay,
         Icon::Armchair,
         Icon::Hammer,
@@ -132,6 +133,7 @@ impl Icon {
         Icon::Camera,
         Icon::Check,
         Icon::ChevronDown,
+        Icon::ChevronUp,
         Icon::ChevronRight,
         Icon::CircleDot,
         Icon::Coffee,
@@ -237,6 +239,7 @@ impl Icon {
             Icon::Link => include_bytes!("../assets/icons/link.svg"),
             Icon::Mail => include_bytes!("../assets/icons/mail.svg"),
             Icon::ChevronDown => include_bytes!("../assets/icons/chevron-down.svg"),
+            Icon::ChevronUp => include_bytes!("../assets/icons/chevron-up.svg"),
             Icon::ChevronRight => include_bytes!("../assets/icons/chevron-right.svg"),
             Icon::CircleDot => include_bytes!("../assets/icons/circle-dot.svg"),
             Icon::Coffee => include_bytes!("../assets/icons/coffee.svg"),

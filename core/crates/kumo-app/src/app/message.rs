@@ -117,6 +117,10 @@ pub enum Message {
     /// The microphones and speakers, read off the UI thread when Settings opens.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     AudioDevices(Vec<String>, Vec<String>),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Cameras(Vec<String>),
+    CameraDevice(String),
+    ToggleDeviceMenu(crate::app::DeviceMenu),
     ToggleCamera,
     ToggleScreenShare,
     /// Shares this screen or window (`None`: the system's picker).

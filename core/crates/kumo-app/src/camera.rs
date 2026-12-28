@@ -94,6 +94,8 @@ pub struct Capture {
     thumb: Thumb,
     /// The side `take_thumb` last asked for.
     side: Arc<AtomicU32>,
+    /// The camera's name once it opened: the one chosen may be gone or busy.
+    opened: Arc<std::sync::Mutex<Option<String>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -102,19 +104,33 @@ impl Capture {
     /// racing the error can still let one through).
     pub fn start(
         engine: Arc<WebRtcEngine>,
+        device: Option<String>,
         on_error: impl Fn(String) + Send + Sync + 'static,
     ) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let thumb = Thumb::default();
         let side = Arc::new(AtomicU32::new(crate::calls::THUMB));
-        let (flag, latest, wanted) = (running.clone(), thumb.clone(), side.clone());
+        let opened = Arc::new(std::sync::Mutex::new(None));
+        let (flag, latest, wanted, name) =
+            (running.clone(), thumb.clone(), side.clone(), opened.clone());
         let on_error = Arc::new(on_error);
         let report = on_error.clone();
         let thread = match THREADS.spawn(move || {
-            if let Err(e) = run(&engine, &flag, &latest, &wanted)
-                && flag.load(Ordering::SeqCst)
-            {
-                report(e);
+            let note = |e: String| {
+                if flag.load(Ordering::SeqCst) {
+                    report(e);
+                }
+            };
+            if let Err(e) = run(
+                &engine,
+                device.as_deref(),
+                &name,
+                &note,
+                &flag,
+                &latest,
+                &wanted,
+            ) {
+                note(e);
             }
         }) {
             Ok(t) => Some(t),
@@ -127,8 +143,13 @@ impl Capture {
             running,
             thumb,
             side,
+            opened,
             thread,
         }
+    }
+
+    pub fn opened(&self) -> Option<String> {
+        self.opened.lock().ok()?.clone()
     }
 
     /// The picture of you waiting since the last take, if any (see [`put_thumb`]); later ones
@@ -149,22 +170,76 @@ impl Drop for Capture {
     }
 }
 
-fn open() -> Result<Camera, String> {
-    let wanted = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(
-        CameraFormat::new(Resolution::new(WIDTH, HEIGHT), FrameFormat::MJPEG, 30),
-    ));
-    Camera::new(CameraIndex::Index(0), wanted)
-        .or_else(|_| {
+/// In the order `open` falls back in: the first is the default.
+pub fn cameras() -> Vec<String> {
+    listed().into_iter().map(|(_, name)| name).collect()
+}
+
+fn listed() -> Vec<(CameraIndex, String)> {
+    let found = nokhwa::query(nokhwa::utils::ApiBackend::Auto).unwrap_or_default();
+    sorted(
+        found
+            .iter()
+            .map(|c| (c.index().clone(), c.human_name()))
+            .collect(),
+    )
+}
+
+/// Linux lists `/dev` unsorted, and each UVC camera twice (its capture and metadata nodes, under
+/// one name): by index, one entry per name. Of two cameras with one name, only the first can be
+/// chosen.
+fn sorted(mut list: Vec<(CameraIndex, String)>) -> Vec<(CameraIndex, String)> {
+    list.sort_by_key(|(index, _)| index.as_index().unwrap_or(u32::MAX));
+    let mut seen = std::collections::HashSet::new();
+    list.retain(|(_, name)| seen.insert(name.clone()));
+    list
+}
+
+/// The cameras to try for `device`: it, then the first, which also stands in for one that is
+/// gone or will not open (busy in another app, a phone out of reach).
+fn tries(
+    list: &[(CameraIndex, String)],
+    device: Option<&str>,
+) -> Vec<(CameraIndex, Option<String>)> {
+    let named = device.and_then(|d| list.iter().find(|(_, n)| n == d));
+    let mut tries: Vec<_> = named
+        .into_iter()
+        .chain(list.first())
+        .map(|(index, name)| (index.clone(), Some(name.clone())))
+        .collect();
+    tries.dedup();
+    if tries.is_empty() {
+        tries.push((CameraIndex::Index(0), None));
+    }
+    tries
+}
+
+/// The name is none when the system listed no camera and index 0 opened.
+fn open(device: Option<&str>) -> Result<(Camera, Option<String>), String> {
+    let mut error = String::new();
+    for (index, name) in tries(&listed(), device) {
+        let wanted = RequestedFormat::new::<RgbAFormat>(RequestedFormatType::Closest(
+            CameraFormat::new(Resolution::new(WIDTH, HEIGHT), FrameFormat::MJPEG, 30),
+        ));
+        let camera = Camera::new(index.clone(), wanted).or_else(|_| {
             Camera::new(
-                CameraIndex::Index(0),
+                index,
                 RequestedFormat::new::<RgbAFormat>(RequestedFormatType::AbsoluteHighestFrameRate),
             )
-        })
-        .map_err(|e| format!("No camera: {e}"))
+        });
+        match camera {
+            Ok(camera) => return Ok((camera, name)),
+            Err(e) => error = e.to_string(),
+        }
+    }
+    Err(format!("No camera: {error}"))
 }
 
 fn run(
     engine: &WebRtcEngine,
+    device: Option<&str>,
+    opened: &std::sync::Mutex<Option<String>>,
+    note: &dyn Fn(String),
     running: &AtomicBool,
     thumb: &Thumb,
     side: &AtomicU32,
@@ -173,7 +248,19 @@ fn run(
     if !running.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let mut camera = open()?;
+    let (mut camera, name) = open(device)?;
+    if let Some(chosen) = device
+        && name.as_deref() != Some(chosen)
+    {
+        // Another camera goes live: the user must know which one others see.
+        note(format!(
+            "{chosen} would not open; using {}",
+            name.as_deref().unwrap_or("another camera")
+        ));
+    }
+    if let Ok(mut slot) = opened.lock() {
+        *slot = name;
+    }
     let mut background = crate::camera_effect::Processor::default();
     camera
         .open_stream()
@@ -356,5 +443,44 @@ mod tests {
         let wait = std::time::Duration::from_secs(5);
         let order: Vec<_> = (0..2).map_while(|_| log.recv_timeout(wait).ok()).collect();
         assert_eq!(order, ["A done", "C ran"]);
+    }
+
+    #[test]
+    fn cameras_are_listed_by_index_once_per_name() {
+        let list = sorted(vec![
+            (CameraIndex::Index(3), "USB".into()),
+            (CameraIndex::Index(1), "Built-in".into()),
+            (CameraIndex::Index(2), "Built-in".into()),
+            (CameraIndex::Index(0), "USB".into()),
+        ]);
+        assert_eq!(
+            list,
+            [
+                (CameraIndex::Index(0), "USB".to_string()),
+                (CameraIndex::Index(1), "Built-in".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn the_chosen_camera_is_tried_then_the_first() {
+        let list = [
+            (CameraIndex::Index(0), "Built-in".to_string()),
+            (CameraIndex::Index(1), "USB".to_string()),
+        ];
+        let names = |d| {
+            tries(&list, d)
+                .into_iter()
+                .map(|(_, n)| n)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(Some("USB")),
+            [Some("USB".into()), Some("Built-in".into())]
+        );
+        assert_eq!(names(Some("Built-in")), [Some("Built-in".to_string())]);
+        assert_eq!(names(Some("Gone")), [Some("Built-in".to_string())]);
+        assert_eq!(names(None), [Some("Built-in".to_string())]);
+        assert_eq!(tries(&[], Some("USB")), [(CameraIndex::Index(0), None)]);
     }
 }

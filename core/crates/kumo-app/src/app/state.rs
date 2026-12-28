@@ -94,6 +94,12 @@ pub enum Anchor {
     Dock,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceMenu {
+    Camera,
+    Mic,
+}
+
 /// Small menus of the map's floating controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapMenu {
@@ -412,6 +418,7 @@ pub struct Main {
     pub gallery_auto: bool,
     /// Present's picker is open, with the screens and windows to choose from.
     pub share_picker: Option<Vec<crate::calls::ShareSource>>,
+    pub device_menu: Option<DeviceMenu>,
     /// A share was started and waits for its first picture (macOS asks which screen first):
     /// only then are you presenting, and your own screen opens.
     pub share_waiting: bool,
@@ -531,6 +538,7 @@ impl Main {
             gallery: false,
             gallery_auto: false,
             share_picker: None,
+            device_menu: None,
             share_waiting: false,
             next_prompt: 0,
             password: None,
@@ -724,12 +732,12 @@ impl Main {
         self.status_menu.value()
     }
 
-    /// A popover of the map is open: the status menu over the dock, the floors list, the
-    /// reactions menu or the screen-share picker. A click anywhere else closes it.
+    /// A popover of the map is open; a click anywhere else closes it.
     pub fn map_popover_open(&self) -> bool {
         self.map_menu.is_some()
             || (self.status_open() && self.status_anchor == Anchor::Dock)
             || self.share_picker.is_some()
+            || self.device_menu.is_some()
             || self.present.menu.is_some()
             || self.status_note.is_some()
     }
@@ -755,6 +763,7 @@ impl Main {
         self.chat.delete_confirm = None;
         self.build.sound = None;
         self.share_picker = None;
+        self.device_menu = None;
         self.present.menu = None;
         self.status_note = None;
     }
