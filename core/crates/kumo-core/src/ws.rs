@@ -43,7 +43,8 @@ impl ConnectParams {
         let mut url = Url::parse(&self.ws_base_url)?;
         url.path_segments_mut()
             .map_err(|_| url::ParseError::RelativeUrlWithCannotBeABaseBase)?
-            .clear()
+            // Not clear(): the base may carry a path (a test server's `/office`).
+            .pop_if_empty()
             .push(&self.space_name);
         {
             let mut query = url.query_pairs_mut();
@@ -773,6 +774,13 @@ mod tests {
             .1
             .into_owned();
         assert_eq!(once, "%7B%22id%22%3A%22e%201%22%7D");
+        for base in ["ws://h:1/office", "ws://h:1/office/"] {
+            let at = ConnectParams {
+                ws_base_url: base.into(),
+                ..back.clone()
+            };
+            assert_eq!(at.url().unwrap().path(), "/office/acme-office", "{base}");
+        }
     }
 
     #[test]

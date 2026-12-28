@@ -196,11 +196,29 @@ struct FirebaseErrorDetail {
 #[derive(Clone)]
 pub struct FirebaseAuth {
     http: reqwest::Client,
+    identity_toolkit: String,
+    secure_token: String,
 }
 
 impl FirebaseAuth {
     pub fn new(http: reqwest::Client) -> Self {
-        Self { http }
+        Self {
+            http,
+            identity_toolkit: IDENTITY_TOOLKIT.into(),
+            secure_token: SECURE_TOKEN.into(),
+        }
+    }
+
+    /// The same client against other hosts (a test server) instead of Google's: Identity
+    /// Toolkit's `…/v1` base and Secure Token's `…/v1/token` endpoint.
+    pub fn with_hosts(
+        mut self,
+        identity_toolkit: impl Into<String>,
+        secure_token: impl Into<String>,
+    ) -> Self {
+        self.identity_toolkit = identity_toolkit.into();
+        self.secure_token = secure_token.into();
+        self
     }
 
     pub async fn sign_in_with_password(
@@ -208,8 +226,8 @@ impl FirebaseAuth {
         credentials: PasswordCredentials<'_>,
     ) -> Result<AuthSession> {
         let url = format!(
-            "{IDENTITY_TOOLKIT}/accounts:signInWithPassword?key={}",
-            credentials.api_key
+            "{}/accounts:signInWithPassword?key={}",
+            self.identity_toolkit, credentials.api_key
         );
         let body = serde_json::json!({
             "email": credentials.email,
@@ -233,7 +251,7 @@ impl FirebaseAuth {
     /// (`accounts:signUp` with no email or password): how a guest without an
     /// account joins through an invite link.
     pub async fn sign_in_anonymously(&self, api_key: &str) -> Result<AuthSession> {
-        let url = format!("{IDENTITY_TOOLKIT}/accounts:signUp?key={api_key}");
+        let url = format!("{}/accounts:signUp?key={api_key}", self.identity_toolkit);
         let body = serde_json::json!({ "returnSecureToken": true });
         let res = self.http.post(url).json(&body).send().await?;
         let parsed: PasswordSignInResponse = parse_firebase(res).await?;
@@ -253,7 +271,10 @@ impl FirebaseAuth {
         api_key: &str,
         token: &str,
     ) -> Result<AuthSession> {
-        let url = format!("{IDENTITY_TOOLKIT}/accounts:signInWithCustomToken?key={api_key}");
+        let url = format!(
+            "{}/accounts:signInWithCustomToken?key={api_key}",
+            self.identity_toolkit
+        );
         let body = serde_json::json!({ "token": token, "returnSecureToken": true });
         let res = self.http.post(url).json(&body).send().await?;
         let parsed: CustomTokenResponse = parse_firebase(res).await?;
@@ -270,7 +291,7 @@ impl FirebaseAuth {
     }
 
     async fn lookup(&self, api_key: &str, id_token: &str) -> Result<LookupUser> {
-        let url = format!("{IDENTITY_TOOLKIT}/accounts:lookup?key={api_key}");
+        let url = format!("{}/accounts:lookup?key={api_key}", self.identity_toolkit);
         let res = self
             .http
             .post(url)
@@ -290,7 +311,7 @@ impl FirebaseAuth {
         id_token: &str,
         photo_url: &str,
     ) -> Result<()> {
-        let url = format!("{IDENTITY_TOOLKIT}/accounts:update?key={api_key}");
+        let url = format!("{}/accounts:update?key={api_key}", self.identity_toolkit);
         let res = self
             .http
             .post(url)
@@ -302,7 +323,7 @@ impl FirebaseAuth {
     }
 
     pub async fn refresh(&self, session: &AuthSession) -> Result<AuthSession> {
-        let url = format!("{SECURE_TOKEN}?key={}", session.api_key);
+        let url = format!("{}?key={}", self.secure_token, session.api_key);
         let body = serde_json::json!({
             "grant_type": "refresh_token",
             "refresh_token": session.refresh_token,

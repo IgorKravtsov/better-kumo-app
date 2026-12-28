@@ -148,6 +148,7 @@ cd core && cargo test                                  # the whole core: protoco
 cargo run -p kumo-cli -- --help                        # the core from a terminal: login, channels, tail-chat …
 cargo run -p kumo-cli -- desktop --help                # drive the running Better Kumo Desktop (docs/desktop-cli.md)
 cargo run -p kumo-relay --example demo_relay           # a relay with a made-up office, for UI work and screenshots
+cargo run -p kumo-fake                                 # a stand-in Kumospace for end-to-end tests (docs/e2e-tests.md)
 cargo run -p kumo-app                                  # Kumo, the native desktop client (iced), work in progress
 
 scripts/build-core-ios.sh && (cd apps/ios && xcodegen generate && open Kumowatch.xcodeproj)

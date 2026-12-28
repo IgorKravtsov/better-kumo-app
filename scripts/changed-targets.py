@@ -35,6 +35,7 @@ TARGETS = {
             "scripts/build-kumo-linux.sh",
             "scripts/check-kumo-linux.sh",
             "scripts/install-kumo-linux-build-deps.sh",
+            "scripts/kumo-desktop-e2e.sh",
         ],
     },
     # The crates of the web job's `cargo clippy -p …` in ci.yml.

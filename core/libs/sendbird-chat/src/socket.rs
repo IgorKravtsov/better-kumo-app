@@ -162,10 +162,15 @@ pub struct Connected {
 }
 
 pub fn connect_url(params: &SocketParams) -> String {
+    connect_url_at(&crate::ws_base_url(&params.app_id), params)
+}
+
+/// [`connect_url`] on another host (a test server): `host` is the socket's base URL.
+pub fn connect_url_at(host: &str, params: &SocketParams) -> String {
     let extra = "premium_feature_list,file_upload_size_limit,application_attributes,emoji_hash,multiple_file_send_max_size,notifications,message_template,ai_agent";
     format!(
         "{host}/?p=JS&pv=&sv={SDK_VERSION}&ai={app}&user_id={user}&pmce=0&active=1&device_token_types={dtt}&SB-User-Agent={ua}&SB-SDK-User-Agent={sdkua}&Request-Sent-Timestamp={ts}&include_extra_data={extra}&use_local_cache=0&include_poll_details=1&config_ts=0",
-        host = crate::ws_base_url(&params.app_id),
+        host = host.trim_end_matches('/'),
         app = params.app_id,
         user = encode_component(&params.user_id),
         dtt = encode_component("gcm,huawei,apns"),
@@ -178,8 +183,13 @@ pub fn connect_url(params: &SocketParams) -> String {
 
 impl SendbirdSocket {
     pub async fn connect(params: &SocketParams) -> Result<Connected> {
+        Self::connect_at(&crate::ws_base_url(&params.app_id), params).await
+    }
+
+    pub async fn connect_at(host: &str, params: &SocketParams) -> Result<Connected> {
         let protocol = encode_component(&json!({ "token": params.access_token }).to_string());
-        let mut ws = WebSocket::connect_with_protocol(&connect_url(params), &protocol).await?;
+        let mut ws =
+            WebSocket::connect_with_protocol(&connect_url_at(host, params), &protocol).await?;
 
         let login = timeout(LOGIN_TIMEOUT, async {
             while let Some(msg) = ws.next().await {
