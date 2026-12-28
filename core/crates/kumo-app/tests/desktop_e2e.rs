@@ -87,13 +87,22 @@ impl Desktop {
         self.app = Some(cmd.spawn().expect("the app starts"));
         // Ready once on a Floor with its avatar placed: `connected` alone comes before the
         // Floors, the join and the entities.
-        self.wait("the office opens", OPEN, |d| {
-            let me = &d.peek(Action::Whoami)["me"];
-            me["connected"] == true
+        let deadline = Instant::now() + OPEN;
+        loop {
+            let me = &self.peek(Action::Whoami)["me"];
+            let ready = me["connected"] == true
                 && me["name"].is_string()
                 && me["floor"].is_string()
-                && me["x"].is_number()
-        });
+                && me["x"].is_number();
+            if ready {
+                return;
+            }
+            if let Some(status) = self.app.as_mut().and_then(|a| a.try_wait().ok().flatten()) {
+                panic!("the app quit while opening the office: {status}");
+            }
+            assert!(Instant::now() < deadline, "timed out: the office opens");
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     fn stop(&mut self) {

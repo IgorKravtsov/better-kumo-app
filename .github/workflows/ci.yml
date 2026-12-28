@@ -99,9 +99,15 @@ jobs:
       - run: cargo test -p kumo-app
         working-directory: core
       # tests/desktop_e2e.rs: the real app against kumo-fake; it opens a window, hence xvfb.
-      - name: xvfb
+      # A display, and the libraries the .deb depends on and recommends (scripts/build-kumo-linux.sh).
+      - name: xvfb and the app's libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y -qq xvfb xauth > /dev/null
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            xvfb xauth libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libx11-6 libx11-xcb1 \
+            libxcb1 libxcursor1 libxi6 libvulkan1 libegl1 libwayland-egl1 mesa-vulkan-drivers \
+            libegl-mesa0 > /dev/null
       - name: End to end
         shell: bash
         timeout-minutes: 15
