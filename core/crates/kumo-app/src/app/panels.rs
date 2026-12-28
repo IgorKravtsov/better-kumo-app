@@ -100,7 +100,7 @@ impl App {
                 // These reads are slow (a process list; device lists, the first of which starts
                 // the call engine), so they are made off the UI thread, not in the dialog's first frames.
                 let call_devices = if self.settings.join_calls && crate::calls::AVAILABLE {
-                    read_audio_devices(backend)
+                    Task::batch([read_audio_devices(backend.clone()), read_cameras(backend)])
                 } else {
                     Task::none()
                 };
@@ -532,7 +532,9 @@ impl App {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_audio_devices(backend: std::sync::Arc<crate::backend::Backend>) -> Task<Message> {
+pub(super) fn read_audio_devices(
+    backend: std::sync::Arc<crate::backend::Backend>,
+) -> Task<Message> {
     Task::perform(
         crate::os::blocking(move || backend.calls.devices(&backend)),
         |devices| {
@@ -544,7 +546,20 @@ fn read_audio_devices(backend: std::sync::Arc<crate::backend::Backend>) -> Task<
 
 /// The browser has no device list to read.
 #[cfg(target_arch = "wasm32")]
-fn read_audio_devices(_: std::sync::Arc<crate::backend::Backend>) -> Task<Message> {
+pub(super) fn read_audio_devices(_: std::sync::Arc<crate::backend::Backend>) -> Task<Message> {
+    Task::none()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn read_cameras(backend: std::sync::Arc<crate::backend::Backend>) -> Task<Message> {
+    Task::perform(
+        crate::os::blocking(move || backend.calls.cameras()),
+        |cameras| Message::Cameras(cameras.unwrap_or_default()),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn read_cameras(_: std::sync::Arc<crate::backend::Backend>) -> Task<Message> {
     Task::none()
 }
 

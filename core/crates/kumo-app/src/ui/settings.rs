@@ -1989,6 +1989,22 @@ pub(crate) fn calls_section(app: &App) -> Element<'_, Message> {
             SettingKey::SharpenScreens,
         ),
     ];
+    if !app.cameras.is_empty() {
+        devices.push(setting_row(
+            "Camera",
+            "",
+            pick_list(
+                app.cameras.as_slice(),
+                s.camera_device.clone(),
+                Message::CameraDevice,
+            )
+            .placeholder("First camera")
+            .text_size(theme::TEXT)
+            .width(220)
+            .style(theme::pick)
+            .menu_style(theme::pick_menu),
+        ));
+    }
     if !mics.is_empty() {
         devices.push(setting_row(
             "Microphone",

@@ -54,6 +54,9 @@ pub struct Calls {
     heard: Arc<heard::Listener>,
     #[cfg(feature = "calls")]
     camera: Mutex<Option<crate::camera::Capture>>,
+    /// None: the first camera listed.
+    #[cfg(feature = "calls")]
+    camera_device: Mutex<Option<String>>,
     /// The last remote frame shown per tile (and screen and Broadcast), to skip ones already shown.
     #[cfg(feature = "calls")]
     seen: Mutex<Seen>,
@@ -421,18 +424,61 @@ impl Calls {
             s.set_camera(on);
         }
         #[cfg(feature = "calls")]
+        self.capture(backend, on);
+    }
+
+    #[cfg(feature = "calls")]
+    fn capture(&self, backend: &Arc<Backend>, on: bool) {
         if let Ok(mut capture) = self.camera.lock() {
             *capture = None;
             let engine = self.engine.lock().ok().and_then(|e| e.clone());
             if on && let Some(engine) = engine {
+                let device = self.camera_device.lock().ok().and_then(|d| d.clone());
                 let weak = Arc::downgrade(backend);
-                *capture = Some(crate::camera::Capture::start(engine, move |problem| {
-                    if let Some(b) = weak.upgrade() {
-                        b.notify(Event::CallProblem(problem));
-                    }
-                }));
+                *capture = Some(crate::camera::Capture::start(
+                    engine,
+                    device,
+                    move |problem| {
+                        if let Some(b) = weak.upgrade() {
+                            b.notify(Event::CallProblem(problem));
+                        }
+                    },
+                ));
             }
         }
+    }
+
+    /// A camera that is on restarts on the new device, or on the chosen one when it had to
+    /// fall back to another (it was gone or busy when it opened).
+    pub fn use_camera(&self, backend: &Arc<Backend>, device: Option<String>) {
+        #[cfg(feature = "calls")]
+        {
+            let changed = self
+                .camera_device
+                .lock()
+                .is_ok_and(|mut d| std::mem::replace(&mut *d, device.clone()) != device);
+            if self.camera_on() && (changed || device.is_some() && self.camera_in_use() != device) {
+                self.capture(backend, true);
+            }
+        }
+        #[cfg(not(feature = "calls"))]
+        let _ = (backend, device);
+    }
+
+    /// The camera capturing now, once it opened.
+    pub fn camera_in_use(&self) -> Option<String> {
+        #[cfg(feature = "calls")]
+        return self.camera.lock().ok()?.as_ref()?.opened();
+        #[cfg(not(feature = "calls"))]
+        None
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn cameras(&self) -> Vec<String> {
+        #[cfg(feature = "calls")]
+        return crate::camera::cameras();
+        #[cfg(not(feature = "calls"))]
+        Vec::new()
     }
 
     /// What others (and you) see behind you from now on, the camera on or not.

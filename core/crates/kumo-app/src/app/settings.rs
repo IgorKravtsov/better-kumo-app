@@ -293,6 +293,9 @@ impl App {
                     } else {
                         self.backend.calls.leave();
                         self.call = Default::default();
+                        if let Screen::Main(m) = &mut self.screen {
+                            m.device_menu = None;
+                        }
                     }
                     self.sync_broadcasts();
                     self.sync_call();
