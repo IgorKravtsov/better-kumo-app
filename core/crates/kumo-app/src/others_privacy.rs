@@ -1,7 +1,8 @@
 //! Others' privacy: whose cameras and shared screens you do not see, as in the Kumospace app.
 //! While you are Away or Focusing you see nobody's; a closed Door hides the people on its other side,
 //! from outside and from inside. Each rule can be turned off on a hidden Settings page ("Others
-//! Privacy"), shown once [`SECRET`] is typed in Settings. Your status counts once the office echoes it.
+//! Privacy"), shown once [`SECRET`] is typed in Settings, until the app quits. Your status counts once
+//! the office echoes it.
 //! Broadcasts are for the whole office: by default only Focusing hides them (picture and sound).
 
 use std::collections::BTreeSet;

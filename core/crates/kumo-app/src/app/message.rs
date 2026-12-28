@@ -45,6 +45,8 @@ pub enum Message {
     IdleRead(Option<u64>),
     IdleMinutes(u32),
     NoticeSeconds(u32),
+    ChatTextSize(u32),
+    EmojiPickerSize(u32),
     /// The system refuses Kumo's notifications (asked on turning them on).
     NotificationsDenied(bool),
     /// Looks for a newer Kumo; `true` when the user asked (a failure is then shown).
@@ -154,6 +156,8 @@ pub enum Message {
     CancelTheme,
     SystemTheme(iced::theme::Mode),
     ToggleChat,
+    /// Cmd/Ctrl+Shift+C, in any state: the window pressed in, and whether no field took it.
+    ChatKey(iced::window::Id, bool),
     CloseConversation,
     OpenSettings,
     /// Settings, on This computer, scrolled to Updates.

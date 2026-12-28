@@ -588,7 +588,7 @@ fn own_reactions<'a>(
     let iced::Size {
         width: w,
         height: h,
-    } = crate::ui::reactions::MENU_SIZE;
+    } = crate::ui::reactions::menu_size();
     let r = if gallery_on {
         let key = &app.call.tiles.iter().find(|t| t.is_local)?.key;
         gallery_rect(app, m, view, key)?
@@ -938,6 +938,15 @@ fn map_view<'a>(
                 wall_tool: matches!(m.build.tool, Some(crate::build::Tool::Wall { .. })),
                 ghost: m.build.ghost(),
                 locked: crate::build::locked_rooms(m),
+                editing: crate::build::editing(m),
+                snap: app.settings.build.snap,
+                grid: app.settings.build.grid,
+                can_build: kumo_core::space::build::can_build(m.office.my_role()),
+                catalog: &m.build.furniture,
+                groups: &m.build.groups,
+                demo_at: m.build.demo_at.map(|(x, y)| iced::Point::new(x, y)),
+                demo_menu: m.build.demo_menu.as_deref(),
+                hovered: m.build.hovered.as_deref(),
             }),
         };
         // The labels are drawn person by person, the one in front over the one behind.
@@ -1315,14 +1324,22 @@ fn map_view<'a>(
         }
     }
     if m.build.on {
+        let right_side = app.settings.build.right;
         layers.push(
             container(crate::ui::build::panel(app, m))
+                .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(Padding {
                     top: 64.0,
-                    left: 12.0,
+                    left: if right_side { 0.0 } else { 12.0 },
                     bottom: 90.0,
-                    right: 0.0,
+                    // Clear of the zoom buttons on the map's right edge.
+                    right: if right_side { 60.0 } else { 0.0 },
+                })
+                .align_x(if right_side {
+                    alignment::Horizontal::Right
+                } else {
+                    alignment::Horizontal::Left
                 })
                 .into(),
         );
@@ -2405,8 +2422,13 @@ pub fn password_dialog(p: &PasswordPrompt) -> Element<'_, Message> {
 /// Its key is drawn from Settings, not from this table.
 const PEOPLE_SHORTCUT: &str = "Show or hide People beside a shared screen (Settings → Office)";
 
+#[cfg(target_os = "macos")]
+const CHAT_ANYWHERE: &str = "⌘⇧C";
+#[cfg(not(target_os = "macos"))]
+const CHAT_ANYWHERE: &str = "Ctrl+Shift+C";
+
 /// The shortcuts Kumo has, laid out like the official app's "Keyboard shortcuts" window.
-pub const SHORTCUTS: [(&str, &str); 20] = [
+pub const SHORTCUTS: [(&str, &str); 21] = [
     ("W A S D / arrows", "Walk"),
     ("+ / −", "Zoom in / out"),
     ("Scroll / two fingers", "Move the map"),
@@ -2415,6 +2437,7 @@ pub const SHORTCUTS: [(&str, &str); 20] = [
     ("O", "Open or close the Door of your room"),
     ("M", "Show or hide the Map"),
     ("C", "Show or hide Chat"),
+    (CHAT_ANYWHERE, "Show or hide Chat, from anywhere"),
     ("F", "Find people"),
     ("G", "Show or hide the call's Gallery"),
     ("P", PEOPLE_SHORTCUT),

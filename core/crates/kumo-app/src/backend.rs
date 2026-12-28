@@ -786,7 +786,9 @@ impl Backend {
     ) -> impl Future<Output = Result<crate::build::Catalogs, String>> + MaybeSend + 'static + use<>
     {
         use kumo_core::Catalog;
-        use kumo_core::space::build::{StockFurniture, StockWall, StockZone};
+        use kumo_core::space::build::{
+            StockBackground, StockFurniture, StockWall, StockZone, VariantGroup,
+        };
         let api = self.api.clone();
         let demo = self.space_snapshot_quiet().filter(|_| self.is_demo());
         self.run(async move {
@@ -806,14 +808,28 @@ impl Backend {
                     Vec::new()
                 })
             };
+            let groups = optional(Catalog::VariantGroups).await;
             let zones = optional(Catalog::Zones).await;
             let walls = optional(Catalog::Walls).await;
+            let floorings = optional(Catalog::Backgrounds).await;
+            let mut floorings: Vec<StockBackground> = floorings
+                .iter()
+                .filter(live)
+                .filter_map(StockBackground::parse)
+                .collect();
+            kumo_core::space::build::sort_floorings(&mut floorings);
             Ok(crate::build::Catalogs {
                 furniture: furniture
                     .iter()
                     .filter(live)
                     .filter_map(StockFurniture::parse)
                     .collect(),
+                groups: groups
+                    .iter()
+                    .filter(live)
+                    .filter_map(VariantGroup::parse)
+                    .collect(),
+                floorings,
                 zones: zones
                     .iter()
                     .filter(live)

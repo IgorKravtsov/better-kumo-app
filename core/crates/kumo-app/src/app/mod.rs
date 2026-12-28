@@ -313,6 +313,7 @@ impl App {
         };
         app.apply_theme();
         crate::look::set(&app.settings.avatar);
+        crate::theme::set_chat_sizes(app.settings.chat_text_size, app.settings.emoji_picker_size);
         app.images
             .set_avatar_corner(crate::look::get().corner_pct());
         let task = app.after_sign_in();
@@ -389,7 +390,11 @@ impl App {
             // A conversation window of a space just left closes.
             return iced::widget::Space::new().into();
         }
-        crate::frame_trace::time(crate::frame_trace::Span::View, || ui::view(self))
+        crate::frame_trace::time(crate::frame_trace::Span::View, || {
+            iced::widget::container(ui::view(self))
+                .id(ui::main_root())
+                .into()
+        })
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -718,6 +723,8 @@ impl App {
             | Message::SystemTheme(..)
             | Message::ToggleSetting(..)
             | Message::NoticeSeconds(..)
+            | Message::ChatTextSize(..)
+            | Message::EmojiPickerSize(..)
             | Message::NotificationsDenied(..)) => self.on_settings_msg(msg),
             msg @ (Message::ToggleMic
             | Message::MicAllowed(..)
@@ -739,6 +746,9 @@ impl App {
             | Message::CloseSharePicker
             | Message::MuteParticipant(..)) => self.on_call_msg(msg),
             Message::Key(event) => self.on_key(event),
+            Message::ChatKey(window, ignored) => {
+                self.chat_key(ignored && self.main_window() == Some(window))
+            }
             Message::EscapeKey(target, repeat) => self.on_escape(target, repeat),
             Message::ByEscape(msg) => self.by_escape(*msg),
             Message::TogglePip => self.toggle_pip(),
@@ -786,7 +796,7 @@ impl App {
             Message::Card(msg) => self.on_card(msg),
             Message::Backdrop(msg) => self.on_backdrop(msg),
             Message::CameraBackground(msg) => self.on_camera_background(msg),
-            Message::DismissToast(id) => match self.click_toast(id) {
+            Message::DismissToast(id) => match self.dismiss_toast(id) {
                 Some(action) => self.update(action),
                 None => Task::none(),
             },
@@ -996,6 +1006,7 @@ impl App {
         if let Screen::Main(m) = &self.screen {
             subs.push(keyboard::listen().map(Message::Key));
             subs.push(iced::event::listen_with(keys::settings_shortcut));
+            subs.push(iced::event::listen_with(keys::chat_shortcut));
             if m.settings_dialog.value() {
                 subs.push(iced::event::listen_with(keys::settings_typed));
                 if self.rebinding_people {

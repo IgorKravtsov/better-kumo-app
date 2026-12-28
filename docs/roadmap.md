@@ -297,6 +297,11 @@ milestone is usable on its own.
 - [x] Floor editing (build mode, owners, admins and Floor managers): place, move, rotate, duplicate and delete
       furniture from the official catalog with undo / redo; add, move, resize, rename and delete rooms; walls and
       Doors on wall segments. Verified offline only (the demo plays the server).
+- [x] Build mode like the web client's drawer: catalog sections, colours (variant groups), search chips, a preview
+      under the pointer (red where it may not go) that `R` turns, Shift+click, the hover buttons on placed furniture
+      (clone, layer, turn, colour, delete), flooring, grid snap and overlay; plus Recent, tooltips, Delete / ⌘D /
+      arrows and a panel on either side.
+- [ ] Build mode: resizing your own pictures and GIFs, and the drawer's Settings tab for Floor managers.
 - [x] Guest List and email-domain access, JWT and SAML bypass lists (single sign-on itself is set up by
       Kumospace); CSV invites (`usedCsv`).
 - [x] Profile editing (name, job title, phone, about), photo upload with a square crop.

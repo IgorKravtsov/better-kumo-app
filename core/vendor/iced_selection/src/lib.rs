@@ -4,6 +4,7 @@
 //! [`Paragraph`]: https://docs.iced.rs/iced_graphics/text/paragraph/struct.Paragraph.html
 
 mod click;
+pub mod group;
 #[cfg(feature = "markdown")]
 pub mod markdown;
 pub mod selection;
@@ -15,6 +16,7 @@ use iced_widget::graphics::text::Paragraph;
 pub use markdown::view as markdown;
 #[doc(no_inline)]
 pub use text::Text;
+pub use group::{Group, group};
 
 /// Creates a new [`Text`] widget with the provided content.
 ///

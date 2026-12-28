@@ -6,10 +6,10 @@ use super::{App, FLOOR_WAIT, Main, Message, Screen};
 use crate::images::{Key as ImageKey, Loaded, Shape};
 use crate::ui;
 
-fn office_image_keys(m: &Main, images: &crate::images::Images) -> Vec<ImageKey> {
+fn office_image_keys(m: &Main, images: &crate::images::Images, recent: &[String]) -> Vec<ImageKey> {
     let mut keys = ui::map::wanted_images(&m.office.map, images);
     keys.extend(ui::map::wanted_gifs(&m.office.map, m.camera.zoom));
-    keys.extend(m.build.wanted_images());
+    keys.extend(m.build.wanted_images(recent, &m.office.map));
     // Here, not with the chat's: a request for the office's alone could evict them while shown.
     if let Some(url) = &m.photo_open {
         keys.push(ImageKey {
@@ -89,7 +89,7 @@ impl App {
         let Screen::Main(m) = &self.screen else {
             return Task::none();
         };
-        let keys = office_image_keys(m, &self.images);
+        let keys = office_image_keys(m, &self.images, &self.settings.build.recent);
         self.load_images(keys)
     }
 
@@ -99,7 +99,8 @@ impl App {
         };
         // The office's too: the Floor is drawn from a cache that does not mark its sprites as
         // used, so a chat-only request could evict sprites that are on screen.
-        let mut keys: Vec<ImageKey> = office_image_keys(m, &self.images);
+        let mut keys: Vec<ImageKey> =
+            office_image_keys(m, &self.images, &self.settings.build.recent);
         for card in &self.cards.list {
             keys.push(ui::map::avatar_key(&self.images, &card.note.avatar_url));
         }

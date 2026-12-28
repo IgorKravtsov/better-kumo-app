@@ -10,9 +10,12 @@ use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, key
 
 use crate::undo::{Step, step_of};
 
+/// Also the `keep_keys` wrapper, which has no undo (`on_step` none).
 pub struct Undoable<'a, Message> {
     content: Element<'a, Message>,
-    on_step: Box<dyn Fn(Step) -> Message + 'a>,
+    on_step: Option<Box<dyn Fn(Step) -> Message + 'a>>,
+    /// Every key pressed while the field is focused stays with it.
+    keep_keys: bool,
 }
 
 /// Wraps a text field; `on_step` asks for its value one step back or forward.
@@ -22,7 +25,18 @@ pub fn undoable<'a, Message>(
 ) -> Undoable<'a, Message> {
     Undoable {
         content: content.into(),
-        on_step: Box::new(on_step),
+        on_step: Some(Box::new(on_step)),
+        keep_keys: false,
+    }
+}
+
+/// Wraps a text field so that no key typed in it reaches the app's key listener: iced's
+/// `text_input` lets Up, Down and Cmd/Ctrl+letters through, which would act on the map.
+pub fn keep_keys<'a, Message>(content: impl Into<Element<'a, Message>>) -> Undoable<'a, Message> {
+    Undoable {
+        content: content.into(),
+        on_step: None,
+        keep_keys: true,
     }
 }
 
@@ -37,6 +51,35 @@ impl Operation for Focused {
     fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
         self.0 |= state.is_focused();
     }
+}
+
+/// Whether a field in the main window has the keyboard: a key the app listens for (the build
+/// keys) must not act on the map while one is typed in. Only that window: a field keeps its
+/// focus in a conversation window the user has left. Fields in the main window's overlays
+/// (popups) are outside the scope too; the only one, Settings' font search, already turns the
+/// build keys off.
+pub fn any_focused() -> iced::Task<bool> {
+    #[derive(Default)]
+    struct AnyFocused(bool);
+
+    impl Operation<bool> for AnyFocused {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<bool>)) {
+            operate(self);
+        }
+
+        fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+            self.0 |= state.is_focused();
+        }
+
+        fn finish(&self) -> iced::advanced::widget::operation::Outcome<bool> {
+            iced::advanced::widget::operation::Outcome::Some(self.0)
+        }
+    }
+
+    iced::advanced::widget::operate(iced::advanced::widget::operation::scope(
+        crate::ui::main_root(),
+        AnyFocused::default(),
+    ))
 }
 
 struct ToEnd;
@@ -105,6 +148,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Undoable<'_, Message> {
             ..
         }) = event
             && !shell.is_event_captured()
+            && let Some(on_step) = &self.on_step
             && let Some(step) = step_of(key, *physical_key, *modifiers)
         {
             let mut focused = Focused::default();
@@ -122,7 +166,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Undoable<'_, Message> {
                     renderer,
                     &mut ToEnd,
                 );
-                shell.publish((self.on_step)(step));
+                shell.publish(on_step(step));
                 shell.capture_event();
                 return;
             }
@@ -137,6 +181,21 @@ impl<Message> Widget<Message, Theme, Renderer> for Undoable<'_, Message> {
             shell,
             viewport,
         );
+        if self.keep_keys
+            && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
+            && !shell.is_event_captured()
+        {
+            let mut focused = Focused::default();
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut focused,
+            );
+            if focused.0 {
+                shell.capture_event();
+            }
+        }
     }
 
     fn overlay<'b>(

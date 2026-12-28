@@ -494,14 +494,6 @@ impl App {
     pub(super) fn on_card(&mut self, msg: crate::cards::Msg) -> Task<Message> {
         use crate::cards::{Msg, Target};
         let now = Instant::now();
-        // Closing a card is not reading it; a nudge's are read by `answer_nudge`, and a reply's
-        // once it goes out.
-        if let Msg::Open(id) | Msg::GoTo(id) = msg
-            && !self.cards.get(id).is_some_and(|c| c.note.target.is_nudge())
-        {
-            let entries = self.cards.entries(id).to_vec();
-            self.inbox_read(&entries);
-        }
         match msg {
             Msg::Dismiss(id) | Msg::Cancel(id) => {
                 // Else it comes back as unread at the next start.
@@ -509,13 +501,14 @@ impl App {
                     Target::Recording { channel, .. } => Some(channel.clone()),
                     _ => None,
                 });
-                self.cards.dismiss(id, now);
+                self.dismiss_card(id, now);
                 if let Some(channel) = notes {
                     return self.update_main(Message::MarkRead(channel));
                 }
             }
             Msg::DismissNudges => {
-                self.cards.dismiss_nudges(None, now);
+                let entries = self.cards.dismiss_nudges(None, now);
+                self.inbox_read(&entries);
             }
             Msg::Message(id) => return self.answer_nudge(id, false),
             Msg::Hover(id, on) => self.cards.hover(id, on, now),
@@ -533,7 +526,7 @@ impl App {
                 if target.is_nudge() {
                     return self.answer_nudge(id, false);
                 }
-                self.cards.dismiss(id, now);
+                self.dismiss_card(id, now);
                 match target {
                     Target::Chat {
                         channel_url,
@@ -560,12 +553,19 @@ impl App {
                 let Some(sender) = self.cards.get(id).map(|c| c.note.sender_id.clone()) else {
                     return Task::none();
                 };
-                self.cards.dismiss(id, now);
+                self.dismiss_card(id, now);
                 return self.update_main(Message::GoTo(sender));
             }
             Msg::Send(id) => return self.send_card_reply(id, now),
         }
         Task::none()
+    }
+
+    /// Closes the card and reads its entries in the notification center.
+    fn dismiss_card(&mut self, id: u64, now: Instant) {
+        let entries = self.cards.entries(id).to_vec();
+        self.inbox_read(&entries);
+        self.cards.dismiss(id, now);
     }
 
     fn send_card_reply(&mut self, id: u64, now: Instant) -> Task<Message> {
@@ -785,20 +785,16 @@ impl App {
         self.show_card(note, None, None, false);
     }
 
-    /// Returns the toast's click action, at most once.
+    /// Closes the toast and reads its entry; returns its click action, at most once.
     pub(super) fn dismiss_toast(&mut self, id: u64) -> Option<Message> {
         let now = Instant::now();
         let t = self.toasts.iter_mut().find(|t| t.id == id)?;
         t.anim.go_mut(false, now);
-        t.action.take()
-    }
-
-    /// Unlike the X ([`Message::CloseToast`]), a click reads the toast's entry.
-    pub(super) fn click_toast(&mut self, id: u64) -> Option<Message> {
-        if let Some(entry) = self.toasts.iter_mut().find(|t| t.id == id)?.entry.take() {
+        let (entry, action) = (t.entry.take(), t.action.take());
+        if let Some(entry) = entry {
             self.inbox_read(&[entry]);
         }
-        self.dismiss_toast(id)
+        action
     }
 }
 

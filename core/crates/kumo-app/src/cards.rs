@@ -99,7 +99,7 @@ pub struct Card {
     /// A reaction's card replaces only another reaction's, never a message's.
     reaction: bool,
     /// Its entries in the notification center (one per message it showed), read once the
-    /// card is clicked.
+    /// card is clicked or closed.
     entries: Vec<u64>,
 }
 
@@ -835,11 +835,13 @@ mod tests {
             now,
         );
         let ben = cards.push(nudge("ben"), now);
+        cards.link(ben, Some(7));
         let msg = cards.push(note("dm", "x"), now);
         cards.dismiss_nudges(Some(amy), now);
         assert_eq!(open_ids(&cards), vec![msg, ben]);
-        cards.dismiss_nudges(None, now);
+        assert_eq!(cards.dismiss_nudges(None, now), [7]);
         assert_eq!(open_ids(&cards), vec![msg]);
+        assert!(cards.dismiss_nudges(None, now).is_empty());
         assert!(!can_reply(&nudge("amy").target));
     }
 

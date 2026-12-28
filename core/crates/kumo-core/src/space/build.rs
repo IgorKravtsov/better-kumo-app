@@ -12,8 +12,12 @@
 //!   height}` (resize) or `{displayName, type, muteOnEnter, editorIds}` (settings);
 //!   `DELETE …/zones/{id}[?deleteFurniture=true]`; `PUT …/zones/{id}/walls/{segment}
 //!   {stockWallId}` puts a catalog wall or Door on a wall segment.
-//! - Catalogs: `GET /v1/stockFurniture`, `/v1/zoneTemplates`, `/v1/stockWalls`, paged with
-//!   `limit=200` and `next` (the previous page's `metadata.next`).
+//! - Catalogs: `GET /v1/stockFurniture`, `/v1/stockFurnitureVariantGroups` (both with
+//!   `limit=200`), `/v1/zoneTemplates`, `/v1/stockWalls`, `/v1/stockBackgrounds` (no
+//!   parameters, 30 a page), paged with `next` (the previous page's `metadata.next`).
+//! - A colour or other variant of placed furniture: `PUT …/furniture/{id} {stockFurnitureId}`;
+//!   its layer: `{elevation}` (0 to 10). Flooring: `PUT …/zones/{id} {stockBackgroundId}` for a
+//!   room, `PUT /v1/spaces/{space}/rooms/{floor} {stockBackgroundId}` for the Floor.
 //! - Undo and redo cover furniture only (`editHistory` in the web client): each placement,
 //!   move, rotation and deletion is kept with what undoes and redoes it.
 
@@ -30,6 +34,12 @@ pub const GRID: f64 = 20.0;
 pub const ROOM_STEP: f64 = 200.0;
 /// "Duplicate" puts the copy this far right and down.
 pub const CLONE_OFFSET: f64 = 100.0;
+/// Furniture layers ("Raise / Lower elevation") go from 0 to this.
+pub const MAX_ELEVATION: f64 = 10.0;
+/// "Latest Arrivals": catalog items released this recently (seconds).
+pub const NEW_FOR: i64 = 30 * 24 * 3600;
+/// The Floor's flooring that means "none" (the web client's `xf`): it never previews over the Floor.
+pub const NO_FLOORING: &str = "zfspl96mg7EZlq3fzCxK";
 
 /// Space roles from least to most (the web client's `Ae`; a Floor's own `floorManager` counts
 /// as the space role of that name).
@@ -153,15 +163,19 @@ pub const CATEGORIES: [(&str, &str); 9] = [
     ("custom", "Custom"),
 ];
 
+/// One rotation's sprite (`imgWidth × imgHeight`) and footprint (`width × height`, what
+/// blocks and what a click hits).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StockImage {
     pub url: String,
     pub width: f64,
     pub height: f64,
+    pub foot_width: f64,
+    pub foot_height: f64,
 }
 
 /// A catalog item (`GET /v1/stockFurniture`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct StockFurniture {
     pub id: String,
     pub title: String,
@@ -169,18 +183,33 @@ pub struct StockFurniture {
     pub thumbnail_url: String,
     /// The sprite at each rotation (`imageUrls[rotation]`).
     pub images: BTreeMap<i64, StockImage>,
+    /// The catalog sends no `allowedRotations`: the rotations are `imageUrls`' keys (the web
+    /// client's `getNextRotation`).
     pub allowed_rotations: Vec<i64>,
     pub behavior: String,
+    pub tags: Vec<String>,
+    pub elevation: f64,
+    /// Its colours and other variants (`GET /v1/stockFurnitureVariantGroups`).
+    pub variant_group: Option<String>,
+    /// Unix seconds; "Latest Arrivals" shows the last 30 days.
+    pub released_at: Option<i64>,
 }
 
 impl StockFurniture {
     pub fn parse(v: &Value) -> Option<Self> {
         let mut images = BTreeMap::new();
         let image = |i: &Value| {
+            let width = i["imgWidth"].as_f64().or(i["width"].as_f64())?;
+            let height = i["imgHeight"].as_f64().or(i["height"].as_f64())?;
             Some(StockImage {
                 url: i["url"].as_str().or(i["imageUrl"].as_str())?.to_string(),
-                width: i["imgWidth"].as_f64().or(i["width"].as_f64())?,
-                height: i["imgHeight"].as_f64().or(i["height"].as_f64())?,
+                width,
+                height,
+                foot_width: i["width"].as_f64().or(v["width"].as_f64()).unwrap_or(width),
+                foot_height: i["height"]
+                    .as_f64()
+                    .or(v["height"].as_f64())
+                    .unwrap_or(height / 2.0),
             })
         };
         match &v["imageUrls"] {
@@ -224,6 +253,47 @@ impl StockFurniture {
             images,
             allowed_rotations: allowed,
             behavior: v["behavior"]["type"].as_str().unwrap_or("none").to_string(),
+            tags: v["tags"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            elevation: v["elevation"].as_f64().unwrap_or(1.0),
+            variant_group: v["variantGroupId"].as_str().map(String::from),
+            released_at: v["releasedAt"].as_i64(),
+        })
+    }
+
+    /// Where it blocks at `rotation`: its footprint, as the web client checks a placement.
+    pub fn footprint(&self, rotation: i64) -> (f64, f64) {
+        self.image(rotation)
+            .map_or((0.0, 0.0), |i| (i.foot_width, i.foot_height))
+    }
+
+    /// The words the catalog search matches: its tags as titles ("Halloween"), "Interactive"
+    /// for furniture that does something, and its own title (the web client's `Oq`).
+    pub fn terms(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.tags.iter().map(|t| start_case(t)).collect();
+        if interactive(&self.behavior) {
+            out.push("Interactive".into());
+        }
+        out.push(self.title.clone());
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// A search: every chip is in its title or is one of its terms (any case).
+    pub fn matches(&self, chips: &[String]) -> bool {
+        let title = self.title.to_lowercase();
+        let terms: Vec<String> = self.terms().iter().map(|t| t.to_lowercase()).collect();
+        chips.iter().all(|c| {
+            let c = c.trim().to_lowercase();
+            title.contains(&c) || terms.contains(&c)
         })
     }
 
@@ -244,18 +314,306 @@ impl StockFurniture {
                 url: f.image_url.clone(),
                 width: f.img_width,
                 height: f.img_height,
+                foot_width: f.width,
+                foot_height: f.height,
             },
         );
         Self {
             id: f.stock_furniture_id.clone(),
             title: f.title.clone(),
-            category: String::new(),
             thumbnail_url: f.image_url.clone(),
             images,
             allowed_rotations: vec![f.rotation],
             behavior: f.behavior.clone(),
+            elevation: f.elevation,
+            ..Self::default()
         }
     }
+}
+
+/// lodash's `startCase`, as the web client shows tags: words split at spaces, dashes,
+/// underscores and lower-to-upper changes, each capitalised.
+pub fn start_case(s: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut prev_lower = false;
+    for c in s.chars() {
+        if !c.is_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if c.is_uppercase() && prev_lower && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        prev_lower = c.is_lowercase() || c.is_ascii_digit();
+        word.push(c);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+        .iter()
+        .map(|w| {
+            let mut cs = w.chars();
+            cs.next()
+                .map(|f| f.to_uppercase().chain(cs).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Furniture that does something when clicked (the web client's `Ym`): the catalog marks it
+/// and the search knows it as "Interactive".
+pub fn interactive(behavior: &str) -> bool {
+    !matches!(behavior, "" | "none" | "customImage" | "pictureFrame")
+}
+
+/// The badge on a catalog tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Badge {
+    Drink,
+    Music,
+    Action,
+}
+
+pub fn badge(behavior: &str) -> Option<Badge> {
+    match behavior {
+        "drink" => Some(Badge::Drink),
+        "staticMusic" => Some(Badge::Music),
+        b if interactive(b) => Some(Badge::Action),
+        _ => None,
+    }
+}
+
+/// Pictures and GIFs you size yourself (the web client's `ih`): they have no layer buttons.
+pub fn resizable(f: &Furniture) -> bool {
+    match f.behavior.as_str() {
+        "giphy" => true,
+        "customImage" => {
+            let url = f.data["imageUrl"].as_str().unwrap_or_default();
+            if !url.starts_with("https://assets.kumospace.com") {
+                return true;
+            }
+            let ext = url.rsplit('.').next().unwrap_or_default();
+            !matches!(ext, "jpg" | "jpeg" | "png")
+        }
+        _ => false,
+    }
+}
+
+/// How a variant group shows its choices: colour dots, or plain ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VariantKind {
+    Color,
+    Generic,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variant {
+    pub stock_id: String,
+    pub name: String,
+    /// `#RRGGBB`; two make a split dot.
+    pub colors: Vec<String>,
+}
+
+/// The colours (or other variants) of one item: each is its own catalog item
+/// (`GET /v1/stockFurnitureVariantGroups`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VariantGroup {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub kind: VariantKind,
+    pub variants: Vec<Variant>,
+}
+
+impl VariantGroup {
+    pub fn parse(v: &Value) -> Option<Self> {
+        if v["isDeleted"].as_bool() == Some(true) {
+            return None;
+        }
+        let variants: Vec<Variant> = v["variants"]
+            .as_array()?
+            .iter()
+            .filter_map(|x| {
+                Some(Variant {
+                    stock_id: x["stockFurnitureId"].as_str()?.to_string(),
+                    name: x["name"].as_str().unwrap_or_default().to_string(),
+                    colors: x["colors"]
+                        .as_array()
+                        .map(|l| {
+                            l.iter()
+                                .filter_map(Value::as_str)
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+            })
+            .collect();
+        if variants.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: v["id"].as_str()?.to_string(),
+            title: v["title"].as_str().unwrap_or_default().to_string(),
+            category: v["category"].as_str().unwrap_or_default().to_string(),
+            kind: if v["type"].as_str() == Some("color") {
+                VariantKind::Color
+            } else {
+                VariantKind::Generic
+            },
+            variants,
+        })
+    }
+
+    pub fn has(&self, stock_id: &str) -> bool {
+        self.variants.iter().any(|v| v.stock_id == stock_id)
+    }
+}
+
+/// `#RRGGBB` (or `#RGB`) as bytes.
+pub fn hex_color(s: &str) -> Option<[u8; 3]> {
+    let h = s.trim().strip_prefix('#')?;
+    let byte = |i: usize, n: usize| u8::from_str_radix(h.get(i..i + n)?, 16).ok();
+    match h.len() {
+        6 => Some([byte(0, 2)?, byte(2, 2)?, byte(4, 2)?]),
+        3 => Some([byte(0, 1)? * 17, byte(1, 1)? * 17, byte(2, 1)? * 17]),
+        _ => None,
+    }
+}
+
+/// A flooring (`GET /v1/stockBackgrounds`): a tile repeated over a room or the Floor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StockBackground {
+    pub id: String,
+    pub title: String,
+    pub thumbnail_url: String,
+    pub tile_url: String,
+    /// The tile's size in world pixels.
+    pub tile_width: f64,
+    pub tile_height: f64,
+}
+
+impl StockBackground {
+    pub fn parse(v: &Value) -> Option<Self> {
+        Some(Self {
+            id: v["id"].as_str()?.to_string(),
+            title: v["title"].as_str().unwrap_or_default().to_string(),
+            thumbnail_url: v["thumbnailUrl"].as_str().unwrap_or_default().to_string(),
+            tile_url: v["data"]["tileUrl"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            tile_width: v["data"]["width"].as_f64().unwrap_or(800.0),
+            tile_height: v["data"]["height"].as_f64().unwrap_or(800.0),
+        })
+    }
+}
+
+/// The web client's flooring order: "none" first, then by title.
+pub fn sort_floorings(list: &mut [StockBackground]) {
+    list.sort_by(|a, b| {
+        (a.id != NO_FLOORING)
+            .cmp(&(b.id != NO_FLOORING))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+}
+
+/// A tile in the catalog: one item, or a group of variants shown as its first one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    /// An index in the furniture list.
+    Item(usize),
+    /// An index in the variant groups.
+    Group(usize),
+}
+
+/// One category's tiles, by title (the web client's `Iq`): its variant groups, and its items
+/// that belong to none. An item whose group is unknown is shown on its own.
+pub fn section(
+    furniture: &[StockFurniture],
+    groups: &[VariantGroup],
+    category: &str,
+) -> Vec<Entry> {
+    // Shown in its group's tile only if the group lists it.
+    let grouped = |s: &StockFurniture| {
+        s.variant_group
+            .as_deref()
+            .is_some_and(|g| groups.iter().any(|x| x.id == g && x.has(&s.id)))
+    };
+    let mut out: Vec<(String, Entry)> = groups
+        .iter()
+        .enumerate()
+        .filter_map(|(i, g)| {
+            let first = first_variant(furniture, g)?;
+            let c = if g.category.is_empty() {
+                &first.category
+            } else {
+                &g.category
+            };
+            (c == category).then(|| (g.title.clone(), Entry::Group(i)))
+        })
+        .collect();
+    out.extend(
+        furniture
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.category == category)
+            .filter(|(_, s)| !grouped(s))
+            .map(|(i, s)| (s.title.clone(), Entry::Item(i))),
+    );
+    out.sort_by_key(|a| a.0.to_lowercase());
+    out.into_iter().map(|(_, e)| e).collect()
+}
+
+/// The first variant of a group that is in the catalog (drafts are not), shown on its tile.
+pub fn first_variant<'a>(
+    furniture: &'a [StockFurniture],
+    group: &VariantGroup,
+) -> Option<&'a StockFurniture> {
+    group
+        .variants
+        .iter()
+        .find_map(|v| furniture.iter().find(|s| s.id == v.stock_id))
+}
+
+/// "Latest Arrivals": items released in the last [`NEW_FOR`] before `now`, newest first.
+pub fn latest(furniture: &[StockFurniture], now: i64) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..furniture.len())
+        .filter(|i| furniture[*i].released_at.unwrap_or(0) > now - NEW_FOR)
+        .collect();
+    out.sort_by_key(|i| std::cmp::Reverse(furniture[*i].released_at.unwrap_or(0)));
+    out
+}
+
+/// What the search field offers while you type: the terms of the items the chips already
+/// match that contain `typed`, A to Z.
+pub fn suggestions(
+    furniture: &[StockFurniture],
+    chips: &[String],
+    typed: &str,
+    limit: usize,
+) -> Vec<String> {
+    let typed = typed.trim().to_lowercase();
+    if typed.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = furniture
+        .iter()
+        .filter(|s| s.matches(chips))
+        .flat_map(StockFurniture::terms)
+        .filter(|t| t.to_lowercase().contains(&typed))
+        .filter(|t| !chips.iter().any(|c| c.eq_ignore_ascii_case(t)))
+        .collect();
+    out.sort_by_key(|t| (!t.to_lowercase().starts_with(&typed), t.to_lowercase()));
+    out.dedup_by_key(|t| t.to_lowercase());
+    out.truncate(limit);
+    out
 }
 
 /// A room template (`GET /v1/zoneTemplates`): a room with its walls and Door.
@@ -266,11 +624,14 @@ pub struct StockZone {
     pub thumbnail_url: String,
     /// Size at each orientation (`orientations[0|90|180|270]`).
     pub sizes: BTreeMap<i64, (f64, f64)>,
+    /// Its picture at each orientation, for the preview under the cursor.
+    pub images: BTreeMap<i64, String>,
 }
 
 impl StockZone {
     pub fn parse(v: &Value) -> Option<Self> {
         let mut sizes = BTreeMap::new();
+        let mut images = BTreeMap::new();
         let mut thumbnail = v["thumbnailUrl"].as_str().map(String::from);
         if let Some(m) = v["orientations"].as_object() {
             for (k, o) in m {
@@ -278,6 +639,9 @@ impl StockZone {
                     (k.parse::<i64>(), o["width"].as_f64(), o["height"].as_f64())
                 {
                     sizes.insert(r, (w, h));
+                    if let Some(url) = o["imageUrl"].as_str() {
+                        images.insert(r, url.to_string());
+                    }
                 }
                 if k == "0" && thumbnail.is_none() {
                     thumbnail = o["imageUrl"].as_str().map(String::from);
@@ -289,7 +653,14 @@ impl StockZone {
             title: v["title"].as_str().unwrap_or_default().to_string(),
             thumbnail_url: thumbnail.unwrap_or_default(),
             sizes,
+            images,
         })
+    }
+
+    /// The orientations it comes in (`orientations`' keys), for `R`.
+    pub fn orientations(&self) -> Vec<i64> {
+        let list: Vec<i64> = self.sizes.keys().copied().collect();
+        if list.is_empty() { vec![0] } else { list }
     }
 
     pub fn size(&self, orientation: i64) -> (f64, f64) {
@@ -324,6 +695,47 @@ impl StockWall {
                 .to_string(),
             title,
         })
+    }
+}
+
+/// Where a new room would go (the web client's `getOverlapType`): `Overlap` when it leaves the
+/// Floor or covers another room, `Adjacent` when it only touches one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlap {
+    None,
+    Adjacent,
+    Overlap,
+}
+
+pub fn room_overlap(
+    map: &FloorMap,
+    floor: (f64, f64),
+    left: f64,
+    top: f64,
+    w: f64,
+    h: f64,
+) -> Overlap {
+    let (right, bottom) = (left + w, top + h);
+    if left < 0.0 || top < 0.0 || right > floor.0 || bottom > floor.1 {
+        return Overlap::Overlap;
+    }
+    let mut touches = false;
+    for z in map.zones.values() {
+        let (zr, zb) = (z.x + z.width, z.y + z.height);
+        let apart = left > zr || right < z.x || top > zb || bottom < z.y;
+        if apart {
+            continue;
+        }
+        if left == zr || right == z.x || top == zb || bottom == z.y {
+            touches = true;
+        } else {
+            return Overlap::Overlap;
+        }
+    }
+    if touches {
+        Overlap::Adjacent
+    } else {
+        Overlap::None
     }
 }
 
@@ -407,6 +819,26 @@ impl Edit {
         }
     }
 
+    /// Another colour (or variant) of the same item.
+    pub fn variant(f: &Furniture, stock_id: &str) -> Self {
+        Self {
+            action: EditAction::Update,
+            furniture_id: f.id.clone(),
+            undo: json!({"stockFurnitureId": f.stock_furniture_id}),
+            redo: json!({"stockFurnitureId": stock_id}),
+        }
+    }
+
+    /// One layer up (`by` 1) or down (−1), kept within 0 to [`MAX_ELEVATION`].
+    pub fn elevated(f: &Furniture, by: f64) -> Self {
+        Self {
+            action: EditAction::Update,
+            furniture_id: f.id.clone(),
+            undo: json!({"elevation": f.elevation}),
+            redo: json!({"elevation": (f.elevation + by).clamp(0.0, MAX_ELEVATION)}),
+        }
+    }
+
     pub fn rotated(f: &Furniture, rotation: i64) -> Self {
         Self {
             action: EditAction::Update,
@@ -441,7 +873,7 @@ impl Edit {
         self.redo_request()
     }
 
-    fn undo_request(&self) -> FurnitureRequest {
+    pub fn undo_request(&self) -> FurnitureRequest {
         let id = self.furniture_id.clone();
         match self.action {
             EditAction::Create => FurnitureRequest::Delete { id },
@@ -564,6 +996,19 @@ pub enum ZoneRequest {
         wall: String,
         body: Value,
     },
+    /// A flooring for a room, or (`zone` none) for the whole Floor.
+    Flooring {
+        zone: Option<String>,
+        stock_background: String,
+        /// What it looks like (none for "no flooring"), for the demo to draw; not sent.
+        tile: Option<super::Tile>,
+    },
+}
+
+impl ZoneRequest {
+    pub fn flooring_body(stock_background: &str) -> Value {
+        json!({"stockBackgroundId": stock_background})
+    }
 }
 
 /// A new room from a template, centred on a point.
@@ -624,8 +1069,9 @@ pub fn set_wall(zone: &str, wall: &str, stock_wall: &str) -> ZoneRequest {
     }
 }
 
-/// Plays the server for the offline demo: applies a furniture request to the Floor and
-/// answers the new item's id for a creation (`new_id`).
+/// Applies a furniture request to the Floor before the server's answer: for the offline demo
+/// (which plays the server, `new_id` naming a created item) and to draw a live change at once,
+/// laid again over every snapshot until the server's echo shows it.
 pub fn apply_local(
     map: &mut FloorMap,
     catalog: &[StockFurniture],
@@ -645,12 +1091,12 @@ pub fn apply_local(
                 title: stock.title.clone(),
                 x: body["x"].as_f64().unwrap_or(0.0),
                 y: body["y"].as_f64().unwrap_or(0.0),
-                width: img.width,
-                height: img.height / 2.0,
+                width: img.foot_width,
+                height: img.foot_height,
                 img_width: img.width,
                 img_height: img.height,
                 image_url: img.url.clone(),
-                elevation: body["elevation"].as_f64().unwrap_or(1.0),
+                elevation: body["elevation"].as_f64().unwrap_or(stock.elevation),
                 behavior: stock.behavior.clone(),
                 stock_furniture_id: stock.id.clone(),
                 rotation,
@@ -673,15 +1119,25 @@ pub fn apply_local(
                 }
                 f.data = behavior["data"].clone();
             }
-            if let Some(r) = body["rotation"].as_i64() {
+            if let Some(e) = body["elevation"].as_f64() {
+                f.elevation = e;
+            }
+            if let Some(s) = body["stockFurnitureId"].as_str()
+                && let Some(stock) = catalog.iter().find(|x| x.id == s)
+            {
+                f.stock_furniture_id = stock.id.clone();
+                f.title = stock.title.clone();
+            }
+            let r = body["rotation"].as_i64().unwrap_or(f.rotation);
+            if body.get("rotation").is_some() || body.get("stockFurnitureId").is_some() {
                 f.rotation = r;
-                if let Some(img) = catalog
-                    .iter()
-                    .find(|s| s.id == f.stock_furniture_id)
-                    .and_then(|s| s.images.get(&r))
-                {
-                    f.image_url = img.url.clone();
-                    (f.img_width, f.img_height) = (img.width, img.height);
+                if let Some(stock) = catalog.iter().find(|s| s.id == f.stock_furniture_id) {
+                    f.allowed_rotations = stock.allowed_rotations.clone();
+                    if let Some(img) = stock.image(r) {
+                        f.image_url = img.url.clone();
+                        (f.img_width, f.img_height) = (img.width, img.height);
+                        (f.width, f.height) = (img.foot_width, img.foot_height);
+                    }
                 }
             }
             Some(id.clone())
@@ -775,6 +1231,22 @@ pub fn apply_zone_local(
             }
             gone
         }
+        ZoneRequest::Flooring { zone, tile, .. } => match zone {
+            Some(id) => zones
+                .get_mut(id)
+                .map(|z| z.background = tile.clone())
+                .is_some(),
+            None => {
+                let Some(id) = map.current_floor_id().map(String::from) else {
+                    return false;
+                };
+                Arc::make_mut(&mut map.floors)
+                    .iter_mut()
+                    .find(|f| f.id == id)
+                    .map(|f| f.background = tile.clone())
+                    .is_some()
+            }
+        },
         ZoneRequest::Wall { .. } => false,
     }
 }
@@ -821,6 +1293,245 @@ mod tests {
         );
         let w = StockWall::parse(&json!({"id": "w", "title": "Glass Door"})).unwrap();
         assert!(w.door);
+    }
+
+    fn stock(id: &str, title: &str, category: &str) -> StockFurniture {
+        StockFurniture {
+            id: id.into(),
+            title: title.into(),
+            category: category.into(),
+            ..StockFurniture::default()
+        }
+    }
+
+    #[test]
+    fn parses_footprints_groups_and_floorings() {
+        let s = StockFurniture::parse(&json!({
+            "id": "sofa", "title": "Sofa", "width": 160, "height": 60, "tags": ["halloween"],
+            "behavior": {"type": "drink"}, "variantGroupId": "g1", "releasedAt": 1000,
+            "imageUrls": {"0": {"url": "0.png", "imgWidth": 180, "imgHeight": 140},
+                          "90": {"url": "90.png", "imgWidth": 80, "imgHeight": 200,
+                                 "width": 60, "height": 160}}
+        }))
+        .unwrap();
+        assert_eq!(s.footprint(0), (160.0, 60.0), "the item's own size");
+        assert_eq!(s.footprint(90), (60.0, 160.0), "the rotation's size");
+        assert_eq!(s.allowed_rotations, vec![0, 90], "from imageUrls' keys");
+        assert_eq!(s.elevation, 1.0);
+        assert_eq!(
+            (s.variant_group.as_deref(), s.released_at),
+            (Some("g1"), Some(1000))
+        );
+        assert_eq!(s.terms(), vec!["Halloween", "Interactive", "Sofa"]);
+        assert_eq!(badge(&s.behavior), Some(Badge::Drink));
+        assert_eq!(badge("staticMusic"), Some(Badge::Music));
+        assert_eq!(badge("soundEffect"), Some(Badge::Action));
+        assert_eq!(badge("pictureFrame"), None);
+
+        let g = VariantGroup::parse(&json!({"id": "g1", "title": "Sofa", "category": "seating",
+            "type": "color", "variants": [
+                {"stockFurnitureId": "sofa", "name": "Red", "colors": ["#ff0000"]},
+                {"stockFurnitureId": "sofa-b", "name": "Blue", "colors": ["#00f", "#fff"]}]}))
+        .unwrap();
+        assert_eq!(g.kind, VariantKind::Color);
+        assert!(g.has("sofa-b") && !g.has("chair"));
+        assert_eq!(hex_color(&g.variants[1].colors[0]), Some([0, 0, 255]));
+        assert_eq!(hex_color("red"), None);
+        assert!(
+            VariantGroup::parse(&json!({"id": "g2", "isDeleted": true,
+                "variants": [{"stockFurnitureId": "x"}]}))
+            .is_none()
+        );
+        assert!(VariantGroup::parse(&json!({"id": "g3", "variants": []})).is_none());
+
+        let mut floorings: Vec<StockBackground> = [
+            json!({"id": "wood", "title": "Wood", "thumbnailUrl": "w.png",
+                   "data": {"tileUrl": "wt.png", "width": 400, "height": 200}}),
+            json!({"id": NO_FLOORING, "title": "None"}),
+        ]
+        .iter()
+        .filter_map(StockBackground::parse)
+        .collect();
+        sort_floorings(&mut floorings);
+        assert_eq!(floorings[0].id, NO_FLOORING, "none first");
+        assert_eq!(
+            (
+                floorings[1].tile_url.as_str(),
+                floorings[1].tile_width,
+                floorings[1].tile_height
+            ),
+            ("wt.png", 400.0, 200.0)
+        );
+        let z = StockZone::parse(&json!({"id": "t", "orientations": {
+            "0": {"imageUrl": "a.png", "width": 800, "height": 600},
+            "90": {"imageUrl": "b.png", "width": 600, "height": 800}}}))
+        .unwrap();
+        assert_eq!(z.orientations(), vec![0, 90]);
+        assert_eq!(z.images[&90], "b.png");
+    }
+
+    #[test]
+    fn shows_groups_once_and_finds_by_chips() {
+        let mut furniture = vec![
+            stock("sofa-red", "Sofa", "seating"),
+            stock("sofa-blue", "Sofa", "seating"),
+            stock("armchair", "armchair", "seating"),
+            stock("orphan", "Bench", "seating"),
+            stock("desk", "Desk", "tables"),
+        ];
+        furniture[0].variant_group = Some("g".into());
+        furniture[1].variant_group = Some("g".into());
+        furniture[3].variant_group = Some("unknown".into());
+        furniture[4].tags = vec!["work_space".into()];
+        furniture[4].released_at = Some(10_000_000);
+        furniture[2].released_at = Some(10_000_000 - NEW_FOR - 1);
+        let groups = vec![VariantGroup {
+            id: "g".into(),
+            title: "Sofa".into(),
+            category: "seating".into(),
+            kind: VariantKind::Color,
+            variants: vec![
+                Variant {
+                    stock_id: "draft".into(),
+                    name: "Draft".into(),
+                    colors: vec![],
+                },
+                Variant {
+                    stock_id: "sofa-blue".into(),
+                    name: "Blue".into(),
+                    colors: vec![],
+                },
+            ],
+        }];
+        assert_eq!(
+            section(&furniture, &groups, "seating"),
+            vec![
+                Entry::Item(2),
+                Entry::Item(3),
+                Entry::Group(0),
+                Entry::Item(0)
+            ],
+            "by title, any case; the group once; an item its group does not list, alone"
+        );
+        assert_eq!(
+            first_variant(&furniture, &groups[0]).map(|s| s.id.as_str()),
+            Some("sofa-blue"),
+            "a draft variant is skipped"
+        );
+        assert_eq!(latest(&furniture, 10_000_100), vec![4]);
+        // A group that does not list an item does not hide it; a group without a category
+        // takes its first item's.
+        let mut stray = stock("stray", "Stray", "seating");
+        stray.variant_group = Some("g".into());
+        furniture.push(stray);
+        let mut untitled = groups[0].clone();
+        untitled.id = "g2".into();
+        untitled.category = String::new();
+        let both = [groups[0].clone(), untitled];
+        let entries = section(&furniture, &both, "seating");
+        assert!(entries.contains(&Entry::Item(5)) && entries.contains(&Entry::Group(1)));
+        furniture.pop();
+        assert_eq!(start_case("work_space"), "Work Space");
+        assert_eq!(start_case("halloweenDecor"), "Halloween Decor");
+        assert!(furniture[4].matches(&["work space".into()]));
+        assert!(furniture[4].matches(&["es".into()]), "part of the title");
+        assert!(!furniture[4].matches(&["desk".into(), "sofa".into()]));
+        assert_eq!(
+            suggestions(&furniture, &[], "wo", 5),
+            vec!["Work Space".to_string()]
+        );
+        assert!(suggestions(&furniture, &[], " ", 5).is_empty());
+    }
+
+    #[test]
+    fn a_new_room_may_touch_but_not_cover_another() {
+        let mut map = FloorMap::default();
+        Arc::make_mut(&mut map.zones).insert(
+            "z".into(),
+            ZoneShape {
+                id: "z".into(),
+                x: 200.0,
+                y: 200.0,
+                width: 200.0,
+                height: 200.0,
+                ..ZoneShape::default()
+            },
+        );
+        let floor = (2000.0, 2000.0);
+        assert_eq!(
+            room_overlap(&map, floor, 600.0, 600.0, 200.0, 200.0),
+            Overlap::None
+        );
+        assert_eq!(
+            room_overlap(&map, floor, 400.0, 200.0, 200.0, 200.0),
+            Overlap::Adjacent
+        );
+        assert_eq!(
+            room_overlap(&map, floor, 300.0, 300.0, 200.0, 200.0),
+            Overlap::Overlap
+        );
+        assert_eq!(
+            room_overlap(&map, floor, 1900.0, 0.0, 200.0, 200.0),
+            Overlap::Overlap
+        );
+    }
+
+    #[test]
+    fn recolours_and_layers_furniture() {
+        let f = item("f1");
+        assert_eq!(Edit::elevated(&f, 1.0).redo, json!({"elevation": 2.0}));
+        let top = Furniture {
+            elevation: MAX_ELEVATION,
+            ..item("f1")
+        };
+        assert_eq!(
+            Edit::elevated(&top, 1.0).redo,
+            json!({"elevation": MAX_ELEVATION})
+        );
+        let bottom = Furniture {
+            elevation: 0.0,
+            ..item("f1")
+        };
+        assert_eq!(
+            Edit::elevated(&bottom, -1.0).redo,
+            json!({"elevation": 0.0})
+        );
+
+        let mut map = FloorMap {
+            furniture: Arc::new(vec![item("f1")]),
+            ..FloorMap::default()
+        };
+        let image = |url: &str, w: f64| StockImage {
+            url: url.into(),
+            width: w,
+            height: w,
+            foot_width: w,
+            foot_height: w / 2.0,
+        };
+        let mut blue = stock("blue", "Blue chair", "seating");
+        blue.images = BTreeMap::from([(0, image("b0.png", 80.0)), (90, image("b90.png", 90.0))]);
+        blue.allowed_rotations = vec![0, 90];
+        let catalog = vec![stock("chair", "Chair", "seating"), blue];
+        let edit = Edit::variant(&f, "blue");
+        assert_eq!(edit.undo, json!({"stockFurnitureId": "chair"}));
+        apply_local(&mut map, &catalog, &edit.request(), "");
+        let got = map.furniture_by_id("f1").unwrap().clone();
+        assert_eq!(
+            (
+                got.stock_furniture_id.as_str(),
+                got.title.as_str(),
+                got.image_url.as_str(),
+                got.width,
+                got.rotation
+            ),
+            ("blue", "Blue chair", "b90.png", 90.0, 90)
+        );
+        apply_local(&mut map, &catalog, &Edit::elevated(&got, 1.0).request(), "");
+        assert_eq!(map.furniture_by_id("f1").unwrap().elevation, 2.0);
+        assert_eq!(
+            ZoneRequest::flooring_body("wood"),
+            json!({"stockBackgroundId": "wood"})
+        );
     }
 
     #[test]
@@ -878,6 +1589,7 @@ mod tests {
             title: "Office".into(),
             thumbnail_url: String::new(),
             sizes: BTreeMap::from([(0, (800.0, 600.0))]),
+            images: BTreeMap::new(),
         };
         assert_eq!(
             new_zone(&t, 1000.0, 1000.0, 0),

@@ -137,7 +137,7 @@ pub fn store(key: &str, value: &str) {
 /// type "v", or read nothing) until the browser's `paste` event brings its text, then iced gets
 /// it as Ctrl+V (iced's shortcut key in a browser). On a Mac (and an iPad with a keyboard), the
 /// text editing shortcuts ⌘A/C/X/Z/Y reach iced as Ctrl+A/C/X/Z/Y; other ⌘ keys stay the
-/// browser's.
+/// browser's. ⌘/Ctrl+Shift+C, Chat's key, is taken from the browser everywhere.
 pub fn clipboard() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -173,6 +173,20 @@ pub fn clipboard() {
                 // Not prevented: the browser's paste event follows. A Mac's Ctrl+V is kept from
                 // iced too, so it does not paste what an earlier paste left unread.
                 Some('v') if shortcut || (mac && e.ctrl_key()) => e.stop_propagation(),
+                // Chat's key, sent lowercase: the browser's "C" comes with its text, which a
+                // field would type.
+                Some('c') if e.shift_key() && (shortcut || (mac && e.ctrl_key())) => {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    if e.type_() == "keydown"
+                        && !e.repeat()
+                        && let Some(target) = canvas()
+                    {
+                        let modifiers = (e.ctrl_key(), e.meta_key(), true);
+                        with_ctrl(&target, true, "c", "KeyC", modifiers);
+                        with_ctrl(&target, false, "c", "KeyC", modifiers);
+                    }
+                }
                 Some(letter @ ('a' | 'c' | 'x' | 'z' | 'y')) if mac && shortcut => {
                     e.stop_propagation();
                     e.prevent_default();

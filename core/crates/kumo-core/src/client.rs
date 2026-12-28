@@ -363,9 +363,18 @@ impl KumoApi {
                     v["metadata"]["next"].as_str().map(String::from),
                 ),
             };
+            let page_empty = items.is_empty();
             out.extend(items);
             match cursor {
-                Some(cursor) if !cursor.is_empty() && out.len() < 5000 => next = Some(cursor),
+                // An empty page or the same cursor again would loop for ever.
+                Some(cursor)
+                    if !cursor.is_empty()
+                        && !page_empty
+                        && next.as_deref() != Some(cursor.as_str())
+                        && out.len() < 5000 =>
+                {
+                    next = Some(cursor)
+                }
                 _ => return Ok(out),
             }
         }
@@ -452,6 +461,35 @@ impl KumoApi {
                     zone_id: id.clone(),
                     delete_furniture: *with_furniture,
                 })
+                .await?
+            }
+            R::Flooring {
+                zone: Some(zone),
+                stock_background,
+                ..
+            } => {
+                self.send(
+                    &Endpoint::UpdateZone {
+                        space_name,
+                        floor_id,
+                        zone_id: zone.clone(),
+                    },
+                    &R::flooring_body(stock_background),
+                )
+                .await?
+            }
+            R::Flooring {
+                zone: None,
+                stock_background,
+                ..
+            } => {
+                self.send(
+                    &Endpoint::UpdateFloor {
+                        space_name,
+                        floor_id,
+                    },
+                    &R::flooring_body(stock_background),
+                )
                 .await?
             }
             R::Wall { zone, wall, body } => {

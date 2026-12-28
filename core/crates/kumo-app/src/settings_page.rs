@@ -149,7 +149,7 @@ pub enum Page {
     Sounds,
     Calls,
     Recordings,
-    /// Hidden until `others_privacy::SECRET` is typed in Settings.
+    /// Hidden until `others_privacy::SECRET` is typed in Settings, again after a restart.
     OthersPrivacy,
     Computer,
     Phones,
@@ -245,7 +245,10 @@ impl Page {
                  backdrop background where you are floor room keyboard shortcuts keys \
                  people shared screen presentation cameras"
             }
-            Page::Chat => "quick reactions emoji react hover message actions",
+            Page::Chat => {
+                "quick reactions emoji react hover message actions text font size larger bigger \
+                 picker nearby public"
+            }
             Page::Notifications => {
                 "direct messages dms group mentions @here @channel reactions nudges knocks people \
                  joining your floor toasts system notifications"

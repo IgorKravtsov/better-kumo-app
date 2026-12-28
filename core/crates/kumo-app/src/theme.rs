@@ -4,6 +4,7 @@
 //! reads the same tokens through `t()`.
 
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use iced::widget::{button, container, scrollable, svg, text_editor, text_input, toggler};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color, theme};
@@ -42,6 +43,25 @@ pub const TEXT: f32 = 13.0;
 pub const TEXT_SM: f32 = 12.0;
 pub const TEXT_XS: f32 = 11.0;
 pub const TITLE: f32 = 14.0;
+
+/// Settings → Chat's sizes, set by [`set_chat_sizes`].
+static CHAT_TEXT: AtomicU32 = AtomicU32::new(crate::settings::DEFAULT_CHAT_TEXT_SIZE);
+static EMOJI_PICK: AtomicU32 = AtomicU32::new(crate::settings::DEFAULT_EMOJI_PICKER_SIZE);
+
+pub fn set_chat_sizes(text: u32, emoji: u32) {
+    CHAT_TEXT.store(text, Relaxed);
+    EMOJI_PICK.store(emoji, Relaxed);
+}
+
+/// [`crate::settings::Settings::chat_text_size`].
+pub fn chat_text() -> f32 {
+    CHAT_TEXT.load(Relaxed) as f32
+}
+
+/// [`crate::settings::Settings::emoji_picker_size`].
+pub fn emoji_pick() -> f32 {
+    EMOJI_PICK.load(Relaxed) as f32
+}
 
 /// How opaque rows of people who are offline are (the sidebar's direct messages).
 pub const OFFLINE_OPACITY: f32 = 0.45;
@@ -334,6 +354,17 @@ pub const INK: Color = color!(0x18181b);
 /// What lights up under the cursor on the Floor (furniture, Doors): the official app's white,
 /// laid over at a fraction.
 pub const MAP_HOVER: Color = Color::WHITE;
+/// The buttons on furniture in build mode (the official app's hover menu): white, with
+/// warm-black ink and a black delete button.
+pub const MAP_MENU: Color = Color::WHITE;
+pub const MAP_MENU_HOT: Color = color!(0xecebe7);
+pub const MAP_MENU_INK: Color = color!(0x201f1d);
+pub const MAP_MENU_RING: Color = color!(0xadaba5);
+pub const MAP_MENU_DELETE: Color = Color::BLACK;
+pub const MAP_MENU_DELETE_HOT: Color = color!(0x292929);
+/// A room in hand over another room, and touching one (the official app's tints).
+pub const MAP_ROOM_OVERLAP: Color = color!(0xe53837);
+pub const MAP_ROOM_ADJACENT: Color = color!(0xceffc2);
 /// The fog over what you cannot hear (the official app's black, at `FOG_ALPHA`).
 pub const MAP_FOG: Color = Color::BLACK;
 
