@@ -901,6 +901,7 @@ impl App {
             | Message::EmoteGroup(..)
             | Message::CloseMenus
             | Message::SessionDraft(..)
+            | Message::SessionStep(..)
             | Message::OpenSession(..)
             | Message::SessionSend) => self.update_panels(msg),
             msg @ (Message::OpenDirect(..)
@@ -921,6 +922,7 @@ impl App {
             | Message::ReactionQuery(..)
             | Message::ReactionGroup(..)
             | Message::ThreadDraft(..)
+            | Message::ThreadStep(..)
             | Message::SendThread
             | Message::React(..)
             | Message::Hover(..)

@@ -227,6 +227,48 @@ impl InlineEdit {
     }
 }
 
+/// A plain message box of several lines with its own undo.
+#[derive(Default)]
+pub struct Draft {
+    editor: text_editor::Content,
+    history: crate::undo::History,
+}
+
+impl Draft {
+    pub fn perform(&mut self, action: Action) {
+        self.history.perform(&mut self.editor, action);
+    }
+
+    pub fn step(&mut self, step: crate::undo::Step) {
+        self.history.step(&mut self.editor, step);
+    }
+
+    pub fn editor(&self) -> &text_editor::Content {
+        &self.editor
+    }
+
+    pub fn text(&self) -> String {
+        self.editor.text()
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.text().trim().is_empty()
+    }
+
+    /// Puts `text` in, with the cursor at its end, as one step to undo.
+    pub fn set(&mut self, text: &str) {
+        self.history.edit(&mut self.editor, |e| {
+            *e = text_editor::Content::with_text(text);
+            e.perform(Action::Move(Motion::DocumentEnd));
+        });
+    }
+
+    /// The text, leaving the box empty with no history.
+    pub fn take(&mut self) -> String {
+        std::mem::take(self).text()
+    }
+}
+
 /// Whether a message can be edited: its text, not a file it carries (Sendbird keeps a file
 /// message's name in its text, and editing that only renames the file).
 pub fn editable(file_url: &str) -> bool {
@@ -562,6 +604,28 @@ pub fn size_label(bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_keeps_its_lines_and_undoes_a_set() {
+        let mut d = Draft::default();
+        assert!(d.is_blank());
+        d.set("first\nsecond");
+        assert_eq!(d.text(), "first\nsecond");
+        d.perform(Action::Edit(Edit::Enter));
+        d.perform(Action::Edit(Edit::Insert('3')));
+        assert_eq!(d.text(), "first\nsecond\n3");
+        d.step(crate::undo::Step::Undo);
+        assert_eq!(d.text(), "first\nsecond\n");
+        d.step(crate::undo::Step::Undo);
+        assert_eq!(d.text(), "first\nsecond");
+        d.step(crate::undo::Step::Undo);
+        assert!(d.is_blank());
+        d.set("x");
+        assert_eq!(d.take(), "x");
+        assert!(d.is_blank());
+        d.step(crate::undo::Step::Undo);
+        assert!(d.is_blank(), "a sent message leaves nothing to undo");
+    }
 
     #[test]
     fn a_gif_search_on_its_way_is_dropped_after_a_clear() {

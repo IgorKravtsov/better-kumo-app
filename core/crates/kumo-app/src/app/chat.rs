@@ -169,9 +169,6 @@ impl App {
                 let Some(url) = m.chat.open.clone() else {
                     return Task::none();
                 };
-                if m.chat.thread.as_ref().map(|t| t.parent_id) != Some(parent_id) {
-                    m.chat.fields.forget(crate::undo::Field::ThreadReply);
-                }
                 let panel = matches!(message, Message::OpenThreadPanel(_));
                 let change = if panel {
                     crate::chat_state::open_panel(&mut m.chat.thread, parent_id)
@@ -295,12 +292,14 @@ impl App {
                     p.query.clear();
                 }
             }
-            Message::ThreadDraft(s) => {
+            Message::ThreadDraft(action) => {
                 if let Some(t) = &mut m.chat.thread {
-                    m.chat
-                        .fields
-                        .record(crate::undo::Field::ThreadReply, &t.draft, &s);
-                    t.draft = s;
+                    t.draft.perform(action);
+                }
+            }
+            Message::ThreadStep(step) => {
+                if let Some(t) = &mut m.chat.thread {
+                    t.draft.step(step);
                 }
             }
             Message::SendThread => {
@@ -309,11 +308,11 @@ impl App {
                 else {
                     return Task::none();
                 };
-                let text = t.draft.trim().to_string();
+                let text = t.draft.text().trim().to_string();
                 if text.is_empty() {
                     return Task::none();
                 }
-                t.draft.clear();
+                t.draft.take();
                 let parent = t.parent_id;
                 return Task::perform(
                     backend.run(async move {

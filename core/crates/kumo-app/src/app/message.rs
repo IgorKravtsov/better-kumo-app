@@ -291,7 +291,8 @@ pub enum Message {
     EmoteGroup(usize),
     /// A click outside the open popover.
     CloseMenus,
-    SessionDraft(String),
+    SessionDraft(iced::widget::text_editor::Action),
+    SessionStep(crate::undo::Step),
     /// Public Chat (`true`) or Nearby Chat in the conversation pane.
     OpenSession(bool),
     SessionSend,
@@ -429,7 +430,8 @@ pub enum Message {
     ToggleReactionPicker(i64),
     ReactionQuery(String),
     ReactionGroup(usize),
-    ThreadDraft(String),
+    ThreadDraft(iced::widget::text_editor::Action),
+    ThreadStep(crate::undo::Step),
     SendThread,
     React(i64, String),
     /// The pointer entered a message's row.

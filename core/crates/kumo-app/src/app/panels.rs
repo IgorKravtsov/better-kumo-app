@@ -475,12 +475,11 @@ impl App {
                 m.emote_query.clear();
             }
             Message::CloseMenus => m.close_menus(Instant::now()),
-            Message::SessionDraft(s) => {
-                let public = m.session_public;
-                let draft = &mut m.session_drafts[usize::from(public)];
-                m.fields
-                    .record(crate::undo::Field::FloorMessage { public }, draft, &s);
-                *draft = s;
+            Message::SessionDraft(action) => {
+                m.session_drafts[usize::from(m.session_public)].perform(action);
+            }
+            Message::SessionStep(step) => {
+                m.session_drafts[usize::from(m.session_public)].step(step);
             }
             Message::OpenSession(public) => {
                 let here = m.office.map.current_floor_id().map(String::from);
@@ -521,9 +520,9 @@ impl App {
             }
             Message::SessionSend => {
                 let public = m.session_public;
-                let text = std::mem::take(&mut m.session_drafts[usize::from(public)]);
-                if !send_floor_chat(m, &backend, public, &text) {
-                    m.session_drafts[usize::from(public)] = text;
+                let text = m.session_drafts[usize::from(public)].text();
+                if send_floor_chat(m, &backend, public, &text) {
+                    m.session_drafts[usize::from(public)].take();
                 }
             }
             _ => {}

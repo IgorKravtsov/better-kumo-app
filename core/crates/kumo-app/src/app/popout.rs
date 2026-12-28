@@ -28,6 +28,7 @@ fn for_pane(message: &Message) -> bool {
             | Message::ReactionQuery(..)
             | Message::ReactionGroup(..)
             | Message::ThreadDraft(..)
+            | Message::ThreadStep(..)
             | Message::SendThread
             | Message::React(..)
             | Message::Hover(..)

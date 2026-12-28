@@ -135,22 +135,21 @@ impl History {
 
 /// A one-line text field (iced's `text_input`) whose Cmd/Ctrl+Z goes through a [`TextHistory`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "every one-line field left is a search"
+)]
 pub enum Field {
-    ThreadReply,
     EmojiSearch,
     GifSearch,
     ReactionSearch,
-    /// The floor chat's message to everyone (`true`) or to the people nearby.
-    FloorMessage {
-        public: bool,
-    },
     ChatSearch,
 }
 
 impl Field {
     /// Its value lives on `Main`, not in a conversation's pane (which pop-outs move around).
     pub fn in_main(self) -> bool {
-        matches!(self, Self::FloorMessage { .. } | Self::ChatSearch)
+        matches!(self, Self::ChatSearch)
     }
 }
 
@@ -162,7 +161,7 @@ impl Fields {
         self.0.entry(field).or_default().record(before, after);
     }
 
-    /// The field now edits something else (another thread, another message's picker), even if
+    /// The field now edits something else (another message's picker), even if
     /// it shows the same text.
     pub fn forget(&mut self, field: Field) {
         self.0.remove(&field);
