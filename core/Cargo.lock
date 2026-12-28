@@ -3918,7 +3918,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-app"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "agora-audience",
  "anyhow",
@@ -3979,7 +3979,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-cli"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "anyhow",
  "clap",
@@ -3993,7 +3993,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-core"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "firebase-auth-client",
  "futures-util",
@@ -4020,7 +4020,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-desktop"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -4048,7 +4048,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-devtools"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "anyhow",
  "cdp-client",
@@ -4062,7 +4062,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-ffi"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "firebase-auth-client",
  "kumo-core",
@@ -4076,7 +4076,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-mcp"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "anyhow",
  "axum",
@@ -4100,7 +4100,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-meetings"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4121,7 +4121,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-relay"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "anyhow",
  "apns-client",
@@ -4155,7 +4155,7 @@ dependencies = [
 
 [[package]]
 name = "kumo-transcriber"
-version = "0.3.18"
+version = "0.3.19"
 dependencies = [
  "anyhow",
  "jiff",
