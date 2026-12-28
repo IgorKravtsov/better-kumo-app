@@ -866,15 +866,21 @@ impl Main {
         }
     }
 
-    /// The view of `gone`'s share closed. A Gallery that opened by itself closes with it, unless
-    /// that share ended while another goes on near you: then it gives that one (a handoff must
-    /// not drop you on the map).
+    /// A share that starts in your earshot opens by itself: so set (`setting`), or in Gallery,
+    /// where you already watch the call (the setting is about the map).
+    pub fn opens_started_shares(&self, setting: bool) -> bool {
+        setting || self.gallery
+    }
+
+    /// The view of `gone`'s share closed. When that share ended while another goes on near you,
+    /// Gallery gives that one (a handoff must not drop you on the map, nor on the faces); else a
+    /// Gallery that opened by itself closes with it. Your own share's end hands off nothing.
     pub fn share_view_closed<'a>(
         &mut self,
         gone: &str,
         call: &'a kumo_core::call::CallView,
     ) -> Option<&'a str> {
-        if !self.gallery_auto {
+        if !self.gallery || self.office.map.self_id.as_deref() == Some(gone) {
             return None;
         }
         let ended = !call.tiles.iter().any(|t| t.key == gone && t.has_screen)
@@ -889,7 +895,7 @@ impl Main {
                     .min()
             })
             .flatten();
-        if next.is_none() {
+        if next.is_none() && self.gallery_auto {
             self.gallery = false;
             self.gallery_auto = false;
         }
@@ -1243,6 +1249,32 @@ mod tests {
         assert!(!m.gallery_auto, "opened by you");
         assert_eq!(m.share_view_closed("a", &sharing(&[])), None);
         assert!(m.gallery, "and it stays");
+        assert_eq!(
+            m.share_view_closed("a", &sharing(&["b"])),
+            Some("b"),
+            "with the next share"
+        );
+        assert_eq!(
+            m.share_view_closed("b", &sharing(&["b"])),
+            None,
+            "closed by hand"
+        );
+        assert!(m.gallery);
+        m.office.map.self_id = Some("me".into());
+        assert_eq!(
+            m.share_view_closed("me", &sharing(&["b"])),
+            None,
+            "your own share stopped"
+        );
+    }
+
+    #[test]
+    fn a_share_starting_nearby_opens_in_gallery_whatever_the_setting() {
+        let mut m = acme();
+        assert!(!m.opens_started_shares(false), "the map: as set");
+        assert!(m.opens_started_shares(true));
+        m.gallery = true;
+        assert!(m.opens_started_shares(false), "Gallery: always");
     }
 
     #[test]

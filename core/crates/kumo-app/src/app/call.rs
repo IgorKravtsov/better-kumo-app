@@ -142,10 +142,11 @@ impl App {
         let key = self
             .shares
             .update(was_joined, near_shares(&self.call), all, Instant::now());
-        let Some(key) = key.filter(|_| self.settings.open_nearby_screens) else {
+        let Screen::Main(m) = &mut self.screen else {
             return Task::none();
         };
-        let Screen::Main(m) = &mut self.screen else {
+        let Some(key) = key.filter(|_| m.opens_started_shares(self.settings.open_nearby_screens))
+        else {
             return Task::none();
         };
         if m.present.viewing.is_some() {
@@ -672,12 +673,10 @@ impl App {
                 {
                     m.gallery = !m.gallery;
                     m.gallery_auto = false;
-                    let place = &mut m.present.place;
-                    if m.gallery && m.present.viewing.is_some() {
-                        // Gallery shows the share watched in a window over all of Kumo's window.
-                        if place.mode == crate::present::ViewMode::Window {
-                            place.auto = Some(place.mode);
-                            place.mode = crate::present::ViewMode::App;
+                    let viewing = m.present.viewing.as_ref().map(|v| &v.presenter);
+                    if m.gallery && viewing.is_some() {
+                        if viewing != m.office.map.self_id.as_ref() {
+                            m.present.place.for_gallery();
                         }
                     } else if m.gallery
                         && let Some(key) = near_shares(&self.call).min().map(String::from)

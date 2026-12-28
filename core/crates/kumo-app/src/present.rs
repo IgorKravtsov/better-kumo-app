@@ -609,6 +609,8 @@ pub struct Place {
     /// The mode before Gallery opened a share over all of Kumo's window, given back when it
     /// closes.
     pub auto: Option<ViewMode>,
+    /// Gallery opened the People panel: it closes with the share unless you toggle it.
+    pub auto_people: bool,
     drag: Option<PlaceDrag>,
     /// The people panel's edge held: where the press was, the width then and the most.
     people_drag: Option<(f32, f32, f32)>,
@@ -625,6 +627,7 @@ impl Default for Place {
             people_left: false,
             people_drawn: std::cell::Cell::new(PEOPLE_WIDTH),
             auto: None,
+            auto_people: false,
             drag: None,
             people_drag: None,
         }
@@ -635,6 +638,35 @@ impl Place {
     /// The presentation fills Kumo's window or the screen.
     pub fn fills(&self) -> bool {
         self.mode != ViewMode::Window
+    }
+
+    /// Gallery shows a share over all of Kumo's window, with everyone's cameras beside it;
+    /// what it changed comes back when the share closes ([`Place::gallery_done`]).
+    pub fn for_gallery(&mut self) {
+        if self.mode == ViewMode::Window {
+            self.auto = Some(ViewMode::Window);
+            self.mode = ViewMode::App;
+        }
+        if !self.people {
+            self.people = true;
+            self.auto_people = true;
+        }
+    }
+
+    /// The share Gallery showed closed: the mode and the People panel as they were.
+    fn gallery_done(&mut self) {
+        if let Some(mode) = self.auto.take() {
+            self.mode = mode;
+        }
+        if std::mem::take(&mut self.auto_people) {
+            self.people = false;
+        }
+    }
+
+    /// The People panel opened or closed by you: it stays so.
+    fn toggle_people(&mut self) {
+        self.people = !self.people;
+        self.auto_people = false;
     }
 }
 
@@ -878,11 +910,9 @@ impl App {
                 }
             }
             Msg::View(key) => {
-                // Gallery shows others' shares over all of Kumo's window, whatever the saved mode.
                 let mine = me.as_ref() == Some(&key);
-                if m.gallery && !mine && p.viewing.is_none() && p.place.mode == ViewMode::Window {
-                    p.place.auto = Some(ViewMode::Window);
-                    p.place.mode = ViewMode::App;
+                if m.gallery && !mine && p.viewing.is_none() {
+                    p.place.for_gallery();
                 }
                 // Leaving and joining again would blank the screen and turn your pointer off.
                 if p.viewing.as_ref().is_some_and(|v| v.presenter == key) {
@@ -918,9 +948,7 @@ impl App {
                         task = set_mode(false);
                     }
                     p.place.chat = false;
-                    if let Some(mode) = p.place.auto.take() {
-                        p.place.mode = mode;
-                    }
+                    p.place.gallery_done();
                     // Your own screen's window closed: the share stops with it, if so set.
                     if me.as_ref() == Some(&v.presenter)
                         && self.settings.stop_share_with_view
@@ -1013,7 +1041,7 @@ impl App {
             }
             Msg::Mode(_) => {}
             Msg::Chat => p.place.chat = !p.place.chat,
-            Msg::People => p.place.people = !p.place.people,
+            Msg::People => p.place.toggle_people(),
             Msg::PeopleSide => p.place.people_left = !p.place.people_left,
             Msg::Place(d) => p.place.on(d, m.map_view.get()),
             Msg::Switch(_) => {}
@@ -1365,6 +1393,7 @@ impl App {
                     unsafe { std::env::set_var("KUMO_DEMO_LIVE_DONE", "1") };
                 }
                 m.present.viewing = None;
+                m.present.place.gallery_done();
                 return None;
             }
             if !in_sight {
@@ -1479,6 +1508,39 @@ pub const TICK: Duration = pointer::SEND_EVERY_DRAWING;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_shows_a_share_filling_with_people_and_gives_back_what_it_changed() {
+        let mut place = Place {
+            mode: ViewMode::Window,
+            people_left: true,
+            ..Place::default()
+        };
+        place.for_gallery();
+        assert!(
+            place.fills() && place.people && place.people_left,
+            "your side kept"
+        );
+        place.gallery_done();
+        assert_eq!(place.mode, ViewMode::Window);
+        assert!(!place.people);
+
+        place.for_gallery();
+        place.toggle_people();
+        place.toggle_people();
+        place.gallery_done();
+        assert!(place.people, "opened by you: it stays");
+
+        let mut place = Place {
+            mode: ViewMode::Screen,
+            people: true,
+            ..Place::default()
+        };
+        place.for_gallery();
+        place.gallery_done();
+        assert_eq!(place.mode, ViewMode::Screen);
+        assert!(place.people, "yours before Gallery");
+    }
 
     #[test]
     fn a_card_from_the_people_panel_clears_the_whole_panel() {
