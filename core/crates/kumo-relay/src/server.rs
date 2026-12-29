@@ -64,6 +64,10 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
             "/settings/meetings/transcription/pause",
             post(pause_transcription).delete(resume_transcription),
         )
+        .route(
+            "/settings/meetings/transcription/stop",
+            post(stop_all_transcriptions),
+        )
         .route("/settings/meetings/folder", post(choose_meetings_folder))
         .route("/settings/meetings/folder/open", post(open_meetings_folder))
         .route("/settings/meetings/list", get(meeting_list))
@@ -1195,12 +1199,47 @@ async fn resume_meeting(
     meetings_action(&s, &peer, &headers, Relay::resume_meeting_recording).await
 }
 
+#[derive(serde::Deserialize)]
+struct PauseLength {
+    #[serde(rename = "for", default)]
+    length: kumo_meetings::PauseFor,
+}
+
+/// An empty body pauses until resumed; `{"for": "one_hour"}` and the like for a while.
 async fn pause_transcription(
     State(s): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> LocalResult<Json<MeetingsSettings>> {
-    meetings_action(&s, &peer, &headers, Relay::pause_transcription).await
+    local_call(&peer, &headers, s.config.port())?;
+    let length = if body.is_empty() {
+        kumo_meetings::PauseFor::UntilResumed
+    } else {
+        serde_json::from_slice::<PauseLength>(&body)
+            .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?
+            .length
+    };
+    let relay = s.relay.clone();
+    tokio::task::spawn_blocking(move || relay.pause_transcription_for(length))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(rejected)?;
+    Ok(Json(meetings_body(&s.relay)))
+}
+
+async fn stop_all_transcriptions(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> LocalResult<Json<Vec<kumo_meetings::MeetingEntry>>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let relay = s.relay.clone();
+    tokio::task::spawn_blocking(move || relay.stop_all_transcriptions())
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(rejected)?;
+    Ok(Json(listed(&s.relay).await?))
 }
 
 async fn resume_transcription(

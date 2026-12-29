@@ -193,6 +193,7 @@ pub struct RelayPane {
     pub meetings_note: Note,
     pub list_note: Note,
     pub confirm_remove: bool,
+    pub confirm_stop_all: bool,
     pub confirm_delete_audio: bool,
     pub confirm_delete_meeting: Option<String>,
     pub renaming: Option<Renaming>,
@@ -251,6 +252,7 @@ impl RelayPane {
         }
         self.pairing = Pairing::Hidden;
         self.confirm_remove = false;
+        self.confirm_stop_all = false;
         self.confirm_delete_audio = false;
         self.confirm_delete_meeting = None;
         self.renaming = None;
@@ -305,6 +307,9 @@ pub enum Msg {
     MeetingNote(String),
     AddMeetingNote,
     ToggleTranscriptionPause,
+    PauseTranscriptionFor(kumo_meetings::PauseFor),
+    ConfirmStopAll(bool),
+    StopAllTranscriptions,
     Gentle(bool),
     StopTranscribing(String),
     Transcribe(String),
@@ -940,6 +945,13 @@ impl App {
                 if p.pairing == Pairing::Reading {
                     p.pairing = Pairing::Shown;
                 }
+                // Armed over an empty line, it would wait one click from stopping the next meeting.
+                if s.meetings
+                    .as_ref()
+                    .is_none_or(|m| m.status.transcribing == 0)
+                {
+                    p.confirm_stop_all = false;
+                }
                 p.snapshot = Some(*s);
             }
             Msg::McpLoaded(setup) => {
@@ -1125,6 +1137,26 @@ impl App {
                     }
                     .map(|()| String::new())
                     .map_err(|e| format!("{e:#}"))
+                });
+            }
+            Msg::PauseTranscriptionFor(length) => {
+                return self.relay_do(Section::List, move |r| {
+                    r.pause_transcription_for(length)
+                        .map(|()| String::new())
+                        .map_err(|e| format!("{e:#}"))
+                });
+            }
+            Msg::ConfirmStopAll(on) => p.confirm_stop_all = on,
+            Msg::StopAllTranscriptions => {
+                p.confirm_stop_all = false;
+                return self.relay_do(Section::List, |r| {
+                    r.stop_all_transcriptions()
+                        .map(|n| match n {
+                            0 => "Nothing was waiting to be transcribed".into(),
+                            1 => "1 transcription stopped".into(),
+                            n => format!("{n} transcriptions stopped"),
+                        })
+                        .map_err(|e| format!("{e:#}"))
                 });
             }
             Msg::Gentle(on) => return self.save_switch(|c| c.gentle_transcription = on),
