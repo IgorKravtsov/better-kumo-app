@@ -1164,7 +1164,11 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
             }
             Some(Ok(items)) => {
                 let floors = &m.office.map.floors;
-                for r in items {
+                // While the fold is closed, the recording a link opened stays shown.
+                let (shown, older) = crate::ui::widgets::fold_recordings(items, |r| {
+                    !p.older_recordings && p.shown_recording.as_deref() == Some(r.id.as_str())
+                });
+                let entry = |r: &'a kumo_core::recording::Recording| -> Element<'a, Message> {
                     let when = r
                         .start_timestamp
                         .map(|s| {
@@ -1196,34 +1200,48 @@ pub fn recordings_section<'a>(m: &'a Main) -> Element<'a, Message> {
                     }
                     let details: Vec<String> =
                         details.into_iter().filter(|d| !d.is_empty()).collect();
-                    let shown = p.shown_recording.as_deref() == Some(r.id.as_str());
-                    list = list.push(
-                        container(
-                            row![
-                                column![
-                                    sel::label(when).font(theme::MEDIUM),
-                                    sel::subtle(details.join(" · "))
-                                ]
-                                .spacing(2)
-                                .width(Length::Fill),
-                                crate::ui::widgets::icon_button(
-                                    Icon::Download,
-                                    Some(Msg::Download(r.id.clone()).into()),
-                                    "Download",
-                                )
+                    let opened = p.shown_recording.as_deref() == Some(r.id.as_str());
+                    container(
+                        row![
+                            column![
+                                sel::label(when).font(theme::MEDIUM),
+                                sel::subtle(details.join(" · "))
                             ]
-                            .align_y(Alignment::Center),
-                        )
-                        .padding([6, 8])
-                        .style(move |_: &Theme| container::Style {
-                            background: shown.then(|| t().selected.into()),
-                            border: iced::Border {
-                                radius: 8.0.into(),
-                                ..iced::Border::default()
-                            },
-                            ..container::Style::default()
-                        }),
-                    );
+                            .spacing(2)
+                            .width(Length::Fill),
+                            crate::ui::widgets::icon_button(
+                                Icon::Download,
+                                Some(Msg::Download(r.id.clone()).into()),
+                                "Download",
+                            )
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 8])
+                    .style(move |_: &Theme| container::Style {
+                        background: opened.then(|| t().selected.into()),
+                        border: iced::Border {
+                            radius: 8.0.into(),
+                            ..iced::Border::default()
+                        },
+                        ..container::Style::default()
+                    })
+                    .into()
+                };
+                for r in shown {
+                    list = list.push(entry(r));
+                }
+                if !older.is_empty() {
+                    list = list.push(crate::ui::widgets::older_recordings(
+                        older.len(),
+                        p.older_recordings,
+                        Msg::ToggleOlderRecordings.into(),
+                    ));
+                    if p.older_recordings {
+                        for r in older {
+                            list = list.push(entry(r));
+                        }
+                    }
                 }
                 if let Some(id) = &p.shown_recording
                     && !items.iter().any(|r| &r.id == id)

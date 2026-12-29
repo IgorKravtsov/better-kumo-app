@@ -66,6 +66,10 @@
 .badge.paused{background:var(--accent-soft);color:var(--accent)}
 .meeting{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
 .meeting:first-child{border-top:0;padding-top:0}
+.older-meetings{border-top:1px solid var(--line);padding:12px 0}
+.older-meetings[open]{padding-bottom:0}
+.older-meetings>summary{cursor:pointer;color:var(--muted);font-size:13px}
+.older-meetings>summary+.meeting{margin-top:12px}
 .meeting-text{flex:1 1 200px;min-width:0}
 .meeting-title{font-weight:600}
 .meeting-rename{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
@@ -900,6 +904,12 @@ let shownList = "";
 // The field a name is typed in, kept across redraws of the list: { started_ms, edit, input }.
 let renaming = null;
 let lastList = [];
+// The same number as RECENT_RECORDINGS in kumo-app's ui/widgets.rs.
+const RECENT_RECORDINGS = 5;
+// While the fold is closed, an older meeting in these states stays shown (the same states as
+// `recordings` in kumo-app's ui/relay_pane.rs); open, nothing moves.
+const UNSETTLED = new Set(["recording", "paused", "transcribing", "queued"]);
+let olderOpen = false;
 
 function clock(ms) {
   const secs = Math.max(0, Math.round(ms / 1000));
@@ -1140,7 +1150,41 @@ function showList(list) {
     empty.textContent = "No recordings yet.";
     $("meeting-list").replaceChildren(empty);
   } else {
-    $("meeting-list").replaceChildren(...list.map(meetingRow));
+    // A click on the summary toggles at once but tells only later: read it before redrawing.
+    const before = $("meeting-list").querySelector("details.older-meetings");
+    if (before) olderOpen = before.open;
+    const kept = (m, i) => i < RECENT_RECORDINGS || !olderOpen && (m.naming || UNSETTLED.has(m.state.state)
+      || (renaming && renaming.started_ms === m.started_ms));
+    const rows = list.filter(kept).map(meetingRow);
+    const older = list.filter((m, i) => !kept(m, i)).map(meetingRow);
+    if (older.length) {
+      const fold = document.createElement("details");
+      fold.className = "older-meetings";
+      const built = olderOpen;
+      fold.open = built;
+      const summary = document.createElement("summary");
+      const label = () => {
+        summary.textContent = fold.open ? "Hide older recordings"
+          : older.length === 1 ? "Show 1 older recording" : `Show ${older.length} older recordings`;
+      };
+      label();
+      fold.addEventListener("toggle", () => {
+        if (!fold.isConnected) return;
+        // showList draws nothing while a name is being composed: the label follows the fold here.
+        label();
+        // Opening it when built queues a toggle too; that one must not draw again, or it loops.
+        if (fold.open === built) return;
+        // Which rows fold depends on whether it is open.
+        const focused = document.activeElement === summary;
+        shownList = "";
+        showList(lastList);
+        const now = $("meeting-list").querySelector("details.older-meetings > summary");
+        if (focused && now) now.focus({ preventScroll: true });
+      });
+      fold.append(summary, ...older);
+      rows.push(fold);
+    }
+    $("meeting-list").replaceChildren(...rows);
   }
   if (renaming && !renaming.edit.isConnected) renaming = null;
   if (typing && renaming) {

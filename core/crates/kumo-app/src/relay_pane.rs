@@ -196,6 +196,8 @@ pub struct RelayPane {
     pub confirm_delete_audio: bool,
     pub confirm_delete_meeting: Option<String>,
     pub renaming: Option<Renaming>,
+    /// The meetings list shows the rows [`crate::ui::widgets::fold_recordings`] folds away.
+    pub older_recordings: bool,
     pub meeting_note: String,
     pub agents_note: Note,
     pub note_text: String,
@@ -252,6 +254,7 @@ impl RelayPane {
         self.confirm_delete_audio = false;
         self.confirm_delete_meeting = None;
         self.renaming = None;
+        self.older_recordings = false;
     }
 }
 
@@ -308,6 +311,7 @@ pub enum Msg {
     ContinueMeeting(String),
     ConfirmDeleteMeeting(Option<String>),
     DeleteMeeting(String),
+    ToggleOlderRecordings,
     /// Starts naming the meeting that started at this time, or cancels with `None`.
     RenameMeeting(Option<i64>),
     RenameText(String),
@@ -1146,6 +1150,10 @@ impl App {
                 });
             }
             Msg::ConfirmDeleteMeeting(name) => p.confirm_delete_meeting = name,
+            Msg::ToggleOlderRecordings => {
+                p.older_recordings = !p.older_recordings;
+                p.confirm_delete_meeting = None;
+            }
             Msg::RenameMeeting(None) => p.renaming = None,
             Msg::RenameMeeting(Some(started_ms)) => {
                 let typed = p

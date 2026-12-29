@@ -224,6 +224,7 @@ impl App {
                 self.quick_reaction_edit = None;
                 self.rebinding_people = false;
                 m.present.shown_recording = None;
+                m.present.older_recordings = false;
                 // Closed or finished, the guide does not open by itself again.
                 if m.guide.take().is_some() {
                     #[cfg(not(target_arch = "wasm32"))]
