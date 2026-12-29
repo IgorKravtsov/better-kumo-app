@@ -77,6 +77,11 @@ impl App {
                 return self.show_window();
             }
             DesktopEvent::Activated => {}
+            DesktopEvent::FullScreenLeft => {
+                if let Some(id) = self.window {
+                    return window::mode(id).map(Message::WindowMode);
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             DesktopEvent::Control(call) => return self.on_control(call),
             #[cfg(target_arch = "wasm32")]
@@ -216,6 +221,10 @@ impl App {
     /// Brings the window back from the tray, the Dock or behind other windows.
     pub(super) fn show_window(&mut self) -> Task<Message> {
         self.slept = false;
+        // It comes back windowed.
+        if let Screen::Main(m) = &mut self.screen {
+            m.present.place.full_screen = false;
+        }
         let Some(id) = self.window else {
             // Closed to the tray: a new one, as big as it was.
             if self.window_opening {
@@ -466,6 +475,17 @@ impl App {
                 if Some(id) == self.window {
                     self.window_width = Some(size.width);
                     self.window_size = Some(size);
+                    // The browser leaves full screen by itself on Escape; macOS reports
+                    // full screen until its animation is over (`DesktopEvent::FullScreenLeft`).
+                    #[cfg(not(target_os = "macos"))]
+                    return window::mode(id).map(Message::WindowMode);
+                }
+            }
+            Message::WindowMode(mode) => {
+                if let Screen::Main(m) = &mut self.screen
+                    && mode != window::Mode::Fullscreen
+                {
+                    m.present.place.full_screen = false;
                 }
             }
             Message::Unfocused(id) | Message::Focused(id) if Some(id) == self.pip => {}

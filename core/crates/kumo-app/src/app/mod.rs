@@ -624,6 +624,7 @@ impl App {
             | Message::CloseRequested(..)
             | Message::MainView(..)
             | Message::Resized(..)
+            | Message::WindowMode(..)
             | Message::Unfocused(..)
             | Message::Focused(..)
             | Message::IdleCheck

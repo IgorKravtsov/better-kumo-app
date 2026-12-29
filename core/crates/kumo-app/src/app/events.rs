@@ -776,7 +776,7 @@ impl App {
                     let dock_shown = matches!(&self.screen, Screen::Main(m)
                         if m.floor_ready
                             && m.office.map.current_floor().is_some()
-                            && !(m.present.viewing.is_some() && m.present.place.fills())
+                            && !m.share_fills()
                             && !m.settings_dialog.value());
                     if dock_shown {
                         self.floor_notice(message);

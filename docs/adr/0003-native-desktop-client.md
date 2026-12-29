@@ -117,17 +117,21 @@ phones; `kumo-app` is UI and glue.
 
 - **Call extras** (`present.rs`, `ui/present.rs`; wire formats in `docs/kumospace-api.md`). Pinned people are
   local, as in the web client: first in the gallery, larger, in pin order. Someone's screen share (Daily
-  `screen-video`, already consumed in earshot) opens over the map; pointers, drawings and stamps are a canvas over
-  the picture in its own coordinates, the pointer sent as fractions through `kumo_core::space::pointer`'s
-  throttle. Record is a Daily cloud recording asked of the SFU (`kumo_daily::recording`), then registered with
-  Kumospace's API; the list and downloads are in Settings. The dock's Record opens a choice: that Kumospace
-  recording, or a local one by the bundled Relay's meetings service (Better Kumo's recorder and Whisper
-  transcription), started and stopped in-process (`Relay::start_meeting_now`/`stop_meeting_now`, as its
-  Settings → Recordings does) with its phase, time and automatic recording shown; without the meetings module it
-  links to Settings → Recordings, where the Relay's meeting recording is. Calls are on by default (`join_calls`), as the official app is always in the Floor's
-  call with the microphone and camera off; installs that had saved them off are turned on once
-  (`calls_on_by_default`, the user's decision), and switching them off afterwards sticks. With them off, Present and Record offer to join the call in one click ("Colleagues will see you in the call").
-  Camera simulcast sends Kumospace's three layers, checked against mediasoup-client and libwebrtc offline.
+  `screen-video`, already consumed in earshot) is the Gallery's focus: watched, it fills Kumo's window with
+  everyone's cameras beside it (a Gallery opened for it closes with it), or sits in its window over the map
+  with the Gallery off; full screen is the Gallery's, with a share or only the cameras. Pointers, drawings and
+  stamps are a canvas over the picture in its own coordinates, the pointer sent as fractions through
+  `kumo_core::space::pointer`'s throttle. Record is a Daily cloud recording asked of the SFU
+  (`kumo_daily::recording`), then registered with Kumospace's API; the list and downloads are in Settings. The
+  dock's Record opens a choice: that Kumospace recording, or a local one by the bundled Relay's meetings service
+  (Better Kumo's recorder and Whisper transcription), started and stopped in-process
+  (`Relay::start_meeting_now`/`stop_meeting_now`, as its Settings → Recordings does) with its phase, time and
+  automatic recording shown; without the meetings module it links to Settings → Recordings, where the Relay's
+  meeting recording is. Calls are on by default (`join_calls`), as the official app is always in the Floor's call
+  with the microphone and camera off; installs that had saved them off are turned on once (`calls_on_by_default`,
+  the user's decision), and switching them off afterwards sticks. With them off, Present and Record offer to join
+  the call in one click ("Colleagues will see you in the call"). Camera simulcast sends Kumospace's three layers,
+  checked against mediasoup-client and libwebrtc offline.
 - **Pictures and videos from links** (`images.rs`): any member can put an image link in a message and every reader
   fetches it, so they are fetched only over https from public hosts, with a client of their own: every redirect
   is checked the same way (at most 5), its resolver refuses names that resolve to this computer or its network,

@@ -45,6 +45,9 @@ pub enum DesktopEvent {
     /// Kumo became the active app (a click on it, ⌘Tab, the Dock).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Activated,
+    /// A window left full screen (macOS), whoever asked.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    FullScreenLeft,
     Quit,
     /// A `kumo-cli desktop …` request; answered through [`ControlCall::answer`].
     Control(ControlCall),

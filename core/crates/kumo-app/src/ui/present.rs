@@ -27,14 +27,10 @@ fn hex(s: &str) -> Color {
     })
 }
 
-/// The presentation over all of Kumo's window (or the screen), with its bar on top and the
-/// chat's button below; `None` unless one is watched that way.
+/// The presentation in the Gallery, over all of Kumo's window (or the screen), with its bar on
+/// top and the chat's button below; `None` unless one is watched there.
 pub fn fill<'a>(app: &'a App, m: &'a Main) -> Option<Element<'a, Message>> {
-    let v = m
-        .present
-        .viewing
-        .as_ref()
-        .filter(|_| m.present.place.fills())?;
+    let v = m.present.viewing.as_ref().filter(|_| m.gallery)?;
     let bar = container(header(app, m, v, None))
         .padding([8, 12])
         .width(Length::Fill)
@@ -272,7 +268,7 @@ fn screen<'a>(app: &'a App, m: &'a Main, v: &'a crate::present::Viewing) -> Elem
                 hover: v.hover,
                 style: &m.present.style,
                 now: Instant::now(),
-                mode: m.present.place.mode,
+                mode: m.view_mode(),
             })
             .width(Length::Fill)
             .height(Length::Fill)
@@ -417,12 +413,12 @@ fn header<'a>(
     let mode = |glyph: Icon, to: ViewMode, hint: &'static str| {
         crate::ui::widgets::icon_button(glyph, Some(Msg::Mode(to).into()), hint)
     };
-    header = match m.present.place.mode {
+    header = match m.view_mode() {
         ViewMode::App => header
             .push(mode(
                 Icon::Expand,
                 ViewMode::Screen,
-                "Full screen (Esc leaves it)",
+                crate::present::FULL_SCREEN_HINT,
             ))
             .push(mode(
                 Icon::PictureInPicture,
@@ -432,12 +428,12 @@ fn header<'a>(
         ViewMode::Window => header.push(mode(
             Icon::Maximize,
             ViewMode::App,
-            "Over all of Kumo's window",
+            "In the Gallery, over all of Kumo's window",
         )),
         ViewMode::Screen => header.push(mode(
             Icon::Minimize,
             ViewMode::App,
-            "Leave full screen (Esc)",
+            crate::present::LEAVE_FULL_SCREEN_HINT,
         )),
     };
     header
@@ -449,13 +445,9 @@ fn header<'a>(
         .into()
 }
 
-/// The presentation in its window over the map (`ViewMode::Window` only).
+/// The presentation in its window over the map (the Gallery off).
 pub fn presentation<'a>(app: &'a App, m: &'a Main, map: Size) -> Option<Element<'a, Message>> {
-    let v = m
-        .present
-        .viewing
-        .as_ref()
-        .filter(|_| !m.present.place.fills())?;
+    let v = m.present.viewing.as_ref().filter(|_| !m.gallery)?;
     let frame = m.present.place.frame(map);
     let compact = frame.width < crate::present::COMPACT_WIDTH;
     let window = opaque(iced::widget::stack![

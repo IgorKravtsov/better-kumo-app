@@ -133,10 +133,27 @@ fn watch_pinches() {
 /// `DesktopEvent::Activated` whenever Kumo becomes the active app (⌘Tab and clicks too, not only
 /// the Dock's reopen): a window put to sleep (`App::sleep_window`) opens again.
 fn watch_activation() {
-    let handler = RcBlock::new(|_note: NonNull<AnyObject>| {
-        desktop::send(DesktopEvent::Activated);
+    observe(
+        "NSApplicationDidBecomeActiveNotification",
+        DesktopEvent::Activated,
+    );
+}
+
+/// `DesktopEvent::FullScreenLeft` when a window has left full screen, by Kumo's button or the
+/// system's (the green button, View → Exit Full Screen): winit says so only after the resizes.
+fn watch_full_screen() {
+    observe(
+        "NSWindowDidExitFullScreenNotification",
+        DesktopEvent::FullScreenLeft,
+    );
+}
+
+/// Sends `event` on each of AppKit's notifications called `name`.
+fn observe(name: &str, event: DesktopEvent) {
+    let handler = RcBlock::new(move |_note: NonNull<AnyObject>| {
+        desktop::send(event.clone());
     });
-    let name = NSString::from_str("NSApplicationDidBecomeActiveNotification");
+    let name = NSString::from_str(name);
     // SAFETY: `-[NSNotificationCenter addObserverForName:object:queue:usingBlock:]` takes an
     // NSString, nil, an NSOperationQueue (main) and a block `void (^)(NSNotification *)`, and
     // returns the observer.
@@ -180,6 +197,7 @@ pub fn out_of_sight(ns_view: usize) -> bool {
 fn after_launch_once() {
     watch_pinches();
     watch_activation();
+    watch_full_screen();
     install(sel!(reopen:withReply:), CORE_EVENT_CLASS, REOPEN);
     // Again, in case AppKit replaced it while launching; the launch link was delivered by now.
     install(sel!(getUrl:withReply:), GET_URL, GET_URL);

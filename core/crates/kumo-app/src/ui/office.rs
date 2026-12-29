@@ -1190,6 +1190,28 @@ fn map_view<'a>(
             m.build.on,
         )));
     }
+    let full = m.present.place.full_screen;
+    // Still there in full screen when the call drops and the map shows instead of the cameras.
+    if m.faces_shown() && (full || app.call.phase == kumo_core::call::CallPhase::Joined) {
+        use crate::present::{FULL_SCREEN_HINT, LEAVE_FULL_SCREEN_HINT, Msg, ViewMode};
+        controls = controls.push(card(view_button(
+            if full { Icon::Minimize } else { Icon::Expand },
+            Some(
+                Msg::Mode(if full {
+                    ViewMode::App
+                } else {
+                    ViewMode::Screen
+                })
+                .into(),
+            ),
+            if full {
+                LEAVE_FULL_SCREEN_HINT
+            } else {
+                FULL_SCREEN_HINT
+            },
+            full,
+        )));
+    }
     controls = controls
         .push(card(view_button(
             Icon::Users,

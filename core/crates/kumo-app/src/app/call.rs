@@ -120,7 +120,7 @@ impl App {
             .collect()
     }
 
-    /// Opens Gallery with a share that has just started in your earshot (see
+    /// Opens a share that has just started in your earshot (see
     /// [`crate::present::Shares`]), unless you watch one already.
     pub(super) fn open_started_share(&mut self, was_joined: bool) -> Task<Message> {
         if !crate::calls::AVAILABLE || self.call.phase != kumo_core::call::CallPhase::Joined {
@@ -152,7 +152,6 @@ impl App {
         if m.present.viewing.is_some() {
             return Task::none();
         }
-        m.open_gallery_for_share();
         self.update_present(crate::present::Msg::View(key))
     }
 
@@ -674,18 +673,12 @@ impl App {
                 if let Screen::Main(m) = &mut self.screen
                     && (m.gallery || self.call.phase == kumo_core::call::CallPhase::Joined)
                 {
-                    m.gallery = !m.gallery;
-                    m.gallery_auto = false;
-                    let viewing = m.present.viewing.as_ref().map(|v| &v.presenter);
-                    if m.gallery && viewing.is_some() {
-                        if viewing != m.office.map.self_id.as_ref() {
-                            m.present.place.for_gallery();
-                        }
-                    } else if m.gallery
+                    if m.toggle_gallery()
                         && let Some(key) = near_shares(&self.call).min().map(String::from)
                     {
                         return self.update_present(crate::present::Msg::View(key));
                     }
+                    return self.sync_full_screen();
                 }
             }
             Message::AudioDevices(mics, speakers) => {

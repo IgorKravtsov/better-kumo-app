@@ -154,7 +154,7 @@ impl App {
                     return Task::none();
                 }
                 // Over the window or the screen: the arrows go from one presentation to another.
-                if m.present.viewing.is_some() && m.present.place.fills() {
+                if m.share_fills() {
                     return match key.as_ref() {
                         Key::Named(Named::ArrowRight) => {
                             self.update(crate::present::Msg::Switch(true).into())
@@ -210,8 +210,7 @@ fn people_key(
     key: &Key,
     physical_key: keyboard::key::Physical,
 ) -> bool {
-    m.present.viewing.is_some()
-        && m.present.place.fills()
+    m.share_fills()
         && key
             .to_latin(physical_key)
             .is_some_and(|c| c.eq_ignore_ascii_case(&people_key))
@@ -274,7 +273,6 @@ impl Escape {
         rebinding: bool,
         theme_editor: bool,
     ) -> Option<Self> {
-        use crate::present::ViewMode;
         // A context menu floats over everything; its popup also closes it on this press, and the
         // target of its own keeps the press from reaching what is under it.
         Some(if m.row_menu.is_some() {
@@ -304,10 +302,10 @@ impl Escape {
             } else {
                 Self::Settings
             }
-        } else if m.present.viewing.is_some() && m.present.place.fills() {
-            if m.present.place.mode == ViewMode::Screen {
-                Self::PresentScreen
-            } else if m.present.place.chat {
+        } else if m.gallery && m.present.place.full_screen {
+            Self::PresentScreen
+        } else if m.share_fills() {
+            if m.present.place.chat {
                 Self::PresentChat
             } else {
                 Self::Rest
@@ -430,7 +428,7 @@ impl App {
         if let Screen::Main(m) = &mut self.screen {
             m.escape_rest();
         }
-        Task::none()
+        self.sync_full_screen()
     }
 }
 
@@ -445,9 +443,11 @@ impl super::state::Main {
             m.map_menu = None;
             return;
         }
+        // A share in the Gallery is closed by its own button: Escape keeps it.
+        let gallery = m.gallery && m.present.viewing.is_none();
         let open = m.selected_person.is_some()
             || m.shown.is_some()
-            || m.gallery
+            || gallery
             || m.map_card.is_some()
             || m.map_popover_open()
             || m.status_open()
@@ -459,8 +459,10 @@ impl super::state::Main {
         if open {
             m.selected_person = None;
             m.shown = None;
-            m.gallery = false;
-            m.gallery_auto = false;
+            if gallery {
+                m.gallery = false;
+                m.gallery_auto = false;
+            }
             m.close_card();
             m.close_menus(Instant::now());
             m.chat.reaction_picker = None;
@@ -638,7 +640,7 @@ fn build_key(
         || m.gallery
         || m.shortcuts_open
         || m.guide.is_some()
-        || (m.present.viewing.is_some() && m.present.place.fills())
+        || m.share_fills()
     {
         return None;
     }
@@ -967,7 +969,7 @@ mod tests {
 
     #[test]
     fn people_key_works_only_over_a_presentation_that_fills() {
-        use crate::present::{ViewMode, Viewing};
+        use crate::present::Viewing;
         use keyboard::key::{Code, Physical};
         let people = |m: &_, k: &str, place: Code, bound: char| {
             people_key(m, bound, &Key::Character(k.into()), Physical::Code(place))
@@ -982,12 +984,13 @@ mod tests {
             hover: None,
             gone_since: None,
         });
+        m.gallery = true;
         assert!(people(&m, "p", Code::KeyP, 'p'));
         assert!(people(&m, "P", Code::KeyP, 'p'), "Shift or Caps Lock");
         assert!(people(&m, "з", Code::KeyP, 'p'), "the Russian layout");
         assert!(!people(&m, "m", Code::KeyM, 'p'));
         assert!(people(&m, "m", Code::KeyM, 'm'), "bound to M");
-        m.present.place.mode = ViewMode::Window;
+        m.gallery = false;
         assert!(
             !people(&m, "p", Code::KeyP, 'p'),
             "a window has its own button"
@@ -1101,6 +1104,32 @@ mod tests {
         assert!(m.build.tool.is_none() && m.build.selected.is_some());
         m.escape_rest();
         assert!(m.build.selected.is_none());
+    }
+
+    #[test]
+    fn escape_leaves_full_screen_first_and_keeps_a_gallery_holding_a_share() {
+        let mut m = main();
+        m.gallery = true;
+        m.present.place.full_screen = true;
+        assert!(matches!(
+            Escape::of(&m, false, false, false, false),
+            Some(Escape::PresentScreen)
+        ));
+        m.present.place.full_screen = false;
+        m.present.viewing = Some(crate::present::Viewing {
+            presenter: "amy".into(),
+            frame: None,
+            pointer_on: false,
+            drawing: false,
+            hover: None,
+            gone_since: None,
+        });
+        assert!(matches!(
+            Escape::of(&m, false, false, false, false),
+            Some(Escape::Rest)
+        ));
+        m.escape_rest();
+        assert!(m.gallery, "the share's own button closes it");
     }
 
     #[test]
