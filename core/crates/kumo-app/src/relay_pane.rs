@@ -195,6 +195,7 @@ pub struct RelayPane {
     pub confirm_remove: bool,
     pub confirm_delete_audio: bool,
     pub confirm_delete_meeting: Option<String>,
+    pub renaming: Option<Renaming>,
     pub meeting_note: String,
     pub agents_note: Note,
     pub note_text: String,
@@ -250,8 +251,19 @@ impl RelayPane {
         self.confirm_remove = false;
         self.confirm_delete_audio = false;
         self.confirm_delete_meeting = None;
+        self.renaming = None;
     }
 }
+
+/// A meeting being named, found by when it started: a title may rename its folder meanwhile.
+#[derive(Debug, Clone)]
+pub struct Renaming {
+    pub started_ms: i64,
+    pub typed: String,
+}
+
+/// The rename field's id, focused when renaming starts.
+pub const RENAME_INPUT: &str = "meeting-rename";
 
 /// Which "Add a person" field a search is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +308,10 @@ pub enum Msg {
     ContinueMeeting(String),
     ConfirmDeleteMeeting(Option<String>),
     DeleteMeeting(String),
+    /// Starts naming the meeting that started at this time, or cancels with `None`.
+    RenameMeeting(Option<i64>),
+    RenameText(String),
+    SaveRename,
     AutoStart(bool),
     Announce(bool),
     KeepAudio(bool),
@@ -367,6 +383,8 @@ pub enum Section {
     MeetingNote,
     Draft,
     List,
+    /// A meeting's name: the field stays open, with what was typed, until it is saved.
+    Rename,
     Agents,
     Note,
     Watch,
@@ -1128,6 +1146,44 @@ impl App {
                 });
             }
             Msg::ConfirmDeleteMeeting(name) => p.confirm_delete_meeting = name,
+            Msg::RenameMeeting(None) => p.renaming = None,
+            Msg::RenameMeeting(Some(started_ms)) => {
+                let typed = p
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.list.iter().find(|m| m.started_ms == started_ms))
+                    .and_then(|m| m.label.clone())
+                    .unwrap_or_default();
+                p.renaming = Some(Renaming { started_ms, typed });
+                use iced::widget::operation;
+                return operation::focus(RENAME_INPUT)
+                    .chain(operation::move_cursor_to_end(RENAME_INPUT));
+            }
+            Msg::RenameText(v) => {
+                if let Some(r) = p.renaming.as_mut() {
+                    r.typed = v.chars().take(kumo_meetings::MAX_LABEL_CHARS).collect();
+                }
+            }
+            Msg::SaveRename => {
+                let Some(r) = &p.renaming else {
+                    return Task::none();
+                };
+                let Some(name) = p
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.list.iter().find(|m| m.started_ms == r.started_ms))
+                    .map(|m| m.name.clone())
+                else {
+                    p.renaming = None;
+                    return Task::none();
+                };
+                let label = r.typed.clone();
+                return self.relay_do(Section::Rename, move |r| {
+                    r.label_meeting(&name, &label)
+                        .map(|()| String::new())
+                        .map_err(|e| format!("{e:#}"))
+                });
+            }
             Msg::DeleteMeeting(name) => {
                 p.confirm_delete_meeting = None;
                 return self.relay_do(Section::List, move |r| {
@@ -1466,6 +1522,7 @@ impl App {
                             p.rule_found.clear();
                         }
                         Section::Logs => p.logs_dirty = false,
+                        Section::Rename => p.renaming = None,
                         _ => {}
                     }
                 }
@@ -1475,7 +1532,7 @@ impl App {
                     Section::Meetings | Section::Draft | Section::MeetingNote => {
                         p.meetings_note = n
                     }
-                    Section::List => p.list_note = n,
+                    Section::List | Section::Rename => p.list_note = n,
                     Section::Agents | Section::Note => p.agents_note = n,
                     Section::Watch | Section::AddRule => p.watch_note = n,
                     Section::Storage | Section::Logs => p.storage_note = n,
@@ -1524,6 +1581,7 @@ pub fn demo() -> RelayPane {
         |name: &str, ago_min: i64, len_min: i64, state: MeetingState, done: bool| MeetingEntry {
             name: name.into(),
             title: done.then(|| "Sprint planning and the release date".into()),
+            label: None,
             naming: false,
             dir: std::path::PathBuf::from("/tmp").join(name),
             started_ms: now - ago_min * 60_000,

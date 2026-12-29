@@ -10,6 +10,32 @@ use crate::transcript::{JOURNAL_FILE, TRANSCRIPT_FILE};
 /// A file, not memory, so a stopped meeting stays stopped across restarts.
 pub const STOPPED_FILE: &str = "transcription-stopped";
 
+/// Apart from `meeting.json`, which a recording or a transcription rewrites from memory.
+pub(crate) const LABEL_FILE: &str = "name.txt";
+
+pub const MAX_LABEL_CHARS: usize = 120;
+
+/// One line, at most [`MAX_LABEL_CHARS`]; empty means "no name".
+pub(crate) fn label_text(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    text.chars()
+        .take(MAX_LABEL_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+fn read_label(dir: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(dir.join(LABEL_FILE))
+        .ok()?
+        .take(4 * MAX_LABEL_CHARS as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(label_text(&String::from_utf8_lossy(&bytes))).filter(|t| !t.is_empty())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum MeetingState {
@@ -30,6 +56,8 @@ pub enum MeetingState {
 pub struct MeetingEntry {
     pub name: String,
     pub title: Option<String>,
+    /// From `name.txt`.
+    pub label: Option<String>,
     pub dir: PathBuf,
     pub started_ms: i64,
     pub ended_ms: i64,
@@ -130,6 +158,7 @@ fn entry(recorded: RecordedMeeting, jobs: &Jobs) -> MeetingEntry {
         can_continue,
         state,
         title: recorded.meeting.title,
+        label: read_label(&recorded.dir),
         naming: jobs.naming.contains(&recorded.dir),
         started_ms: recorded.meeting.started_ms,
         ended_ms: recorded.meeting.ended_ms,

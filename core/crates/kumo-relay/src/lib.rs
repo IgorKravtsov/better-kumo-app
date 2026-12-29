@@ -618,6 +618,13 @@ impl Relay {
             .title_meeting(name)
     }
 
+    pub fn label_meeting(&self, name: &str, label: &str) -> anyhow::Result<()> {
+        self.meetings
+            .as_ref()
+            .context("meeting recording needs the desktop app")?
+            .label_meeting(name, label)
+    }
+
     pub fn stop_meeting_transcription(&self, name: &str) -> anyhow::Result<()> {
         self.meetings
             .as_ref()

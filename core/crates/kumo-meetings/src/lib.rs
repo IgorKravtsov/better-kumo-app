@@ -13,7 +13,7 @@ pub mod title;
 pub mod transcript;
 
 pub use config::MeetingsConfig;
-pub use list::{MeetingEntry, MeetingState, STOPPED_FILE};
+pub use list::{MAX_LABEL_CHARS, MeetingEntry, MeetingState, STOPPED_FILE};
 pub use module::{Module, ModuleState, ProcessTranscriber, Transcribe};
 pub use page::MeetingPage;
 pub use service::{

@@ -9,8 +9,9 @@ use iced::{Alignment, Element, Font, Length};
 
 use crate::app::{App, Message};
 use crate::relay_pane::{
-    Choice, LANGUAGES, MODELS, MeetingsDraft, Msg, Note, Os, Pairing, PlaceChoice, RelayPane,
-    Search, Snapshot, TITLE_PROVIDERS, TitleChoice, describe, kind_name, watch_prompt, who_name,
+    Choice, LANGUAGES, MODELS, MeetingsDraft, Msg, Note, Os, Pairing, PlaceChoice, RENAME_INPUT,
+    RelayPane, Search, Snapshot, TITLE_PROVIDERS, TitleChoice, describe, kind_name, watch_prompt,
+    who_name,
 };
 use crate::settings_page::Page;
 use crate::theme::{self, t};
@@ -632,15 +633,21 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         } else {
             format!("{} · {}", when(m.started_ms), m.zones.join(", "))
         };
-        let (title, place) = match &m.title {
-            Some(title) => (title.clone(), place),
-            None => (place, String::new()),
+        let (title, ai_title, place) = match (&m.label, &m.title) {
+            (Some(label), title) => (label.clone(), title.clone().unwrap_or_default(), place),
+            (None, Some(title)) => (title.clone(), String::new(), place),
+            (None, None) => (place, String::new(), String::new()),
         };
-        let details = [place, clock(m.ended_ms - m.started_ms), m.people.join(", ")]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let details = [
+            ai_title,
+            place,
+            clock(m.ended_ms - m.started_ms),
+            m.people.join(", "),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
         let (state, color) = match &m.state {
             MeetingState::Recording => ("Recording", t().destructive),
             MeetingState::Paused => ("Paused", t().primary),
@@ -658,6 +665,25 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         }
         if m.naming {
             info = info.push(sel::muted("Writing a title…"));
+        }
+        let renaming = p.renaming.as_ref().filter(|r| r.started_ms == m.started_ms);
+        if let Some(r) = renaming {
+            info = info.push(
+                row![
+                    text_input("Your name for this meeting", &r.typed)
+                        .id(RENAME_INPUT)
+                        .on_input(|v| msg(Msg::RenameText(v)))
+                        .on_submit(msg(Msg::SaveRename))
+                        .size(theme::TEXT)
+                        .padding([5, 8])
+                        .width(260)
+                        .style(theme::input),
+                    small_button("Save", theme::primary).on_press(msg(Msg::SaveRename)),
+                    small_button("Cancel", theme::ghost).on_press(msg(Msg::RenameMeeting(None))),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
         }
         let state = match m.percent {
             Some(percent) => format!("{state} {percent}%"),
@@ -727,6 +753,12 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                         .on_press(msg(Msg::ConfirmDeleteMeeting(Some(name()))))
                         .into()
                 },
+            );
+        }
+        if renaming.is_none() {
+            side = side.push(
+                small_button("Rename", theme::outline)
+                    .on_press(msg(Msg::RenameMeeting(Some(m.started_ms)))),
             );
         }
         if m.transcript.is_some() {
