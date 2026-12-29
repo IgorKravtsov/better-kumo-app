@@ -197,6 +197,8 @@ pub enum Message {
     ToggleMapMenu(MapMenu),
     Key(keyboard::Event),
     Resized(window::Id, iced::Size),
+    /// The main window's mode, read back after it resized or left full screen.
+    WindowMode(window::Mode),
     Unfocused(window::Id),
     Focused(window::Id),
     /// Opens or closes the call's pop-out window.

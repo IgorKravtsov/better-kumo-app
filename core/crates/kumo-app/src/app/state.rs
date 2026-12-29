@@ -412,7 +412,7 @@ pub struct Main {
     pub typing: crate::typing::Typing,
     // Floor extras
     pub prompts: Vec<Prompt>,
-    /// The call's gallery over the map (the dock's Gallery).
+    /// The Gallery over the map: the call's cameras, or the share watched with the cameras beside it.
     pub gallery: bool,
     /// Gallery opened by itself for a share, and you have not touched it since.
     pub gallery_auto: bool,
@@ -867,14 +867,6 @@ impl Main {
         }
     }
 
-    /// Gallery opens for a share that started near you; one you opened stays yours.
-    pub fn open_gallery_for_share(&mut self) {
-        if !self.gallery {
-            self.gallery = true;
-            self.gallery_auto = true;
-        }
-    }
-
     /// A share that starts in your earshot opens by itself: so set (`setting`), or in Gallery,
     /// where you already watch the call (the setting is about the map).
     pub fn opens_started_shares(&self, setting: bool) -> bool {
@@ -889,13 +881,14 @@ impl Main {
         gone: &str,
         call: &'a kumo_core::call::CallView,
     ) -> Option<&'a str> {
-        if !self.gallery || self.office.map.self_id.as_deref() == Some(gone) {
+        if !self.gallery {
             return None;
         }
+        let mine = self.office.map.self_id.as_deref() == Some(gone);
         let ended = !call.tiles.iter().any(|t| t.key == gone && t.has_screen)
             && !call.beyond.iter().any(|b| b.key == gone && b.has_screen);
         let joined = call.phase == kumo_core::call::CallPhase::Joined;
-        let next = (ended && joined)
+        let next = (ended && joined && !mine)
             .then(|| {
                 call.tiles
                     .iter()
@@ -958,9 +951,7 @@ impl Main {
 
     fn gallery_layout_of(&self, call: &kumo_core::call::CallView) -> Option<u64> {
         use std::hash::{Hash, Hasher};
-        // A presentation filling the window hides the Gallery under it.
-        let covered = self.present.viewing.is_some() && self.present.place.fills();
-        if !self.gallery || call.phase != kumo_core::call::CallPhase::Joined || covered {
+        if !self.gallery || call.phase != kumo_core::call::CallPhase::Joined || self.share_fills() {
             return None;
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1059,8 +1050,10 @@ mod tests {
         });
         m.chat.open = Some("c".into());
         m.conversation.go_mut(true, now);
-        for mode in [ViewMode::App, ViewMode::Screen] {
-            m.present.place.mode = mode;
+        m.gallery = true;
+        for full in [false, true] {
+            m.present.place.full_screen = full;
+            let mode = m.view_mode();
             m.toggle_chat(now);
             assert!(m.present.place.chat, "{mode:?}: the chat over the share");
             assert!(!m.chat_panel.value(), "{mode:?}: the hidden one stays shut");
@@ -1073,7 +1066,8 @@ mod tests {
             assert!(!m.present.place.chat, "{mode:?}: and closes again");
             assert_eq!(m.chat_field(), None, "{mode:?}: closed");
         }
-        m.present.place.mode = ViewMode::Window;
+        m.gallery = false;
+        assert_eq!(m.view_mode(), ViewMode::Window);
         m.toggle_chat(now);
         assert!(
             m.chat_panel.value(),
@@ -1081,9 +1075,9 @@ mod tests {
         );
         assert!(!m.present.place.chat);
         m.toggle_chat(now);
-        // The mode outlives the share: with none, a filling mode still means the office's chat.
+        // The Gallery outlives the share: with none, its cameras and the office's chat.
         m.present.viewing = None;
-        m.present.place.mode = ViewMode::App;
+        m.gallery = true;
         m.toggle_chat(now);
         assert!(m.chat_panel.value(), "share ended: the office's chat");
         assert!(!m.present.place.chat);
@@ -1091,9 +1085,10 @@ mod tests {
 
     #[test]
     fn a_conversation_opened_over_a_share_that_fills_shows_the_chat_over_it() {
-        use crate::present::{ViewMode, Viewing};
+        use crate::present::Viewing;
         let now = Instant::now();
         let mut m = acme();
+        m.gallery = true;
         m.present.viewing = Some(Viewing {
             presenter: "amy".into(),
             frame: None,
@@ -1110,7 +1105,7 @@ mod tests {
         );
         assert_eq!(m.chat_field(), Some(m.chat.ids.composer.clone()));
         m.present.place.chat = false;
-        m.present.place.mode = ViewMode::Window;
+        m.gallery = false;
         m.show_conversation(now);
         assert!(
             !m.present.place.chat,
@@ -1205,16 +1200,16 @@ mod tests {
             ..kumo_core::call::CallView::idle()
         };
         let mut m = acme();
-        m.open_gallery_for_share();
+        m.gallery_for_share("a");
         assert!(m.gallery && m.gallery_auto);
         assert_eq!(m.share_view_closed("a", &sharing(&[])), None);
         assert!(!m.gallery && !m.gallery_auto, "the share ended");
 
-        m.open_gallery_for_share();
+        m.gallery_for_share("a");
         assert_eq!(m.share_view_closed("a", &sharing(&["a"])), None);
         assert!(!m.gallery, "closed by hand: back to the map");
 
-        m.open_gallery_for_share();
+        m.gallery_for_share("a");
         assert_eq!(
             m.share_view_closed("a", &sharing(&["c", "b"])),
             Some("b"),
@@ -1230,11 +1225,11 @@ mod tests {
             None,
             "yours or out of the call"
         );
-        m.open_gallery_for_share();
+        m.gallery_for_share("a");
         let mut call = sharing(&["b"]);
         call.phase = kumo_core::call::CallPhase::Idle;
         assert_eq!(m.share_view_closed("a", &call), None, "out of the call");
-        m.open_gallery_for_share();
+        m.gallery_for_share("a");
         let mut call = sharing(&["b"]);
         call.beyond.push(kumo_core::call::FarMedia {
             key: "a".into(),
@@ -1249,12 +1244,12 @@ mod tests {
         );
         assert!(!m.gallery);
 
-        m.open_gallery_for_share();
+        m.gallery_for_share("a");
         m.escape_rest();
         assert!(!m.gallery && !m.gallery_auto);
 
         m.gallery = true;
-        m.open_gallery_for_share();
+        m.gallery_for_share("a");
         assert!(!m.gallery_auto, "opened by you");
         assert_eq!(m.share_view_closed("a", &sharing(&[])), None);
         assert!(m.gallery, "and it stays");
@@ -1275,6 +1270,102 @@ mod tests {
             None,
             "your own share stopped"
         );
+        assert!(m.gallery, "in your Gallery");
+
+        m.gallery = false;
+        m.gallery_for_share("me");
+        assert!(m.gallery && m.gallery_auto, "your own share from the map");
+        assert_eq!(m.share_view_closed("me", &sharing(&["b"])), None);
+        assert!(!m.gallery && !m.gallery_auto, "back to the map");
+    }
+
+    #[test]
+    fn a_share_is_watched_in_the_gallery_or_in_its_window_over_the_map() {
+        use crate::present::{ViewMode, Viewing};
+        let watch = |m: &mut Main, key: &str| {
+            m.gallery_for_share(key);
+            m.present.viewing = Some(Viewing {
+                presenter: key.into(),
+                frame: None,
+                pointer_on: false,
+                drawing: false,
+                hover: None,
+                gone_since: None,
+            });
+        };
+        let mut m = acme();
+        watch(&mut m, "a");
+        assert!(
+            m.gallery && m.gallery_auto,
+            "from the map: the Gallery opens for it"
+        );
+        assert!(m.share_fills() && !m.faces_shown());
+        assert_eq!(m.view_mode(), ViewMode::App);
+
+        assert_eq!(m.choose_view_mode(ViewMode::Window), None);
+        assert!(!m.gallery && !m.share_fills(), "its window over the map");
+        assert_eq!(m.view_mode(), ViewMode::Window);
+        m.present.viewing = None;
+        watch(&mut m, "b");
+        assert!(!m.gallery, "the next one too, as you last chose");
+
+        assert_eq!(m.choose_view_mode(ViewMode::Screen), Some(true));
+        assert!(m.gallery && m.gallery_auto && m.share_fills());
+        assert_eq!(m.view_mode(), ViewMode::Screen);
+        assert_eq!(m.choose_view_mode(ViewMode::App), Some(false));
+        assert_eq!(m.choose_view_mode(ViewMode::App), None, "already so");
+        watch(&mut m, "c");
+        assert!(
+            !m.gallery_auto,
+            "another share chosen: the Gallery is yours"
+        );
+
+        let mut m = acme();
+        assert_eq!(
+            m.choose_view_mode(ViewMode::Screen),
+            None,
+            "no share, no Gallery: nothing to fill the screen with"
+        );
+        m.gallery = true;
+        assert!(m.faces_shown());
+        assert_eq!(
+            m.choose_view_mode(ViewMode::Screen),
+            Some(true),
+            "the Gallery's cameras full screen"
+        );
+        assert_eq!(m.choose_view_mode(ViewMode::Window), None);
+        assert!(m.gallery, "no share to put in a window");
+        watch(&mut m, "a");
+        assert!(
+            !m.gallery_auto,
+            "opened in your Gallery: it stays when the share goes"
+        );
+        assert_eq!(m.view_mode(), ViewMode::Screen, "still full screen");
+    }
+
+    #[test]
+    fn the_docks_gallery_moves_the_share_watched_in_and_out_of_it() {
+        let mut m = acme();
+        assert!(m.toggle_gallery(), "opened with no share: one nearby comes");
+        assert!(m.gallery && !m.gallery_auto);
+        assert!(!m.toggle_gallery());
+        m.gallery_for_share("a");
+        m.present.viewing = Some(crate::present::Viewing {
+            presenter: "a".into(),
+            frame: None,
+            pointer_on: false,
+            drawing: false,
+            hover: None,
+            gone_since: None,
+        });
+        assert!(m.gallery_auto);
+        assert!(!m.toggle_gallery());
+        assert!(
+            !m.gallery && m.present.place.window,
+            "into its window, and the next"
+        );
+        assert!(!m.toggle_gallery());
+        assert!(m.share_fills() && !m.gallery_auto && !m.present.place.window);
     }
 
     #[test]

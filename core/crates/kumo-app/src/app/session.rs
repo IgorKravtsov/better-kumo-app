@@ -488,11 +488,9 @@ impl App {
             if show.contains("present") {
                 crate::demo::presentation(&mut main, &mut self.call);
                 self.mark_call_tiles();
-                main.present.place.mode = if show.contains("window") {
-                    crate::present::ViewMode::Window
-                } else {
-                    crate::present::ViewMode::App
-                };
+                main.present.place.window = show.contains("window");
+                main.gallery = !main.present.place.window;
+                main.gallery_auto = main.gallery;
                 main.present.place.chat = show.contains("chat");
                 main.present.place.people = show.contains("camerapanel");
                 main.present.place.people_left = show.contains("panelleft");
