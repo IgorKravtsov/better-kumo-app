@@ -202,7 +202,11 @@
   </div>
   <div class="row">
     <label>Transcription<small id="transcription-summary"></small></label>
-    <button type="button" class="secondary transcription-pause">Pause transcription</button>
+    <span class="actions">
+      <select class="transcription-pause-for" aria-label="Pause for"></select>
+      <button type="button" class="secondary transcription-pause">Pause transcription</button>
+      <button type="button" class="secondary transcription-stop-all" hidden title="Every meeting waiting to be transcribed keeps its recording without a transcript; Transcribe on its row brings it back">Stop all</button>
+    </span>
   </div>
   <div class="row">
     <label for="auto_start">Start recording automatically<small>When the same people stay in earshot. A recording started by hand runs until you stop it.</small></label>
@@ -325,7 +329,9 @@
   <div id="meeting-list"></div>
   <div class="actions" style="margin-top:12px">
     <button type="button" class="secondary" id="open-recordings-folder">Open folder</button>
+    <select class="transcription-pause-for" aria-label="Pause for"></select>
     <button type="button" class="secondary transcription-pause">Pause transcription</button>
+    <button type="button" class="secondary transcription-stop-all" hidden title="Every meeting waiting to be transcribed keeps its recording without a transcript; Transcribe on its row brings it back">Stop all transcriptions</button>
     <button id="transcribe" hidden>Transcribe the rest</button>
   </div>
   <p class="sub" id="list-transcription" style="margin:8px 0 0"></p>
@@ -749,6 +755,11 @@ async function refresh() {
       b.textContent = transcriptionPaused ? "Resume transcription" : "Pause transcription";
       b.disabled = s.status.module.state !== "ready";
     }
+    for (const select of document.querySelectorAll(".transcription-pause-for")) {
+      select.hidden = transcriptionPaused;
+      select.disabled = s.status.module.state !== "ready";
+    }
+    for (const b of document.querySelectorAll(".transcription-stop-all")) b.hidden = !s.status.transcribing;
     $("last").textContent = s.status.last_transcript ? `Last transcript: ${s.status.last_transcript}` : s.folder;
     $("title-key").textContent = s.title_key_saved ? "Saved" : "None";
     showModule(s.status.module);
@@ -764,11 +775,24 @@ function eta(seconds) {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
+// "14:30", "tomorrow 08:00", "Fri 1 Jan 08:00".
+function untilText(ms) {
+  const at = new Date(ms);
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const day = (d) => d.toDateString();
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (day(at) === day(new Date())) return time;
+  if (day(at) === day(tomorrow)) return `tomorrow ${time}`;
+  return `${at.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} ${time}`;
+}
+
 function transcriptionLine(t) {
   switch (t && t.state) {
     case "running":
       return t.percent == null ? "Transcribing…" : `Transcribing ${t.percent}%${t.eta_seconds == null ? "" : ` · about ${eta(t.eta_seconds)} left`}`;
     case "paused":
+      if (t.until_ms != null) return `Paused${t.percent == null ? "" : ` at ${t.percent}%`} until ${untilText(t.until_ms)}: it carries on by itself then, or when you resume`;
       return t.percent == null ? "Paused: nothing is transcribed until you resume" : `Paused at ${t.percent}%: it carries on from there when you resume`;
     case "waiting_for_recording":
       return "Waits for the recording to end";
@@ -865,9 +889,27 @@ $("note-text").addEventListener("keydown", (e) => {
     addNote();
   }
 });
+const PAUSE_LENGTHS = [
+  ["until_resumed", "Until I resume it"],
+  ["one_hour", "For 1 hour"],
+  ["three_hours", "For 3 hours"],
+  ["until_morning", "Until 8:00 in the morning"],
+];
+for (const select of document.querySelectorAll(".transcription-pause-for")) {
+  select.replaceChildren(...PAUSE_LENGTHS.map(([value, label]) => new Option(label, value)));
+}
 for (const b of document.querySelectorAll(".transcription-pause")) {
-  b.addEventListener("click", () =>
-    meetingAction({ method: transcriptionPaused ? "DELETE" : "POST", path: "/settings/meetings/transcription/pause" }));
+  b.addEventListener("click", () => {
+    if (transcriptionPaused) return meetingAction({ method: "DELETE", path: "/settings/meetings/transcription/pause" });
+    const length = b.parentElement.querySelector(".transcription-pause-for");
+    return meetingAction({ method: "POST", path: "/settings/meetings/transcription/pause", body: { for: length ? length.value : "until_resumed" } });
+  });
+}
+for (const b of document.querySelectorAll(".transcription-stop-all")) {
+  b.addEventListener("click", () => {
+    if (!confirm("Stop every transcription waiting or under way, and every meeting not transcribed yet? The recordings stay; Transcribe on a meeting's row brings it back.")) return;
+    meetingAction({ method: "POST", path: "/settings/meetings/transcription/stop" });
+  });
 }
 $("install").addEventListener("click", async () => {
   $("module-message").textContent = "";

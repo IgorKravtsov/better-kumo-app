@@ -27,8 +27,9 @@ const PREROLL_SLACK_MS: i64 = 5_000;
 const TIDY_EVERY: Duration = Duration::from_secs(60 * 60);
 const TITLE_PROBLEM: &str = "meeting title: ";
 /// In the meetings folder while transcription is paused by hand, so it stays paused after a
-/// restart.
+/// restart. Empty: paused until resumed; otherwise the Unix time in milliseconds it resumes at.
 pub const PAUSE_FILE: &str = ".transcription-paused";
+const MORNING_HOUR: i8 = 8;
 /// How long a transcription runs before its time left is guessed from its speed.
 const ETA_AFTER: Duration = Duration::from_secs(30);
 
@@ -68,10 +69,12 @@ pub enum Transcription {
         percent: Option<u8>,
         eta_seconds: Option<u64>,
     },
-    /// `meeting` and `percent`: where the paused transcription got to.
+    /// `meeting` and `percent`: where the paused transcription got to. `until_ms`: when it
+    /// carries on by itself; none until it is resumed by hand.
     Paused {
         meeting: Option<String>,
         percent: Option<u8>,
+        until_ms: Option<i64>,
     },
     /// Waits for the recording to end, then carries on by itself.
     WaitingForRecording,
@@ -130,10 +133,15 @@ impl MeetingsStatus {
             line.push_str(&format!(" · speech model {percent}%"));
         }
         match &self.transcription {
-            Transcription::Paused { percent, .. } => {
+            Transcription::Paused {
+                percent, until_ms, ..
+            } => {
                 line.push_str(" · transcription paused");
                 if let Some(p) = percent {
                     line.push_str(&format!(" at {p}%"));
+                }
+                if let Some(until) = until_ms {
+                    line.push_str(&format!(" until {}", until_text(*until, now_ms, &local())));
                 }
             }
             Transcription::WaitingForRecording => {
@@ -172,16 +180,114 @@ impl Transcription {
                 Some(eta) => format!("Transcribing {p}% · about {} left", eta_text(*eta)),
                 None => format!("Transcribing {p}%"),
             },
-            Self::Paused { percent: None, .. } => "Transcription paused".into(),
             Self::Paused {
-                percent: Some(p), ..
-            } => format!("Transcription paused at {p}%"),
+                percent, until_ms, ..
+            } => {
+                let mut line = String::from("Transcription paused");
+                if let Some(p) = percent {
+                    line.push_str(&format!(" at {p}%"));
+                }
+                if let Some(until) = until_ms {
+                    let now = Timestamp::now().as_millisecond();
+                    line.push_str(&format!(" until {}", until_text(*until, now, &local())));
+                }
+                line
+            }
             Self::WaitingForRecording => "Transcription waits for the recording to end".into(),
         }
     }
 
     pub fn busy(&self) -> bool {
         !matches!(self, Self::Idle)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseFor {
+    #[default]
+    UntilResumed,
+    OneHour,
+    ThreeHours,
+    UntilMorning,
+}
+
+impl PauseFor {
+    pub const ALL: [Self; 4] = [
+        Self::UntilResumed,
+        Self::OneHour,
+        Self::ThreeHours,
+        Self::UntilMorning,
+    ];
+
+    /// When it carries on by itself; none until it is resumed by hand.
+    pub fn until_ms(self, now_ms: i64, tz: &TimeZone) -> Option<i64> {
+        const HOUR_MS: i64 = 60 * 60 * 1_000;
+        match self {
+            Self::UntilResumed => None,
+            Self::OneHour => Some(now_ms + HOUR_MS),
+            Self::ThreeHours => Some(now_ms + 3 * HOUR_MS),
+            Self::UntilMorning => {
+                let Ok(now) = Timestamp::from_millisecond(now_ms) else {
+                    return Some(now_ms + 12 * HOUR_MS);
+                };
+                let now = now.to_zoned(tz.clone());
+                let at = |date: jiff::civil::Date| {
+                    date.at(MORNING_HOUR, 0, 0, 0)
+                        .to_zoned(tz.clone())
+                        .ok()
+                        .map(|z| z.timestamp().as_millisecond())
+                };
+                at(now.date())
+                    .filter(|ms| *ms > now_ms)
+                    .or_else(|| at(now.date().tomorrow().ok()?))
+                    .or(Some(now_ms + 12 * HOUR_MS))
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for PauseFor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::UntilResumed => "Until I resume it",
+            Self::OneHour => "For 1 hour",
+            Self::ThreeHours => "For 3 hours",
+            Self::UntilMorning => "Until 8:00 in the morning",
+        })
+    }
+}
+
+fn local() -> TimeZone {
+    TimeZone::try_system().unwrap_or(TimeZone::UTC)
+}
+
+/// "14:30", "tomorrow 08:00", "Fri 1 Jan 08:00".
+fn until_text(until_ms: i64, now_ms: i64, tz: &TimeZone) -> String {
+    let (Ok(until), Ok(now)) = (
+        Timestamp::from_millisecond(until_ms),
+        Timestamp::from_millisecond(now_ms),
+    ) else {
+        return String::new();
+    };
+    let (until, now) = (until.to_zoned(tz.clone()), now.to_zoned(tz.clone()));
+    let time = until.strftime("%H:%M").to_string();
+    if until.date() == now.date() {
+        time
+    } else if now.date().tomorrow().ok() == Some(until.date()) {
+        format!("tomorrow {time}")
+    } else {
+        format!("{} {time}", until.strftime("%a %-d %b"))
+    }
+}
+
+/// Whether transcription is paused, and until when: `Some(None)` until it is resumed by hand.
+fn read_pause(folder: &Path) -> Option<Option<i64>> {
+    match std::fs::read_to_string(folder.join(PAUSE_FILE)) {
+        Ok(text) => Some(text.trim().parse().ok()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // There but unreadable: paused, as it was meant to be.
+        Err(_) => Some(None),
     }
 }
 
@@ -195,6 +301,10 @@ pub fn eta_text(seconds: u64) -> String {
             format!("{} h {} min", minutes / 60, minutes % 60)
         }
     }
+}
+
+fn pause_body(until_ms: Option<i64>) -> String {
+    until_ms.map(|ms| ms.to_string()).unwrap_or_default()
 }
 
 fn with(people: &[String]) -> String {
@@ -239,11 +349,14 @@ pub struct Meetings {
     model_lock: tokio::sync::Mutex<()>,
     task: Mutex<Option<JoinHandle<()>>>,
     gate: watch::Sender<Gate>,
+    /// Held across a change of the pause file and of the gate, so the two always agree.
+    pause_lock: Mutex<()>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Gate {
     paused: bool,
+    until_ms: Option<i64>,
     recording: bool,
 }
 
@@ -331,7 +444,7 @@ enum Event {
 
 impl Meetings {
     pub fn new(deps: MeetingsDeps) -> Arc<Self> {
-        let paused = deps.config.folder().join(PAUSE_FILE).exists();
+        let pause = read_pause(&deps.config.folder());
         Arc::new(Self {
             page: deps.page,
             models_dir: deps.models_dir,
@@ -374,10 +487,12 @@ impl Meetings {
             model_lock: tokio::sync::Mutex::new(()),
             task: Mutex::new(None),
             gate: watch::channel(Gate {
-                paused,
+                paused: pause.is_some(),
+                until_ms: pause.flatten(),
                 recording: false,
             })
             .0,
+            pause_lock: Mutex::new(()),
         })
     }
 
@@ -393,18 +508,63 @@ impl Meetings {
         self.gate.borrow().paused
     }
 
+    pub fn transcription_paused_until(&self) -> Option<i64> {
+        let gate = *self.gate.borrow();
+        gate.paused.then_some(gate.until_ms).flatten()
+    }
+
     /// Also across restarts; the transcription under way is killed and carries on from its journal.
     pub fn pause_transcription(&self) -> anyhow::Result<()> {
+        self.pause_transcription_for(PauseFor::UntilResumed)
+    }
+
+    /// Paused again while paused, the new length replaces the old one.
+    pub fn pause_transcription_for(&self, length: PauseFor) -> anyhow::Result<()> {
+        let until_ms = length.until_ms(Timestamp::now().as_millisecond(), &local());
+        self.pause_until(until_ms)
+    }
+
+    fn pause_until(&self, until_ms: Option<i64>) -> anyhow::Result<()> {
+        let _pause = self.pause_lock();
         let folder = self.folder();
         std::fs::create_dir_all(&folder)
-            .and_then(|()| std::fs::write(folder.join(PAUSE_FILE), b""))
+            .and_then(|()| std::fs::write(folder.join(PAUSE_FILE), pause_body(until_ms)))
             .with_context(|| format!("cannot change {}", folder.display()))?;
-        self.gate
-            .send_if_modified(|g| !std::mem::replace(&mut g.paused, true));
+        self.gate.send_if_modified(|g| {
+            let was = *g;
+            g.paused = true;
+            g.until_ms = until_ms;
+            *g != was
+        });
         Ok(())
     }
 
+    fn pause_lock(&self) -> MutexGuard<'_, ()> {
+        self.pause_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Also ends a pause whose time passed while Better Kumo was not running.
+    fn resume_when_due(&self, now_ms: i64) {
+        let due = |g: &Gate| g.paused && g.until_ms.is_some_and(|until| until <= now_ms);
+        if !due(&self.gate.borrow()) {
+            return;
+        }
+        let _pause = self.pause_lock();
+        let resumed = self.gate.send_if_modified(|g| {
+            if !g.paused || g.until_ms.is_none_or(|until| until > now_ms) {
+                return false;
+            }
+            g.paused = false;
+            g.until_ms = None;
+            true
+        });
+        if resumed {
+            let _ = std::fs::remove_file(self.folder().join(PAUSE_FILE));
+        }
+    }
+
     pub fn resume_transcription(&self) -> anyhow::Result<()> {
+        let _pause = self.pause_lock();
         let folder = self.folder();
         match std::fs::remove_file(folder.join(PAUSE_FILE)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -412,8 +572,10 @@ impl Meetings {
             }
             _ => {}
         }
-        self.gate
-            .send_if_modified(|g| std::mem::replace(&mut g.paused, false));
+        self.gate.send_if_modified(|g| {
+            g.until_ms = None;
+            std::mem::replace(&mut g.paused, false)
+        });
         Ok(())
     }
 
@@ -627,6 +789,55 @@ impl Meetings {
         Ok(())
     }
 
+    /// As Stop transcribing on every meeting in the line and every one a start or Transcribe the
+    /// rest would put there; the one being recorded or paused goes on.
+    pub fn stop_all_transcriptions(&self) -> anyhow::Result<usize> {
+        let (waiting, _) = untranscribed(&self.folder());
+        let mut inner = self.inner();
+        let mut dirs: Vec<PathBuf> = inner
+            .queued
+            .iter()
+            .cloned()
+            // `claim` deletes an empty meeting rather than transcribing it.
+            .chain(
+                waiting
+                    .into_iter()
+                    .filter(|r| !r.meeting.tracks.is_empty() || !r.meeting.notes.is_empty())
+                    .map(|r| r.dir),
+            )
+            .filter(|dir| !inner.live(dir))
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        let mut stopped = 0;
+        let mut failed = None;
+        for dir in dirs {
+            // Transcribed, renamed or deleted since the scan: nothing to stop.
+            if !inner.queued.contains(&dir)
+                && (!dir.join(MEETING_FILE).exists() || dir.join(TRANSCRIPT_FILE).exists())
+            {
+                continue;
+            }
+            // A folder removed by hand has nothing left to transcribe: its job is still ended.
+            match std::fs::write(dir.join(STOPPED_FILE), b"") {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    failed.get_or_insert_with(|| format!("cannot change {}: {e}", dir.display()));
+                    continue;
+                }
+                _ => {}
+            }
+            inner.resume.remove(&dir);
+            if let Some(cancel) = inner.cancels.get(&dir) {
+                cancel.send_replace(true);
+            }
+            stopped += 1;
+        }
+        match failed {
+            Some(error) => anyhow::bail!("{error}"),
+            None => Ok(stopped),
+        }
+    }
+
     /// Only an untranscribed meeting: storage upkeep works on transcribed ones outside `inner`.
     pub fn delete_meeting(&self, name: &str) -> anyhow::Result<()> {
         let dir = self.meeting_dir(name)?;
@@ -762,6 +973,8 @@ impl Meetings {
     /// Waits for a tidy pass deleting expired audio under the old policy, never for compression.
     pub fn set_config(&self, config: MeetingsConfig) {
         let _policy = self.retention.lock().unwrap_or_else(|e| e.into_inner());
+        // Before `inner`: a resume must not fall between the folder change and the file's move.
+        let _pause = self.pause_lock();
         let mut inner = self.inner();
         inner.detector.set_rules(config.rules());
         if config.model != inner.config.model {
@@ -771,9 +984,11 @@ impl Meetings {
         inner.config = config;
         drop(inner);
         // The pause goes with the meetings to their new folder, so it outlasts a restart.
-        if old != new && self.transcription_paused() {
+        let gate = *self.gate.borrow();
+        if old != new && gate.paused {
+            let body = pause_body(gate.until_ms);
             match std::fs::create_dir_all(&new)
-                .and_then(|()| std::fs::write(new.join(PAUSE_FILE), b""))
+                .and_then(|()| std::fs::write(new.join(PAUSE_FILE), body))
             {
                 Ok(()) => {
                     let _ = std::fs::remove_file(old.join(PAUSE_FILE));
@@ -892,8 +1107,15 @@ impl Meetings {
     }
 
     pub fn spawn(self: &Arc<Self>) {
-        let paused = self.folder().join(PAUSE_FILE).exists();
-        self.gate.send_modify(|g| g.paused = paused);
+        {
+            let _pause = self.pause_lock();
+            let pause = read_pause(&self.folder());
+            self.gate.send_modify(|g| {
+                g.paused = pause.is_some();
+                g.until_ms = pause.flatten();
+            });
+        }
+        self.resume_when_due(Timestamp::now().as_millisecond());
         self.stopped
             .store(false, std::sync::atomic::Ordering::Release);
         self.recover_with(false);
@@ -945,6 +1167,7 @@ impl Meetings {
     }
 
     pub async fn step(self: &Arc<Self>, now_ms: i64) {
+        self.resume_when_due(now_ms);
         let (auto_start, capturing, ready, recording) = {
             let inner = self.inner();
             (
@@ -1449,6 +1672,7 @@ impl Inner {
                 percent: held
                     .and_then(|dir| self.progress.get(dir))
                     .map(Progress::percent),
+                until_ms: gate.until_ms,
             };
         }
         if self.queued.is_empty() {
@@ -2278,7 +2502,8 @@ mod tests {
                 s.transcription,
                 Transcription::Paused {
                     meeting: Some(_),
-                    percent: Some(50)
+                    percent: Some(50),
+                    ..
                 }
             )
         })
@@ -2299,6 +2524,174 @@ mod tests {
         let text = std::fs::read_to_string(rig.transcribed().await).unwrap();
         assert!(text.contains("Anna:** hello"), "{text}");
         assert_eq!(rig.meetings.status().transcription, Transcription::Idle);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_transcription_paused_for_a_while_carries_on_by_itself_when_its_time_comes() {
+        let engine = Arc::new(HalfWay::default());
+        let mut rig = Rig::by_hand(engine.clone());
+        rig.record(3).await;
+        rig.status_until("half way", |s| {
+            matches!(
+                s.transcription,
+                Transcription::Running {
+                    percent: Some(50),
+                    ..
+                }
+            )
+        })
+        .await;
+        let until = Timestamp::now().as_millisecond() + 60 * 60 * 1_000;
+        rig.meetings.pause_until(Some(until)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(rig.folder.join(PAUSE_FILE)).unwrap(),
+            until.to_string()
+        );
+        assert_eq!(rig.meetings.transcription_paused_until(), Some(until));
+        rig.status_until("paused until then", |s| {
+            matches!(
+                s.transcription,
+                Transcription::Paused {
+                    until_ms: Some(u),
+                    ..
+                } if u == until
+            )
+        })
+        .await;
+        assert!(rig.meetings.status().summary(0).contains(" until "));
+
+        rig.meetings.step(until - 1).await;
+        assert!(rig.meetings.transcription_paused());
+        rig.meetings.step(until).await;
+        assert!(!rig.meetings.transcription_paused());
+        assert_eq!(rig.meetings.transcription_paused_until(), None);
+        assert!(!rig.folder.join(PAUSE_FILE).exists());
+        let text = std::fs::read_to_string(rig.transcribed().await).unwrap();
+        assert!(text.contains("Anna:** hello"), "{text}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pause_for_a_while_outlasts_a_restart_and_one_that_ran_out_meanwhile_ends() {
+        let rig = Rig::new();
+        let deps = || MeetingsDeps {
+            page: rig.page.clone(),
+            config: rig.meetings.config(),
+            models_dir: rig._dir.path().join("models"),
+            module: Module::new(rig._dir.path().join("module"), None),
+            transcriber: Arc::new(InProcess),
+        };
+        std::fs::create_dir_all(&rig.folder).unwrap();
+        std::fs::write(rig.folder.join(PAUSE_FILE), "5000").unwrap();
+        let again = Meetings::new(deps());
+        assert!(again.transcription_paused());
+        assert_eq!(again.transcription_paused_until(), Some(5_000));
+        again.step(4_999).await;
+        assert!(again.transcription_paused());
+        again.step(5_000).await;
+        assert!(!again.transcription_paused());
+        assert!(!rig.folder.join(PAUSE_FILE).exists());
+
+        std::fs::write(rig.folder.join(PAUSE_FILE), "5000").unwrap();
+        let again = Meetings::new(deps());
+        again.spawn();
+        assert!(!again.transcription_paused());
+        assert!(!rig.folder.join(PAUSE_FILE).exists());
+        again.stop();
+
+        std::fs::write(rig.folder.join(PAUSE_FILE), "").unwrap();
+        let again = Meetings::new(deps());
+        again.step(i64::MAX).await;
+        assert!(again.transcription_paused());
+        assert_eq!(again.transcription_paused_until(), None);
+        std::fs::write(rig.folder.join(PAUSE_FILE), "soon").unwrap();
+        let again = Meetings::new(deps());
+        assert!(again.transcription_paused());
+        assert_eq!(again.transcription_paused_until(), None);
+
+        std::fs::write(rig.folder.join(PAUSE_FILE), "5000").unwrap();
+        let again = Meetings::new(deps());
+        again.pause_transcription().unwrap();
+        again.step(i64::MAX).await;
+        assert!(again.transcription_paused());
+        assert_eq!(
+            std::fs::read_to_string(rig.folder.join(PAUSE_FILE)).unwrap(),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_pause_lasts_an_hour_three_hours_or_until_the_next_morning() {
+        let tz = TimeZone::fixed(jiff::tz::offset(2));
+        let at = |s: &str| {
+            s.parse::<jiff::civil::DateTime>()
+                .unwrap()
+                .to_zoned(tz.clone())
+                .unwrap()
+                .timestamp()
+                .as_millisecond()
+        };
+        let evening = at("2026-12-29T18:30");
+        assert_eq!(PauseFor::UntilResumed.until_ms(evening, &tz), None);
+        assert_eq!(
+            PauseFor::OneHour.until_ms(evening, &tz),
+            Some(at("2026-12-29T19:30"))
+        );
+        assert_eq!(
+            PauseFor::ThreeHours.until_ms(evening, &tz),
+            Some(at("2026-12-29T21:30"))
+        );
+        assert_eq!(
+            PauseFor::UntilMorning.until_ms(evening, &tz),
+            Some(at("2026-12-30T08:00"))
+        );
+        let night = at("2026-12-30T02:00");
+        assert_eq!(
+            PauseFor::UntilMorning.until_ms(night, &tz),
+            Some(at("2026-12-30T08:00"))
+        );
+        assert_eq!(
+            PauseFor::UntilMorning.until_ms(at("2026-12-30T08:00"), &tz),
+            Some(at("2026-12-31T08:00"))
+        );
+
+        assert_eq!(until_text(at("2026-12-29T21:30"), evening, &tz), "21:30");
+        assert_eq!(
+            until_text(at("2026-12-30T08:00"), evening, &tz),
+            "tomorrow 08:00"
+        );
+        assert_eq!(
+            until_text(at("2027-01-01T08:00"), evening, &tz),
+            "Fri 1 Jan 08:00"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_all_keeps_every_waiting_meeting_untranscribed_and_lets_the_recording_go_on() {
+        let mut rig = Rig::new();
+        let names = ["2026-11-18 10-00", "2026-11-18 11-00"];
+        for name in names {
+            recorded_meeting(&rig.folder, name);
+        }
+        let jobs = rig.meetings.jobs.clone().lock_owned().await;
+        rig.meetings.recover();
+        for _ in 0..7 {
+            rig.second(&[ANNA], true).await;
+        }
+        assert!(rig.meetings.recording());
+        // Not in the line yet, but a start or Transcribe the rest would put it there.
+        recorded_meeting(&rig.folder, "2026-11-18 12-00");
+        assert_eq!(rig.meetings.stop_all_transcriptions().unwrap(), 3);
+        drop(jobs);
+        rig.status_until("nothing waits", |s| s.transcribing == 0)
+            .await;
+        assert!(rig.meetings.recording());
+        let list = rig.meetings.meetings().unwrap();
+        for name in names.into_iter().chain(["2026-11-18 12-00"]) {
+            let entry = list.iter().find(|m| m.name == name).unwrap();
+            assert_eq!(entry.state, MeetingState::Stopped, "{name}");
+            assert_eq!(entry.transcript, None);
+        }
+        assert_eq!(rig.meetings.stop_all_transcriptions().unwrap(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]

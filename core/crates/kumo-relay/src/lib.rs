@@ -703,6 +703,14 @@ impl Relay {
         self.meetings_service()?.resume_transcription()
     }
 
+    pub fn pause_transcription_for(&self, length: kumo_meetings::PauseFor) -> anyhow::Result<()> {
+        self.meetings_service()?.pause_transcription_for(length)
+    }
+
+    pub fn stop_all_transcriptions(&self) -> anyhow::Result<usize> {
+        self.meetings_service()?.stop_all_transcriptions()
+    }
+
     pub fn meetings_folder(&self) -> Option<PathBuf> {
         self.meetings.as_ref().map(|m| m.folder())
     }

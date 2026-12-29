@@ -362,15 +362,7 @@ fn meetings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     rows.push(setting_row(
         "Transcription",
         m.status.transcription.line(),
-        small_button(
-            if m.transcription_paused {
-                "Resume transcription"
-            } else {
-                "Pause transcription"
-            },
-            theme::outline,
-        )
-        .on_press_maybe(ready.then(|| msg(Msg::ToggleTranscriptionPause))),
+        transcription_controls(p, m, ready, "Stop all"),
     ));
     rows.extend([
         setting_row(
@@ -821,17 +813,12 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     if let Some(m) = &s.meetings
         && (m.status.transcription.busy() || m.transcription_paused)
     {
-        actions = actions.push(
-            small_button(
-                if m.transcription_paused {
-                    "Resume transcription"
-                } else {
-                    "Pause transcription"
-                },
-                theme::outline,
-            )
-            .on_press(msg(Msg::ToggleTranscriptionPause)),
-        );
+        actions = actions.push(transcription_controls(
+            p,
+            m,
+            true,
+            "Stop all transcriptions",
+        ));
     }
     if pending {
         actions = actions.push(
@@ -854,6 +841,51 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         "Every recording in the meetings folder and what is happening to it.",
         rows,
     )
+}
+
+fn transcription_controls<'a>(
+    p: &'a RelayPane,
+    m: &'a crate::relay_pane::Meetings,
+    ready: bool,
+    stop_all: &'a str,
+) -> Element<'a, Message> {
+    let mut controls = row![].spacing(6).align_y(Alignment::Center);
+    let pause: Element<'a, Message> = if m.transcription_paused {
+        small_button("Resume transcription", theme::outline)
+            .on_press_maybe(ready.then(|| msg(Msg::ToggleTranscriptionPause)))
+            .into()
+    } else if ready {
+        pick_list(
+            &kumo_meetings::PauseFor::ALL[..],
+            None::<kumo_meetings::PauseFor>,
+            |l| msg(Msg::PauseTranscriptionFor(l)),
+        )
+        .placeholder("Pause transcription")
+        .text_size(theme::TEXT)
+        .style(theme::pick)
+        .menu_style(theme::pick_menu)
+        .into()
+    } else {
+        small_button("Pause transcription", theme::outline).into()
+    };
+    controls = controls.push(pause);
+    if m.status.transcribing > 0 {
+        let stop: Element<'a, Message> = if p.confirm_stop_all {
+            row![
+                small_button("Stop them all", theme::ghost_danger)
+                    .on_press(msg(Msg::StopAllTranscriptions)),
+                small_button("Cancel", theme::ghost).on_press(msg(Msg::ConfirmStopAll(false))),
+            ]
+            .spacing(6)
+            .into()
+        } else {
+            small_button(stop_all, theme::ghost_danger)
+                .on_press(msg(Msg::ConfirmStopAll(true)))
+                .into()
+        };
+        controls = controls.push(stop);
+    }
+    controls.into()
 }
 
 fn agents<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
