@@ -207,6 +207,62 @@ pub fn icon_button<'a, M: Clone + 'a>(
     )
 }
 
+/// How many of the newest recordings a list shows; the same number as `RECENT_RECORDINGS` in
+/// kumo-relay's settings.html.
+pub const RECENT_RECORDINGS: usize = 5;
+
+/// Splits a newest-first list into the rows always shown and the older ones that fold away. An
+/// older row `keep` holds stays shown: one still recording or being renamed must not vanish.
+pub fn fold_recordings<T>(items: &[T], keep: impl Fn(&T) -> bool) -> (Vec<&T>, Vec<&T>) {
+    let (mut shown, mut older) = (Vec::new(), Vec::new());
+    for (i, item) in items.iter().enumerate() {
+        if i < RECENT_RECORDINGS || keep(item) {
+            shown.push(item);
+        } else {
+            older.push(item);
+        }
+    }
+    (shown, older)
+}
+
+fn older_label(older: usize, open: bool) -> String {
+    match (open, older) {
+        (true, _) => "Hide older recordings".to_string(),
+        (false, 1) => "Show 1 older recording".to_string(),
+        (false, n) => format!("Show {n} older recordings"),
+    }
+}
+
+/// The toggle after a list's newest recordings; `older` is how many it hides.
+pub fn older_recordings<'a, M: Clone + 'a>(
+    older: usize,
+    open: bool,
+    on_press: M,
+) -> Element<'a, M> {
+    let label = older_label(older, open);
+    let color = theme::t().muted;
+    button(
+        row![
+            icon(
+                if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                14.0,
+                color
+            ),
+            text(label).size(theme::TEXT_SM).color(color),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 8])
+    .style(theme::ghost)
+    .on_press(on_press)
+    .into()
+}
+
 /// A button with a leading icon and a label.
 pub fn icon_label<'a, M: 'a>(glyph: Icon, label: &'a str, color: Color) -> Element<'a, M> {
     row![icon(glyph, 15.0, color), text(label).size(theme::TEXT)]
@@ -438,5 +494,27 @@ mod editor_tests {
                 assert_eq!(content.text(), "hello  world");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folds_all_but_the_newest_recordings_and_the_kept_ones() {
+        let items: Vec<usize> = (0..8).collect();
+        let (shown, older) = fold_recordings(&items, |&i| i == 6);
+        assert_eq!(shown, [&0, &1, &2, &3, &4, &6]);
+        assert_eq!(older, [&5, &7]);
+        let few: Vec<usize> = (0..RECENT_RECORDINGS).collect();
+        assert!(fold_recordings(&few, |_| false).1.is_empty());
+    }
+
+    #[test]
+    fn labels_the_toggle() {
+        assert_eq!(older_label(1, false), "Show 1 older recording");
+        assert_eq!(older_label(3, false), "Show 3 older recordings");
+        assert_eq!(older_label(3, true), "Hide older recordings");
     }
 }

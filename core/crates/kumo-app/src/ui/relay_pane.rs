@@ -627,7 +627,23 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         .meetings
         .as_ref()
         .is_some_and(|m| m.config.title.enabled());
-    for m in &s.list {
+    // While the fold is closed, an older meeting that is busy or being named stays shown (the
+    // same states as `UNSETTLED` in kumo-relay's settings.html); open, nothing moves.
+    let (shown, older) = crate::ui::widgets::fold_recordings(&s.list, |m| {
+        !p.older_recordings
+            && (m.naming
+                || p.renaming
+                    .as_ref()
+                    .is_some_and(|r| r.started_ms == m.started_ms)
+                || matches!(
+                    m.state,
+                    MeetingState::Recording
+                        | MeetingState::Paused
+                        | MeetingState::Transcribing
+                        | MeetingState::Queued
+                ))
+    });
+    let entry = |m: &'a kumo_meetings::MeetingEntry| -> Element<'a, Message> {
         let place = if m.zones.is_empty() {
             when(m.started_ms)
         } else {
@@ -771,15 +787,28 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
             small_button("Folder", theme::outline)
                 .on_press(msg(Msg::OpenMeeting(m.name.clone(), true))),
         );
+        container(
+            row![info.width(Length::Fill), side]
+                .spacing(12)
+                .align_y(Alignment::Center),
+        )
+        .padding([10, 16])
+        .into()
+    };
+    rows.extend(shown.into_iter().map(entry));
+    if !older.is_empty() {
         rows.push(
-            container(
-                row![info.width(Length::Fill), side]
-                    .spacing(12)
-                    .align_y(Alignment::Center),
-            )
-            .padding([10, 16])
+            container(crate::ui::widgets::older_recordings(
+                older.len(),
+                p.older_recordings,
+                msg(Msg::ToggleOlderRecordings),
+            ))
+            .padding([0, 8])
             .into(),
         );
+        if p.older_recordings {
+            rows.extend(older.into_iter().map(entry));
+        }
     }
     let pending = s.list.iter().any(|m| {
         matches!(

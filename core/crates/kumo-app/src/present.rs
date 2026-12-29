@@ -101,6 +101,7 @@ pub enum Msg {
     LocalTick,
     Registered(Result<(), String>),
     ToggleRecordings,
+    ToggleOlderRecordings,
     /// See `App::open_recording`.
     ShowRecording {
         id: String,
@@ -831,6 +832,8 @@ pub struct Present {
     /// in earshot (see [`OtherRecording`]).
     pub others_recording: Vec<OtherRecording>,
     pub recordings_open: bool,
+    /// The list shows the rows [`crate::ui::widgets::fold_recordings`] folds away.
+    pub older_recordings: bool,
     pub recordings: Option<Result<Vec<Recording>, String>>,
     /// The recording a link or a notification opened Settings → Recordings on: marked there.
     pub shown_recording: Option<String>,
@@ -1188,6 +1191,7 @@ impl App {
                     });
                 }
             }
+            Msg::ToggleOlderRecordings => p.older_recordings = !p.older_recordings,
             Msg::ShowRecording { id, link } => {
                 let link_given = link.is_some();
                 // Read again: a recording that just finished is not in a list read before.
