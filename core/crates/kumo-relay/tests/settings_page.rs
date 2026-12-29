@@ -331,6 +331,25 @@ async fn the_page_lists_recordings_and_opens_only_listed_ones() {
         .unwrap();
     assert_eq!(outside.status(), 400);
 
+    let labeled: Value = page
+        .request(reqwest::Method::POST, "/settings/meetings/label")
+        .json(&json!({ "name": list[0]["name"], "label": "Design review" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(labeled[0]["label"], "Design review", "named while recorded");
+    assert_eq!(labeled[0]["name"], list[0]["name"]);
+    let stray = page
+        .request(reqwest::Method::POST, "/settings/meetings/label")
+        .json(&json!({ "name": "../relay.toml", "label": "x" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stray.status(), 400);
+
     for name in ["../relay.toml", "nope"] {
         let stray = page
             .request(reqwest::Method::DELETE, "/settings/meetings/transcribe")

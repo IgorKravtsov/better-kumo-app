@@ -68,6 +68,8 @@
 .meeting:first-child{border-top:0;padding-top:0}
 .meeting-text{flex:1 1 200px;min-width:0}
 .meeting-title{font-weight:600}
+.meeting-rename{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.meeting-rename input{width:260px;max-width:100%}
 .meeting small{display:block;margin-top:2px}
 .meeting small.error,label small.error{color:var(--danger)}
 .meeting-side{display:flex;align-items:center;gap:8px;flex:none}
@@ -895,6 +897,9 @@ const STATES = {
   done: "Transcribed",
 };
 let shownList = "";
+// The field a name is typed in, kept across redraws of the list: { started_ms, edit, input }.
+let renaming = null;
+let lastList = [];
 
 function clock(ms) {
   const secs = Math.max(0, Math.round(ms / 1000));
@@ -913,9 +918,11 @@ function meetingRow(m) {
   title.className = "meeting-title";
   const when = new Date(m.started_ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const place = m.zones.length ? `${when} · ${m.zones.join(", ")}` : when;
-  title.textContent = m.title || place;
+  const heading = m.label || m.title || place;
+  title.textContent = heading;
+  const editing = renaming && renaming.started_ms === m.started_ms;
   const details = document.createElement("small");
-  details.textContent = [m.title ? place : "", clock(m.ended_ms - m.started_ms), m.people.join(", ")].filter(Boolean).join(" · ");
+  details.textContent = [m.label ? m.title : "", heading !== place ? place : "", clock(m.ended_ms - m.started_ms), m.people.join(", ")].filter(Boolean).join(" · ");
   if (m.naming) {
     const naming = document.createElement("small");
     naming.className = "meeting-title-pending";
@@ -1042,16 +1049,91 @@ function meetingRow(m) {
     });
     side.append(name);
   }
+  const rename = document.createElement("button");
+  rename.type = "button";
+  rename.className = "secondary";
+  rename.textContent = "Rename";
+  rename.title = "Your own name for this meeting; empty takes it away";
+  rename.addEventListener("click", () => startRenaming(m, title, rename));
+  side.append(rename);
+  if (editing) {
+    title.replaceWith(renaming.edit);
+    rename.hidden = true;
+  }
   if (m.transcript) side.append(button("Open", m.transcript, false));
   side.append(button("Folder", m.dir, true));
   row.append(text, side);
   return row;
 }
 
+function startRenaming(m, title, rename) {
+  if (renaming) return;
+  const input = document.createElement("input");
+  input.maxLength = 120;
+  input.value = m.label || "";
+  input.placeholder = "Your name for this meeting";
+  const save = document.createElement("button");
+  save.type = "button";
+  save.textContent = "Save";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "secondary";
+  cancel.textContent = "Cancel";
+  const edit = document.createElement("div");
+  edit.className = "meeting-rename";
+  edit.append(input, save, cancel);
+  const mine = { started_ms: m.started_ms, edit, input, composing: false };
+  renaming = mine;
+  title.replaceWith(edit);
+  rename.hidden = true;
+  input.focus();
+  input.select();
+  const close = (list) => {
+    if (renaming !== mine) return;
+    renaming = null;
+    shownList = "";
+    showList(list || lastList);
+  };
+  const submit = async () => {
+    if (save.disabled) return;
+    save.disabled = true;
+    $("action-message").textContent = "";
+    // A title may have renamed the folder since the row was drawn.
+    const now = lastList.find((x) => x.started_ms === m.started_ms) || m;
+    try {
+      close(await call({ method: "POST", path: "/settings/meetings/label", body: { name: now.name, label: input.value } }));
+    } catch (e) {
+      save.disabled = false;
+      $("action-message").textContent = String(e.message || e);
+      $("action-message").className = "message error";
+    }
+  };
+  save.addEventListener("click", submit);
+  cancel.addEventListener("click", () => {
+    $("action-message").textContent = "";
+    close();
+  });
+  // A redraw moves the field, which would end the composition of a word.
+  input.addEventListener("compositionstart", () => (mine.composing = true));
+  input.addEventListener("compositionend", () => {
+    mine.composing = false;
+    showList(lastList);
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") submit();
+    if (e.key === "Escape") close();
+  });
+}
+
 function showList(list) {
+  lastList = list;
+  if (renaming && renaming.composing) return;
   const json = JSON.stringify(list);
   if (json === shownList) return;
   shownList = json;
+  const typing = renaming && document.activeElement === renaming.input;
+  const [from, to] = typing ? [renaming.input.selectionStart, renaming.input.selectionEnd] : [0, 0];
   if (!list.length) {
     const empty = document.createElement("p");
     empty.className = "muted";
@@ -1059,6 +1141,11 @@ function showList(list) {
     $("meeting-list").replaceChildren(empty);
   } else {
     $("meeting-list").replaceChildren(...list.map(meetingRow));
+  }
+  if (renaming && !renaming.edit.isConnected) renaming = null;
+  if (typing && renaming) {
+    renaming.input.focus({ preventScroll: true });
+    renaming.input.setSelectionRange(from, to);
   }
   $("transcribe").hidden = !list.some((m) => m.state.state === "failed" || m.state.state === "not_transcribed");
 }

@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use crate::audio::Chunk;
 use crate::config::MeetingsConfig;
 use crate::detector::{Decision, Detector, Group, Moment};
-use crate::list::{Jobs, MeetingEntry, STOPPED_FILE, list};
+use crate::list::{Jobs, LABEL_FILE, MeetingEntry, STOPPED_FILE, label_text, list};
 use crate::model::{Model, download};
 use crate::module::{Job, Module, ModuleState, Transcribe, asset_name};
 use crate::page::{self, MeetingPage, PageTick};
@@ -229,6 +229,9 @@ pub struct Meetings {
     jobs: Arc<tokio::sync::Mutex<()>>,
     /// Taken by a settings save and by tidying while it decides on and deletes expired audio.
     retention: std::sync::Mutex<()>,
+    /// A name is written while the folder cannot move: on Windows a file open in it would keep a
+    /// title's rename from happening, elsewhere the write would fail.
+    moving: std::sync::Mutex<()>,
     /// One tidy pass at a time; a request while one runs makes it go round once more.
     tidying: std::sync::atomic::AtomicBool,
     tidy_again: std::sync::atomic::AtomicBool,
@@ -364,6 +367,7 @@ impl Meetings {
             transcriber: deps.transcriber,
             jobs: Arc::new(tokio::sync::Mutex::new(())),
             retention: std::sync::Mutex::new(()),
+            moving: std::sync::Mutex::new(()),
             tidying: Default::default(),
             tidy_again: Default::default(),
             stopped: Default::default(),
@@ -511,6 +515,23 @@ impl Meetings {
         Ok(())
     }
 
+    /// An empty `label` takes the name away.
+    pub fn label_meeting(&self, name: &str, label: &str) -> anyhow::Result<()> {
+        let _moving = self.moving.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.meeting_dir(name)?;
+        let label = label_text(label);
+        if label.is_empty() {
+            return match std::fs::remove_file(dir.join(LABEL_FILE)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    Err(e).with_context(|| format!("cannot change {}", dir.display()))
+                }
+                _ => Ok(()),
+            };
+        }
+        crate::storage::replace_file(&dir, LABEL_FILE, format!("{label}\n").as_bytes())
+            .with_context(|| format!("cannot save the name in {}", dir.display()))
+    }
+
     fn name_soon(self: &Arc<Self>, dir: PathBuf) {
         if !self.inner().naming.insert(dir.clone()) {
             return;
@@ -574,8 +595,10 @@ impl Meetings {
             .upkeep(Upkeep::One(dir.to_path_buf()))
             .context("it is being recorded again")?;
         let (folder, dir, named) = (self.folder(), dir.to_path_buf(), title.clone());
+        let me = self.clone();
         let renamed = tokio::task::spawn_blocking(move || {
             let _job = (job, upkeep);
+            let _moving = me.moving.lock().unwrap_or_else(|e| e.into_inner());
             apply_title(&folder, &dir, &named)
         })
         .await??;
@@ -1689,8 +1712,9 @@ impl Inner {
             {
                 None
             }
+            // A name given to it says the person wants it, as a note does.
             Ok(recorded)
-                if keep
+                if (keep || recorded.dir.join(LABEL_FILE).exists())
                     && (!recorded.meeting.tracks.is_empty()
                         || !recorded.meeting.notes.is_empty()) =>
             {
@@ -2739,6 +2763,82 @@ mod tests {
         let m = &rig.meetings.meetings().unwrap()[0];
         assert_eq!(m.title, None);
         assert!(m.name.ends_with(" Kitchen"), "{}", m.name);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_meeting_can_be_named_while_it_is_recorded_and_keeps_the_name() {
+        let mut rig = Rig::new();
+        for _ in 0..7 {
+            rig.second(&[ANNA], true).await;
+        }
+        let live = rig.settled(&MeetingState::Recording).await[0].clone();
+        rig.meetings
+            .label_meeting(&live.name, "  Weekly\n sync  ")
+            .unwrap();
+        assert_eq!(
+            rig.meetings.meetings().unwrap()[0].label.as_deref(),
+            Some("Weekly sync")
+        );
+        rig.second(&[], false).await;
+        rig.second(&[], false).await;
+        rig.transcribed().await;
+        let done = rig.settled(&MeetingState::Done).await[0].clone();
+        assert_eq!(done.name, live.name, "the folder keeps its name");
+        assert_eq!(done.label.as_deref(), Some("Weekly sync"));
+        assert_eq!(done.people, vec!["Anna".to_string()]);
+
+        rig.meetings.label_meeting(&done.name, "Retro").unwrap();
+        assert_eq!(
+            rig.meetings.meetings().unwrap()[0].label.as_deref(),
+            Some("Retro")
+        );
+        rig.meetings.label_meeting(&done.name, "   ").unwrap();
+        assert_eq!(rig.meetings.meetings().unwrap()[0].label, None);
+        rig.meetings.label_meeting(&done.name, "").unwrap();
+        assert!(rig.meetings.label_meeting("../x", "Nope").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_name_stays_when_the_title_renames_the_folder() {
+        let mut rig = Rig::new();
+        use_titles(&rig, "echo 'Title: First.'");
+        for _ in 0..7 {
+            rig.second(&[ANNA], true).await;
+        }
+        let live = rig.settled(&MeetingState::Recording).await[0].clone();
+        let long = "x".repeat(crate::list::MAX_LABEL_CHARS + 10);
+        rig.meetings.label_meeting(&live.name, &long).unwrap();
+        assert_eq!(
+            rig.meetings.meetings().unwrap()[0].label.as_deref(),
+            Some(&long[..crate::list::MAX_LABEL_CHARS])
+        );
+        rig.meetings
+            .label_meeting(&live.name, "Weekly sync")
+            .unwrap();
+        rig.second(&[], false).await;
+        rig.second(&[], false).await;
+        let m = titled(&rig, "First").await;
+        assert_ne!(m.name, live.name, "the title renamed the folder");
+        assert_eq!(m.label.as_deref(), Some("Weekly sync"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_named_recording_is_kept_even_when_too_short() {
+        let mut rig = Rig::new();
+        for _ in 0..3 {
+            rig.second(&[ANNA], true).await;
+        }
+        let live = rig.settled(&MeetingState::Recording).await[0].clone();
+        rig.meetings
+            .label_meeting(&live.name, "Quick chat")
+            .unwrap();
+        rig.second(&[], false).await;
+        rig.second(&[], false).await;
+        rig.second(&[], false).await;
+        let list = rig.meetings.meetings().unwrap();
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0].label.as_deref(), Some("Quick chat"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -73,6 +73,7 @@ pub fn router(relay: Arc<Relay>, config: crate::Config) -> Router {
         )
         .route("/settings/meetings/open", post(open_meeting))
         .route("/settings/meetings/title", post(title_meeting))
+        .route("/settings/meetings/label", post(label_meeting))
         .route("/settings/meetings/delete", post(delete_meeting))
         .route("/settings/storage", get(storage).put(put_storage))
         .route(
@@ -631,6 +632,26 @@ async fn title_meeting(
     let NamedMeeting { name } = serde_json::from_slice(&body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
     s.relay.title_meeting(&name).map_err(rejected)?;
+    Ok(Json(listed(&s.relay).await?))
+}
+
+#[derive(serde::Deserialize)]
+struct LabeledMeeting {
+    name: String,
+    #[serde(default)]
+    label: String,
+}
+
+async fn label_meeting(
+    State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> LocalResult<Json<Vec<kumo_meetings::MeetingEntry>>> {
+    local_call(&peer, &headers, s.config.port())?;
+    let LabeledMeeting { name, label } = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad request: {e}")))?;
+    s.relay.label_meeting(&name, &label).map_err(rejected)?;
     Ok(Json(listed(&s.relay).await?))
 }
 
@@ -1679,6 +1700,7 @@ mod tests {
         let meeting = |transcript: Option<&str>| kumo_meetings::MeetingEntry {
             name: "m".into(),
             title: None,
+            label: None,
             naming: false,
             dir: PathBuf::from("/m"),
             started_ms: 0,
