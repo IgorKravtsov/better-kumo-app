@@ -64,20 +64,30 @@
 .badge.recording,.badge.failed{color:var(--danger)}
 .badge.transcribing{background:var(--accent-soft);color:var(--accent)}
 .badge.paused{background:var(--accent-soft);color:var(--accent)}
-.meeting{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
-.meeting:first-child{border-top:0;padding-top:0}
-.older-meetings{border-top:1px solid var(--line);padding:12px 0}
-.older-meetings[open]{padding-bottom:0}
+#meeting-list:has(.meeting-items){display:grid;grid-template-columns:minmax(200px,280px) minmax(0,1fr);margin:-16px -18px 0;border-bottom:1px solid var(--line)}
+.meeting-items{border-right:1px solid var(--line);padding:6px;display:flex;flex-direction:column;gap:2px;max-height:560px;overflow:auto}
+.meeting-item{display:block;width:100%;text-align:left;border:0;background:transparent;border-radius:8px;padding:8px 10px;color:inherit;font:inherit}
+.meeting-item:hover{background:var(--side)}
+.meeting-item.picked{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
+.meeting-item .meeting-title{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meeting-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin-top:2px}
+.meeting-meta>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.older-meetings{padding:6px 10px}
 .older-meetings>summary{cursor:pointer;color:var(--muted);font-size:13px}
-.older-meetings>summary+.meeting{margin-top:12px}
-.meeting-text{flex:1 1 200px;min-width:0}
-.meeting-title{font-weight:600}
-.meeting-rename{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.meeting-rename input{width:260px;max-width:100%}
-.meeting small{display:block;margin-top:2px}
-.meeting small.error,label small.error{color:var(--danger)}
-.meeting-side{display:flex;align-items:center;gap:8px;flex:none}
-.meeting-side button{padding:4px 10px;font-size:13px}
+.older-meetings[open]>summary{margin-bottom:4px}
+.meeting-detail{padding:16px 20px;display:flex;flex-direction:column;gap:12px;min-width:0}
+input.meeting-name{font:inherit;font-size:20px;font-weight:650;width:100%;padding:4px 8px;margin-left:-9px;border:1px solid transparent;background:transparent;border-radius:8px}
+input.meeting-name:hover{border-color:var(--line)}
+input.meeting-name:focus{border-color:var(--accent);background:var(--bg)}
+.meeting-name-hint{margin-top:-8px}
+.meeting-facts{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:0;font-size:13px}
+.meeting-facts dt{color:var(--muted)}
+.meeting-facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.meeting-detail small.error,label small.error{color:var(--danger)}
+.meeting-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.meeting-actions button{padding:4px 10px;font-size:13px}
+#recordings-card{container-type:inline-size}
+@container (max-width:560px){#meeting-list:has(.meeting-items){grid-template-columns:1fr}.meeting-items{border-right:0;border-bottom:1px solid var(--line);max-height:260px}}
 .person{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
 .person:first-child{border-top:0}
 .person button{padding:4px 10px;font-size:13px}
@@ -943,8 +953,20 @@ const STATES = {
   done: "Transcribed",
 };
 let shownList = "";
-// The field a name is typed in, kept across redraws of the list: { started_ms, edit, input }.
-let renaming = null;
+// The meeting shown beside the list, by when it started (a title may rename its folder);
+// null shows the newest.
+let selectedMeeting = null;
+// Once shown, a meeting stays shown: a new recording must not swap the panel under the user.
+let shownMeeting = null;
+// A name typed for a meeting and not saved yet, kept across redraws: { started_ms, value }.
+let nameDraft = null;
+// A redraw moves the field, which would end the composition of a word.
+let nameComposing = false;
+// Removing a focused field may fire its blur, which must not save a half-typed name.
+let redrawing = false;
+// Replacing the pressed button would swallow its click: a redraw waits for the pointer.
+let pointerDown = false;
+let redrawLater = false;
 let lastList = [];
 // The same number as RECENT_RECORDINGS in kumo-app's ui/widgets.rs.
 const RECENT_RECORDINGS = 5;
@@ -952,6 +974,19 @@ const RECENT_RECORDINGS = 5;
 // `recordings` in kumo-app's ui/relay_pane.rs); open, nothing moves.
 const UNSETTLED = new Set(["recording", "paused", "transcribing", "queued"]);
 let olderOpen = false;
+
+const pointerUp = () => {
+  pointerDown = false;
+  if (!redrawLater) return;
+  redrawLater = false;
+  setTimeout(() => showList(lastList));
+};
+// Only the main button clicks; a right click ends in a menu, with no pointerup to wait for.
+document.addEventListener("pointerdown", (e) => (pointerDown = e.button === 0), true);
+document.addEventListener("contextmenu", pointerUp, true);
+document.addEventListener("pointerup", pointerUp, true);
+document.addEventListener("pointercancel", pointerUp, true);
+window.addEventListener("blur", pointerUp);
 
 function clock(ms) {
   const secs = Math.max(0, Math.round(ms / 1000));
@@ -961,40 +996,163 @@ function clock(ms) {
   return h ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function meetingRow(m) {
-  const row = document.createElement("div");
-  row.className = "meeting";
-  const text = document.createElement("div");
-  text.className = "meeting-text";
-  const title = document.createElement("div");
-  title.className = "meeting-title";
+function meetingPlace(m) {
   const when = new Date(m.started_ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-  const place = m.zones.length ? `${when} · ${m.zones.join(", ")}` : when;
-  const heading = m.label || m.title || place;
-  title.textContent = heading;
-  const editing = renaming && renaming.started_ms === m.started_ms;
-  const details = document.createElement("small");
-  details.textContent = [m.label ? m.title : "", heading !== place ? place : "", clock(m.ended_ms - m.started_ms), m.people.join(", ")].filter(Boolean).join(" · ");
+  return m.zones.length ? `${when} · ${m.zones.join(", ")}` : when;
+}
+
+const shownName = (m) => m.label || m.title || "";
+
+// As the Relay stores a name (label_text in kumo-meetings).
+const labelText = (text) => Array.from(text.split(/\s+/).filter(Boolean).join(" ")).slice(0, 120).join("").trimEnd();
+
+// Emptying a field that shows only the AI title, or retyping that title, names nothing.
+function nameChanged(m, typed) {
+  const label = labelText(typed);
+  return label !== (m.label || "") && label !== shownName(m);
+}
+
+function meetingItem(m, picked) {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = "meeting-item" + (picked ? " picked" : "");
+  item.dataset.startedMs = String(m.started_ms);
+  if (picked) item.setAttribute("aria-current", "true");
+  const title = document.createElement("span");
+  title.className = "meeting-title";
+  title.textContent = shownName(m) || meetingPlace(m);
+  const meta = document.createElement("span");
+  meta.className = "meeting-meta";
+  const when = document.createElement("span");
+  when.textContent = `${new Date(m.started_ms).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} · ${clock(m.ended_ms - m.started_ms)}`;
+  meta.append(when, stateBadge(m));
+  item.append(title, meta);
+  item.addEventListener("click", () => {
+    if (selectedMeeting === m.started_ms) return;
+    selectedMeeting = m.started_ms;
+    shownList = "";
+    showList(lastList);
+  });
+  return item;
+}
+
+function stateBadge(m) {
+  const badge = document.createElement("span");
+  badge.className = `badge ${m.state.state}`;
+  badge.textContent = STATES[m.state.state] || m.state.state;
+  if (m.percent != null) badge.textContent += ` ${m.percent}%`;
+  return badge;
+}
+
+function meetingDetail(m) {
+  const detail = document.createElement("div");
+  detail.className = "meeting-detail";
+  const input = document.createElement("input");
+  input.className = "meeting-name";
+  input.dataset.startedMs = String(m.started_ms);
+  input.maxLength = 120;
+  input.placeholder = meetingPlace(m);
+  input.setAttribute("aria-label", "Name of this meeting");
+  input.setAttribute("aria-describedby", "meeting-name-hint");
+  const mine = nameDraft && nameDraft.started_ms === m.started_ms ? nameDraft : null;
+  input.value = mine ? mine.value : shownName(m);
+  const hint = document.createElement("small");
+  hint.id = "meeting-name-hint";
+  hint.className = "meeting-name-hint";
+  hint.textContent = "Enter saves · Esc puts the name back · empty takes yours away";
+  const now = () => lastList.find((x) => x.started_ms === m.started_ms) || m;
+  hint.hidden = !(mine && nameChanged(m, mine.value));
+  input.addEventListener("input", () => {
+    // The shown name typed back is no edit: a later title must not turn it into one. Anything
+    // else stays as typed, an emptied field too.
+    nameDraft = input.value === shownName(now()) ? null : { started_ms: m.started_ms, value: input.value };
+    hint.hidden = !(nameDraft && nameChanged(now(), nameDraft.value));
+  });
+  input.addEventListener("compositionstart", () => (nameComposing = true));
+  input.addEventListener("compositionend", () => {
+    nameComposing = false;
+    showList(lastList);
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") saveName(m.started_ms);
+    if (e.key === "Escape") {
+      nameDraft = null;
+      input.value = shownName(now());
+      hint.hidden = true;
+    }
+  });
+  input.addEventListener("blur", () => {
+    if (redrawing) return;
+    nameComposing = false;
+    saveName(m.started_ms);
+  });
+  detail.append(input, hint);
+
+  const facts = document.createElement("dl");
+  facts.className = "meeting-facts";
+  const fact = (key, value) => {
+    const dt = document.createElement("dt");
+    dt.textContent = key;
+    const dd = document.createElement("dd");
+    dd.append(value);
+    facts.append(dt, dd);
+  };
+  if (m.label && m.title) fact("AI title", m.title);
+  fact("When", meetingPlace(m));
+  fact("Length", clock(m.ended_ms - m.started_ms));
+  if (m.people.length) fact("People", m.people.join(", "));
+  fact("State", stateBadge(m));
+  detail.append(facts);
   if (m.naming) {
     const naming = document.createElement("small");
     naming.className = "meeting-title-pending";
     naming.textContent = "Writing a title…";
-    text.append(title, details, naming);
-  } else {
-    text.append(title, details);
+    detail.append(naming);
   }
   if (m.state.state === "failed") {
     const error = document.createElement("small");
     error.className = "error";
     error.textContent = m.state.error;
-    text.append(error);
+    detail.append(error);
   }
+  detail.append(meetingActions(m));
+  return detail;
+}
+
+async function saveName(started_ms) {
+  if (!nameDraft || nameDraft.started_ms !== started_ms) return;
+  // Taken at once, so Enter and the blur after it do not both save.
+  const typed = nameDraft;
+  nameDraft = null;
+  // A title may have renamed the folder since the field was drawn.
+  const m = lastList.find((x) => x.started_ms === started_ms);
+  if (!m || !nameChanged(m, typed.value)) {
+    // Put back in place: a redraw would take the focus from where Tab just moved it.
+    const field = $("meeting-list").querySelector(`.meeting-name[data-started-ms="${started_ms}"]`);
+    if (m && field) {
+      field.value = shownName(m);
+      $("meeting-name-hint").hidden = true;
+    }
+    return;
+  }
+  $("action-message").textContent = "";
+  try {
+    showList(await call({ method: "POST", path: "/settings/meetings/label", body: { name: m.name, label: labelText(typed.value) } }));
+  } catch (e) {
+    if (!nameDraft) nameDraft = typed;
+    shownList = "";
+    showList(lastList);
+    $("action-message").textContent = String(e.message || e);
+    $("action-message").className = "message error";
+  }
+}
+
+function meetingActions(m) {
   const side = document.createElement("div");
-  side.className = "meeting-side";
-  const badge = document.createElement("span");
-  badge.className = `badge ${m.state.state}`;
-  badge.textContent = STATES[m.state.state] || m.state.state;
-  if (m.percent != null) badge.textContent += ` ${m.percent}%`;
+  side.className = "meeting-actions";
+  // Put in the app's order: what is read first, what removes last.
+  const at = { open: [], title: [], state: [], more: [], folder: [], del: [] };
   const button = (label, path, folder) => {
     const b = document.createElement("button");
     b.type = "button";
@@ -1025,11 +1183,10 @@ function meetingRow(m) {
     });
     return b;
   };
-  side.append(badge);
   const state = m.state.state;
-  if (state === "recording") side.append(transcription("Stop, don't transcribe", "DELETE", "Stops the recording and keeps it without a transcript"));
-  if (state === "transcribing" || state === "queued") side.append(transcription("Stop transcribing", "DELETE", "Keeps the recording without a transcript; Transcribe brings it back"));
-  if (state === "stopped") side.append(transcription("Transcribe", "POST", "Transcribes this meeting"));
+  if (state === "recording") at.state.push(transcription("Stop, don't transcribe", "DELETE", "Stops the recording and keeps it without a transcript"));
+  if (state === "transcribing" || state === "queued") at.state.push(transcription("Stop transcribing", "DELETE", "Keeps the recording without a transcript; Transcribe brings it back"));
+  if (state === "stopped") at.state.push(transcription("Transcribe", "POST", "Transcribes this meeting"));
   if (m.can_continue && !m.naming && state !== "paused") {
     const more = document.createElement("button");
     more.type = "button";
@@ -1048,7 +1205,7 @@ function meetingRow(m) {
         $("action-message").className = "message error";
       }
     });
-    side.append(more);
+    at.more.push(more);
   }
   if (state === "paused") {
     const go = document.createElement("button");
@@ -1060,7 +1217,7 @@ function meetingRow(m) {
       await openFrom({ method: "POST", path: "/settings/meetings/recording/resume" });
       refresh().then(refreshList);
     });
-    side.append(go);
+    at.state.push(go);
   }
   if (state === "stopped" || state === "failed" || state === "not_transcribed") {
     const del = document.createElement("button");
@@ -1080,7 +1237,7 @@ function meetingRow(m) {
         $("action-message").className = "message error";
       }
     });
-    side.append(del);
+    at.del.push(del);
   }
   if (state === "done" && !m.naming && config && config.title && config.title.provider !== "off") {
     const name = document.createElement("button");
@@ -1099,106 +1256,67 @@ function meetingRow(m) {
         $("action-message").className = "message error";
       }
     });
-    side.append(name);
+    at.title.push(name);
   }
-  const rename = document.createElement("button");
-  rename.type = "button";
-  rename.className = "secondary";
-  rename.textContent = "Rename";
-  rename.title = "Your own name for this meeting; empty takes it away";
-  rename.addEventListener("click", () => startRenaming(m, title, rename));
-  side.append(rename);
-  if (editing) {
-    title.replaceWith(renaming.edit);
-    rename.hidden = true;
+  if (m.transcript) at.open.push(button("Open", m.transcript, false));
+  at.folder.push(button("Folder", m.dir, true));
+  for (const b of Object.values(at).flat()) {
+    b.dataset.action = b.textContent;
+    side.append(b);
   }
-  if (m.transcript) side.append(button("Open", m.transcript, false));
-  side.append(button("Folder", m.dir, true));
-  row.append(text, side);
-  return row;
-}
-
-function startRenaming(m, title, rename) {
-  if (renaming) return;
-  const input = document.createElement("input");
-  input.maxLength = 120;
-  input.value = m.label || "";
-  input.placeholder = "Your name for this meeting";
-  const save = document.createElement("button");
-  save.type = "button";
-  save.textContent = "Save";
-  const cancel = document.createElement("button");
-  cancel.type = "button";
-  cancel.className = "secondary";
-  cancel.textContent = "Cancel";
-  const edit = document.createElement("div");
-  edit.className = "meeting-rename";
-  edit.append(input, save, cancel);
-  const mine = { started_ms: m.started_ms, edit, input, composing: false };
-  renaming = mine;
-  title.replaceWith(edit);
-  rename.hidden = true;
-  input.focus();
-  input.select();
-  const close = (list) => {
-    if (renaming !== mine) return;
-    renaming = null;
-    shownList = "";
-    showList(list || lastList);
-  };
-  const submit = async () => {
-    if (save.disabled) return;
-    save.disabled = true;
-    $("action-message").textContent = "";
-    // A title may have renamed the folder since the row was drawn.
-    const now = lastList.find((x) => x.started_ms === m.started_ms) || m;
-    try {
-      close(await call({ method: "POST", path: "/settings/meetings/label", body: { name: now.name, label: input.value } }));
-    } catch (e) {
-      save.disabled = false;
-      $("action-message").textContent = String(e.message || e);
-      $("action-message").className = "message error";
-    }
-  };
-  save.addEventListener("click", submit);
-  cancel.addEventListener("click", () => {
-    $("action-message").textContent = "";
-    close();
-  });
-  // A redraw moves the field, which would end the composition of a word.
-  input.addEventListener("compositionstart", () => (mine.composing = true));
-  input.addEventListener("compositionend", () => {
-    mine.composing = false;
-    showList(lastList);
-  });
-  input.addEventListener("keydown", (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter") submit();
-    if (e.key === "Escape") close();
-  });
+  return side;
 }
 
 function showList(list) {
+  const prevList = lastList;
   lastList = list;
-  if (renaming && renaming.composing) return;
-  const json = JSON.stringify(list);
+  // A name saved, or given elsewhere, is no longer an edit; only then, so typing through a text
+  // that names nothing (an emptied field, a trailing space) stays.
+  const drafted = nameDraft && list.find((m) => m.started_ms === nameDraft.started_ms);
+  const was = drafted && prevList.find((m) => m.started_ms === drafted.started_ms);
+  if (was && (was.label !== drafted.label || was.title !== drafted.title) && (!nameChanged(drafted, nameDraft.value) || !nameChanged(was, nameDraft.value))) nameDraft = null;
+  if (nameComposing) return;
+  if (pointerDown) {
+    redrawLater = true;
+    return;
+  }
+  const find = (ms) => ms !== null && list.find((m) => m.started_ms === ms);
+  // Only while Recordings is open does the shown meeting stay: opened later, it shows the newest.
+  const looked = !$("pane-recordings").hidden;
+  const picked = find(selectedMeeting) || looked && find(shownMeeting) || list[0];
+  // Hidden, nothing is shown: opened again, Recordings shows the newest.
+  shownMeeting = looked && picked ? picked.started_ms : null;
+  const json = JSON.stringify([list, picked ? picked.started_ms : null]);
   if (json === shownList) return;
   shownList = json;
-  const typing = renaming && document.activeElement === renaming.input;
-  const [from, to] = typing ? [renaming.input.selectionStart, renaming.input.selectionEnd] : [0, 0];
-  if (!list.length) {
+  const field = $("meeting-list").querySelector(".meeting-name");
+  // Focus goes back only to the same meeting's field: typing must not move to another one.
+  const typing = field && document.activeElement === field && Number(field.dataset.startedMs) === shownMeeting;
+  const [from, to] = typing ? [field.selectionStart, field.selectionEnd] : [0, 0];
+  const onItem = document.activeElement && document.activeElement.classList.contains("meeting-item")
+    ? document.activeElement.dataset.startedMs : null;
+  // An action button focused (by Tab) keeps the focus when the same one is drawn again.
+  // Only for the same meeting: Enter must not act on one the user did not choose.
+  const onAction = document.activeElement && document.activeElement.closest(".meeting-actions")
+    && field && Number(field.dataset.startedMs) === shownMeeting ? document.activeElement.dataset.action : null;
+  const oldItems = $("meeting-list").querySelector(".meeting-items");
+  const scrolled = oldItems ? oldItems.scrollTop : 0;
+  if (!picked) {
     const empty = document.createElement("p");
     empty.className = "muted";
     empty.textContent = "No recordings yet.";
+    redrawing = true;
     $("meeting-list").replaceChildren(empty);
+    redrawing = false;
   } else {
     // A click on the summary toggles at once but tells only later: read it before redrawing.
     const before = $("meeting-list").querySelector("details.older-meetings");
     if (before) olderOpen = before.open;
     const kept = (m, i) => i < RECENT_RECORDINGS || !olderOpen && (m.naming || UNSETTLED.has(m.state.state)
-      || (renaming && renaming.started_ms === m.started_ms));
-    const rows = list.filter(kept).map(meetingRow);
-    const older = list.filter((m, i) => !kept(m, i)).map(meetingRow);
+      || m.started_ms === picked.started_ms);
+    const item = (m) => meetingItem(m, m.started_ms === picked.started_ms);
+    const items = list.filter(kept).map(item);
+    const older = list.filter((m, i) => !kept(m, i)).map(item);
     if (older.length) {
       const fold = document.createElement("details");
       fold.className = "older-meetings";
@@ -1224,15 +1342,31 @@ function showList(list) {
         if (focused && now) now.focus({ preventScroll: true });
       });
       fold.append(summary, ...older);
-      rows.push(fold);
+      items.push(fold);
     }
-    $("meeting-list").replaceChildren(...rows);
+    const nav = document.createElement("div");
+    nav.className = "meeting-items";
+    nav.append(...items);
+    const detail = meetingDetail(picked);
+    redrawing = true;
+    try {
+      $("meeting-list").replaceChildren(nav, detail);
+    } finally {
+      redrawing = false;
+    }
+    nav.scrollTop = scrolled;
   }
-  if (renaming && !renaming.edit.isConnected) renaming = null;
-  if (typing && renaming) {
-    renaming.input.focus({ preventScroll: true });
-    renaming.input.setSelectionRange(from, to);
+  // A name typed for a meeting no longer listed has nowhere to go.
+  if (nameDraft && !list.some((m) => m.started_ms === nameDraft.started_ms)) nameDraft = null;
+  const now = $("meeting-list").querySelector(".meeting-name");
+  if (typing && now) {
+    now.focus({ preventScroll: true });
+    now.setSelectionRange(from, to);
   }
+  const item = onItem && $("meeting-list").querySelector(`.meeting-item[data-started-ms="${onItem}"]`);
+  if (item) item.focus({ preventScroll: true });
+  const action = onAction && $("meeting-list").querySelector(`.meeting-actions [data-action="${CSS.escape(onAction)}"]`);
+  if (action) action.focus({ preventScroll: true });
   $("transcribe").hidden = !list.some((m) => m.state.state === "failed" || m.state.state === "not_transcribed");
 }
 
@@ -2035,6 +2169,8 @@ function showPane(id) {
   }
   if (location.hash !== `#${id}`) history.replaceState(null, "", `#${id}`);
   phonesRun++;
+  // Left, Recordings shows the newest again when it opens.
+  if (id !== "recordings") shownMeeting = null;
   if (id === "phones") showPhones();
   if (id === "recordings") refreshList();
   if (id === "agents") refreshMcp();

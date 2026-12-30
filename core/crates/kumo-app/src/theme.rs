@@ -875,6 +875,15 @@ pub fn pick_menu(_: &Theme) -> iced::overlay::menu::Style {
     }
 }
 
+/// A heading that is a field: a box only while hovered or typed in.
+#[cfg(not(target_arch = "wasm32"))] // Recordings, its only user, needs the Relay.
+pub fn heading_input(theme: &Theme, status: text_input::Status) -> text_input::Style {
+    match status {
+        text_input::Status::Active => bare_input(theme, status),
+        _ => input(theme, status),
+    }
+}
+
 /// The input inside a composer card or search box: no box of its own.
 pub fn bare_input(_: &Theme, _: text_input::Status) -> text_input::Style {
     let tk = t();

@@ -196,7 +196,13 @@ pub struct RelayPane {
     pub confirm_stop_all: bool,
     pub confirm_delete_audio: bool,
     pub confirm_delete_meeting: Option<String>,
-    pub renaming: Option<Renaming>,
+    /// The meeting Recordings shows beside its list; `None` shows the newest.
+    pub selected: Option<Selected>,
+    /// A name being saved, kept to put back in its field if the save fails.
+    saving_name: Option<Selected>,
+    /// The newest meeting while Recordings showed it, for keeping it shown when a newer one
+    /// starts.
+    shown_newest: Option<i64>,
     /// The meetings list shows the rows [`crate::ui::widgets::fold_recordings`] folds away.
     pub older_recordings: bool,
     pub meeting_note: String,
@@ -255,20 +261,113 @@ impl RelayPane {
         self.confirm_stop_all = false;
         self.confirm_delete_audio = false;
         self.confirm_delete_meeting = None;
-        self.renaming = None;
+        // An unsaved name stays for the next opening.
+        if !self.unsaved_name() {
+            self.selected = None;
+        }
+        self.shown_newest = None;
         self.older_recordings = false;
+    }
+
+    /// Another settings page shows: opened again, Recordings shows the newest meeting.
+    pub fn left_recordings(&mut self) {
+        self.shown_newest = None;
+    }
+
+    /// The shown meeting's name field holds typed text, which Escape puts back.
+    pub fn editing_name(&self) -> bool {
+        self.selected.as_ref().is_some_and(|sel| {
+            sel.typed.is_some()
+                && self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.list.iter().any(|m| m.started_ms == sel.started_ms))
+        })
+    }
+
+    /// Keeps the picked meeting and its typed name across a new `list`, `old` being the one
+    /// shown before.
+    fn follow_list(
+        &mut self,
+        old: Option<&[MeetingEntry]>,
+        list: &[MeetingEntry],
+        on_recordings: bool,
+    ) {
+        // A picked meeting deleted meanwhile is no pick: the one shown instead is pinned below.
+        if self.selected.as_ref().is_some_and(|s| {
+            s.typed.is_none() && !list.iter().any(|m| m.started_ms == s.started_ms)
+        }) {
+            self.selected = None;
+        }
+        let newest = list.first().map(|m| m.started_ms);
+        // Once shown, a meeting stays shown: a new recording must not swap the panel (and a
+        // focused name field) under the user.
+        if self.selected.is_none()
+            && let Some(shown) = self.shown_newest
+            && newest != Some(shown)
+            && list.iter().any(|m| m.started_ms == shown)
+        {
+            self.selected = Some(Selected {
+                started_ms: shown,
+                typed: None,
+            });
+        }
+        self.shown_newest = newest.filter(|_| on_recordings);
+        // A name saved, or given elsewhere, is no longer an edit; only then, so typing through a
+        // text that names nothing (an emptied field, a trailing space) stays.
+        if let Some(sel) = self.selected.as_mut()
+            && let Some(typed) = &sel.typed
+            && let Some(m) = list.iter().find(|m| m.started_ms == sel.started_ms)
+            && let Some(o) = old.and_then(|o| o.iter().find(|o| o.started_ms == m.started_ms))
+            && (&o.label, &o.title) != (&m.label, &m.title)
+            && (!name_changed(m, typed) || !name_changed(o, typed))
+        {
+            sel.typed = None;
+        }
+    }
+
+    /// The shown meeting's field holds a name not saved yet.
+    fn unsaved_name(&self) -> bool {
+        self.selected.as_ref().is_some_and(|sel| {
+            sel.typed.as_ref().is_some_and(|typed| {
+                self.snapshot
+                    .as_ref()
+                    .and_then(|s| s.list.iter().find(|m| m.started_ms == sel.started_ms))
+                    .is_some_and(|m| name_changed(m, typed))
+            })
+        })
     }
 }
 
-/// A meeting being named, found by when it started: a title may rename its folder meanwhile.
-#[derive(Debug, Clone)]
-pub struct Renaming {
-    pub started_ms: i64,
-    pub typed: String,
+/// What a name field keeps of `v` typed over `m`: the shown name typed back is no edit, so a
+/// later title must not turn it into one; anything else stays as typed.
+fn typed_name(m: Option<&MeetingEntry>, v: String) -> Option<String> {
+    let typed: String = v.chars().take(kumo_meetings::MAX_LABEL_CHARS).collect();
+    (m.map(shown_name) != Some(typed.as_str())).then_some(typed)
 }
 
-/// The rename field's id, focused when renaming starts.
-pub const RENAME_INPUT: &str = "meeting-rename";
+/// The meeting picked in Recordings, found by when it started: a title may rename its folder
+/// meanwhile.
+#[derive(Debug, Clone)]
+pub struct Selected {
+    pub started_ms: i64,
+    /// What its name field holds once typed in; `None` shows the name it has.
+    pub typed: Option<String>,
+}
+
+pub fn shown_name(m: &MeetingEntry) -> &str {
+    m.label
+        .as_deref()
+        .or(m.title.as_deref())
+        .unwrap_or_default()
+}
+
+/// Compared as the Relay would store it: emptying a field that shows only the AI title, or
+/// retyping that title, names nothing.
+pub fn name_changed(m: &MeetingEntry, typed: &str) -> bool {
+    let typed = kumo_meetings::label_text(typed);
+    typed != m.label.as_deref().unwrap_or_default() && typed != shown_name(m)
+}
 
 /// Which "Add a person" field a search is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,10 +416,13 @@ pub enum Msg {
     ConfirmDeleteMeeting(Option<String>),
     DeleteMeeting(String),
     ToggleOlderRecordings,
-    /// Starts naming the meeting that started at this time, or cancels with `None`.
-    RenameMeeting(Option<i64>),
-    RenameText(String),
-    SaveRename,
+    /// Shows the meeting that started at this time beside the list, saving a name typed for the
+    /// one shown before.
+    SelectMeeting(i64),
+    /// A name typed for the meeting that started at this time.
+    NameText(i64, String),
+    SaveName,
+    RevertName,
     AutoStart(bool),
     Announce(bool),
     KeepAudio(bool),
@@ -715,6 +817,36 @@ impl App {
         })
     }
 
+    fn save_name(&mut self) -> Task<Message> {
+        let p = &mut self.relay_pane;
+        let Some((name, label)) = p.selected.as_ref().and_then(|sel| {
+            let typed = sel.typed.as_ref()?;
+            let m = p
+                .snapshot
+                .as_ref()?
+                .list
+                .iter()
+                .find(|m| m.started_ms == sel.started_ms)?;
+            name_changed(m, typed).then(|| (m.name.clone(), typed.clone()))
+        }) else {
+            return Task::none();
+        };
+        // The same name already on its way (Enter, then a click elsewhere) is not sent twice.
+        if p.saving_name.as_ref().is_some_and(|s| {
+            p.selected
+                .as_ref()
+                .is_some_and(|sel| (s.started_ms, &s.typed) == (sel.started_ms, &sel.typed))
+        }) {
+            return Task::none();
+        }
+        p.saving_name = p.selected.clone();
+        self.relay_do(Section::Rename, move |r| {
+            r.label_meeting(&name, &label)
+                .map(|()| String::new())
+                .map_err(|e| format!("{e:#}"))
+        })
+    }
+
     /// Runs `work`, which changes nothing, off the UI thread and shows its note.
     fn relay_open<F>(&self, section: Section, work: F) -> Task<Message>
     where
@@ -779,9 +911,13 @@ impl App {
     /// The agents set up on this computer; read again while the tab shows (not on Recordings,
     /// which needs only the meetings and would pay for the network probe), since the user runs
     /// the commands it gives.
+    pub(crate) fn recordings_shown(&self) -> bool {
+        matches!(&self.screen, crate::app::Screen::Main(m)
+            if m.guide.is_none() && m.settings_page == crate::settings_page::Page::Recordings)
+    }
+
     fn relay_mcp(&mut self) -> Task<Message> {
-        let recordings = matches!(&self.screen, crate::app::Screen::Main(m)
-            if m.guide.is_none() && m.settings_page == crate::settings_page::Page::Recordings);
+        let recordings = self.recordings_shown();
         let p = &mut self.relay_pane;
         if p.demo || p.mcp_loading || recordings {
             return Task::none();
@@ -881,6 +1017,7 @@ impl App {
 
     pub fn on_relay_pane(&mut self, msg: Msg) -> Task<Message> {
         let relay = self.relay();
+        let on_recordings = self.recordings_shown();
         let p = &mut self.relay_pane;
         match msg {
             Msg::Tab(tab) => {
@@ -952,6 +1089,8 @@ impl App {
                 {
                     p.confirm_stop_all = false;
                 }
+                let old = p.snapshot.take();
+                p.follow_list(old.as_ref().map(|o| &o.list[..]), &s.list, on_recordings);
                 p.snapshot = Some(*s);
             }
             Msg::McpLoaded(setup) => {
@@ -1186,43 +1325,37 @@ impl App {
                 p.older_recordings = !p.older_recordings;
                 p.confirm_delete_meeting = None;
             }
-            Msg::RenameMeeting(None) => p.renaming = None,
-            Msg::RenameMeeting(Some(started_ms)) => {
-                let typed = p
-                    .snapshot
+            Msg::SelectMeeting(started_ms) => {
+                if p.selected
                     .as_ref()
-                    .and_then(|s| s.list.iter().find(|m| m.started_ms == started_ms))
-                    .and_then(|m| m.label.clone())
-                    .unwrap_or_default();
-                p.renaming = Some(Renaming { started_ms, typed });
-                use iced::widget::operation;
-                return operation::focus(RENAME_INPUT)
-                    .chain(operation::move_cursor_to_end(RENAME_INPUT));
-            }
-            Msg::RenameText(v) => {
-                if let Some(r) = p.renaming.as_mut() {
-                    r.typed = v.chars().take(kumo_meetings::MAX_LABEL_CHARS).collect();
+                    .is_some_and(|s| s.started_ms == started_ms)
+                {
+                    return Task::none();
                 }
+                let save = self.save_name();
+                let p = &mut self.relay_pane;
+                p.selected = Some(Selected {
+                    started_ms,
+                    typed: None,
+                });
+                p.confirm_delete_meeting = None;
+                return save;
             }
-            Msg::SaveRename => {
-                let Some(r) = &p.renaming else {
-                    return Task::none();
-                };
-                let Some(name) = p
+            Msg::NameText(started_ms, v) => {
+                let m = p
                     .snapshot
                     .as_ref()
-                    .and_then(|s| s.list.iter().find(|m| m.started_ms == r.started_ms))
-                    .map(|m| m.name.clone())
-                else {
-                    p.renaming = None;
-                    return Task::none();
-                };
-                let label = r.typed.clone();
-                return self.relay_do(Section::Rename, move |r| {
-                    r.label_meeting(&name, &label)
-                        .map(|()| String::new())
-                        .map_err(|e| format!("{e:#}"))
+                    .and_then(|s| s.list.iter().find(|m| m.started_ms == started_ms));
+                p.selected = Some(Selected {
+                    started_ms,
+                    typed: typed_name(m, v),
                 });
+            }
+            Msg::SaveName => return self.save_name(),
+            Msg::RevertName => {
+                if let Some(s) = p.selected.as_mut() {
+                    s.typed = None;
+                }
             }
             Msg::DeleteMeeting(name) => {
                 p.confirm_delete_meeting = None;
@@ -1562,9 +1695,16 @@ impl App {
                             p.rule_found.clear();
                         }
                         Section::Logs => p.logs_dirty = false,
-                        Section::Rename => p.renaming = None,
+                        Section::Rename => p.saving_name = None,
                         _ => {}
                     }
+                }
+                if section == Section::Rename
+                    && r.is_err()
+                    && let Some(failed) = p.saving_name.take()
+                    && !p.unsaved_name()
+                {
+                    p.selected = Some(failed);
                 }
                 let n = note(r);
                 match section {
@@ -1656,8 +1796,11 @@ pub fn demo() -> RelayPane {
             config: config_m.clone(),
         }),
         list: vec![
-            meeting("standup", 90, 14, MeetingState::Done, true),
             meeting("review", 30, 41, MeetingState::NotTranscribed, false),
+            MeetingEntry {
+                label: Some("Weekly sync with design".into()),
+                ..meeting("standup", 90, 14, MeetingState::Done, true)
+            },
         ],
         agents_on: true,
         ai_note: AiNote {
@@ -1759,6 +1902,107 @@ pub fn demo() -> RelayPane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_changed_only_when_it_differs_from_the_shown_one() {
+        let m = MeetingEntry {
+            name: "m".into(),
+            title: Some("Sprint planning".into()),
+            label: None,
+            dir: Default::default(),
+            started_ms: 0,
+            ended_ms: 0,
+            zones: vec![],
+            people: vec![],
+            state: kumo_meetings::MeetingState::Done,
+            transcript: None,
+            naming: false,
+            percent: None,
+            can_continue: false,
+        };
+        assert_eq!(shown_name(&m), "Sprint planning");
+        assert!(!name_changed(&m, " Sprint  planning "));
+        assert!(name_changed(&m, "Release plan"));
+        assert!(!name_changed(&m, ""), "no name of yours to take away");
+        let named = MeetingEntry {
+            label: Some("Release plan".into()),
+            ..m
+        };
+        assert_eq!(shown_name(&named), "Release plan");
+        assert!(!name_changed(&named, "Release  plan "));
+        assert!(name_changed(&named, ""), "takes your name away");
+        assert!(
+            name_changed(&named, "Sprint planning"),
+            "the AI title as your name"
+        );
+    }
+
+    #[test]
+    fn typing_through_a_text_that_names_nothing_keeps_the_field() {
+        let m = MeetingEntry {
+            name: "m".into(),
+            title: Some("Sprint planning".into()),
+            label: None,
+            dir: Default::default(),
+            started_ms: 1,
+            ended_ms: 0,
+            zones: vec![],
+            people: vec![],
+            state: kumo_meetings::MeetingState::Done,
+            transcript: None,
+            naming: false,
+            percent: None,
+            can_continue: false,
+        };
+        let list = vec![m.clone()];
+        assert_eq!(typed_name(Some(&m), "Sprint planning".into()), None);
+        let mut p = RelayPane::default();
+        for v in ["", "R", "Release ", "Release plan"] {
+            p.selected = Some(Selected {
+                started_ms: 1,
+                typed: typed_name(Some(&m), v.into()),
+            });
+            p.follow_list(Some(&list), &list, true);
+            assert_eq!(p.selected.as_ref().unwrap().typed.as_deref(), Some(v));
+        }
+        // Saved: the Relay now shows it as the name, and the field is no longer an edit.
+        let saved = vec![MeetingEntry {
+            label: Some("Release plan".into()),
+            ..m.clone()
+        }];
+        p.follow_list(Some(&list), &saved, true);
+        assert_eq!(p.selected.as_ref().unwrap().typed, None);
+    }
+
+    #[test]
+    fn a_new_recording_does_not_swap_the_shown_meeting() {
+        let entry = |started_ms| MeetingEntry {
+            name: format!("m{started_ms}"),
+            title: None,
+            label: None,
+            dir: Default::default(),
+            started_ms,
+            ended_ms: 0,
+            zones: vec![],
+            people: vec![],
+            state: kumo_meetings::MeetingState::Done,
+            transcript: None,
+            naming: false,
+            percent: None,
+            can_continue: false,
+        };
+        let one = vec![entry(1)];
+        let two = vec![entry(2), entry(1)];
+        let mut p = RelayPane::default();
+        // Not looked at: the newest is shown when Recordings opens.
+        p.follow_list(None, &one, false);
+        p.follow_list(Some(&one), &two, false);
+        assert!(p.selected.is_none());
+        // Looked at: the meeting shown stays.
+        p.follow_list(Some(&two), &one, true);
+        p.follow_list(Some(&one), &two, true);
+        assert_eq!(p.selected.as_ref().map(|s| s.started_ms), Some(1));
+    }
 
     #[test]
     fn the_meetings_draft_checks_its_numbers() {
