@@ -9,9 +9,9 @@ use iced::{Alignment, Element, Font, Length};
 
 use crate::app::{App, Message};
 use crate::relay_pane::{
-    Choice, LANGUAGES, MODELS, MeetingsDraft, Msg, Note, Os, Pairing, PlaceChoice, RENAME_INPUT,
-    RelayPane, Search, Snapshot, TITLE_PROVIDERS, TitleChoice, describe, kind_name, watch_prompt,
-    who_name,
+    Choice, LANGUAGES, MODELS, MeetingsDraft, Msg, Note, Os, Pairing, PlaceChoice, RelayPane,
+    Search, Snapshot, TITLE_PROVIDERS, TitleChoice, describe, kind_name, name_changed, shown_name,
+    watch_prompt, who_name,
 };
 use crate::settings_page::Page;
 use crate::theme::{self, t};
@@ -607,6 +607,17 @@ fn when(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// `when` without the year, for the narrow list of meetings.
+fn short_when(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms)
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%-d %b, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
     if s.meetings.is_none() {
         return Space::new().into();
@@ -619,14 +630,17 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         .meetings
         .as_ref()
         .is_some_and(|m| m.config.title.enabled());
-    // While the fold is closed, an older meeting that is busy or being named stays shown (the
-    // same states as `UNSETTLED` in kumo-relay's settings.html); open, nothing moves.
+    let picked = p
+        .selected
+        .as_ref()
+        .and_then(|sel| s.list.iter().find(|m| m.started_ms == sel.started_ms))
+        .or(s.list.first());
+    // While the fold is closed, an older meeting that is busy, being named or shown stays in the
+    // list (the same states as `UNSETTLED` in kumo-relay's settings.html); open, nothing moves.
     let (shown, older) = crate::ui::widgets::fold_recordings(&s.list, |m| {
         !p.older_recordings
             && (m.naming
-                || p.renaming
-                    .as_ref()
-                    .is_some_and(|r| r.started_ms == m.started_ms)
+                || picked.is_some_and(|x| x.started_ms == m.started_ms)
                 || matches!(
                     m.state,
                     MeetingState::Recording
@@ -635,172 +649,65 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
                         | MeetingState::Queued
                 ))
     });
-    let entry = |m: &'a kumo_meetings::MeetingEntry| -> Element<'a, Message> {
-        let place = if m.zones.is_empty() {
-            when(m.started_ms)
-        } else {
-            format!("{} · {}", when(m.started_ms), m.zones.join(", "))
-        };
-        let (title, ai_title, place) = match (&m.label, &m.title) {
-            (Some(label), title) => (label.clone(), title.clone().unwrap_or_default(), place),
-            (None, Some(title)) => (title.clone(), String::new(), place),
-            (None, None) => (place, String::new(), String::new()),
-        };
-        let details = [
-            ai_title,
-            place,
-            clock(m.ended_ms - m.started_ms),
-            m.people.join(", "),
-        ]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
-        let (state, color) = match &m.state {
-            MeetingState::Recording => ("Recording", t().destructive),
-            MeetingState::Paused => ("Paused", t().primary),
-            MeetingState::Transcribing => ("Transcribing", t().primary),
-            MeetingState::Queued => ("Waiting in line", t().muted),
-            MeetingState::Failed { .. } => ("Failed", t().destructive),
-            MeetingState::Stopped => ("Stopped", t().muted),
-            MeetingState::NotTranscribed => ("Not transcribed", t().muted),
-            MeetingState::Done => ("Transcribed", t().muted),
-        };
-        let mut info =
-            column![sel::label(title).font(theme::MEDIUM), sel::muted(details)].spacing(2);
-        if let MeetingState::Failed { error } = &m.state {
-            info = info.push(selectable(error, theme::TEXT_SM, t().destructive));
-        }
-        if m.naming {
-            info = info.push(sel::muted("Writing a title…"));
-        }
-        let renaming = p.renaming.as_ref().filter(|r| r.started_ms == m.started_ms);
-        if let Some(r) = renaming {
-            info = info.push(
+    let item = |m: &'a kumo_meetings::MeetingEntry| -> Element<'a, Message> {
+        let on = picked.is_some_and(|x| x.started_ms == m.started_ms);
+        let (state, color) = meeting_state(m);
+        button(
+            column![
+                text(heading(m))
+                    .size(theme::TEXT)
+                    .font(theme::MEDIUM)
+                    .wrapping(text::Wrapping::None),
                 row![
-                    text_input("Your name for this meeting", &r.typed)
-                        .id(RENAME_INPUT)
-                        .on_input(|v| msg(Msg::RenameText(v)))
-                        .on_submit(msg(Msg::SaveRename))
-                        .size(theme::TEXT)
-                        .padding([5, 8])
-                        .width(260)
-                        .style(theme::input),
-                    small_button("Save", theme::primary).on_press(msg(Msg::SaveRename)),
-                    small_button("Cancel", theme::ghost).on_press(msg(Msg::RenameMeeting(None))),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
-        }
-        let state = match m.percent {
-            Some(percent) => format!("{state} {percent}%"),
-            None => state.to_string(),
-        };
-        let mut side = row![selectable(state, theme::TEXT_SM, color)]
-            .spacing(6)
-            .align_y(Alignment::Center);
-        if titles && !m.naming && m.state == MeetingState::Done {
-            side = side.push(
-                small_button(
-                    if m.title.is_some() {
-                        "New title"
-                    } else {
-                        "Add title"
-                    },
-                    theme::outline,
-                )
-                .on_press(msg(Msg::NameMeeting(m.name.clone()))),
-            );
-        }
-        let name = || m.name.clone();
-        match &m.state {
-            MeetingState::Transcribing | MeetingState::Queued => {
-                side = side.push(
-                    small_button("Stop transcribing", theme::outline)
-                        .on_press(msg(Msg::StopTranscribing(name()))),
-                );
-            }
-            MeetingState::Stopped => {
-                side = side.push(
-                    small_button("Transcribe", theme::outline)
-                        .on_press(msg(Msg::Transcribe(name()))),
-                );
-            }
-            MeetingState::Paused => {
-                side = side.push(
-                    small_button("Continue", theme::outline)
-                        .on_press(msg(Msg::ToggleRecordingPause)),
-                );
-            }
-            _ => {}
-        }
-        if m.can_continue && !m.naming && m.state != MeetingState::Paused {
-            side = side.push(
-                small_button("Continue recording", theme::outline)
-                    .on_press(msg(Msg::ContinueMeeting(name()))),
-            );
-        }
-        if matches!(
-            m.state,
-            MeetingState::Stopped | MeetingState::Failed { .. } | MeetingState::NotTranscribed
-        ) {
-            side = side.push(
-                if p.confirm_delete_meeting.as_deref() == Some(m.name.as_str()) {
-                    Element::from(
-                        row![
-                            small_button("Delete: its audio is gone for good", theme::ghost_danger)
-                                .on_press(msg(Msg::DeleteMeeting(name()))),
-                            small_button("Cancel", theme::ghost)
-                                .on_press(msg(Msg::ConfirmDeleteMeeting(None))),
-                        ]
-                        .spacing(6),
+                    // A text is not clipped to its own bounds: a long one would run under the state.
+                    container(
+                        text(format!(
+                            "{} · {}",
+                            short_when(m.started_ms),
+                            clock(m.ended_ms - m.started_ms)
+                        ))
+                        .size(theme::TEXT_SM)
+                        .color(t().muted)
+                        .wrapping(text::Wrapping::None)
                     )
-                } else {
-                    small_button("Delete", theme::ghost_danger)
-                        .on_press(msg(Msg::ConfirmDeleteMeeting(Some(name()))))
-                        .into()
-                },
-            );
-        }
-        if renaming.is_none() {
-            side = side.push(
-                small_button("Rename", theme::outline)
-                    .on_press(msg(Msg::RenameMeeting(Some(m.started_ms)))),
-            );
-        }
-        if m.transcript.is_some() {
-            side = side.push(
-                small_button("Open", theme::outline)
-                    .on_press(msg(Msg::OpenMeeting(m.name.clone(), false))),
-            );
-        }
-        side = side.push(
-            small_button("Folder", theme::outline)
-                .on_press(msg(Msg::OpenMeeting(m.name.clone(), true))),
-        );
-        container(
-            row![info.width(Length::Fill), side]
-                .spacing(12)
-                .align_y(Alignment::Center),
+                    .width(Length::Fill)
+                    .clip(true),
+                    text(state).size(theme::TEXT_SM).color(color),
+                ]
+                .spacing(8),
+            ]
+            .spacing(2)
+            .clip(true),
         )
-        .padding([10, 16])
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(theme::row(on))
+        .on_press(msg(Msg::SelectMeeting(m.started_ms)))
         .into()
     };
-    rows.extend(shown.into_iter().map(entry));
+    let mut list: Vec<Element<'a, Message>> = shown.into_iter().map(item).collect();
     if !older.is_empty() {
+        list.push(crate::ui::widgets::older_recordings(
+            older.len(),
+            p.older_recordings,
+            msg(Msg::ToggleOlderRecordings),
+        ));
+        if p.older_recordings {
+            list.extend(older.into_iter().map(item));
+        }
+    }
+    if let Some(m) = picked {
         rows.push(
-            container(crate::ui::widgets::older_recordings(
-                older.len(),
-                p.older_recordings,
-                msg(Msg::ToggleOlderRecordings),
-            ))
-            .padding([0, 8])
+            row![
+                container(scrollable(column(list).spacing(2).padding(8)).style(theme::scrollbar))
+                    .max_height(LIST_MAX_HEIGHT)
+                    .width(LIST_WIDTH),
+                crate::ui::widgets::vline(),
+                meeting_detail(p, m, titles),
+            ]
+            .height(Length::Shrink)
             .into(),
         );
-        if p.older_recordings {
-            rows.extend(older.into_iter().map(entry));
-        }
     }
     let pending = s.list.iter().any(|m| {
         matches!(
@@ -841,6 +748,197 @@ fn recordings<'a>(p: &'a RelayPane, s: &'a Snapshot) -> Element<'a, Message> {
         "Every recording in the meetings folder and what is happening to it.",
         rows,
     )
+}
+
+const LIST_WIDTH: f32 = 280.0;
+/// The same as `.meeting-items` in kumo-relay's settings.html: a long list scrolls on its own,
+/// so the picked meeting's details stay in view.
+const LIST_MAX_HEIGHT: f32 = 560.0;
+
+/// Where and when a meeting was: its name until it has one.
+fn place(m: &kumo_meetings::MeetingEntry) -> String {
+    if m.zones.is_empty() {
+        when(m.started_ms)
+    } else {
+        format!("{} · {}", when(m.started_ms), m.zones.join(", "))
+    }
+}
+
+fn heading(m: &kumo_meetings::MeetingEntry) -> String {
+    m.label
+        .clone()
+        .or_else(|| m.title.clone())
+        .unwrap_or_else(|| place(m))
+}
+
+fn meeting_state(m: &kumo_meetings::MeetingEntry) -> (String, iced::Color) {
+    let (state, color) = match &m.state {
+        MeetingState::Recording => ("Recording", t().destructive),
+        MeetingState::Paused => ("Paused", t().primary),
+        MeetingState::Transcribing => ("Transcribing", t().primary),
+        MeetingState::Queued => ("Waiting in line", t().muted),
+        MeetingState::Failed { .. } => ("Failed", t().destructive),
+        MeetingState::Stopped => ("Stopped", t().muted),
+        MeetingState::NotTranscribed => ("Not transcribed", t().muted),
+        MeetingState::Done => ("Transcribed", t().muted),
+    };
+    let state = match m.percent {
+        Some(percent) => format!("{state} {percent}%"),
+        None => state.to_string(),
+    };
+    (state, color)
+}
+
+fn meeting_detail<'a>(
+    p: &'a RelayPane,
+    m: &'a kumo_meetings::MeetingEntry,
+    titles: bool,
+) -> Element<'a, Message> {
+    let typed = p
+        .selected
+        .as_ref()
+        .filter(|sel| sel.started_ms == m.started_ms)
+        .and_then(|sel| sel.typed.as_deref());
+    let value = typed.unwrap_or_else(|| shown_name(m));
+    let started_ms = m.started_ms;
+    let name = text_input(&place(m), value)
+        .on_input(move |v| msg(Msg::NameText(started_ms, v)))
+        .on_submit(msg(Msg::SaveName))
+        .size(18)
+        .font(theme::SEMIBOLD)
+        .padding([4, 8])
+        .style(theme::heading_input);
+    let mut detail = column![name].spacing(12);
+    if typed.is_some_and(|typed| name_changed(m, typed)) {
+        detail = detail.push(
+            row![
+                small_button("Save", theme::primary).on_press(msg(Msg::SaveName)),
+                small_button("Cancel", theme::ghost).on_press(msg(Msg::RevertName)),
+                sel::muted("Enter saves; an empty name takes yours away."),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    let (state, color) = meeting_state(m);
+    let fact = |key: &'a str, value: Element<'a, Message>| -> Element<'a, Message> {
+        row![
+            text(key)
+                .size(theme::TEXT)
+                .color(t().muted)
+                .width(Length::Fixed(64.0)),
+            value,
+        ]
+        .spacing(12)
+        .into()
+    };
+    let mut facts = column![].spacing(4);
+    if m.label.is_some()
+        && let Some(title) = &m.title
+    {
+        facts = facts.push(fact("AI title", sel::label(title.as_str()).into()));
+    }
+    facts = facts.push(fact("When", sel::label(place(m)).into()));
+    facts = facts.push(fact(
+        "Length",
+        sel::label(clock(m.ended_ms - m.started_ms)).into(),
+    ));
+    if !m.people.is_empty() {
+        facts = facts.push(fact("People", sel::label(m.people.join(", ")).into()));
+    }
+    facts = facts.push(fact("State", selectable(state, theme::TEXT, color).into()));
+    detail = detail.push(facts);
+    if let MeetingState::Failed { error } = &m.state {
+        detail = detail.push(selectable(error, theme::TEXT_SM, t().destructive));
+    }
+    if m.naming {
+        detail = detail.push(sel::muted("Writing a title…"));
+    }
+    detail = detail.push(meeting_actions(p, m, titles));
+    container(detail)
+        .padding([16, 20])
+        .width(Length::Fill)
+        .into()
+}
+
+fn meeting_actions<'a>(
+    p: &'a RelayPane,
+    m: &'a kumo_meetings::MeetingEntry,
+    titles: bool,
+) -> Element<'a, Message> {
+    let mut side = row![].spacing(6);
+    if m.transcript.is_some() {
+        side = side.push(
+            small_button("Open", theme::outline)
+                .on_press(msg(Msg::OpenMeeting(m.name.clone(), false))),
+        );
+    }
+    if titles && !m.naming && m.state == MeetingState::Done {
+        side = side.push(
+            small_button(
+                if m.title.is_some() {
+                    "New title"
+                } else {
+                    "Add title"
+                },
+                theme::outline,
+            )
+            .on_press(msg(Msg::NameMeeting(m.name.clone()))),
+        );
+    }
+    let name = || m.name.clone();
+    match &m.state {
+        MeetingState::Transcribing | MeetingState::Queued => {
+            side = side.push(
+                small_button("Stop transcribing", theme::outline)
+                    .on_press(msg(Msg::StopTranscribing(name()))),
+            );
+        }
+        MeetingState::Stopped => {
+            side = side.push(
+                small_button("Transcribe", theme::outline).on_press(msg(Msg::Transcribe(name()))),
+            );
+        }
+        MeetingState::Paused => {
+            side = side.push(
+                small_button("Continue", theme::outline).on_press(msg(Msg::ToggleRecordingPause)),
+            );
+        }
+        _ => {}
+    }
+    if m.can_continue && !m.naming && m.state != MeetingState::Paused {
+        side = side.push(
+            small_button("Continue recording", theme::outline)
+                .on_press(msg(Msg::ContinueMeeting(name()))),
+        );
+    }
+    side = side.push(
+        small_button("Folder", theme::outline)
+            .on_press(msg(Msg::OpenMeeting(m.name.clone(), true))),
+    );
+    if matches!(
+        m.state,
+        MeetingState::Stopped | MeetingState::Failed { .. } | MeetingState::NotTranscribed
+    ) {
+        side = side.push(
+            if p.confirm_delete_meeting.as_deref() == Some(m.name.as_str()) {
+                Element::from(
+                    row![
+                        small_button("Delete: its audio is gone for good", theme::ghost_danger)
+                            .on_press(msg(Msg::DeleteMeeting(name()))),
+                        small_button("Cancel", theme::ghost)
+                            .on_press(msg(Msg::ConfirmDeleteMeeting(None))),
+                    ]
+                    .spacing(6),
+                )
+            } else {
+                small_button("Delete", theme::ghost_danger)
+                    .on_press(msg(Msg::ConfirmDeleteMeeting(Some(name()))))
+                    .into()
+            },
+        );
+    }
+    side.wrap().vertical_spacing(6).into()
 }
 
 fn transcription_controls<'a>(

@@ -422,6 +422,16 @@ impl App {
         if std::mem::take(&mut self.escape_taken) || repeat {
             return Task::none();
         }
+        // A name typed in Recordings is put back first, as on the Relay's page; only while it is
+        // on screen (a search draws its results instead).
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(target, Escape::Settings)
+            && self.recordings_shown()
+            && matches!(&self.screen, Screen::Main(m) if m.settings_query.trim().is_empty())
+            && self.relay_pane.editing_name()
+        {
+            return self.on_relay_pane(crate::relay_pane::Msg::RevertName);
+        }
         if let Some(msg) = target.message() {
             return self.update(msg);
         }

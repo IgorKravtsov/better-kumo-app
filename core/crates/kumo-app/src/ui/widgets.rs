@@ -212,7 +212,7 @@ pub fn icon_button<'a, M: Clone + 'a>(
 pub const RECENT_RECORDINGS: usize = 5;
 
 /// Splits a newest-first list into the rows always shown and the older ones that fold away. An
-/// older row `keep` holds stays shown: one still recording or being renamed must not vanish.
+/// older row `keep` holds stays shown: one still recording or being shown must not vanish.
 pub fn fold_recordings<T>(items: &[T], keep: impl Fn(&T) -> bool) -> (Vec<&T>, Vec<&T>) {
     let (mut shown, mut older) = (Vec::new(), Vec::new());
     for (i, item) in items.iter().enumerate() {

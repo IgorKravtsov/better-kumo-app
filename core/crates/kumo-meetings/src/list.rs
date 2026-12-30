@@ -16,7 +16,7 @@ pub(crate) const LABEL_FILE: &str = "name.txt";
 pub const MAX_LABEL_CHARS: usize = 120;
 
 /// One line, at most [`MAX_LABEL_CHARS`]; empty means "no name".
-pub(crate) fn label_text(text: &str) -> String {
+pub fn label_text(text: &str) -> String {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     text.chars()
         .take(MAX_LABEL_CHARS)
